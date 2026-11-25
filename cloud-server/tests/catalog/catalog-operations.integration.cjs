@@ -92,6 +92,11 @@ test('IMPORT completo: PREPARED (reserva, pending+1, random_id persistido antes 
   await assert.rejects(ops.putReceipt({ ...hdr, operationId: op.operationId, partKey: 'm0', receipt: { messageId: 778, size: 1000 } }), (e) => e.code === 'RECEIPT_CONFLICT');
   await assert.rejects(ops.putReceipt({ ...hdr, operationId: op.operationId, partKey: 'm0', receipt: { messageId: 777, size: 1000, chatId: '-999' } }), (e) => e.code === 'RECEIPT_CONFLICT', 'recibo de otro chat');
   assert.equal((await ops.commitOperation({ ...hdr, operationId: op.operationId })).status, 202, 'recibo ≠ verificación');
+  assert.deepEqual((await pool.query(`SELECT job_id, user_id, kind, payload_json::jsonb AS payload FROM catalog_jobs
+    WHERE operation_id = $1 ORDER BY job_id`, [op.operationId])).rows, [
+    { job_id: `job-commit-${op.operationId}`, user_id: lib.userId, kind: 'TRANSFER_COMMIT', payload: { reason: 'CLIENT_COMMIT' } },
+    { job_id: `job-verify-${op.operationId}-m0`, user_id: lib.userId, kind: 'TRANSFER_VERIFY', payload: { partKey: 'm0' } },
+  ]);
   // verificación del proveedor independiente del recibo: tamaño distinto → mismatch; correcta → READY
   await assert.rejects(ops.recordVerification({ userId: lib.userId, operationId: op.operationId, partKey: 'm0', evidence: { size: 999 } }), (e) => e.code === 'VERIFICATION_MISMATCH');
   const v = await ops.recordVerification({ userId: lib.userId, operationId: op.operationId, partKey: 'm0', evidence: { size: 1000, sha256: sha('bytes-1000') } });
@@ -113,6 +118,41 @@ test('IMPORT completo: PREPARED (reserva, pending+1, random_id persistido antes 
   const ev = (await pool.query('SELECT kind, beat_id, operation_id FROM catalog_events WHERE user_id = $1', [lib.userId])).rows;
   assert.deepEqual(ev, [{ kind: 'BEAT_PATCHED', beat_id: op.beatId, operation_id: op.operationId }]);
   assert.equal(await legacyDigest(pool), legacyBefore, '0 bootstrap INDEX / 0 escrituras en tablas legacy');
+}));
+
+test('C9: enqueue autónomo persiste el job y rechaza la clave duplicada con 23505', () => withDb(async (pool) => {
+  const { userId } = await nativeLibrary(pool);
+  const { ops } = mk(pool);
+  const job = { userId, kind: 'TRANSFER_COMMIT', operationId: 'top-c9', payload: { z: true, a: 42 } };
+  const { jobId } = await ops.enqueueJob(job);
+  assert.match(jobId, /^job-[0-9a-f-]{36}$/);
+  await assert.rejects(ops.enqueueJob({ ...job, jobId, payload: { duplicate: true } }), {
+    code: 'CATALOG_UNAVAILABLE', detail: { sqlstate: '23505', reason: 'SQL_ERROR' },
+  });
+  assert.deepEqual((await pool.query('SELECT job_id, user_id, kind, operation_id, payload_json::jsonb AS payload FROM catalog_jobs')).rows,
+    [{ job_id: jobId, user_id: userId, kind: job.kind, operation_id: job.operationId, payload: job.payload }]);
+}));
+
+test('C9: cancelar un envío incierto encola una reconciliación por parte, aun con claves largas de prefijo común', () => withDb(async (pool) => {
+  const lib = await nativeLibrary(pool);
+  const { ops } = mk(pool);
+  const partKeys = ['MASTER:0', 'MASTER:' + 'segment.'.repeat(6) + '1', 'MASTER:' + 'segment.'.repeat(6) + '2'];
+  const op = await ops.createOperation({ ...lib, idempotencyKey: key(), intent: importIntent('C9 reconcile', {
+    parts: partKeys.map((partKey, partIndex) => ({ ...master(), partKey, partIndex })),
+  }) });
+  const req = { ...lib, operationId: op.operationId };
+  for (const partKey of partKeys) await ops.markDispatched({ ...req, partKey });
+  assert.equal((await ops.cancelOperation(req)).status, 'RECONCILE');
+  assert.equal((await ops.cancelOperation(req)).changed, false);
+  const jobs = (await pool.query(`SELECT job_id, user_id, kind, payload_json::jsonb AS payload FROM catalog_jobs
+    WHERE operation_id = $1`, [op.operationId])).rows;
+  assert.deepEqual(jobs.map((job) => job.payload.partKey).sort(), partKeys);
+  for (const job of jobs) {
+    assert.equal(job.user_id, lib.userId);
+    assert.equal(job.kind, 'TRANSFER_RECONCILE');
+    assert.match(job.job_id, /^[A-Za-z0-9_-]{1,64}$/);
+  }
+  assert.ok(jobs.some(({ job_id }) => job_id === `job-reconcile-${op.operationId}-MASTER_0`));
 }));
 
 test('cuota: plan con una plaza y dos imports → una sola reserva (QUOTA_EXCEEDED al segundo); cancel libera; downgrade entre reserva y commit → 409; cuota = active+trash+purging+pending', () => withDb(async (pool, h) => {
@@ -199,9 +239,16 @@ test('REPLACE: versión esperada, STAGED visible como STAGED sin tocar el actual
   assert.deepEqual(files.map((f) => [f.status, f.size, f.retained]), [['RETIRED', '1000', true], ['STAGED', '2000', false], ['VERIFIED', '3000', false]]);
   const detail = await q.getBeat({ userId: lib.userId, beatId });
   assert.deepEqual([detail.name, detail.version, detail.playback.fileId.endsWith('MASTER')], ['Base v3', '3', true]);
+  const rep3 = await ops.createOperation({ ...hdr, idempotencyKey: key(), intent: { kind: 'REPLACE', beatId, expectedVersion: '3', parts: [master(4000)] } });
+  await transfer(ops, hdr, rep3, { messageBase: 8000 });
+  assert.equal((await ops.commitOperation({ ...hdr, operationId: rep3.operationId })).operation.result.version, '4');
+  const after = await q.getBeat({ userId: lib.userId, beatId });
+  for (const key of ['name', 'tags', 'bpm', 'rating', 'color', 'key', 'manualRank']) assert.deepEqual(after[key], detail[key], key);
+  assert.deepEqual([after.version, BigInt(after.revision) - BigInt(detail.revision)], ['4', 1n]);
+  assert.notEqual(after.playback.fileId, detail.playback.fileId);
   // tombstone → PURGE_PENDING; PURGING → PURGE_PENDING
   await pool.query("UPDATE catalog_beats SET state = 'PURGING' WHERE user_id = $1 AND beat_id = $2", [lib.userId, beatId]);
-  await assert.rejects(ops.createOperation({ ...hdr, idempotencyKey: key(), intent: { kind: 'REPLACE', beatId, expectedVersion: '3', parts: [master(10)] } }), (e) => e.code === 'PURGE_PENDING');
+  await assert.rejects(ops.createOperation({ ...hdr, idempotencyKey: key(), intent: { kind: 'REPLACE', beatId, expectedVersion: '4', parts: [master(10)] } }), (e) => e.code === 'PURGE_PENDING');
 }));
 
 test('cancel tras despacho → RECONCILE con objetos retenidos y reserva HELD; cancel limpio retira STAGED; callbacks de un lease viejo quedan fenced; commit de otra generación/época → stale', () => withDb(async (pool) => {
@@ -212,6 +259,10 @@ test('cancel tras despacho → RECONCILE con objetos retenidos y reserva HELD; c
   const rc = await ops.cancelOperation({ ...hdr, operationId: op.operationId });
   assert.deepEqual([rc.status, rc.reservation.state, (await libRow(pool, lib.userId)).pending], ['RECONCILE', 'HELD', 1], 'pudo haber envío: nada se libera ni se borra');
   assert.equal((await ops.cancelOperation({ ...hdr, operationId: op.operationId })).changed, false);
+  assert.deepEqual((await pool.query(`SELECT job_id, user_id, kind, payload_json::jsonb AS payload FROM catalog_jobs
+    WHERE operation_id = $1`, [op.operationId])).rows, [
+    { job_id: `job-reconcile-${op.operationId}-m0`, user_id: lib.userId, kind: 'TRANSFER_RECONCILE', payload: { partKey: 'm0' } },
+  ]);
   // la reconciliación (T11) adopta el recibo y verifica → READY → commit
   await ops.putReceipt({ ...hdr, operationId: op.operationId, partKey: 'm0', receipt: { messageId: 42, size: 1000 } });
   await ops.recordVerification({ userId: lib.userId, operationId: op.operationId, partKey: 'm0', evidence: { size: 1000 } });

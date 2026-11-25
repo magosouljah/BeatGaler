@@ -130,6 +130,18 @@ test('E81 eliminación definitiva: el beat sale del catálogo y de la Gallery si
   const [p, same] = await Promise.all([m.purge.requestPurge({ ...hdr, idempotencyKey: 'purge-1' }), m.purge.requestPurge({ ...hdr, idempotencyKey: 'purge-1' })]);
   assert.equal(p.purgeId, same.purgeId); assert.equal([p.created, same.created].filter(Boolean).length, 1);
   await rejects(m.purge.requestPurge({ ...hdr, idempotencyKey: 'purge-2' }), 'PURGE_IN_PROGRESS');
+  const jobs = async () => (await pool.query(`SELECT job_id, user_id, kind, payload_json::jsonb AS payload FROM catalog_jobs
+    WHERE operation_id = $1`, [p.purgeId])).rows;
+  const expectedJob = { user_id: lib.userId, kind: 'PURGE', payload: { purgeId: p.purgeId } };
+  assert.deepEqual(await jobs(), [{ ...expectedJob, job_id: `job-purge-${p.purgeId}` }]);
+  await pool.query('DELETE FROM catalog_jobs WHERE job_id = $1', [`job-purge-${p.purgeId}`]);
+  await assert.rejects(m.purge.requestPurge({ ...hdr, idempotencyKey: 'purge-2' }), {
+    code: 'PURGE_IN_PROGRESS', detail: { operation_id: p.purgeId, resumed: true },
+  });
+  const [resumedJob] = await jobs();
+  assert.match(resumedJob?.job_id ?? '', /^job-pclean-[0-9a-f-]{36}$/);
+  await rejects(m.purge.requestPurge({ ...hdr, idempotencyKey: 'purge-2' }), 'PURGE_IN_PROGRESS');
+  assert.deepEqual(await jobs(), [{ ...expectedJob, job_id: resumedJob.job_id }]);
   // C se trashea DESPUÉS de la intención: queda fuera del alcance de esta purga
   await trashAll(m, lib, [C.beatId]);
   // fase de catálogo: A y B salen de la biblioteca YA (sin ninguna llamada a Telegram)
@@ -204,6 +216,13 @@ test('E81 archivo compartido y bloqueos: compartido/retenido → el beat sale de
   await m2.purge.requestPurge({ ...hdrOf(lib2), idempotencyKey: 'blk-2b' }); await drain(m2.worker, m2.pool, lib2, { kinds: ['PURGE'] });
   assert.equal((await purgeObjects(pool, lib2.userId, p2.purgeId))[0].block_reason, 'CLEANUP_DISABLED', 'sin cambio de causa no se reanuda (sin bucles)');
   await pool.query('UPDATE catalog_libraries SET cleanup_enabled = true WHERE user_id = $1', [lib2.userId]); // aprobación del propietario (T24), simulada
+  assert.equal((await m2.purge.resumeCleanup(hdrOf(lib2))).jobs, 1);
+  assert.equal((await m2.purge.resumeCleanup(hdrOf(lib2))).jobs, 0);
+  const cleanupJobs = (await pool.query(`SELECT job_id, user_id, kind, payload_json::jsonb AS payload FROM catalog_jobs
+    WHERE operation_id = $1 AND state = 'QUEUED'`, [p2.purgeId])).rows;
+  assert.equal(cleanupJobs.length, 1);
+  assert.match(cleanupJobs[0].job_id, /^job-pclean-[0-9a-f-]{36}$/);
+  assert.deepEqual(cleanupJobs[0], { job_id: cleanupJobs[0].job_id, user_id: lib2.userId, kind: 'PURGE', payload: { purgeId: p2.purgeId } });
   await m2.purge.requestPurge({ ...hdrOf(lib2), idempotencyKey: 'blk-2c' }); await drain(m2.worker, m2.pool, lib2, { kinds: ['PURGE'] });
   assert.deepEqual([(await purgeObjects(pool, lib2.userId, p2.purgeId))[0].status, m2.server.messages().length], ['DELETED', 0]);
   // restore_hold: diferido hasta liberar el hold (journal reconciliado), que reanuda la limpieza
