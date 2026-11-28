@@ -25,8 +25,8 @@
     "E1": 45,
     "E2": 3,
     "E3": 5,
-    "F+M": 69,
-    "F+M:v1": 31,
+    "F+M": 70,
+    "F+M:v1": 32,
     "F+M:desktop": 38,
     "CY": 0,
     "CYF": 0
@@ -95,6 +95,7 @@
     "tests/integration/appBrowserImportExtraction.test.ts",
     "tests/integration/appHelperExtraction.test.ts",
     "tests/integration/appMigrationCleanup.test.ts",
+    "tests/integration/appTagRenameExtraction.test.ts",
     "tests/integration/directSessionStartupLiveness.test.ts",
     "tests/integration/issue97DrawerWebRoutingContract.test.ts",
     "tests/integration/issue97PlaybackOptimization.test.ts",
