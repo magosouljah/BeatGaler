@@ -45,7 +45,7 @@ async function withAccountsPostgres(exercise) {
   const pool = new Pool({ connectionString: url, ssl: false, max: 2, connectionTimeoutMillis: 5000 });
   const workers = [];
 
-  async function start(name) {
+  async function start(name, { worker = 'accounts-postgres.worker.cjs', args = [] } = {}) {
     const stateDir = path.join(root, name);
     fs.mkdirSync(stateDir, { recursive: true });
     const env = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'TZ']
@@ -63,7 +63,7 @@ async function withAccountsPostgres(exercise) {
       AWS_EC2_METADATA_DISABLED: 'true',
     });
     const preloads = ['catalog-net-guard.cjs', 'no-dotenv.cjs', 'pg-port-guard.cjs'];
-    const child = fork(path.join(__dirname, 'accounts-postgres.worker.cjs'), [], {
+    const child = fork(path.join(__dirname, worker), args, {
       execArgv: preloads.flatMap(file => ['--require', path.join(__dirname, file)]),
       env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
     });
@@ -86,22 +86,29 @@ async function withAccountsPostgres(exercise) {
     });
     assert.ok(Number.isInteger(port) && port > 0);
 
+    async function request(route, { method = 'POST', body = {}, headers = {} } = {}) {
+      const res = await fetch(`http://127.0.0.1:${port}/auth/${route}`, {
+        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: { 'content-type': 'application/json', ...headers },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, cookies: res.headers.getSetCookie(), type: res.headers.get('content-type'), text: await res.text() };
+    }
+
     return {
       stateDir,
       stop,
+      exited: closed,
+      request,
+      send: message => new Promise(resolve => { child.once('message', resolve); child.send(message); }),
       mail() {
         const file = path.join(stateDir, 'mail.jsonl');
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
       },
       async post(route, body = {}, token, status = 200) {
-        const res = await fetch(`http://127.0.0.1:${port}/auth/${route}`, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify(body),
-        });
-        const data = await res.text();
-        assert.equal(res.status, status, `${name} POST /auth/${route}: ${data}`);
-        return JSON.parse(data);
+        const res = await request(route, { body, headers: token ? { authorization: `Bearer ${token}` } : {} });
+        assert.equal(res.status, status, `${name} POST /auth/${route}: ${res.text}`);
+        return JSON.parse(res.text);
       },
     };
   }

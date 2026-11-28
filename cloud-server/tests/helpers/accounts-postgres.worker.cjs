@@ -6,7 +6,7 @@ const { EventEmitter } = require('node:events');
 const https = require('node:https');
 const express = require('express');
 
-require('../../master-storage').masterStorageReady = () => false;
+if (require.main === module) require('../../master-storage').masterStorageReady = () => false;
 require('../../billing-web-runtime').configure = async () => ({ ready: false, failureCode: 'TEST_PROVIDER_DISABLED' });
 require('../../account-email-ses').createSesEmailNotifier = () => async message => {
   fs.appendFileSync(path.join(process.env.BEATGALER_STATE_DIR, 'mail.jsonl'), `${JSON.stringify(message)}\n`);
