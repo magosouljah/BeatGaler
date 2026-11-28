@@ -218,7 +218,7 @@ function createCatalogDirect({ pool = null, authority = null, operations = null,
   return Object.freeze({ startSession, prewarm, issueSendTicket, reportSend, submitReceipt, listAttempts, metrics, SESSION_PROTOCOL, TICKET_TTL_MS });
 }
 
-// Access para PROJECT (mismo criterio que project-access.js): plan con upload_project y tope de bytes vigente.
+// Access para PROJECT: plan con upload_project y tope de bytes vigente (el antiguo project-access.js se retiró en E2-D5).
 function createProjectAccessResolver({ resolveUserAccess } = {}) {
   if (typeof resolveUserAccess !== 'function') throw new Error('resolveUserAccess is required');
   return async (userId) => {
