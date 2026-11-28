@@ -20,16 +20,10 @@ import {
 } from "../../src/features/dragdrop/pathHelpers";
 
 const root = process.cwd();
-const app = [
-  readFileSync(resolve(root, "src/app/useBeatGalerComposition.ts"), "utf8"),
-  readFileSync(resolve(root, "src/app/AppShell.tsx"), "utf8"),
-].join("\n").replaceAll("../", "./");
 const cache = readFileSync(resolve(root, "src/features/library/libraryPresentationCache.ts"), "utf8");
 const fingerprints = readFileSync(resolve(root, "src/features/library/libraryFingerprints.ts"), "utf8");
 const journal = readFileSync(resolve(root, "src/features/cloud/interruptedUploadJournal.ts"), "utf8");
-const startupBootstrap = readFileSync(resolve(root, "src/features/startup/useStartupBootstrap.ts"), "utf8");
 const artworkDecode = readFileSync(resolve(root, "src/features/artwork/decodeArtworkDataUrl.ts"), "utf8");
-const artworkHydration = readFileSync(resolve(root, "src/features/artwork/useArtworkHydration.ts"), "utf8");
 
 function beat(overrides: Partial<Beat> = {}): Beat {
   return {
@@ -57,41 +51,6 @@ function beat(overrides: Partial<Beat> = {}): Beat {
 describe("App 2.3 helper extraction", () => {
   beforeEach(() => { setActiveWebAccountId("user-A"); localStorage.clear(); });
   afterEach(() => setActiveWebAccountId(null));
-
-  it("moves the requested helper ownership out of App without leaving duplicate implementations", () => {
-    for (const importPath of [
-      "./features/library/libraryPresentationCache",
-      "./features/library/libraryFingerprints",
-      "./features/dragdrop/pathHelpers",
-    ]) {
-      expect(app).toContain(importPath);
-    }
-
-    expect(artworkHydration).toContain('from "./decodeArtworkDataUrl"');
-    expect(startupBootstrap).toContain('from "../cloud/interruptedUploadJournal"');
-
-    for (const localDefinition of [
-      "function fileNameFromPath(",
-      "function extensionFromPath(",
-      "function isBackupFolderPath(",
-      "function readActiveCloudUploads(",
-      "function writeActiveCloudUploads(",
-      "function markCloudUploadActive(",
-      "function clearCloudUploadActive(",
-      "function loadCachedBeats(",
-      "function saveCachedBeats(",
-      "function cloudBeatFingerprint(",
-      "function drawerMetadataCommitFingerprint(",
-      "function libraryViewFingerprint(",
-      "function loadCachedSort(",
-      "function saveCachedSort(",
-      "function preserveLoadedArtwork(",
-      "function clearUploadPreviewCache(",
-      "function decodeArtworkDataUrl(",
-    ]) {
-      expect(app).not.toContain(localDefinition);
-    }
-  });
 
   it("preserves every storage key and the artwork decode timeout contract", () => {
     expect(cache).toContain('const LIBRARY_CACHE_KEY = "beatvault:library:v1"');

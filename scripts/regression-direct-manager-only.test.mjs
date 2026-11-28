@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyDirectArchitecture } from './regression-direct-manager-only.mjs';
+import { verifyDesktopDirectArchitecture, verifyDirectArchitecture } from './regression-direct-manager-only.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cache = new Map();
@@ -11,7 +11,10 @@ const read = (...parts) => {
   if (!cache.has(name)) cache.set(name, readFileSync(path.join(root, ...parts), 'utf8'));
   return cache.get(name);
 };
-verifyDirectArchitecture(read);
+const desktopOnly = process.argv.includes("--desktop");
+const v1Only = process.argv.includes("--v1");
+if (!desktopOnly) verifyDirectArchitecture(read);
+if (!v1Only) verifyDesktopDirectArchitecture(read);
 
 // In-memory mutations: prove the guards reject plausible regressions without
 // ever modifying runtime sources or contacting Telegram/PostgreSQL.
@@ -51,12 +54,17 @@ const mutations = [
     'fn kill_direct_runtime_without_releasing(', 'fn renamed_shutdown(', /Missing or ambiguous source boundaries/],
 ];
 
-for (const [label, filename, original, replacement, expected] of mutations) {
+const selectedMutations = mutations.filter(([, filename]) => {
+  const desktop = filename.startsWith("src-tauri/");
+  return desktop ? !v1Only : !desktopOnly;
+});
+for (const [label, filename, original, replacement, expected] of selectedMutations) {
+  const verify = filename.startsWith("src-tauri/") ? verifyDesktopDirectArchitecture : verifyDirectArchitecture;
   const source = read(...filename.split('/'));
   const anchor = source.indexOf(original);
   assert.notEqual(anchor, -1, `${label}: mutation anchor must exist`);
   assert.equal(source.indexOf(original, anchor + 1), -1, `${label}: mutation anchor must be unique`);
   const changed = source.replace(original, replacement);
-  assert.throws(() => verifyDirectArchitecture((...parts) => parts.join('/') === filename ? changed : read(...parts)), expected, label);
+  assert.throws(() => verify((...parts) => parts.join('/') === filename ? changed : read(...parts)), expected, label);
 }
-console.log(`PASS Direct persistent guard mutation checks: ${mutations.length} unsafe changes rejected; original sources pass.`);
+console.log(`PASS Direct persistent guard mutation checks: ${selectedMutations.length} unsafe changes rejected; original sources pass.`);

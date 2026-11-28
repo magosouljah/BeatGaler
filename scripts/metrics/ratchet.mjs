@@ -54,25 +54,42 @@ function textTestPaths(paths, label) {
 }
 
 function parseBaseline(json) {
-  const { metrics, sourceTextTests } = JSON.parse(json);
+  const { metrics, sourceTextTests, desktopRelocations = {} } = JSON.parse(json);
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)
     || !Object.hasOwn(metrics, textMetric) || Object.values(metrics).some(value => !isCount(value))) {
     throw new Error(`${baselinePath}: se esperan umbrales enteros, incluido ${textMetric}`);
   }
-  return { metrics, sourceTextTests: textTestPaths(sourceTextTests, baselinePath) };
+  const files = textTestPaths(sourceTextTests, baselinePath);
+  for (const [destination, origin] of Object.entries(desktopRelocations)) {
+    const regressionSplit = destination === 'scripts/run-regressions-desktop.mjs'
+      && origin === 'scripts/run-regressions.mjs';
+    const vitestMove = typeof origin === 'string'
+      && /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(origin)
+      && destination === `tests/desktop/${path.posix.basename(origin)}`;
+    if (!regressionSplit && !vitestMove) throw new Error(`Traslado Desktop inválido: ${destination}`);
+  }
+  return { metrics, sourceTextTests: files, desktopRelocations };
 }
 
 export function compareBaselines(current, previous) {
   const errors = [];
+  // D22: only named paths already present in the historical baseline can migrate.
+  const relocations = new Map(Object.entries(current.desktopRelocations ?? {})
+    .filter(([destination, origin]) => current.sourceTextTests.has(destination)
+      && !previous.sourceTextTests.has(destination) && previous.sourceTextTests.has(origin)));
+  const splits = [...relocations.values()].filter(origin => current.sourceTextTests.has(origin)).length;
+  const v1Decrease = Math.max(0, (previous.metrics[subjectMetrics.v1] ?? 0) - (current.metrics[subjectMetrics.v1] ?? 0));
   for (const [metric, limit] of Object.entries(previous.metrics)) {
+    const extra = metric === textMetric ? splits
+      : metric === subjectMetrics.desktop ? Math.min(relocations.size, splits + v1Decrease) : 0;
     if (!Object.hasOwn(current.metrics, metric)) {
       errors.push(`Baseline: falta el umbral anterior de ${metric}`);
-    } else if (current.metrics[metric] > limit) {
-      errors.push(`Baseline: ${metric} sube de ${limit} a ${current.metrics[metric]}`);
+    } else if (current.metrics[metric] > limit + extra) {
+      errors.push(`Baseline: ${metric} sube de ${limit + extra} a ${current.metrics[metric]}`);
     }
   }
   for (const file of current.sourceTextTests) {
-    if (!previous.sourceTextTests.has(file)) {
+    if (!previous.sourceTextTests.has(file) && !relocations.has(file)) {
       errors.push(`Baseline: archivo nuevo en el conjunto base de pruebas de texto: ${file}`);
     }
   }
