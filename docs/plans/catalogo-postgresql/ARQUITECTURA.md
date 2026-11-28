@@ -1,6 +1,6 @@
 # Arquitectura del catálogo PostgreSQL — mapa técnico (M8.5)
 
-Mapa de la rama de integración de la limpieza V1. [Glosario](../../GLOSSARY.md) · [decisiones de interfaces M3–M4](../../adr/0001-interfaces-m3-m4.md) · [estado](ESTADO.md) · [evidencia](EVIDENCIA.md).
+Mapa de la rama de integración de la limpieza V1. [Glosario](../../GLOSSARY.md) · [decisiones de interfaces M3–M4](../../adr/0001-interfaces-m3-m4.md) · [ADR 0002–0004: autoridad PostgreSQL, contexto de arranque, proceso único](../../adr/) · [estado](ESTADO.md) · [evidencia](EVIDENCIA.md).
 
 > El cierre productivo del 20 de noviembre de 2026 registra PostgreSQL **LIVE**, Cloud `native-0e86aa42`, Web `native-1ceb9c39` y el worker `beatgaler-catalog-worker.service` habilitado. [Cierre con evidencia AWS/SQL](CIERRE-LIVE-2026-11-20.md) · [deuda post-live](PENDIENTES-POST-LIVE-2026-11-20.md).
 
