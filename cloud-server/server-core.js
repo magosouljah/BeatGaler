@@ -462,7 +462,7 @@ function loadAuthData() {
 function saveAuthData() {
   const tmp = `${AUTH_DATA_FILE}.tmp`;
   const payload = JSON.stringify({
-    users: [...beatGalerUsers.values()],
+    users: [...beatGalerUsersById.values()],
     sessions: Object.fromEntries(authSessions),
   }, null, 2);
   fs.writeFileSync(tmp, payload, "utf8");
@@ -911,11 +911,10 @@ app.post("/auth/register", (_req, res) => {
 
 app.post("/auth/login", async (req, res) => {
   criticalPathTrace.write(req, "cloud_handler_start");
-  const identifier = String(req.body?.identifier || req.body?.username || "").trim();
+  const identifier = normalizeEmail(req.body?.email || req.body?.identifier || "");
   const password = String(req.body?.password || "");
   const beatgalerUserId = String(req.body?.beatgalerUserId || "");
-  const normalizedIdentifier = normalizeBeatGalerUsername(identifier);
-  const user = identifier.includes("@") ? findUserByEmail(identifier) : (beatGalerUsers.get(normalizedIdentifier) || findUserByEmail(identifier));
+  const user = validEmail(identifier) ? findUserByEmail(identifier) : null;
 
   if (!user || !user.passwordHash || !(await criticalPathTrace.step(req, "auth_password_verify", () => verifyPassword(password, user)))) {
     return res.status(401).json({ error: "Invalid username/email or password." });
