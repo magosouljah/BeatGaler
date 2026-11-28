@@ -93,11 +93,9 @@ test('C9: perfiles de transacción, contexto del usuario, locks y cuarentena ant
     const forbiddenBody = () => assert.fail('la transacción no debe entrar al callback');
     await assert.rejects(commandTx.mutate(own.userId, { ...own, era: other.era }, forbiddenBody), { code: 'CATALOG_ERA_MISMATCH' });
     await assert.rejects(commandTx.mutate(own.userId, { ...own, epoch: String(BigInt(own.epoch) + 1n) }, forbiddenBody), { code: 'CATALOG_EPOCH_STALE' });
-    await pool.query("UPDATE catalog_libraries SET migration_state = 'FROZEN' WHERE user_id = $1", [other.userId]);
-    await assert.rejects(commandTx.mutate(other.userId, other, forbiddenBody), { code: 'LIBRARY_FROZEN' });
-    assert.equal(await make('purge').continuePurge(other.userId, other, ({ ctx }) => ctx.migration_state), 'FROZEN');
-    assert.equal(await make('playback').mutate(other.userId, other, ({ ctx }) => ctx.migration_state), 'FROZEN');
-    await pool.query("UPDATE catalog_libraries SET migration_state = 'IDLE' WHERE user_id = $1", [other.userId]);
+    // Una biblioteca nativa es siempre IDLE: la guarda SQL prohíbe cualquier otro estado, así que LIBRARY_FROZEN (y su excepción
+    // en continuePurge/playback) no es alcanzable aquí; esa política se prueba en catalog-library-tx.test.cjs con contexto simulado.
+    await assert.rejects(pool.query("UPDATE catalog_libraries SET migration_state = 'FROZEN' WHERE user_id = $1", [other.userId]), { code: 'BGA05' });
     await pool.query("INSERT INTO control_plane_flush_quarantine(user_id, field, value_sha256) VALUES ($1, 'telegram_chat_id', $2)", [own.userId, H]);
     await probe.query('BEGIN');
     await lockRow(own.userId);
@@ -210,7 +208,7 @@ test('PATCH: versión, idempotencia (replay / mismatch), no-op sin versión ni r
   assert.deepEqual([ratingReplay.replay, ratingReplay.revision, ratingReplay.operationId], [true, rating.revision, rating.operationId]);
   assert.deepEqual((await q.listFacets({ userId: lib.userId, query: {} })).items, facetsBeforeRating);
   const events = (await cmd.listChanges({ userId: lib.userId, query: { after: '0' } })).events;
-  assert.deepEqual(events.filter((event) => event.operationId === rating.operationId).map((event) => [event.kind, event.beatId, event.version]),
+  assert.deepEqual(events.filter((event) => event.seq === rating.eventSeq).map((event) => [event.kind, event.beatId, event.version]),
     [['BEAT_PATCHED', 'b0001', '3']]);
   await assertConsistent(pool, lib);
   const loaded = Object.keys(require.cache).map((k) => k.replace(/\\/g, '/'));
