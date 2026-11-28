@@ -1,0 +1,494 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
+const { hashPassword } = require('../password-kdf');
+const { markVerifiedEmail } = require('../email-verification-authority');
+const { decryptSecretFromStorage } = require('../secret-envelope');
+const { tempSeed } = require('../provider-identity-authority');
+const { password, seedAccount, sessionHashes, sha256, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+
+const worker = 'identity-golden.worker.cjs';
+const browser = { 'x-beatgaler-client': 'web' };
+const sessionName = '__Host-beatgaler_session';
+const csrfName = '__Host-beatgaler_csrf';
+const clearCookies = [
+  sessionName + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict',
+  csrfName + '=; Path=/; Max-Age=0; Secure; SameSite=Strict',
+];
+const bearer = token => ({ authorization: 'Bearer ' + token });
+const loginBody = account => ({ email: account.email, password, beatgalerUserId: account.installation });
+
+function keys(value, expected) {
+  assert.deepEqual(Object.keys(value).sort(), expected.split(' ').sort());
+}
+
+function json(response, status, cookies = []) {
+  assert.equal(response.status, status, response.text);
+  assert.match(response.type, /^application\/json\b/);
+  if (cookies) assert.deepEqual(response.cookies, cookies);
+  return JSON.parse(response.text);
+}
+
+function cookieSession(response, body, rotated = false) {
+  const [sessionCookie, csrfCookie] = response.cookies;
+  assert.equal(response.cookies.length, 2);
+  const value = rotated ? '(sessr_[A-Za-z0-9_-]{43})' : '([A-Za-z0-9_-]{43})';
+  const match = sessionCookie.match(new RegExp('^' + sessionName + '=' + value +
+    '; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict$'));
+  assert.ok(match, sessionCookie);
+  assert.match(body.csrf_token, /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(body.session_transport, 'cookie');
+  assert.equal(csrfCookie, csrfName + '=' + body.csrf_token + '; Path=/; Max-Age=2592000; Secure; SameSite=Strict');
+  return { token: match[1], headers: { ...browser, cookie: [sessionCookie, csrfCookie].map(cookie => cookie.split(';')[0]).join('; '),
+    'x-beatgaler-csrf': body.csrf_token } };
+}
+
+const coreUserKeys = 'id username username_source official_username email storage_ready has_password mfa_enabled plan providers';
+// login/session/account pasan por el enriquecimiento de ciclo de vida; oauth/poll y signup/verify no (hecho actual).
+const lifecycleUserKeys = coreUserKeys + ' email_verified email_verified_at email_delivery_configured mfa_recovery_remaining retention_policy_configured';
+
+function accountPayload(body, account, extra = '', userKeys = lifecycleUserKeys) {
+  keys(body, ('ok user ' + extra).trim());
+  assert.equal(body.ok, true);
+  keys(body.user, userKeys);
+  assert.equal(body.user.id, account.id);
+  assert.equal(body.user.email, account.email);
+  assert.equal(body.user.storage_ready, true);
+  assert.deepEqual(Object.keys(body.user.providers).sort(), ['google', 'x']);
+}
+
+async function installation(pool, installationId) {
+  const { rows } = await pool.query("SELECT payload->'linkedAccounts'->$1 AS account FROM runtime_compat_state WHERE state_key='legacy-cloud-data-v1'", [installationId]);
+  return rows[0]?.account ?? null;
+}
+
+async function userRow(pool, id) {
+  return (await pool.query('SELECT id,username,username_source,email,password_hash,password_salt,password_hash_algorithm FROM users WHERE id=$1', [id])).rows[0];
+}
+
+function decrypt(row, aad) {
+  return decryptSecretFromStorage(row, { aad, resolveKey: version => {
+    assert.equal(version, 1);
+    return Buffer.alloc(32, 7);
+  } });
+}
+
+function totp(secret) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...secret].map(char => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const hash = createHmac('sha1', key).update(counter).digest();
+  return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
+async function startOAuth(cloud, provider, installationId, auth = {}, reauthToken) {
+  const started = json(await cloud.request('oauth/start', {
+    body: { provider, beatgalerUserId: installationId, reauthToken }, headers: auth,
+  }), 200);
+  keys(started, 'ok flow_id authorization_url');
+  assert.equal(started.ok, true);
+  assert.match(started.flow_id, /^[A-Za-z0-9_-]{32}$/);
+  return { flowId: started.flow_id, state: new URL(started.authorization_url).searchParams.get('state') };
+}
+
+async function callback(cloud, provider, flow, code) {
+  const response = await cloud.request('oauth/' + provider + '/callback?' + new URLSearchParams({ state: flow.state, code }), { method: 'GET' });
+  assert.equal(response.status, 200, response.text);
+  assert.match(response.type, /^text\/html\b/);
+  assert.match(response.text, /<h2>Connected to BeatGaler<\/h2>/);
+  assert.deepEqual(response.cookies, []);
+}
+
+async function reauth(cloud, headers, secret = password) {
+  const result = json(await cloud.request('reauth', { headers, body: { password: secret } }), 200);
+  assert.match(result.reauth_token, /^reauth_/);
+  return result.reauth_token;
+}
+
+test('M7.5n-n0 · login, restauración, contraseña, MFA, correo heredado y logout', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'golden-credentials', 51);
+    await markVerifiedEmail(pool, account.id, account.email);
+    const cloud = await start('credentials', { worker });
+    const login = await cloud.request('login', { body: loginBody(account), headers: browser });
+    const loginJson = json(login, 200, null);
+    accountPayload(loginJson, account, 'csrf_token session_transport');
+    assert.equal(loginJson.user.username, 'goldencredentials#0001');
+    assert.equal(loginJson.user.has_password, true);
+    assert.equal(loginJson.user.mfa_enabled, false);
+    const session = cookieSession(login, loginJson);
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+    const { rows: [span] } = await pool.query('SELECT extract(epoch FROM expires_at - created_at)::int AS seconds FROM auth_sessions WHERE session_key_hash=$1', [sha256(session.token)]);
+    assert.equal(span.seconds, 2592000);
+    assert.equal((await installation(pool, account.installation)).beatgalerAccountId, account.id);
+
+    const rejectUsername = await cloud.request('login', { body: { ...loginBody(account), email: undefined, identifier: loginJson.user.username }, headers: browser });
+    assert.deepEqual(json(rejectUsername, 401), { error: 'Invalid email or password.', code: 'EMAIL_LOGIN_REQUIRED' });
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+
+    const resumed = await cloud.request('session', { body: { beatgalerUserId: account.installation }, headers: session.headers });
+    const resumedJson = json(resumed, 200, null);
+    accountPayload(resumedJson, account, 'csrf_token session_transport');
+    const restored = cookieSession(resumed, resumedJson);
+    assert.equal(restored.token, session.token);
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+
+    const post = (route, body = {}, headers = restored.headers) => cloud.request(route, { body, headers });
+    const before = await userRow(pool, account.id);
+    const rejectedEmail = await post('email/change', { email: 'legacy-golden@example.test', confirmEmail: 'legacy-golden@example.test' });
+    assert.deepEqual(json(rejectedEmail, 409), {
+      error: 'Email changes require confirmation of the new address. Use the staged email-change flow.',
+      code: 'EMAIL_CHANGE_STAGED_REQUIRED',
+    });
+    assert.deepEqual(await userRow(pool, account.id), before);
+
+    const setup = json(await post('mfa/setup'), 200);
+    keys(setup, 'ok secret otpauth_url');
+    assert.equal(setup.ok, true);
+    assert.match(setup.secret, /^[A-Z2-7]{32}$/);
+    assert.equal(setup.otpauth_url, 'otpauth://totp/BeatGaler%3Agoldencredentials%230001?secret=' + setup.secret + '&issuer=BeatGaler&digits=6&period=30');
+    const factors = async () => (await pool.query('SELECT factor_type,enabled,secret_ciphertext AS ciphertext,secret_nonce AS nonce,secret_key_version AS "keyVersion" FROM mfa_factors WHERE user_id=$1', [account.id])).rows;
+    assert.deepEqual(await factors(), []);
+    const enabled = json(await post('mfa/enable', { code: totp(setup.secret) }), 200);
+    keys(enabled, 'ok recovery_codes');
+    assert.equal(enabled.ok, true);
+    assert.equal(enabled.recovery_codes.length, 8);
+    assert.ok(enabled.recovery_codes.every(code => /^rcv_[a-f0-9]{20}$/.test(code)));
+    const [factor] = await factors();
+    assert.equal((await factors()).length, 1);
+    assert.equal(factor.factor_type, 'totp');
+    assert.equal(factor.enabled, true);
+    assert.equal(decrypt(factor, 'mfa:' + account.id + ':totp'), setup.secret);
+    assert.deepEqual(json(await post('mfa/disable', { code: totp(setup.secret) }), 200), { ok: true });
+    assert.deepEqual(await factors(), []);
+
+    const newPassword = 'golden-changed-password';
+    const changed = await post('password/change', { currentPassword: password, newPassword });
+    const changedJson = json(changed, 200, null);
+    keys(changedJson, 'ok session_rotated csrf_token session_transport');
+    assert.equal(changedJson.ok, true);
+    assert.equal(changedJson.session_rotated, true);
+    const rotated = cookieSession(changed, changedJson, true);
+    const after = await userRow(pool, account.id);
+    assert.notEqual(after.password_salt, before.password_salt);
+    assert.equal(after.password_hash_algorithm, 'scrypt');
+    assert.equal(after.password_hash, await hashPassword(newPassword, after.password_salt));
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+
+    const logout = await post('logout', { beatgalerUserId: account.installation }, rotated.headers);
+    assert.deepEqual(json(logout, 200, clearCookies), { ok: true });
+    assert.deepEqual(await sessionHashes(pool, account), []);
+    assert.equal(await installation(pool, account.installation), null);
+  });
+});
+
+test('M7.5n-n0 · alta pendiente con el puente, MASTER y correo dobles', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const cloud = await start('signup', { worker, args: ['--chat-base=1000000120'] });
+    const email = 'golden-signup@example.test';
+    const installationId = 'install_golden_signup';
+    const registered = json(await cloud.request('register', {
+      body: { email, username_base: 'goldensignup', password, beatgalerUserId: installationId },
+    }), 202);
+    keys(registered, 'ok signup_pending signup_id continuation_secret status expires_at challenge_expires_at');
+    assert.equal(registered.ok, true);
+    assert.equal(registered.signup_pending, true);
+    const pending = () => pool.query('SELECT status,activated_user_id,password_hash,password_salt FROM pending_signups WHERE id=$1', [registered.signup_id])
+      .then(result => result.rows[0]);
+    assert.equal((await pending()).status, 'DELIVERY_PENDING');
+    assert.deepEqual((await pool.query('SELECT id FROM users WHERE email=$1', [email])).rows, []);
+    const deadline = Date.now() + 10_000;
+    let message;
+    while (!(message = cloud.mail().find(mail => mail.to === email)) && Date.now() < deadline) await delay(50);
+    assert.match(message?.token, /^\d{3}-\d{3}$/);
+    const activated = json(await cloud.request('signup/verify', { body: {
+      signup_id: registered.signup_id, continuation_secret: registered.continuation_secret, code: message.token,
+    } }), 200);
+    assert.equal(activated.status, 'ACTIVE');
+    assert.equal(activated.signup_pending, false);
+    assert.equal(activated.ok, true);
+    assert.equal(activated.verified, true);
+    assert.equal(activated.user_id, activated.user.id);
+    assert.equal(activated.account.token, activated.token);
+    const id = activated.user.id;
+    assert.match(activated.token, /^[A-Za-z0-9_-]{43}$/);
+    const record = await pending();
+    assert.equal(record.status, 'ACTIVE');
+    assert.equal(record.activated_user_id, id);
+    const durable = await userRow(pool, id);
+    assert.equal(durable.email, email);
+    assert.match(durable.username, /^goldensignup#\d{4}$/);
+    assert.equal(durable.password_hash, record.password_hash);
+    assert.equal(durable.password_salt, record.password_salt);
+    assert.equal(durable.password_hash, await hashPassword(password, durable.password_salt));
+    assert.deepEqual((await pool.query('SELECT telegram_chat_id,title FROM vaults WHERE user_id=$1', [id])).rows,
+      [{ telegram_chat_id: '-1000000121', title: 'Vault [BG:' + id + ']' }]);
+    assert.equal((await installation(pool, installationId)).beatgalerAccountId, id);
+    assert.deepEqual(await sessionHashes(pool, { id }), [sha256(activated.token)]);
+    assert.equal(activated.user.storage_ready, true);
+    keys(activated, 'ok signup_pending signup_id status expires_at challenge_expires_at resend_count verified active user_id username ' +
+      'storage_ready account user token');
+    assert.equal(activated.active, false);
+    assert.equal(activated.username, durable.username);
+    keys(activated.user, coreUserKeys);
+    assert.deepEqual(activated.account.user, activated.user);
+    assert.equal((await cloud.post('session', { beatgalerUserId: installationId }, activated.token)).user.id, id);
+  });
+});
+
+test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y desconexión', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const second = await seedAccount(pool, 'golden-x-existing', 52);
+    await markVerifiedEmail(pool, second.id, second.email);
+    const a = await start('oauth-a', { worker, args: ['--chat-base=1000000220'] });
+    const b = await start('oauth-b', { worker, args: ['--chat-base=1000000320'] });
+
+    const providers = async id => (await pool.query('SELECT provider,provider_subject,profile,access_token_ciphertext,access_token_nonce,refresh_token_ciphertext,refresh_token_nonce,secret_key_version FROM provider_identities WHERE user_id=$1 ORDER BY provider', [id])).rows;
+    const googleEmail = 'google-golden@example.test';
+    const google = await startOAuth(a, 'google', 'install_golden_google');
+    await callback(a, 'google', google, 'google');
+    const { rows: [googleUser] } = await pool.query('SELECT id,email,username_source FROM users WHERE email=$1', [googleEmail]);
+    assert.equal(googleUser.username_source, 'beatgaler');
+    const [googleProvider] = await providers(googleUser.id);
+    assert.equal(googleProvider.provider_subject, 'golden-google');
+    assert.equal(googleProvider.profile.email, googleEmail);
+    for (const token of ['access', 'refresh']) {
+      assert.equal(decrypt({ ciphertext: googleProvider[token + '_token_ciphertext'], nonce: googleProvider[token + '_token_nonce'],
+        keyVersion: googleProvider.secret_key_version }, 'provider:google:' + googleUser.id + ':' + token), 'fake-' + token + '-google');
+    }
+    assert.equal((await sessionHashes(pool, googleUser)).length, 1);
+    assert.equal((await installation(pool, 'install_golden_google')).beatgalerAccountId, googleUser.id);
+    const polled = await a.request('oauth/poll', { body: { flowId: google.flowId, beatgalerUserId: 'install_golden_google_poll' }, headers: browser });
+    const polledJson = json(polled, 200, null);
+    accountPayload(polledJson, googleUser, 'csrf_token session_transport linked', coreUserKeys);
+    assert.deepEqual(polledJson.user.providers.google, { connected: true, email: googleEmail, name: 'Google Golden' });
+    assert.equal(polledJson.linked, false);
+    assert.deepEqual(await sessionHashes(pool, googleUser), [sha256(cookieSession(polled, polledJson).token)]);
+    // Hecho actual: oauth/poll no vincula la instalación que envía; solo la del inicio del flujo.
+    assert.equal(await installation(pool, 'install_golden_google_poll'), null);
+
+    const returningGoogle = await startOAuth(b, 'google', 'install_golden_google_b');
+    await callback(b, 'google', returningGoogle, 'google');
+    const returned = json(await b.request('oauth/poll', { body: { flowId: returningGoogle.flowId } }), 200);
+    accountPayload(returned, googleUser, 'token linked', coreUserKeys);
+    assert.equal((await installation(pool, 'install_golden_google_b')).beatgalerAccountId, googleUser.id);
+    assert.equal((await sessionHashes(pool, googleUser)).length, 2);
+
+    const xFirst = await startOAuth(a, 'x', 'install_golden_x_first');
+    await callback(a, 'x', xFirst, 'first');
+    const first = (await pool.query("SELECT id, email FROM users WHERE username='goldenhandle'")).rows[0];
+    assert.equal(first.email, null);
+    const firstSessions = await sessionHashes(pool, first);
+    assert.equal(firstSessions.length, 1);
+    const secondLogin = json(await a.request('login', { body: loginBody(second) }), 200);
+    const secondAuth = bearer(secondLogin.token);
+    const proof = await reauth(a, secondAuth);
+    const xSecond = await startOAuth(a, 'x', second.installation, secondAuth, proof);
+    await callback(a, 'x', xSecond, 'second');
+    const oldOwner = await userRow(pool, first.id);
+    assert.equal(oldOwner.username_source, 'beatgaler');
+    assert.match(oldOwner.username, /^goldenhandle#\d{4}$/);
+    assert.equal((await userRow(pool, second.id)).username, 'goldenhandle');
+    const firstPoll = json(await a.request('oauth/poll', { body: { flowId: xFirst.flowId } }), 200);
+    accountPayload(firstPoll, first, 'token linked', coreUserKeys);
+    assert.equal(firstPoll.user.username, oldOwner.username);
+    assert.deepEqual(await sessionHashes(pool, first), firstSessions);
+    assert.deepEqual(await sessionHashes(pool, second), [sha256(secondLogin.token)]);
+
+    for (const [account, subject] of [[first, 'golden-x-first'], [second, 'golden-x-second']]) {
+      const [record] = await providers(account.id);
+      assert.equal(record.provider, 'x');
+      assert.equal(record.provider_subject, subject);
+      for (const column of ['access_token_ciphertext', 'access_token_nonce', 'refresh_token_ciphertext', 'refresh_token_nonce', 'secret_key_version']) {
+        assert.equal(record[column], null, 'X ' + column);
+      }
+      assert.equal(record.profile.accessToken, undefined);
+      assert.equal(record.profile.refreshToken, undefined);
+    }
+
+    // PostgreSQL movió el handle fuera de este proceso. El próximo callback
+    // debe reconciliar también al dueño que el proceso aún tiene en memoria.
+    await pool.query("UPDATE users SET username='stalehandle' WHERE id=$1", [second.id]);
+    const stale = await startOAuth(a, 'x', 'install_golden_x_stale');
+    await callback(a, 'x', stale, 'first');
+    const next = json(await a.request('oauth/poll', { body: { flowId: stale.flowId } }), 200);
+    assert.equal(next.user.id, first.id);
+    assert.equal(next.user.username, 'goldenhandle');
+    assert.equal((await userRow(pool, first.id)).username, 'goldenhandle');
+    assert.equal((await userRow(pool, second.id)).username, 'stalehandle');
+
+    const disconnect = await a.request('oauth/disconnect', { headers: secondAuth, body: {
+      provider: 'x', reauthToken: await reauth(a, secondAuth),
+    } });
+    assert.deepEqual(json(disconnect, 200), { ok: true });
+    assert.deepEqual(await providers(second.id), []);
+    const unlinked = await userRow(pool, second.id);
+    assert.equal(unlinked.username_source, 'beatgaler');
+    // El nombre temporal lo elige PostgreSQL (semilla por id) y el puente lo adopta antes del handler de server-core.
+    assert.equal(unlinked.username, 'stalehandle#' + String(tempSeed(second.id)).padStart(4, '0'));
+    const local = json(await a.request('account', { headers: secondAuth }), 200);
+    assert.deepEqual(local.user.providers.x, { connected: false });
+    assert.equal(local.user.username, unlinked.username);
+  }, { characterizeMultipleClouds: true }); // dos Cloud vivos a la vez (A y B): excepción histórica del arnés (M7.4d-d1)
+});
+
+test('M7.5n-n0 · confirmación de correo adopta el usuario en el Cloud que responde', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'golden-email', 53);
+    const cloud = await start('email', { worker });
+    const response = await cloud.request('login', { body: loginBody(account), headers: browser });
+    const { headers } = cookieSession(response, json(response, 200, null));
+    const email = 'golden-email-updated@example.test';
+    const started = json(await cloud.request('email/change/start', { headers, body: {
+      email, reauthToken: await reauth(cloud, headers),
+    } }), 202);
+    assert.equal(started.pending, true);
+    assert.match(started.request_id, /^emc_/);
+    assert.equal((await userRow(pool, account.id)).email, account.email);
+    const delivery = cloud.mail().find(mail => mail.kind === 'email_change_confirmation');
+    assert.equal(delivery.to, email);
+    const confirmed = await cloud.request('email/change/confirm', { headers, body: { token: delivery.token } });
+    assert.deepEqual(json(confirmed, 200, clearCookies), { ok: true, email, sessions_revoked: true, old_email_notified: true });
+    assert.equal((await userRow(pool, account.id)).email, email);
+    assert.deepEqual(await sessionHashes(pool, account), []);
+    const old = await cloud.request('login', { body: loginBody(account) });
+    assert.deepEqual(json(old, 401), { error: 'Invalid email or password.' });
+    const next = json(await cloud.request('login', { body: { ...loginBody(account), email } }), 200);
+    accountPayload(next, { ...account, email }, 'token');
+    assert.equal(next.user.email_verified, true);
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(next.token)]);
+  });
+});
+
+test('M7.5n-n0 · R2 rechaza el username en el handler aun aislando la guarda exterior', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'golden-r2', 56);
+    const cloud = await start('r2', { worker, args: ['--core-login'] });
+    assert.deepEqual(json(await cloud.request('login', {
+      body: { identifier: 'goldenr2#0001', password, beatgalerUserId: account.installation }, headers: browser,
+    }), 401), { error: 'Invalid email or password.' });
+    assert.deepEqual(await sessionHashes(pool, account), []);
+    const email = json(await cloud.request('login', { body: loginBody(account) }), 200);
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(email.token)]);
+  });
+});
+
+test('M7.5n-n0 · fallo real de escritura, 503 sin cookies y cola envenenada', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'golden-poison', 57);
+    const cloud = await start('poison', { worker });
+    const error = { error: 'Control-plane persistence unavailable. Request was not acknowledged.' };
+    await pool.query("ALTER TABLE auth_sessions ADD CONSTRAINT golden_auth_session_failure CHECK (user_id <> 'usr_golden-poison') NOT VALID");
+    try {
+      assert.deepEqual(json(await cloud.request('login', { body: loginBody(account), headers: browser }), 503), error);
+      assert.deepEqual(await sessionHashes(pool, account), []);
+    } finally {
+      await pool.query('ALTER TABLE auth_sessions DROP CONSTRAINT golden_auth_session_failure');
+    }
+    // Veneno X80 tal como es hoy: tras el 503 el rechazo de la cola no se maneja y el proceso termina.
+    assert.notEqual(await cloud.exited, 0);
+    assert.deepEqual(await sessionHashes(pool, account), []);
+    const restarted = await start('poison', { worker });
+    const login = await restarted.request('login', { body: loginBody(account), headers: browser });
+    const session = cookieSession(login, json(login, 200, null));
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+  });
+});
+
+test('M7.5n-n0 · syncXIdentity (server-core:427) no llega a guardar en postgres y la sesión vencida no se borra de PG', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const cloud = await start('sync', { worker, args: ['--chat-base=1000000420'] });
+    await cloud.send({ xProfile: { code: 'sync', profile: { id: 'golden-x-sync', username: 'goldensync', name: 'X Sync' } } });
+    const flow = await startOAuth(cloud, 'x', 'install_golden_sync');
+    await callback(cloud, 'x', flow, 'sync');
+    const polled = json(await cloud.request('oauth/poll', { body: { flowId: flow.flowId } }), 200);
+    const user = { id: polled.user.id, email: null };
+    assert.equal(polled.user.username, 'goldensync');
+    const auth = bearer(polled.token);
+    const { xMeCalls } = await cloud.send({ xProfile: { code: 'sync', profile: { id: 'golden-x-sync', username: 'syncedhandle', name: 'X Synced' } } });
+    assert.equal(xMeCalls, 1);
+    await cloud.send({ advanceMs: 6 * 60 * 1000 });
+    const later = json(await cloud.request('session', { headers: auth, body: { beatgalerUserId: 'install_golden_sync' } }), 200);
+    keys(later, 'ok token user');
+    // Hecho actual: el puente adopta la identidad X desde PG sin tokens, así que pasados 5 min no hay token
+    // ni refresh, syncXIdentity sale antes de llamar a X y no hay saveAuthData.
+    assert.equal((await cloud.send({})).xMeCalls, 1);
+    assert.equal(later.user.username, 'goldensync');
+    const row = await userRow(pool, user.id);
+    assert.equal(row.username, 'goldensync');
+    assert.equal(row.username_source, 'x');
+    const { rows: [provider] } = await pool.query('SELECT profile,access_token_ciphertext,refresh_token_ciphertext FROM provider_identities WHERE user_id=$1', [user.id]);
+    assert.equal(provider.profile.username, 'goldensync');
+    assert.equal(provider.access_token_ciphertext, null);
+    assert.equal(provider.refresh_token_ciphertext, null);
+    const sessions = await sessionHashes(pool, user);
+    assert.equal(sessions.length, 1);
+    await cloud.send({ advanceMs: 31 * 24 * 60 * 60 * 1000 });
+    const expired = await cloud.request('session', { headers: auth, body: { beatgalerUserId: 'install_golden_sync' } });
+    assert.deepEqual(json(expired, 401), { error: 'Session expired. Sign in again.', code: 'SESSION_EXPIRED' });
+    // session-security corta antes de server-core (getAuthUserFromToken:489): la fila vencida sigue en PG.
+    assert.deepEqual(await sessionHashes(pool, user), sessions);
+  });
+});
+
+test('M7.5n-n0 · borrado de cuenta: lápida en proceso; tras reiniciar la cuenta vuelve (hecho actual, X109/D8)', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'golden-tomb', 58);
+    const other = await seedAccount(pool, 'golden-tomb-other', 59);
+    const cloud = await start('tomb', { worker });
+    const response = await cloud.request('login', { body: loginBody(account), headers: browser });
+    const { headers } = cookieSession(response, json(response, 200, null));
+    const before = await userRow(pool, account.id);
+    const deleted = json(await cloud.request('account/delete', { headers, body: { reauthToken: await reauth(cloud, headers) } }), 200, clearCookies);
+    keys(deleted, 'ok deleted receipt');
+    assert.equal(deleted.deleted, true);
+    keys(deleted.receipt, 'id deleted_at purge_at retention_days recoverable_tombstone provider_cleanup');
+    // d8-ro-resolutions fuerza retención 0.
+    assert.equal(deleted.receipt.retention_days, 0);
+    assert.equal(deleted.receipt.recoverable_tombstone, false);
+    assert.equal(deleted.receipt.provider_cleanup, 'local_credentials_removed');
+    assert.deepEqual(await sessionHashes(pool, account), []);
+    // Hecho actual: ni la fila de users ni la vault se borran en PG; la instalación sigue vinculada en el blob.
+    assert.deepEqual(await userRow(pool, account.id), before);
+    assert.deepEqual((await pool.query('SELECT id FROM vaults WHERE user_id=$1', [account.id])).rows, [{ id: 'vault_golden-tomb' }]);
+    assert.equal((await installation(pool, account.installation)).beatgalerAccountId, account.id);
+    assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), { error: 'Invalid email or password.' });
+    json(await cloud.request('login', { body: loginBody(other) }), 200);
+    assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), { error: 'Invalid email or password.' });
+    assert.deepEqual(await userRow(pool, account.id), before);
+    await cloud.stop();
+    // DISCREPANCIA registrada: con el mismo directorio de estado, el arranque purga las lápidas (retención 0)
+    // y la fila PG intacta vuelve a autenticar. Si M9 lo corrige, esta aserción debe invertirse a propósito.
+    const restarted = await start('tomb', { worker });
+    const later = json(await restarted.request('login', { body: loginBody(account) }), 200);
+    assert.equal(later.user.id, account.id);
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(later.token)]);
+  });
+});
+
+test('M7.5n-n0 · R1 serializa por id: una colisión local de username (PG la admite) tumba el proceso en la primera escritura', async () => {
+  // Va el último: deja en PG dos filas que hacen fallar a cualquier Cloud que arranque después sobre esta base.
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const first = await seedAccount(pool, 'golden-r1-a', 54);
+    const second = await seedAccount(pool, 'golden-r1-b', 55);
+    // El índice PG usa lower(); el índice local además quita la @: localmente ambas son 'samegolden'.
+    await pool.query("UPDATE users SET username='@samegolden' WHERE id=$1", [first.id]);
+    await pool.query("UPDATE users SET username='samegolden' WHERE id=$1", [second.id]);
+    const cloud = await start('r1', { worker });
+    // Con R1 se guardan ambos usuarios por id; el delta reescribe '@samegolden' -> 'samegolden' y viola el índice.
+    // Sin R1 (índice por nombre) el primero no se serializaría y el login respondería 200.
+    const outcome = await cloud.request('login', { body: loginBody(first) }).then(res => res.status, () => 'connection-lost');
+    assert.ok(outcome === 503 || outcome === 'connection-lost', String(outcome));
+    assert.notEqual(await cloud.exited, 0);
+    assert.deepEqual(await sessionHashes(pool, first), []);
+    assert.equal((await userRow(pool, first.id)).username, '@samegolden');
+    assert.equal((await userRow(pool, second.id)).username, 'samegolden');
+  });
+});

@@ -45,7 +45,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
   const pool = new Pool({ connectionString: url, ssl: false, max: 2, connectionTimeoutMillis: 5000 });
   const workers = [];
 
-  function launch(name, { retryMs, catalogWorker = false } = {}) {
+  function launch(name, { retryMs, catalogWorker = false, worker = 'accounts-postgres.worker.cjs', args = [] } = {}) {
     const stateDir = path.join(root, name);
     fs.mkdirSync(stateDir, { recursive: true });
     const env = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'TZ']
@@ -67,8 +67,9 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
     if (catalogWorker) Object.assign(env, {
       BEATGALER_CATALOG_WORKER_ENABLED: 'true', BEATGALER_CATALOG_NATIVE_ENABLED: 'true',
     });
-    const entry = catalogWorker ? '../../catalog-worker.js' : 'accounts-postgres.worker.cjs';
-    const child = fork(path.join(__dirname, entry), catalogWorker ? [] : [JSON.stringify({ characterizeMultipleClouds, retryMs })], {
+    const entry = catalogWorker ? '../../catalog-worker.js' : worker;
+    // argv[2] es siempre la configuración JSON del arnés; los workers derivados leen sus banderas del resto.
+    const child = fork(path.join(__dirname, entry), catalogWorker ? [] : [JSON.stringify({ characterizeMultipleClouds, retryMs }), ...args], {
       execArgv: preloads.flatMap(file => ['--require', path.join(__dirname, file)]),
       env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
     });
@@ -100,6 +101,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
       startedOrExited, closed, stateDir, stop,
       output: () => output,
       shutdown: () => child.send('shutdown'),
+      send: message => new Promise(resolve => { child.once('message', resolve); child.send(message); }),
     };
   }
 
@@ -108,22 +110,29 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
     const { port } = await child.startedOrExited;
     assert.ok(Number.isInteger(port) && port > 0, `Cloud ${name} no llegó a listen.\n${child.output()}`);
     const { stateDir } = child;
+
+    async function request(route, { method = 'POST', body = {}, headers = {} } = {}) {
+      const res = await fetch(`http://127.0.0.1:${port}/auth/${route}`, {
+        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: { 'content-type': 'application/json', ...headers },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, cookies: res.headers.getSetCookie(), type: res.headers.get('content-type'), text: await res.text() };
+    }
+
     return {
       ...child,
       port,
+      exited: child.closed.then(({ code }) => code),
+      request,
       mail() {
         const file = path.join(stateDir, 'mail.jsonl');
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
       },
       async post(route, body = {}, token, status = 200) {
-        const res = await fetch(`http://127.0.0.1:${port}/auth/${route}`, {
-          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify(body),
-        });
-        const data = await res.text();
-        assert.equal(res.status, status, `${name} POST /auth/${route}: ${data}`);
-        return JSON.parse(data);
+        const res = await request(route, { body, headers: token ? { authorization: `Bearer ${token}` } : {} });
+        assert.equal(res.status, status, `${name} POST /auth/${route}: ${res.text}`);
+        return JSON.parse(res.text);
       },
     };
   }
