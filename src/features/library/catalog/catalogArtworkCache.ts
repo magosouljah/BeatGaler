@@ -4,10 +4,10 @@
 // entrada; es imposible mezclar cuentas, archivos o versiones. Cada beat conserva una sola portada: guardar la nueva borra la anterior.
 // Disco acotado: LRU por bytes (el último uso se persiste, como mucho una vez por hora y entrada); en memoria solo vive un índice sin bytes.
 // Dos almacenes: `meta` (registros pequeños; el índice se carga de aquí sin tocar imágenes) y `blobs`. Fallos de IndexedDB (modo privado, cuota,
-// bloqueo) = caché vacía: nunca bloquean ni retrasan la Gallery más allá de `readTimeoutMs`.
-import { CATALOG_IDB_TIMEOUT_MS, IdbOpenTimeoutError, createIdbConnection, evictLeastRecentlyUsed, resolveIdbFactory, safe } from "./catalogIdb";
+// bloqueo) = caché vacía: nunca bloquean ni retrasan la Gallery más allá de `timeouts.read`.
+import { CATALOG_IDB_TIMEOUTS, IdbTimeoutError, createIdbConnection, evictLeastRecentlyUsed, resolveIdbFactory, safe } from "./catalogIdb";
 
-export const ARTWORK_CACHE_DEFAULTS = Object.freeze({ maxBytes: 256 * 1024 * 1024, maxEntryBytes: 16 * 1024 * 1024, touchEveryMs: 60 * 60 * 1000, readTimeoutMs: CATALOG_IDB_TIMEOUT_MS, dbName: "beatgaler-catalog-artwork" });
+export const ARTWORK_CACHE_DEFAULTS = Object.freeze({ maxBytes: 256 * 1024 * 1024, maxEntryBytes: 16 * 1024 * 1024, touchEveryMs: 60 * 60 * 1000, timeouts: CATALOG_IDB_TIMEOUTS.artwork, dbName: "beatgaler-catalog-artwork" });
 
 export interface ArtworkMeta { key: string; account: string; beatId: string; size: number; storedAt: number; lastUsed: number }
 export interface ArtworkCacheMetrics { hits: number; misses: number; puts: number; evictions: number; bytes: number; entries: number }
@@ -46,7 +46,7 @@ function indexedDbArtworkBackend(factory: IDBFactory | null, dbName: string): Ar
   // El rechazo de open() queda cacheado y no hay onversionchange.
   // Una transacción por operación; `meta` y `blobs` se escriben/borran juntos (nunca una imagen sin registro
   // ni un registro sin imagen). Claves fuera de línea (= `key` de la portada).
-  const conn = createIdbConnection({ factory, name: dbName, version: 1, stores: [{ name: "meta" }, { name: "blobs" }], settle: "transaction", retryOpen: false, closeOnVersionChange: false });
+  const conn = createIdbConnection({ factory, name: dbName, version: 1, stores: [{ name: "meta" }, { name: "blobs" }], settle: "transaction", retryOpen: false, closeOnVersionChange: false, timeouts: CATALOG_IDB_TIMEOUTS.artwork });
   const tx = <T>(mode: IDBTransactionMode, stores: string[], fn: (t: IDBTransaction) => IDBRequest<T> | null): Promise<T | undefined> => conn.run<T>(mode, stores, fn);
   return {
     async metas() { return ((await tx<ArtworkMeta[]>("readonly", ["meta"], (t) => t.objectStore("meta").getAll() as IDBRequest<ArtworkMeta[]>)) ?? []); },
@@ -66,11 +66,13 @@ export function createArtworkCache(options: { maxBytes?: number; maxEntryBytes?:
   const metrics: ArtworkCacheMetrics = { hits: 0, misses: 0, puts: 0, evictions: 0, bytes: 0, entries: 0 };
   // Índice en memoria (sin bytes), cargado una sola vez y de forma perezosa: el arranque de la Gallery no lo espera.
   let index: Promise<Map<string, ArtworkMeta>> | null = null;
-  const loadIndex = () => (index ??= backend.metas().catch((e: unknown) => {
-    if (!(e instanceof IdbOpenTimeoutError)) backend = memoryArtworkBackend();
-    return [] as ArtworkMeta[];
-  }).then((list) => {
+  const loadIndex = (): Promise<Map<string, ArtworkMeta>> => (index ??= backend.metas().then((list) => {
     const m = new Map(list.map((e) => [e.key, e])); metrics.entries = m.size; metrics.bytes = list.reduce((n, e) => n + e.size, 0); return m;
+  }, (e: unknown) => {
+    // Un plazo vencido no apaga la caché ni la pasa a memoria: esta llamada ve un índice vacío y la siguiente vuelve a intentar.
+    if (e instanceof IdbTimeoutError) { index = null; return new Map<string, ArtworkMeta>(); }
+    backend = memoryArtworkBackend();
+    return new Map<string, ArtworkMeta>();
   }));
   async function forget(idx: Map<string, ArtworkMeta>, key: string): Promise<void> {
     const e = idx.get(key); if (!e) return;

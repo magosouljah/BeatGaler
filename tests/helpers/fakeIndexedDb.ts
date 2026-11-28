@@ -9,6 +9,8 @@ export interface FakeIdbFaults {
   blockOpen?: boolean;
   /** open() nunca responde. */
   hangOpen?: boolean;
+  /** open() responde con éxito pasados estos ms (disco frío). */
+  openDelayMs?: number;
   /** Las transacciones nuevas nunca terminan (ni onsuccess ni oncomplete). */
   hangTx?: boolean;
   /** Si devuelve un Error, las peticiones tienen éxito pero la transacción termina en onabort y no confirma nada. Se evalúa al crear la transacción. */
@@ -26,6 +28,8 @@ export interface FakeIdbFactory {
   readonly transactions: Array<{ db: string; stores: string[]; mode: string }>;
   /** Conexiones abiertas (para disparar onversionchange). */
   readonly handles: Array<IDBDatabase & { closed: boolean }>;
+  /** Veces que el código llamó a abort() en una transacción aún no terminada. */
+  readonly aborts: { count: number };
   /** Contenido visible de una store: clave → valor. */
   dump(db: string, store: string): Map<string, unknown> | undefined;
 }
@@ -40,6 +44,7 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
   const opens: FakeIdbFactory["opens"] = [];
   const transactions: FakeIdbFactory["transactions"] = [];
   const handles: FakeIdbFactory["handles"] = [];
+  const aborts = { count: 0 };
 
   function makeDb(name: string, data: DbData, upgrading: boolean) {
     const db: Record<string, unknown> = {
@@ -67,6 +72,7 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
     const writes: Array<() => void> = [];
     let pending = 0; let done = false; let failed: Error | null = null;
     const tx: Record<string, unknown> = { oncomplete: null, onerror: null, onabort: null, error: null, mode };
+    tx.abort = () => { if (done) throw err("InvalidStateError"); aborts.count++; failed = failed ?? err("AbortError"); tx.error = failed; later(finish); };
     const finish = () => {
       if (done) return; done = true;
       if (failed) { tx.error = failed; (tx.onabort as (() => void) | null)?.(); return; }
@@ -131,12 +137,13 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
   }
 
   const factory: FakeIdbFactory = {
-    databases, faults, opens, transactions, handles,
+    databases, faults, opens, transactions, handles, aborts,
     dump: (db, store) => databases.get(db)?.stores.get(store)?.data,
     open(name: string, version?: number) {
       opens.push({ name, version });
       const req: Record<string, unknown> = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
-      later(() => {
+      const delay = faults.openDelayMs;
+      setTimeout(() => {
         if (faults.hangOpen) return;
         if (faults.failOpen) { req.error = faults.failOpen; (req.onerror as (() => void) | null)?.(); return; }
         if (faults.blockOpen) { (req.onblocked as (() => void) | null)?.(); return; }
@@ -152,7 +159,7 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
         }
         req.result = makeDb(name, data, false);
         (req.onsuccess as (() => void) | null)?.();
-      });
+      }, delay ?? 0);
       return req as unknown as IDBOpenDBRequest;
     },
   };

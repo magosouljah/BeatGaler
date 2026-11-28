@@ -4,7 +4,7 @@
 // vault, la era, la época, la generación y la consulta (filtros + orden); se muestra como provisional (sin interacción) y se revalida
 // siempre contra PostgreSQL. Cualquier fallo de almacenamiento (no disponible, cuota llena, datos corruptos) se trata como «sin copia».
 import type { CatalogBeatDto, CatalogContext, CatalogPage } from "./catalogApi";
-import { CATALOG_IDB_TIMEOUT_MS, createIdbConnection, resolveIdbFactory } from "./catalogIdb";
+import { CATALOG_IDB_TIMEOUTS, createIdbConnection, resolveIdbFactory } from "./catalogIdb";
 
 export const FIRST_BLOCK_CACHE_VERSION = 1;
 export const FIRST_BLOCK_CACHE_DB = "beatgaler-catalog-first-block";
@@ -74,7 +74,7 @@ export function createFirstBlockCache(options: { backend: FirstBlockBackend | nu
     if (!backend) return null;
     const key = entryKey(id, queryKey);
     // Una lectura lenta no puede retrasar el arranque normal: pasado el plazo se arranca sin copia.
-    const raw = await withTimeout(backend.get(key), options.readTimeoutMs ?? CATALOG_IDB_TIMEOUT_MS, null);
+    const raw = await withTimeout(backend.get(key), options.readTimeoutMs ?? CATALOG_IDB_TIMEOUTS.firstBlock.read, null);
     if (raw == null) return null;
     const entry = validateEntry(raw, id, queryKey);
     if (!entry) { await backend.delete([key]).catch(() => {}); return null; } // corrupto / de otra versión → se descarta
@@ -85,7 +85,7 @@ export function createFirstBlockCache(options: { backend: FirstBlockBackend | nu
   // `pick` elige únicamente la de identidad y consulta exactas; así abrir IndexedDB no se suma al camino crítico (primera visita incluida).
   function candidates(accountId: string): Promise<unknown[]> {
     if (!backend) return Promise.resolve([]);
-    return withTimeout(backend.all().then((all) => all.filter((e) => (e as FirstBlockEntry)?.accountId === accountId)), options.readTimeoutMs ?? CATALOG_IDB_TIMEOUT_MS, []);
+    return withTimeout(backend.all().then((all) => all.filter((e) => (e as FirstBlockEntry)?.accountId === accountId)), options.readTimeoutMs ?? CATALOG_IDB_TIMEOUTS.firstBlock.read, []);
   }
   async function pick(list: Promise<unknown[]> | unknown[], id: FirstBlockIdentity, queryKey: string): Promise<FirstBlockEntry | null> {
     const key = entryKey(id, queryKey);
@@ -182,7 +182,7 @@ export function indexedDbFirstBlockBackend(factory?: IDBFactory | null): FirstBl
   const idb = resolveIdbFactory(factory);
   if (!idb) return null;
   // Un open() fallido se reintenta y onversionchange cierra la conexión.
-  const conn = createIdbConnection({ factory: idb, name: FIRST_BLOCK_CACHE_DB, version: 1, stores: [{ name: "entries", keyPath: "key" }], settle: "transaction", retryOpen: true, closeOnVersionChange: true });
+  const conn = createIdbConnection({ factory: idb, name: FIRST_BLOCK_CACHE_DB, version: 1, stores: [{ name: "entries", keyPath: "key" }], settle: "transaction", retryOpen: true, closeOnVersionChange: true, timeouts: CATALOG_IDB_TIMEOUTS.firstBlock });
   const tx = <T,>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> => conn.run<T>(mode, ["entries"], (t) => fn(t.objectStore("entries")));
   return {
     get: (k) => tx("readonly", (s) => s.get(k)),

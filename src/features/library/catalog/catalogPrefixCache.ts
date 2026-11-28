@@ -4,11 +4,11 @@
 // vuelve a verificar el archivo entero mientras suena (SHA progresivo) y una discrepancia borra la entrada.
 // Memoria y disco acotados: LRU por bytes (límite configurable); en memoria solo un índice pequeño, los bytes viven en IndexedDB.
 // Fallos de IndexedDB (privado, cuota, bloqueo) = caché vacía: nunca bloquean la reproducción.
-import { CATALOG_IDB_TIMEOUT_MS, IdbOpenTimeoutError, createIdbConnection, evictLeastRecentlyUsed, resolveIdbFactory, safe } from "./catalogIdb";
+import { CATALOG_IDB_TIMEOUTS, IdbTimeoutError, createIdbConnection, evictLeastRecentlyUsed, resolveIdbFactory, safe } from "./catalogIdb";
 import { Sha256 } from "./catalogTransfer";
 
 export const PREFIX_BYTES = 128 * 1024;
-export const PREFIX_CACHE_DEFAULTS = Object.freeze({ maxBytes: 256 * 1024 * 1024, readTimeoutMs: CATALOG_IDB_TIMEOUT_MS, dbName: "beatgaler-catalog-prefix", store: "prefixes" });
+export const PREFIX_CACHE_DEFAULTS = Object.freeze({ maxBytes: 256 * 1024 * 1024, timeouts: CATALOG_IDB_TIMEOUTS.prefix, dbName: "beatgaler-catalog-prefix", store: "prefixes" });
 
 export interface PrefixEntry { account: string; fileSha256: string; fileSize: number; prefixSha256: string; bytes: Uint8Array; storedAt: number; lastUsed: number; source: "upload" | "pack" | "stream" }
 export interface PrefixCacheMetrics { hits: number; misses: number; puts: number; evictions: number; rejected: number; bytes: number; entries: number }
@@ -52,7 +52,7 @@ function memoryBackend(): Backend {
 function indexedDbBackend(factory: IDBFactory | null, dbName: string, store: string): Backend | null {
   if (!factory) return null;
   // El rechazo de open() queda cacheado y no hay onversionchange. Las claves son fuera de línea (`cuenta|sha`).
-  const conn = createIdbConnection({ factory, name: dbName, version: 1, stores: [{ name: store }], settle: "request", retryOpen: false, closeOnVersionChange: false });
+  const conn = createIdbConnection({ factory, name: dbName, version: 1, stores: [{ name: store }], settle: "request", retryOpen: false, closeOnVersionChange: false, timeouts: CATALOG_IDB_TIMEOUTS.prefix });
   const run = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => conn.run<T>(mode, [store], (t) => fn(t.objectStore(store))) as Promise<T>;
   return {
     async get(k) { const v = await run<PrefixEntry | undefined>("readonly", (s) => s.get(k) as IDBRequest<PrefixEntry | undefined>); return v ? { ...v, bytes: new Uint8Array(v.bytes) } : null; },
@@ -69,7 +69,7 @@ function indexedDbBackend(factory: IDBFactory | null, dbName: string, store: str
           out.push({ key: String(c.key), size: v.bytes.byteLength, lastUsed: v.lastUsed, account: v.account, fileSha256: v.fileSha256 });
           c.continue();
         };
-      }, "transaction");
+      }, "transaction", CATALOG_IDB_TIMEOUTS.prefix.index);
       return out;
     },
   };
@@ -89,8 +89,10 @@ export function createPrefixCache(options: { maxBytes?: number; backend?: "memor
     try {
       index = new Map((await backend.index()).map((e) => [e.key, e]));
     } catch (e) {
+      // Un plazo vencido no apaga la caché ni la pasa a memoria: esta llamada ve un índice vacío y la siguiente vuelve a intentar.
+      if (e instanceof IdbTimeoutError) return new Map<string, { size: number; lastUsed: number; account: string; fileSha256: string }>();
       broken = true;
-      if (!(e instanceof IdbOpenTimeoutError)) backend = memoryBackend();
+      backend = memoryBackend();
       index = new Map();
     }
     metrics.entries = index.size; metrics.bytes = [...index.values()].reduce((n, e) => n + e.size, 0);

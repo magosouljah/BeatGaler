@@ -26,41 +26,44 @@ export interface IdbConnectionOptions {
   retryOpen: boolean;
   /** `true`: onversionchange cierra la conexión y la siguiente operación reabre. */
   closeOnVersionChange: boolean;
+  /** Plazo por operación (ms): `read` para `readonly`, `write` para `readwrite`. Cuenta también la espera de `open`. */
+  timeouts: IdbTimeouts;
 }
+export interface IdbTimeouts { read: number; write: number }
 export interface IdbConnection {
-  /** Una transacción sobre `stores`; `fn` devuelve la petición cuyo resultado se entrega (o nada). */
-  run<T>(mode: IDBTransactionMode, stores: string[], fn: (t: IDBTransaction) => IDBRequest<T> | null | void, settle?: IdbConnectionOptions["settle"]): Promise<T | undefined>;
+  /** Una transacción sobre `stores`; `fn` devuelve la petición cuyo resultado se entrega (o nada). `timeoutMs` sustituye el plazo del modo. */
+  run<T>(mode: IDBTransactionMode, stores: string[], fn: (t: IDBTransaction) => IDBRequest<T> | null | void, settle?: IdbConnectionOptions["settle"], timeoutMs?: number): Promise<T | undefined>;
 }
-/** X34: 250 ms por operación IndexedDB, incluida la espera de apertura. */
-export const CATALOG_IDB_TIMEOUT_MS = 250;
-export class IdbOpenTimeoutError extends Error {}
+/** X34/E6-c: plazos (ms) por caché y tipo de operación IndexedDB; incluyen la espera de apertura. `index`: recorrido masivo de bytes. */
+export const CATALOG_IDB_TIMEOUTS = Object.freeze({
+  artwork: Object.freeze({ read: 1000, write: 8000 }),
+  prefix: Object.freeze({ read: 250, write: 2000, index: 8000 }),
+  firstBlock: Object.freeze({ read: 250, write: 2000 }),
+});
+/** Un plazo vencido NO es un fallo de la base de datos: las cachés no se apagan por él. */
+export class IdbTimeoutError extends Error {}
 
 export function createIdbConnection(o: IdbConnectionOptions): IdbConnection {
   let dbp: Promise<IDBDatabase> | null = null;
+  // `open` no tiene plazo propio: su espera cuenta dentro del plazo de cada operación, pero la apertura sigue y una conexión tardía se
+  // conserva para las operaciones siguientes. Solo un fallo real (onerror/onblocked) rechaza (y, con `retryOpen:false`, queda cacheado).
   const open = () => {
     if (dbp) return dbp;
     const p = new Promise<IDBDatabase>((resolve, reject) => {
       const req = o.factory.open(o.name, o.version);
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        reject(new IdbOpenTimeoutError("indexedDB open timeout"));
-      }, CATALOG_IDB_TIMEOUT_MS);
       req.onupgradeneeded = () => { for (const s of o.stores) if (!req.result.objectStoreNames.contains(s.name)) req.result.createObjectStore(s.name, s.keyPath ? { keyPath: s.keyPath } : undefined); };
       req.onsuccess = () => {
-        clearTimeout(timer);
         const db = req.result;
-        if (timedOut) { db.close(); return; }
         if (o.closeOnVersionChange) db.onversionchange = () => { db.close(); dbp = null; };
         resolve(db);
       };
-      req.onerror = () => { clearTimeout(timer); reject(req.error); };
-      req.onblocked = () => { clearTimeout(timer); reject(new Error("indexedDB blocked")); };
+      req.onerror = () => { reject(req.error); };
+      req.onblocked = () => { reject(new Error("indexedDB blocked")); };
     });
     dbp = o.retryOpen ? p.catch((e) => { dbp = null; throw e; }) : p;
     return dbp;
   };
-  const run: IdbConnection["run"] = <T,>(mode: IDBTransactionMode, stores: string[], fn: (t: IDBTransaction) => IDBRequest<T> | null | void, settle = o.settle) => {
+  const run: IdbConnection["run"] = <T,>(mode: IDBTransactionMode, stores: string[], fn: (t: IDBTransaction) => IDBRequest<T> | null | void, settle = o.settle, timeoutMs = mode === "readonly" ? o.timeouts.read : o.timeouts.write) => {
     const opening = open();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let transaction: IDBTransaction | undefined;
@@ -68,9 +71,9 @@ export function createIdbConnection(o: IdbConnectionOptions): IdbConnection {
     return new Promise<T | undefined>((resolve, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
-        reject(new Error("indexedDB transaction timeout"));
+        reject(new IdbTimeoutError("indexedDB transaction timeout"));
         try { transaction?.abort(); } catch { /* La transacción ya terminó. */ }
-      }, CATALOG_IDB_TIMEOUT_MS);
+      }, timeoutMs);
       void opening.then((db) => {
         if (timedOut) return;
         const t = db.transaction(stores, mode);
