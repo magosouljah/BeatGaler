@@ -16,7 +16,7 @@ const headers = { era: '1', epoch: '2' };
 const lib = { authority: 'POSTGRES', active_generation_id: 'gen', bot_id: 'bot', chat_id: 'chat' };
 const errorBody = ({ code, status, message, detail }) => ({ code, status, message, detail });
 
-function fake({ state = 'IDLE', quarantined = false, missing = false, queryError, releaseArgs = [] } = {}) {
+function fake({ state = 'IDLE', quarantined = false, missing = false, queryError, writeQuery, releaseArgs = [] } = {}) {
   const events = [];
   const ctx = { migration_state: state };
   const client = {
@@ -26,6 +26,7 @@ function fake({ state = 'IDLE', quarantined = false, missing = false, queryError
       if (sql.includes('control_plane_flush_quarantine')) return { rows: quarantined ? [{}] : [] };
       if (sql.includes('FROM catalog_libraries')) return { rows: missing ? [] : [lib] };
       if (sql.includes('FROM catalog_file_parts')) return { rows: [{ size_bytes: '1', status: 'VERIFIED' }] };
+      if (writeQuery) return writeQuery(sql, params);
       return { rows: [] };
     },
     release(...args) { events.push('release'); assert.deepEqual(args, releaseArgs); },
@@ -46,6 +47,57 @@ function fake({ state = 'IDLE', quarantined = false, missing = false, queryError
 function invoke(tx, intent, fn) {
   return intent === 'mutate' || intent === 'continuePurge' ? tx[intent]('u', headers, fn) : tx[intent]('u', fn);
 }
+
+test('publish falla antes de escribir en intenciones sin lock', async () => {
+  for (const [variant, intent] of [['commands', 'read'], ['queries', 'deriveWrite']]) {
+    const db = fake();
+    await invoke(createLibraryTx({ ...db, variant }), intent, ({ publish }) => {
+      const before = db.events.length;
+      assert.throws(() => publish({ counters: { active: 1 } }), TypeError);
+      assert.equal(db.events.length, before);
+    });
+  }
+});
+
+test('publish rechaza contadores ajenos a la lista blanca antes de escribir', async () => {
+  const db = fake();
+  await invoke(createLibraryTx({ ...db, variant: 'commands' }), 'mutate', async ({ publish }) => {
+    for (const name of ['revision', 'constructor']) {
+      const before = db.events.length;
+      await assert.rejects(publish({ counters: { active: 1, [name]: 1 } }), {
+        name: 'TypeError', message: `unknown library counter: ${name}`,
+      });
+      assert.equal(db.events.length, before);
+    }
+  });
+});
+
+test('publish asigna secuencias en orden y conserva la revisión entre llamadas', async () => {
+  const inserted = [];
+  const firstSeq = 9007199254740993n;
+  let revision = 7n;
+  const db = fake({ writeQuery(sql, params) {
+    if (sql.startsWith('UPDATE catalog_libraries')) return { rows: [{ revision: String(++revision) }] };
+    if (sql.includes('max(event_seq)')) return { rows: [{ seq: String(firstSeq + BigInt(inserted.length)) }] };
+    if (sql.startsWith('INSERT INTO catalog_events')) inserted.push(params);
+    return { rows: [] };
+  } });
+  Object.assign(db.ctx, { revision: '7', generation_id: 'gen' });
+  await invoke(createLibraryTx({ ...db, variant: 'commands' }), 'mutate', async ({ publish }) => {
+    assert.deepEqual(await publish({ events: [{ kind: 'OPERATION_STATUS', operationId: 'op' }] }),
+      { revision: '7', eventSeqs: ['9007199254740993'] });
+    assert.deepEqual(await publish({ counters: { active: 0, trash: 0 } }), { revision: '8', eventSeqs: [] });
+    assert.deepEqual(await publish({ events: [
+      { kind: 'BEAT_PATCHED', beatId: 'b', version: '3', payload: { z: 1, a: 2 } },
+      { kind: 'OPERATION_STATUS', beatId: 'b', version: null, operationId: 'purge' },
+    ] }), { revision: '8', eventSeqs: ['9007199254740994', '9007199254740995'] });
+  });
+  assert.deepEqual(inserted, [
+    ['u', '9007199254740993', 'gen', '7', 'OPERATION_STATUS', null, null, 'op', '{}'],
+    ['u', '9007199254740994', 'gen', '8', 'BEAT_PATCHED', 'b', '3', null, '{"a":2,"z":1}'],
+    ['u', '9007199254740995', 'gen', '8', 'OPERATION_STATUS', 'b', null, 'purge', '{}'],
+  ]);
+});
 
 const snapshot = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY';
 const quarantineQuery = ['SELECT 1 FROM control_plane_flush_quarantine WHERE user_id = $1 AND resolved_at IS NULL LIMIT 1', ['u']];

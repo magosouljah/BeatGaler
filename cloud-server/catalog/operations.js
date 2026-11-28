@@ -322,7 +322,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   // ---------- POST /operations/:id/commit (idempotente; 202 | 200 | 409) ----------
   async function commitOperation({ userId, era, epoch, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue }) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue, publish }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       if (o.status === 'COMMITTED') return { status: 200, operation: await opDto(client, uid, operationId, { replay: true }) };
@@ -405,18 +405,18 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         installed.push({ slotKey, fileId, retired: prev && prev.file_id !== fileId ? prev.file_id : null });
       }
       // Contadores, reserva consumida una vez, revisión, evento y resultado en la misma transacción.
-      const revision = (await client.query(`UPDATE catalog_libraries SET revision = revision + 1, active_count = active_count + $2, pending_count = pending_count - $3, updated_at = now() WHERE user_id = $1 RETURNING revision::text AS revision`,
-        [uid, o.kind === 'IMPORT' ? 1 : 0, o.kind === 'IMPORT' ? 1 : 0])).rows[0].revision;
+      const { revision } = await publish({ counters: o.kind === 'IMPORT' ? { active: 1, pending: -1 } : { active: 0, pending: 0 } });
       if (o.kind === 'IMPORT') await client.query("UPDATE catalog_reservations SET state = 'CONSUMED', resolved_at = now() WHERE user_id = $1 AND operation_id = $2", [uid, operationId]);
-      const seq = (await client.query('SELECT coalesce(max(event_seq), 0) + 1 AS seq FROM catalog_events WHERE user_id = $1', [uid])).rows[0].seq;
-      await client.query('INSERT INTO catalog_events(user_id, event_seq, generation_id, revision, kind, beat_id, version, operation_id, payload_json) VALUES ($1,$2,$3,$4::bigint,$5,$6,$7::bigint,$8,$9)',
-        [uid, seq, gen, revision, 'BEAT_PATCHED', o.beat_id, beatVersion, operationId, canonicalJson({ kind: o.kind, slots: installed.map((i) => i.slotKey) })]);
+      const { eventSeqs: [eventSeq] } = await publish({ events: [{
+        kind: 'BEAT_PATCHED', beatId: o.beat_id, version: beatVersion, operationId,
+        payload: { kind: o.kind, slots: installed.map((i) => i.slotKey) },
+      }] });
       if (o.kind === 'IMPORT' || (o.kind === 'REPLACE' && tagsChanged)) {
         // Grupos del beat (IMPORT: nuevo; REPLACE: reescritos) y facetas por delta en la misma transacción, bajo el lock de
         // biblioteca tomado por requireLibraryForMutation (ver facets.js). Sin recuento completo del grupo.
         await refreshBeatTagFacets(client, uid, gen, [o.beat_id], facetsBefore, revision);
       }
-      const result = { beatId: o.beat_id, version: beatVersion, revision, installed, eventSeq: String(seq) };
+      const result = { beatId: o.beat_id, version: beatVersion, revision, installed, eventSeq };
       await client.query("UPDATE catalog_transfer_operations SET status = 'COMMITTED', result_json = $3, completed_at = now() WHERE user_id = $1 AND operation_id = $2", [uid, operationId, canonicalJson(result)]);
       return { status: 200, operation: await opDto(client, uid, operationId, { replay: false }) };
     });

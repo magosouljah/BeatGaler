@@ -1,7 +1,7 @@
 'use strict';
 
 const { requireUserId } = require('./contract');
-const { CatalogAuthorityError } = require('./authority');
+const { canonicalJson, CatalogAuthorityError } = require('./authority');
 const { CatalogQueryError } = require('./cursor');
 const queue = require('./queue');
 
@@ -13,6 +13,12 @@ const LIB_SQL = `SELECT l.user_id, l.vault_id, l.authority, l.migration_state, l
   l.purging_count::text AS purging_count, l.pending_count::text AS pending_count, l.restore_hold, l.cleanup_enabled
   FROM catalog_libraries l WHERE l.user_id = $1`;
 const NO_LIBRARY = Symbol('no native library');
+const COUNTER_COLUMNS = new Map([
+  ['active', 'active_count'],
+  ['trash', 'trash_count'],
+  ['pending', 'pending_count'],
+  ['purging', 'purging_count'],
+]);
 
 const mutation = { availability: true, quarantine: true, lock: true, rejectFrozen: true, onError: 'commitFlag' };
 const snapshot = { availability: true, begin: 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', onError: 'commitFinally' };
@@ -90,6 +96,36 @@ function withDeadline(promise, ms, onTimeout) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function createPublish(client, uid, ctx, variant) {
+  const { generation_id: generationId } = ctx;
+  // Las huellas de PATCH y de commit de transferencias fijan el texto y los parámetros del UPDATE.
+  const beforeWhere = variant === 'commands' ? '\n      ' : ' ';
+  let revision = ctx.revision;
+  // Omitir counters permite emitir con la revisión vigente después de otras escrituras del mismo callback.
+  return async function publish({ counters, events = [] }) {
+    if (counters !== undefined) {
+      const params = [uid];
+      const assignments = Object.entries(counters).map(([name, delta]) => {
+        const column = COUNTER_COLUMNS.get(name);
+        if (!column) throw new TypeError(`unknown library counter: ${name}`);
+        const subtract = name === 'pending';
+        params.push(subtract ? 0 - delta : delta);
+        return `${column} = ${column} ${subtract ? '-' : '+'} $${params.length}, `;
+      }).join('');
+      const result = await client.query(`UPDATE catalog_libraries SET revision = revision + 1, ${assignments}updated_at = now()${beforeWhere}WHERE user_id = $1 RETURNING revision::text AS revision`, params);
+      revision = result.rows[0].revision;
+    }
+    const eventSeqs = [];
+    for (const { kind, beatId = null, version = null, operationId = null, payload = {} } of events) {
+      const seq = (await client.query('SELECT coalesce(max(event_seq), 0) + 1 AS seq FROM catalog_events WHERE user_id = $1', [uid])).rows[0].seq;
+      await client.query('INSERT INTO catalog_events(user_id, event_seq, generation_id, revision, kind, beat_id, version, operation_id, payload_json) VALUES ($1,$2,$3,$4::bigint,$5,$6,$7::bigint,$8,$9)',
+        [uid, seq, generationId, revision, kind, beatId, version, operationId, canonicalJson(payload)]);
+      eventSeqs.push(String(seq));
+    }
+    return { revision, eventSeqs };
+  };
+}
+
 function createLibraryTx({ pool, authority, variant }) {
   async function run(userId, intent, headers, fn) {
     const uid = requireUserId(userId);
@@ -124,6 +160,7 @@ function createLibraryTx({ pool, authority, variant }) {
           }
         }
         const tx = { client, ctx, uid };
+        if (policy.lock) Object.defineProperty(tx, 'publish', { value: createPublish(client, uid, ctx, variant) });
         if (intent !== 'read') {
           // Keep the transaction's enumerable context fields stable.
           Object.defineProperty(tx, 'enqueue', { value: (job) => queue.enqueue(client, uid, job, variant) });
