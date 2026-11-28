@@ -84,19 +84,23 @@ export function createPrefixCache(options: { maxBytes?: number; backend?: "memor
   const metrics: PrefixCacheMetrics = { hits: 0, misses: 0, puts: 0, evictions: 0, rejected: 0, bytes: 0, entries: 0 };
   // Índice en memoria (sin bytes): tamaño + último uso por clave, cargado perezosamente una vez.
   let index: Map<string, { size: number; lastUsed: number; account: string; fileSha256: string }> | null = null;
-  const loadIndex = async () => {
-    if (index) return index;
-    try {
-      index = new Map((await backend.index()).map((e) => [e.key, e]));
-    } catch (e) {
-      // Un plazo vencido no apaga la caché ni la pasa a memoria: esta llamada ve un índice vacío y la siguiente vuelve a intentar.
-      if (e instanceof IdbTimeoutError) return new Map<string, { size: number; lastUsed: number; account: string; fileSha256: string }>();
-      broken = true;
-      backend = memoryBackend();
-      index = new Map();
-    }
-    metrics.entries = index.size; metrics.bytes = [...index.values()].reduce((n, e) => n + e.size, 0);
-    return index;
+  type IndexMap = Map<string, { size: number; lastUsed: number; account: string; fileSha256: string }>;
+  let loading: Promise<IndexMap> | null = null; // una sola carga en curso, compartida por todas las llamadas
+  const loadIndex = (): Promise<IndexMap> => {
+    if (index) return Promise.resolve(index);
+    return loading ??= (async (): Promise<IndexMap> => {
+      try {
+        index = new Map((await backend.index()).map((e) => [e.key, e]));
+      } catch (e) {
+        // Un plazo vencido no apaga la caché ni la pasa a memoria: esta llamada ve un índice vacío y la siguiente vuelve a intentar.
+        if (e instanceof IdbTimeoutError) return new Map();
+        broken = true;
+        backend = memoryBackend();
+        index = new Map();
+      } finally { loading = null; }
+      metrics.entries = index.size; metrics.bytes = [...index.values()].reduce((n, e) => n + e.size, 0);
+      return index;
+    })();
   };
 
   async function evict(): Promise<void> {
@@ -112,7 +116,8 @@ export function createPrefixCache(options: { maxBytes?: number; backend?: "memor
     const v = await safe(() => backend.get(k), null);
     if (!v || v.account !== account || v.fileSha256 !== fileSha256 || hashOf(v.bytes) !== v.prefixSha256) { if (v) await drop(account, fileSha256); metrics.misses++; return null; }
     metrics.hits++;
-    const idx = await loadIndex(); const e = idx.get(k); if (e) e.lastUsed = now();
+    // Un acierto no espera el índice: el último uso se anota cuando el índice esté (carga compartida, con su propio plazo).
+    const used = now(); void loadIndex().then((idx) => { const e = idx.get(k); if (e) e.lastUsed = used; });
     return v;
   }
   async function put(input: { account: string; fileSha256: string; fileSize: number; bytes: Uint8Array; prefixSha256?: string | null; source: PrefixEntry["source"] }): Promise<boolean> {

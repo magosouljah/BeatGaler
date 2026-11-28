@@ -237,6 +237,23 @@ describe("IndexedDB · prefijos de audio", () => {
     expect(sortedKeys(idb.dump(PDB, "prefixes"))).toHaveLength(2);
   });
 
+  it("acierto con el recorrido del índice colgado: get vuelve en el plazo de lectura y dos get seguidos comparten UN solo recorrido", async () => {
+    const { idb, cache } = prefix(); const f = bytesOf(1000, 1); await putPrefix(cache, f);
+    const again = prefix({}, idb).cache; // índice aún sin cargar
+    idb.faults.hangCursor = true; const c0 = idb.cursors.count;
+    vi.useFakeTimers();
+    let r1: unknown = "pending"; let r2: unknown = "pending";
+    void again.get("a", sha(f)).then((v) => { r1 = v; });
+    await vi.advanceTimersByTimeAsync(T.prefix.read);
+    expect(r1).not.toBe("pending"); expect((r1 as { bytes: Uint8Array }).bytes.byteLength).toBe(1000); // no esperó el índice
+    void again.get("a", sha(f)).then((v) => { r2 = v; });
+    await vi.advanceTimersByTimeAsync(T.prefix.read);
+    expect(r2).not.toBe("pending");
+    expect(idb.cursors.count - c0).toBe(1); // una sola carga compartida
+    await vi.advanceTimersByTimeAsync(T.prefix.index);
+    expect(again.available).toBe(true);
+  });
+
   it("si open no responde: el get falla en el plazo de lectura y el put en índice + escritura", async () => {
     vi.useFakeTimers();
     const { idb, cache } = prefix();
@@ -371,13 +388,29 @@ describe("IndexedDB · portadas originales", () => {
     expect(sortedKeys(idb.dump(ADB, "meta"))).toEqual(["k0", "k2"]); expect(sortedKeys(idb.dump(ADB, "blobs"))).toEqual(["k0", "k2"]);
   });
 
-  it("lectura de una portada que no responde → miss: plazo de lectura y luego el borrado del registro sin imagen (plazo de escritura)", async () => {
+  it("lectura vencida de una portada → miss en el plazo de lectura SIN borrar la entrada; get no espera a forget; la siguiente lectura sana la encuentra", async () => {
     const { idb, cache } = artwork();
     await cache.put({ key: "k0", account: "A", beatId: "b0", blob: blob(10) });
     const again = artwork({}, idb).cache; await again.usage("A"); // índice cargado
     idb.faults.hangTx = true;
     vi.useFakeTimers();
-    await expectAtDeadline(again.get("k0"), null, T.artwork.read + T.artwork.write); // la lectura vence y forget() espera el borrado, que también vence
+    await expectAtDeadline(again.get("k0"), null, T.artwork.read); // vuelve en el plazo de lectura: no espera ningún borrado
+    await vi.advanceTimersByTimeAsync(T.artwork.write + 10);
+    idb.faults.hangTx = false;
+    expect(sortedKeys(idb.dump(ADB, "meta"))).toEqual(["k0"]); expect(sortedKeys(idb.dump(ADB, "blobs"))).toEqual(["k0"]); // nada borrado
+    expect((await drive(again.get("k0")))?.size).toBe(10); // la lectura sana encuentra la portada
+  });
+
+  it("registro sin imagen: get devuelve miss sin esperar el borrado, aunque el borrado esté colgado (forget con su propio plazo)", async () => {
+    const { idb, cache } = artwork();
+    await cache.put({ key: "k0", account: "A", beatId: "b0", blob: blob(10) });
+    const again = artwork({}, idb).cache; await again.usage("A");
+    idb.dump(ADB, "blobs")!.delete("k0"); // registro sin imagen
+    idb.faults.hangWrites = true;
+    vi.useFakeTimers();
+    await expectAtDeadline(again.get("k0"), null, 1); // no espera el plazo de escritura del borrado
+    await vi.advanceTimersByTimeAsync(T.artwork.write + 10); // el borrado vence solo, sin colgar nada
+    expect(again.metrics).toMatchObject({ misses: 1, entries: 0 });
   });
 });
 

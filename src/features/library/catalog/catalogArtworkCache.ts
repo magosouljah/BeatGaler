@@ -83,8 +83,14 @@ export function createArtworkCache(options: { maxBytes?: number; maxEntryBytes?:
   async function get(key: string): Promise<Blob | null> {
     const idx = await loadIndex(); const e = idx.get(key);
     if (!e) { metrics.misses++; return null; }
-    const blob = await safe(() => backend.read(key), null);
-    if (!blob || blob.size !== e.size) { await forget(idx, key); metrics.misses++; return null; } // registro sin imagen o imagen truncada
+    let blob: Blob | null;
+    try { blob = await backend.read(key); }
+    catch (err) {
+      metrics.misses++;
+      if (!(err instanceof IdbTimeoutError)) void forget(idx, key); // lectura vencida = lentitud: la portada válida NO se borra
+      return null;
+    }
+    if (!blob || blob.size !== e.size) { void forget(idx, key); metrics.misses++; return null; } // registro sin imagen o imagen truncada; el borrado no se espera
     metrics.hits++;
     if (now() - e.lastUsed >= touchEveryMs) { e.lastUsed = now(); void safe(() => backend.touch(e), undefined); }
     return blob;

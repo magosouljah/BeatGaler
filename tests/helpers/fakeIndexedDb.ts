@@ -13,6 +13,10 @@ export interface FakeIdbFaults {
   openDelayMs?: number;
   /** Las transacciones nuevas nunca terminan (ni onsuccess ni oncomplete). */
   hangTx?: boolean;
+  /** Los recorridos con cursor (openCursor) nunca avanzan; el resto de operaciones funciona. */
+  hangCursor?: boolean;
+  /** Las transacciones readwrite nuevas nunca terminan; las readonly funcionan. */
+  hangWrites?: boolean;
   /** Si devuelve un Error, las peticiones tienen éxito pero la transacción termina en onabort y no confirma nada. Se evalúa al crear la transacción. */
   abortTx?: (info: { stores: string[]; mode: string }) => Error | null | undefined;
   /** Si devuelve un Error, esa petición falla (onerror de la petición, onerror y onabort de la transacción). */
@@ -30,6 +34,8 @@ export interface FakeIdbFactory {
   readonly handles: Array<IDBDatabase & { closed: boolean }>;
   /** Veces que el código llamó a abort() en una transacción aún no terminada. */
   readonly aborts: { count: number };
+  /** Recorridos con cursor iniciados (openCursor). */
+  readonly cursors: { count: number };
   /** Contenido visible de una store: clave → valor. */
   dump(db: string, store: string): Map<string, unknown> | undefined;
 }
@@ -45,6 +51,7 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
   const transactions: FakeIdbFactory["transactions"] = [];
   const handles: FakeIdbFactory["handles"] = [];
   const aborts = { count: 0 };
+  const cursors = { count: 0 };
 
   function makeDb(name: string, data: DbData, upgrading: boolean) {
     const db: Record<string, unknown> = {
@@ -86,7 +93,7 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
       done = false; later(finish);
     };
     const preAbort = faults.abortTx?.({ stores, mode });
-    const hung = Boolean(faults.hangTx);
+    const hung = Boolean(faults.hangTx) || (Boolean(faults.hangWrites) && mode === "readwrite");
     if (preAbort) failed = preAbort; // las peticiones tienen éxito, pero la transacción termina en onabort y no confirma nada (p. ej. cuota al confirmar)
     if (!hung) settleCheck();
 
@@ -116,11 +123,11 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
         put: (v: unknown, k?: string) => { if (mode === "readonly") throw err("ReadOnlyError"); const key = keyFor(v, k); const c = clone(v); return request(name, "put", key, () => { writes.push(() => { st.data.set(key, c); }); return key; }); },
         delete: (k: string) => { if (mode === "readonly") throw err("ReadOnlyError"); return request(name, "delete", k, () => { writes.push(() => { st.data.delete(k); }); return undefined; }); },
         openCursor: () => {
-          const keys = sortedKeys(); let i = 0;
+          cursors.count++; const keys = sortedKeys(); let i = 0;
           const r: Record<string, unknown> = { result: null, error: null, onsuccess: null, onerror: null };
           pending++;
           const step = () => later(() => {
-            if (hung) return;
+            if (hung || faults.hangCursor) return;
             const bad = faults.failRequest?.({ store: name, op: "openCursor" });
             if (bad) { pending--; r.error = bad; (r.onerror as (() => void) | null)?.(); abortAll(bad, true); return; }
             if (i >= keys.length) { r.result = null; (r.onsuccess as (() => void) | null)?.(); pending--; settleCheck(); return; }
@@ -137,7 +144,7 @@ export function createFakeIndexedDb(shared?: Map<string, DbData>): FakeIdbFactor
   }
 
   const factory: FakeIdbFactory = {
-    databases, faults, opens, transactions, handles, aborts,
+    databases, faults, opens, transactions, handles, aborts, cursors,
     dump: (db, store) => databases.get(db)?.stores.get(store)?.data,
     open(name: string, version?: number) {
       opens.push({ name, version });
