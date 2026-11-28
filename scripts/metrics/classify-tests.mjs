@@ -8,6 +8,8 @@
 //   (1) a read call whose own line names product code (top-level product dir literal, path segments, __dirname/..,
 //       require.resolve, or any literal with a code extension), excluding fixtures/tmp/.json/.sql/worker/test files;
 //   (2) a product path literal with a code extension elsewhere in the file (helper read("src/x.ts"), file tables).
+// Output "files": kind, file, reads, evidence, subject (legacy: tests/desktop path forces desktop), content subject (never by path),
+// guard (a = V1 text guard / b = Desktop by content / c = intentional static guard in static-guards.allowlist.txt), directory.
 // Limits: text heuristic. A test that reads source only to locate something, or that both spawns and reads a script,
 // lands in M. Audit with mode "files" (prints the evidence line per file).
 // Exempt (not a read): a code path used only as an argument of a spawn/exec/fork call, or passed as data to a function
@@ -175,6 +177,7 @@ export function subjectOf(text, isDesktopSrc = f => desktopOnlySrc().has(f)) {
 }
 
 const rows = [];
+const allowlist = new Set(read(repo, 'scripts/metrics/static-guards.allowlist.txt').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')));
 // Include new worktree tests so the ratchet can be checked before the integrator commits.
 const added = execFileSync('git', ['-C', repo, '-c', 'core.quotepath=off', 'ls-files', '--others', '--exclude-standard', '-z', '--', 'tests/desktop', 'scripts/run-regressions-desktop.mjs'], { encoding: 'utf8' }).split('\0').filter(Boolean);
 const files = [...new Set([...tracked(repo, 'tests', 'cloud-server/tests', 'scripts'), ...added])]
@@ -193,12 +196,17 @@ for (const [dir, pred] of DIRS) {
     const kind = readsSource && executes ? 'M' : readsSource ? 'F' : executes ? 'C' : 'O';
     const reads = (t.match(/\b(readFileSync|readFile)\s*\(/g) || []).length;
     const hasDesktopEntry = dir === 'tests/desktop' || f === 'scripts/run-regressions-desktop.mjs';
-    const subject = kind === 'F' || kind === 'M' ? hasDesktopEntry ? 'desktop' : subjectOf(t) : '';
-    rows.push({ dir, file: f, kind, reads, evidence: evidence.slice(0, 140), subject });
+    const isText = kind === 'F' || kind === 'M';
+    const contentSubject = isText ? subjectOf(t) : '';
+    const subject = isText ? hasDesktopEntry ? 'desktop' : contentSubject : '';
+    // guard (E1): c = intentional static guard (allowlist), b = Desktop by CONTENT, a = text guard with V1 subject. The path
+    // (`dir`, last column) is reported but never decides: a tests/desktop file that names V1 code is still (a).
+    const guard = !isText ? '' : allowlist.has(f) ? 'c' : contentSubject === 'desktop' ? 'b' : 'a';
+    rows.push({ dir, file: f, kind, reads, evidence: evidence.slice(0, 140), subject, contentSubject, guard });
   }
 }
 if (mode === 'json') { console.log(JSON.stringify(rows, null, 1)); }
-else if (mode === 'files') { for (const r of rows) console.log([r.kind, r.file, r.reads, r.evidence, r.subject].join('\t')); }
+else if (mode === 'files') { for (const r of rows) console.log([r.kind, r.file, r.reads, r.evidence, r.subject, r.contentSubject, r.guard, r.dir].join('\t')); }
 else if ('FMOC'.includes(mode) && mode.length === 1) { for (const r of rows) if (r.kind === mode) console.log(r.file); }
 else {
   console.log('HEAD ' + head(repo));

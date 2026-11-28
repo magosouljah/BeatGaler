@@ -6,7 +6,7 @@
 // they wrap every request. After a refactor: hops whose anchor disappeared are reported as STALE -> re-derive.
 // Read-only.
 import { pathToFileURL } from "node:url";
-import { repoArg, tracked, read, lines, head } from './lib.mjs';
+import { repoArg, tracked, read, lines, head, stripComments } from './lib.mjs';
 const SC = {
   'A  POST /auth/login (Web form -> session)': [
     ['src/features/auth/webSession.ts', '/auth/login'],
@@ -96,11 +96,38 @@ const SC = {
     ['cloud-server/catalog/commands.js', ''],
   ],
 };
+// Gateway hop (E1): a module whose whole body is imports/requires, re-exports (`export ... from`,
+// `module.exports = require(..)`) or an export object of bare names/properties; it takes no decision and only forwards.
+// Limit: a function that merely calls another one is NOT detected (would need a parser); the count is a lower bound.
+const USE_STRICT = /^(?:'use strict'|"use strict");?$/;
+const FORWARD_LINES = [
+  USE_STRICT,
+  /^(?:const|let|var)\s+(?:\{[^}]*\}|[\w$]+)\s*=\s*require\([^()]*\)(?:\.[\w$]+)?;?$/,
+  /^module\.exports\s*=\s*require\([^()]*\);?$/,
+  /^import\s[^=]*;?$/,
+  /^export\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s+from\s+['"][^'"]+['"];?$/,
+  /^export\s+(?:type\s+)?\{[^}]*\};?$/,
+];
+export function isGatewayModule(text) {
+  const rest = [];
+  let forwards = 0;
+  for (const raw of stripComments(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (FORWARD_LINES.some(re => re.test(line))) { if (!USE_STRICT.test(line)) forwards++; continue; }
+    rest.push(line);
+  }
+  const remainder = rest.join('\n');
+  const exportObject = /^module\.exports\s*=\s*\{(?:[^{};=]|=(?!>))*\};?$/.test(remainder) && !/=>|\bfunction\b/.test(remainder);
+  if (exportObject) forwards++;
+  return forwards > 0 && (remainder === '' || exportObject);
+}
 export function measureTraces(repo, files = tracked(repo)) {
   const all = new Set(files);
   return Object.entries(SC).map(([name, hops]) => {
     let files = 0, lineCount = 0, web = 0, cloud = 0;
     const stale = [];
+    const gateway = [];
     for (const [file, anchor] of hops) {
       if (!all.has(file)) {
         stale.push(file + ' (file gone)');
@@ -112,20 +139,21 @@ export function measureTraces(repo, files = tracked(repo)) {
         continue;
       }
       files++;
+      if (isGatewayModule(contents)) gateway.push(file);
       lineCount += lines(contents);
       if (file.startsWith('src/')) web++;
       else cloud++;
     }
-    return { name, files, lineCount, web, cloud, stale, hops };
+    return { name, files, lineCount, web, cloud, stale, gateway, hops };
   });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const repo = repoArg();
   console.log('HEAD ' + head(repo));
-  console.log(['scenario', 'files', 'lines', 'web_files', 'cloud_files', 'stale_hops'].join('\t'));
-  for (const { name, files, lineCount, web, cloud, stale, hops } of measureTraces(repo)) {
-    console.log([name, files, lineCount, web, cloud, stale.join(' | ') || '-'].join('\t'));
+  console.log(['scenario', 'files', 'lines', 'web_files', 'cloud_files', 'stale_hops', 'gateway_hops'].join('\t'));
+  for (const { name, files, lineCount, web, cloud, stale, gateway, hops } of measureTraces(repo)) {
+    console.log([name, files, lineCount, web, cloud, stale.join(' | ') || '-', gateway.join(' | ') || '-'].join('\t'));
     if (process.argv[3] === 'list') for (const [file] of hops) console.log('    ' + file);
   }
 }

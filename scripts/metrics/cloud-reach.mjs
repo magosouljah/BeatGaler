@@ -1,8 +1,13 @@
-// cloud-reach.mjs <repo> [summary|unreachable|tools-only|tests-only|dynamic|prod]
+// cloud-reach.mjs <repo> [summary|unreachable|tools-only|declared-tools|undeclared-tools|tests-only|dynamic|prod]
 // Static require/import graph over tracked JS of the Cloud. Read-only.
 // Entries PROD  = cloud-server/server.js, cloud-server/catalog-worker.js  (deploy/aws/beatgaler-start.sh)
 //         TOOLS = cloud-server/scripts/**, cloud-server/tools/**, scripts/**, deploy/**   (CLIs / ops)
 //         TESTS = cloud-server/tests/**, tests/**
+// DECLARED (E1) = a tool entry or Cloud module whose repo path (or its path relative to cloud-server/) is cited in package.json,
+//         cloud-server/package.json, cloud-server/.env.example, cloud-server/catalog/api-manifest.json, deploy/**, scripts/aws/**,
+//         .github/workflows/**, docs/operations/** or docs/adr/** (operational docs only:
+//         historic plans cite dead files too). Everything reachable from a declared entry is a "declared tool", not dead.
+//         Priority: prod > declared tools > undeclared tools (reachable from some tool file nobody cites) > tests only > nothing.
 // Edges: require('<relative>'), import ... from '<relative>', import('<relative>') with STRING LITERAL specifiers only.
 // Limits: computed requires (require(variable), require(path.join(...))) are NOT followed and are listed by mode
 // "dynamic"; a module loaded only that way shows as unreachable. Comment stripping is crude.
@@ -48,28 +53,45 @@ function reach(entries) {
 const PROD = ['cloud-server/server.js', 'cloud-server/catalog-worker.js'];
 const TOOLS = scopeFiles.filter(f => /^(cloud-server\/(scripts|tools)|scripts|deploy)\//.test(f));
 const TESTS = scopeFiles.filter(f => /^(cloud-server\/tests|tests)\//.test(f));
-const rProd = reach(PROD), rTools = reach(TOOLS), rTests = reach(TESTS);
+const CITE_SRC = [...all].filter(f => /^(package\.json|cloud-server\/package\.json)$|^cloud-server\/(\.env\.example|catalog\/api-manifest\.json)$|^(deploy|scripts\/aws|\.github\/workflows|docs\/operations|docs\/adr)\//.test(f));
+const citeText = CITE_SRC.map(f => [f, read(repo, f)]);
+const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Cited by full path or by its path relative to cloud-server/ (a bare "x.js" needs a non-path character before it).
+function cited(f) {
+  const rel = f.replace(/^cloud-server\//, '');
+  const re = new RegExp('(?<![\\w./-])(?:' + esc(f) + '|(?:\\./)?' + esc(rel) + ')(?![\\w-])');
+  return citeText.some(([src, text]) => src !== f && re.test(text));
+}
+const DECLARED = scopeFiles.filter(f => !/^(cloud-server\/tests|tests)\//.test(f) && cited(f));
+const rProd = reach(PROD), rTools = reach(TOOLS), rTests = reach(TESTS), rDecl = reach(DECLARED);
 const L = f => lines(read(repo, f));
 const sumL = fs => fs.reduce((a, f) => a + L(f), 0);
 const prod = subject.filter(f => rProd.has(f));
-const toolsOnly = subject.filter(f => !rProd.has(f) && rTools.has(f));
-const testsOnly = subject.filter(f => !rProd.has(f) && !rTools.has(f) && rTests.has(f));
-const none = subject.filter(f => !rProd.has(f) && !rTools.has(f) && !rTests.has(f));
+const declaredTools = subject.filter(f => !rProd.has(f) && rDecl.has(f));
+const undeclaredTools = subject.filter(f => !rProd.has(f) && !rDecl.has(f) && rTools.has(f));
+const toolsOnly = [...declaredTools, ...undeclaredTools];
+const testsOnly = subject.filter(f => !rProd.has(f) && !rDecl.has(f) && !rTools.has(f) && rTests.has(f));
+const none = subject.filter(f => !rProd.has(f) && !rDecl.has(f) && !rTools.has(f) && !rTests.has(f));
 if (mode === 'summary') {
   console.log('HEAD ' + head(repo));
   console.log(['class', 'files', 'lines'].join('\t'));
   console.log(['cloud JS (excl. tests/scripts/tools)', subject.length, sumL(subject)].join('\t'));
   console.log(['reachable from server.js|catalog-worker.js', prod.length, sumL(prod)].join('\t'));
   console.log(['NOT prod-reachable', subject.length - prod.length, sumL(subject) - sumL(prod)].join('\t'));
-  console.log(['  only via tools/CLIs', toolsOnly.length, sumL(toolsOnly)].join('\t'));
+  console.log(['  only via tools/CLIs (declared + undeclared)', toolsOnly.length, sumL(toolsOnly)].join('\t'));
+  console.log(['    declared tools (cited in package.json/deploy/workflows/.env.example/manifest/docs operations+adr)', declaredTools.length, sumL(declaredTools)].join('\t'));
+  console.log(['    undeclared tools (reachable only from uncited tool files)', undeclaredTools.length, sumL(undeclaredTools)].join('\t'));
   console.log(['  only via tests', testsOnly.length, sumL(testsOnly)].join('\t'));
   console.log(['  referenced by nothing', none.length, sumL(none)].join('\t'));
+  console.log(['NOT prod-reachable and NOT a declared tool (undeclared tools + tests only + nothing)', undeclaredTools.length + testsOnly.length + none.length, sumL(undeclaredTools) + sumL(testsOnly) + sumL(none)].join('\t'));
   console.log(['computed require() sites in cloud JS (not followed)', dynamic.length, ''].join('\t'));
   const onlyServer = reach(['cloud-server/server.js']), onlyWorker = reach(['cloud-server/catalog-worker.js']);
   console.log(['reachable from server.js', subject.filter(f => onlyServer.has(f)).length, ''].join('\t'));
   console.log(['reachable from catalog-worker.js', subject.filter(f => onlyWorker.has(f)).length, ''].join('\t'));
-} else if (mode === 'unreachable') { for (const f of [...toolsOnly.map(f => 'tools\t' + f), ...testsOnly.map(f => 'tests\t' + f), ...none.map(f => 'none\t' + f)]) console.log(f + '\t' + L(f.split('\t')[1])); }
+} else if (mode === 'unreachable') { for (const f of [...declaredTools.map(f => 'declared\t' + f), ...undeclaredTools.map(f => 'tools\t' + f), ...testsOnly.map(f => 'tests\t' + f), ...none.map(f => 'none\t' + f)]) console.log(f + '\t' + L(f.split('\t')[1])); }
 else if (mode === 'tools-only') toolsOnly.forEach(f => console.log(f + '\t' + L(f)));
+else if (mode === 'declared-tools') declaredTools.forEach(f => console.log(f + '\t' + L(f)));
+else if (mode === 'undeclared-tools') undeclaredTools.forEach(f => console.log(f + '\t' + L(f)));
 else if (mode === 'tests-only') testsOnly.forEach(f => console.log(f + '\t' + L(f)));
 else if (mode === 'dynamic') dynamic.forEach(d => console.log(d));
 else if (mode === 'prod') prod.forEach(f => console.log(f + '\t' + L(f)));
