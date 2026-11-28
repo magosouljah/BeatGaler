@@ -416,3 +416,41 @@ test('E1/F+M: el trinquete mide F+M:a/b/c aparte; sin la 7.ª columna todo cuent
   assert.equal(fail.status, 1);
   assert.match(fail.stderr, /F\+M:a sube de 0 a 1/);
 });
+
+// X114: restitución de casos V1 devueltos desde tests/desktop.
+function restitutionState(restoredBody, { retirePair = true, newOrigin = origin } = {}) {
+  const previous = {
+    metrics: { 'F+M': 1, 'F+M:v1': 0, 'F+M:desktop': 1, 'F+M:a': 0, 'F+M:b': 1 },
+    sourceTextTests: new Set([moved]),
+    desktopRelocations: { [moved]: origin },
+  };
+  const current = {
+    metrics: { 'F+M': 2, 'F+M:v1': 1, 'F+M:desktop': 1, 'F+M:a': 1, 'F+M:b': 1 },
+    sourceTextTests: new Set([moved, newOrigin]),
+    desktopRelocations: retirePair ? {} : { [moved]: origin },
+  };
+  const content = {
+    readOrigin: file => (file === moved ? originBody : undefined),
+    readDestination: file => (file === newOrigin ? restoredBody : undefined),
+  };
+  return { previous, current, content };
+}
+
+test('X114 (1): una restitución válida (líneas ya presentes en el destino anterior) pasa', () => {
+  const { previous, current, content } = restitutionState('import fs from "node:fs";\nit("b", () => {\n  expect(app).toContain("y");\n});\n');
+  assert.deepEqual(compareBaselines(current, previous, content), []);
+});
+
+test('X114 (2): un archivo V1 con nombre de origen pero contenido distinto se rechaza', () => {
+  const { previous, current, content } = restitutionState('it("nuevo", () => {\n  expect(1).toBe(1);\n});\n');
+  const errors = compareBaselines(current, previous, content);
+  assert.ok(errors.some(error => /Restitución con contenido que no existía/.test(error)), errors.join('\n'));
+  assert.ok(errors.some(error => error.includes('F+M:v1 sube')), errors.join('\n'));
+});
+
+test('X114 (3): subir v1 sin restitución (archivo V1 nuevo, sin par previo) se rechaza', () => {
+  const { previous, current, content } = restitutionState('it("b", () => {});\n', { newOrigin: 'tests/integration/otro.test.ts' });
+  const errors = compareBaselines(current, previous, content);
+  assert.ok(errors.some(error => error.includes('F+M:v1 sube de 0 a 1')), errors.join('\n'));
+  assert.ok(errors.some(error => error.includes('archivo nuevo en el conjunto base')), errors.join('\n'));
+});

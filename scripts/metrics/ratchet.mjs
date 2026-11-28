@@ -109,11 +109,30 @@ export function compareBaselines(current, previous, content) {
   if (content) {
     for (const [destination, origin] of relocations) errors.push(...relocationContentErrors(destination, origin, content));
   }
+  // X114: RESTITUCIÓN. Un origen V1 de un par del baseline anterior que vuelve a existir (no estaba en el conjunto anterior)
+  // admite subir F+M, v1 (y a/b) en 1 si cada línea no-import del origen actual ya estaba en su destino Desktop del ref anterior.
+  const restituted = new Set();
+  const previousPairs = previous.desktopRelocations ?? {};
+  for (const [destination, origin] of Object.entries(previousPairs)) {
+    if (!current.sourceTextTests.has(origin) || previous.sourceTextTests.has(origin)) continue;
+    if (!content) continue;
+    const previousDestination = content.readOrigin(destination);
+    const restoredText = content.readDestination(origin);
+    if (previousDestination === undefined || restoredText === undefined) {
+      errors.push(`Restitución sin contenido verificable: ${origin}`);
+      continue;
+    }
+    const known = new Set(normalizedLines(previousDestination));
+    const foreign = normalizedLines(restoredText).filter(line => !importLine.test(line) && !known.has(line));
+    if (foreign.length) errors.push(`Restitución con contenido que no existía en ${destination}: ${origin} (${foreign.length} línea(s), p. ej. ${foreign[0]})`);
+    else restituted.add(origin);
+  }
   const splits = [...relocations.values()].filter(origin => current.sourceTextTests.has(origin)).length;
   const v1Decrease = Math.max(0, (previous.metrics[subjectMetrics.v1] ?? 0) - (current.metrics[subjectMetrics.v1] ?? 0));
   for (const [metric, limit] of Object.entries(previous.metrics)) {
-    const extra = metric === textMetric ? splits
-      : metric === subjectMetrics.desktop ? Math.min(relocations.size, splits + v1Decrease) : 0;
+    const restitution = [textMetric, subjectMetrics.v1, guardMetrics.a, guardMetrics.b].includes(metric) ? restituted.size : 0;
+    const extra = metric === textMetric ? splits + restitution
+      : metric === subjectMetrics.desktop ? Math.min(relocations.size, splits + v1Decrease) : restitution;
     if (!Object.hasOwn(current.metrics, metric)) {
       errors.push(`Baseline: falta el umbral anterior de ${metric}`);
     } else if (current.metrics[metric] > limit + extra) {
@@ -121,7 +140,7 @@ export function compareBaselines(current, previous, content) {
     }
   }
   for (const file of current.sourceTextTests) {
-    if (!previous.sourceTextTests.has(file) && !relocations.has(file)) {
+    if (!previous.sourceTextTests.has(file) && !relocations.has(file) && !restituted.has(file)) {
       errors.push(`Baseline: archivo nuevo en el conjunto base de pruebas de texto: ${file}`);
     }
   }
