@@ -8,6 +8,8 @@ const baselinePath = 'scripts/metrics/ratchet-baseline.json';
 const allowlistPath = 'scripts/metrics/static-guards.allowlist.txt';
 const textMetric = 'F+M';
 const subjectMetrics = { v1: 'F+M:v1', desktop: 'F+M:desktop' };
+// E1: la misma población F/M por CONTENIDO (no por ruta): a = guarda de texto con sujeto V1, b = Desktop, c = guarda estática intencional.
+const guardMetrics = { a: 'F+M:a', b: 'F+M:b', c: 'F+M:c' };
 const metricHeader = 'metric\tvalue\tdetail';
 const summaryHeader = 'directory\tfiles\tC_behaviour\tF_source_text\tM_mixed\tO_other';
 const informationalIds = new Set([
@@ -171,9 +173,13 @@ function readTextTests(summary, files) {
   }
   // 5.ª columna = sujeto derivado por el clasificador; ausente o desconocido => v1 (fail-closed)
   const desktop = rows.filter(([kind, , , , subject]) => (kind === 'F' || kind === 'M') && subject === 'desktop').length;
+  // 7.ª columna = categoría (a|b|c) derivada por el clasificador; ausente o desconocida => a (fail-closed)
+  const byGuard = { a: 0, b: 0, c: 0 };
+  for (const [kind, , , , , , guard] of rows) if (kind === 'F' || kind === 'M') byGuard[guard === 'b' || guard === 'c' ? guard : 'a']++;
   return {
     count: counts.F + counts.M,
     bySubject: { desktop, v1: counts.F + counts.M - desktop },
+    byGuard,
     files: textTestPaths([...observed.F, ...observed.M], 'Clasificador F/M'),
   };
 }
@@ -219,6 +225,10 @@ function main() {
   measured.set(textMetric, textTests.count);
   measured.set(subjectMetrics.v1, textTests.bySubject.v1);
   measured.set(subjectMetrics.desktop, textTests.bySubject.desktop);
+  // Un baseline anterior sin estas claves sigue siendo válido: solo se miden si el baseline las declara.
+  for (const [guard, metric] of Object.entries(guardMetrics)) {
+    if (Object.hasOwn(baseline.metrics, metric)) measured.set(metric, textTests.byGuard[guard]);
+  }
   for (const file of textTests.files) {
     if (!baseline.sourceTextTests.has(file) && !allowlist.has(file)) {
       errors.push(`Prueba de texto nueva (F/M) fuera de la lista: ${file}`);
@@ -241,7 +251,7 @@ function main() {
     for (const error of errors) console.error(error);
     process.exitCode = 1;
   } else {
-    console.log(`PASS trinquete: ${measured.size} métricas, ${textTests.count} pruebas F/M (v1 ${textTests.bySubject.v1}, desktop ${textTests.bySubject.desktop})`);
+    console.log(`PASS trinquete: ${measured.size} métricas, ${textTests.count} pruebas F/M (v1 ${textTests.bySubject.v1}, desktop ${textTests.bySubject.desktop}; por contenido a ${textTests.byGuard.a}, b ${textTests.byGuard.b}, c ${textTests.byGuard.c})`);
   }
 }
 

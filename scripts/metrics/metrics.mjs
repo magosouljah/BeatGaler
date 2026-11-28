@@ -39,6 +39,15 @@ if (on('patches')) {
   // postgres-auth-multiprocess-compat (zona M7.5 fs/JSON). S1/S2 miden definiciones configureX/currentX, no estos accesos.
   const g = count(cloudProd.filter(f => f !== 'cloud-server/postgres-auth-multiprocess-compat.js'), /\.__beatgaler(?!AuthBridge\b)\w+/g);
   out('G1 .__beatgalerX hidden-state accesses (cloud prod JS, excl. AuthBridge + postgres-auth-multiprocess-compat)', g.n, 'files=' + g.files);
+  // G1w (E1): hidden process state that G1 cannot see: module-scope (column 0) WeakSet/WeakMap/Set/Map created empty and kept as a
+  // marker/registry. `let x = new Map()/Set()` is already in S3, so only const/var are counted for Map/Set; WeakSet/WeakMap count for
+  // const/let/var. Constants built with literal contents (`new Set(['a'])`) are excluded. Same exclusion as G1 for the compat file.
+  const gw = cloudProd.filter(f => f !== 'cloud-server/postgres-auth-multiprocess-compat.js');
+  const w1 = count(gw, /^(?:const|var)\s+[\w$]+\s*=\s*new\s+(?:WeakSet|WeakMap|Set|Map)\s*\(\s*\)/gm);
+  const w2 = count(gw, /^let\s+[\w$]+\s*=\s*new\s+(?:WeakSet|WeakMap)\s*\(\s*\)/gm);
+  const wf = new Map();
+  for (const [f, k] of [...w1.per, ...w2.per]) wf.set(f, (wf.get(f) || 0) + k);
+  out('G1w module-level empty WeakSet/WeakMap/Set/Map kept as process state (cloud prod JS, excl. let Map/Set already in S3)', w1.n + w2.n, 'files=' + wf.size + ' ' + [...wf].map(p => p.join(':')).join(' '));
 }
 if (on('singletons')) {
   const a = count(catalog, /^(?:async\s+)?function\s+configure[A-Z]\w*\s*\(/gm);
@@ -76,7 +85,19 @@ if (on('testbags')) {
 if (on('exports')) {
   const dtc = txt('cloud-server/direct-transport-control.js');
   const m = /module\.exports\s*=\s*\{([\s\S]*?)\n\};/.exec(dtc);
-  out('X1 exports of cloud-server/direct-transport-control.js', m ? m[1].split('\n').filter(l => /^\s+[A-Za-z_$]/.test(l)).length : 'n/a', 'lines=' + lines(read(repo, 'cloud-server/direct-transport-control.js')));
+  out('X1 exports of cloud-server/direct-transport-control.js', m ? m[1].split('\n').filter(l => /^\s+[A-Za-z_$]/.test(l)).length : 'n/a', 'lines=' + lines(read(repo, 'cloud-server/direct-transport-control.js')) + ' (legacy: counts public keys AND nested __testing members; see X1p/X1t)');
+  // X1p/X1t (E1): the same block split by indentation (2 spaces = public export key, 4 spaces inside `__testing` = test seam).
+  let pub = 'n/a', seam = 'n/a';
+  if (m) {
+    pub = 0; seam = 0; let inTesting = false;
+    for (const l of m[1].split('\n')) {
+      const top = /^ {2}([A-Za-z_$][\w$]*)/.exec(l);
+      if (top) { inTesting = top[1] === '__testing'; if (!inTesting) pub++; continue; }
+      if (inTesting && /^ {4}[A-Za-z_$]/.test(l)) seam++;
+    }
+  }
+  out('X1p public exports of cloud-server/direct-transport-control.js (excl. __testing)', pub, 'goal ~10');
+  out('X1t __testing members of cloud-server/direct-transport-control.js (test seams; counted in B1 as one bag)', seam, '');
   const sc = txt('cloud-server/server-core.js');
   out('X2 server-core.js lines / top-level functions', lines(read(repo, 'cloud-server/server-core.js')), 'functions=' + (sc.match(/^(?:async\s+)?function\s+\w+/gm) || []).length);
   const c = txt('src/platform/contracts.ts');
@@ -151,7 +172,14 @@ if (on('routes')) {
 }
 if (on('orphans')) {
   // test files that no runner selects: not under a directory-glob runner and not named in any package.json / workflow / suite manifest / script
-  const globRun = f => /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(f) || /^tests\/e2e\/[^/]+\.e2e\.mjs$/.test(f) /* wdio.e2e.conf.mjs glob (Desktop) */ ||/^cloud-server\/tests\/[^/]+\.(test\.(cjs|mjs)|runner\.cjs|integration\.cjs)$/.test(f);
+  // `vitest run <dir>` in a package.json script selects every *.test.ts(x) under <dir> (e.g. test:desktop -> tests/desktop).
+  const vitestDirs = [];
+  for (const pj of ['package.json', 'cloud-server/package.json']) {
+    for (const cmd of Object.values(JSON.parse(read(repo, pj) || '{}').scripts || {})) {
+      for (const m of cmd.matchAll(/\bvitest(?:\.mjs)?\s+run\s+((?:tests|src)\/[\w./-]+)/g)) vitestDirs.push(m[1].replace(/\/$/, '') + '/');
+    }
+  }
+  const globRun = f => vitestDirs.some(d => f.startsWith(d) && /\.test\.tsx?$/.test(f)) || /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(f) || /^tests\/e2e\/[^/]+\.e2e\.mjs$/.test(f) /* wdio.e2e.conf.mjs glob (Desktop) */ ||/^cloud-server\/tests\/[^/]+\.(test\.(cjs|mjs)|runner\.cjs|integration\.cjs)$/.test(f);
   const cfg = ['package.json', 'cloud-server/package.json', 'scripts/catalog-suites.json', ...all.filter(f => /^\.github\/workflows\//.test(f)), ...all.filter(f => /^scripts\/[^/]+\.(mjs|cjs)$/.test(f)), ...all.filter(f => /^wdio\./.test(f)), 'tests/catalog-harness/wdio.catalog-harness.conf.mjs'].map(f => read(repo, f)).join('\n');
   const cand = all.filter(f => /^(tests|cloud-server\/tests)\/.*\.(test|integration|e2e|runner)\.(cjs|mjs|tsx?)$/.test(f));
   const orphans = cand.filter(f => !globRun(f) && !cfg.includes(f.split('/').pop()) && !cfg.includes(f.split('/').pop().replace(/\.tsx?$/, '.js')));
@@ -161,7 +189,11 @@ if (on('orphans')) {
 }
 
 if (on('traces')) {
-  for (const { name, files, lineCount, web, cloud, stale } of measureTraces(repo, all)) {
-    out('T12 ' + name, files, `lines=${lineCount} web=${web} cloud=${cloud} stale=${stale.join(' | ') || '-'}`);
+  let gateways = 0; const gatewayFiles = [];
+  for (const { name, files, lineCount, web, cloud, stale, gateway } of measureTraces(repo, all)) {
+    out('T12 ' + name, files, `lines=${lineCount} web=${web} cloud=${cloud} gateway=${gateway.length} stale=${stale.join(' | ') || '-'}`);
+    gateways += gateway.length; gatewayFiles.push(...gateway.map(g => name[0] + ':' + g));
   }
+  // T12g: hops that only re-export/delegate (modules with no decision). Counted apart; the goal is 0 (meta 12 redefinida).
+  out('T12g gateway hops (modules that only re-export/delegate) across the 3 scenarios', gateways, gatewayFiles.join(' ') || '-');
 }

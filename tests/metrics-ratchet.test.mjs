@@ -33,7 +33,7 @@ function runRatchet(t, {
     'HEAD fixture', 'directory\tfiles\tC_behaviour\tF_source_text\tM_mixed\tO_other',
     `TOTAL\t${f + m}\t0\t${f}\t${m}\t0`,
   ].join('\n');
-  const fileTsv = files.map(([kind, file, subject]) => [kind, file, '1', '', ...(subject ? [subject] : [])].join('\t')).join('\n');
+  const fileTsv = files.map(([kind, file, subject, guard]) => [kind, file, '1', '', ...(subject || guard ? [subject || ''] : []), ...(guard ? ['', guard] : [])].join('\t')).join('\n');
   write('metrics.mjs', `console.log(${JSON.stringify(metrics)});\n`);
   write('src-reach.mjs', `console.log(${JSON.stringify(`HEAD fixture
 import cycles (SCC size>1) in src runtime graph: ${cycles[0]}  files inside cycles: ${cycles[1]}  largest: 9`)});
@@ -265,4 +265,154 @@ test('el mapa de traslados queda congelado: un par nuevo se rechaza', () => {
   previous.sourceTextTests.add('tests/integration/other.test.ts');
   const errors = compareBaselines(current, previous);
   assert.ok(errors.some(error => error.includes(`par de traslado Desktop nuevo tras D22: ${moved} <- ${origin}`)), errors.join('\n'));
+});
+
+// ---- E1: métricas honestas ----
+const metricsDir = fileURLToPath(new URL('../scripts/metrics/', import.meta.url));
+
+function makeRepo(t, files) {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'metrics-e1-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    writeFileSync(path.join(repo, file), text);
+  }
+  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.email=t@example.test', '-c', 'user.name=t', ...a], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'fixture');
+  return repo;
+}
+
+function runScript(repo, script, ...args) {
+  const run = spawnSync(process.execPath, [path.join(metricsDir, script), repo, ...args], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout;
+}
+
+const metricRows = out => Object.fromEntries(out.trim().split(/\r?\n/).slice(2).map(l => l.split('\t'))
+  .map(([label, value, detail]) => [label.split(' ', 1)[0], { value, detail, label }]));
+
+test('E1/O1: `vitest run <dir>` en un script de package.json selecciona las pruebas de ese directorio', t => {
+  const repo = makeRepo(t, {
+    'package.json': JSON.stringify({ scripts: { 'test:desktop': 'vitest run tests/desktop --environment jsdom && node x.mjs' } }),
+    'tests/desktop/inside.test.ts': 'export {};\n',
+    'tests/elsewhere/outside.test.ts': 'export {};\n',
+  });
+  const row = metricRows(runScript(repo, 'metrics.mjs', 'orphans')).O1;
+  assert.equal(row.value, '1');
+  assert.match(row.detail, /tests\/elsewhere\/outside\.test\.ts/);
+  assert.doesNotMatch(row.detail, /inside\.test\.ts/);
+});
+
+test('E1/src-reach: sigue el alias de Vite (index.ts -> index.web.ts) solo en el grafo Web', t => {
+  const files = {
+    'src/main.tsx': "import './app/WebExperience';\nimport './app/DesktopExperience';\n",
+    'src/app/WebExperience.tsx': "import '../platform';\n",
+    'src/app/DesktopExperience.tsx': "import '../desk';\n",
+    'src/desk.ts': 'export const d = 1;\n',
+    'src/platform/index.ts': "import './desktopAdapter';\nimport './webAdapter';\n",
+    'src/platform/index.web.ts': "import './webAdapter';\n",
+    'src/platform/desktopAdapter.ts': 'export const a = 1;\n',
+    'src/platform/webAdapter.ts': 'export const w = 1;\n',
+  };
+  const withAlias = makeRepo(t, { ...files, 'vite.config.ts': 'const x = { to: path.join(platformDir, "index.web.ts"), dir: "platform" };\n' });
+  assert.equal(runScript(withAlias, 'src-reach.mjs', 'unreachable').trim(), '');
+  const desktopOnly = runScript(withAlias, 'src-reach.mjs', 'desktop-only');
+  assert.match(desktopOnly, /src\/platform\/desktopAdapter\.ts/);
+  assert.match(desktopOnly, /src\/platform\/index\.ts/);
+  assert.doesNotMatch(desktopOnly, /index\.web\.ts|webAdapter/);
+  const without = makeRepo(t, files);
+  assert.match(runScript(without, 'src-reach.mjs', 'unreachable'), /src\/platform\/index\.web\.ts/);
+});
+
+test('E1/cloud-reach: las herramientas citadas en docs operativos son declaradas, no código muerto', t => {
+  const repo = makeRepo(t, {
+    'cloud-server/server.js': "require('./live');\n",
+    'cloud-server/live.js': 'module.exports = {};\n',
+    'cloud-server/ops-tool.js': "require('./ops-helper');\n",
+    'cloud-server/ops-helper.js': 'module.exports = {};\n',
+    'cloud-server/scripts/uncited.cjs': "require('../uncited-helper');\n",
+    'cloud-server/uncited-helper.js': 'module.exports = {};\n',
+    'cloud-server/test-only.js': 'module.exports = {};\n',
+    'cloud-server/tests/a.test.cjs': "require('../test-only');\n",
+    'cloud-server/nothing.js': 'module.exports = {};\n',
+    'docs/operations/RUNBOOK.md': 'Run `node cloud-server/ops-tool.js` once.\n',
+    'docs/plans/OLD.md': 'Historic: cloud-server/nothing.js\n',
+  });
+  const names = mode => runScript(repo, 'cloud-reach.mjs', mode).trim().split(/\r?\n/).map(l => l.split('\t')[0]).sort();
+  assert.deepEqual(names('declared-tools'), ['cloud-server/ops-helper.js', 'cloud-server/ops-tool.js']);
+  assert.deepEqual(names('undeclared-tools'), ['cloud-server/uncited-helper.js']);
+  assert.deepEqual(names('tests-only'), ['cloud-server/test-only.js']);
+  const summary = runScript(repo, 'cloud-reach.mjs');
+  assert.match(summary, /declared tools[^\n]*\t2\t/);
+  assert.match(summary, /NOT a declared tool[^\n]*\t3\t/);
+});
+
+test('E1/X1: exports públicos de direct-transport-control separados de los miembros de __testing', t => {
+  const repo = makeRepo(t, {
+    'cloud-server/direct-transport-control.js': [
+      'module.exports = {', '  enabled,', '  poolStatus,', '  __testing: {', '    seamA,', '    setFetch(fn) {', '      impl = fn;', '    },', '    seamC,', '  },', '};', '',
+    ].join('\n'),
+  });
+  const rows = metricRows(runScript(repo, 'metrics.mjs', 'exports'));
+  assert.equal(rows.X1p.value, '2');
+  assert.equal(rows.X1t.value, '3');
+});
+
+test('E1/G1w: WeakSet/Set/Map vacíos de módulo cuentan como estado de proceso; constantes y let ya medidos en S3 no', t => {
+  const repo = makeRepo(t, {
+    'cloud-server/state.js': [
+      'const marks = new WeakSet();', 'const registry = new Map();', 'var seen = new Set();', 'let weakLet = new WeakMap();',
+      "const KINDS = new Set(['a', 'b']);", 'let mapLet = new Map();', '  const nested = new Set();',
+      'module.exports = {};', '',
+    ].join('\n'),
+  });
+  assert.equal(metricRows(runScript(repo, 'metrics.mjs', 'patches')).G1w.value, '4');
+  assert.equal(metricRows(runScript(repo, 'metrics.mjs', 'singletons')).S3.value, '1');
+});
+
+test('E1/T12g: un módulo que solo reexporta o delega es pasarela; uno con lógica no', async () => {
+  const { isGatewayModule } = await import('../scripts/metrics/trace-files.mjs');
+  assert.equal(isGatewayModule("'use strict';\nmodule.exports = require('./real');\n"), true);
+  assert.equal(isGatewayModule("export * from './real';\nexport type { T } from './types';\n"), true);
+  assert.equal(isGatewayModule("const a = require('./a');\nconst { b } = require('./b');\nmodule.exports = {\n  a,\n  b,\n  c: require('./c').c,\n};\n"), true);
+  assert.equal(isGatewayModule("const a = require('./a');\nmodule.exports = { run: () => a.run() };\n"), false);
+  assert.equal(isGatewayModule("const a = require('./a');\nfunction go() { return a.go(); }\nmodule.exports = { go };\n"), false);
+  assert.equal(isGatewayModule('// comentario\n'), false);
+});
+
+test('E1/F+M: la categoría sale del contenido y de la lista permitida, no de la ruta tests/desktop', t => {
+  const fn = ['read', 'FileSync'].join('');
+  const reader = lit => `import { ${fn} } from 'node:fs';\nconst s = ${fn}(${lit}, 'utf8');\n`;
+  const repo = makeRepo(t, {
+    'src/main.tsx': "import './app/WebExperience';\nimport './app/DesktopExperience';\n",
+    'src/app/WebExperience.tsx': "import '../web';\n",
+    'src/app/DesktopExperience.tsx': "import '../desk';\n",
+    'src/web.ts': 'export const a = 1;\n',
+    'src/desk.ts': 'export const b = 1;\n',
+    'tests/desktop/readsV1.test.ts': reader('"src/web.ts"'),
+    'tests/desktop/readsDesktop.test.ts': reader('"src/desk.ts"'),
+    'tests/integration/desktopByContent.test.ts': reader('"src/desk.ts"'),
+    'tests/integration/intentional.test.ts': reader('"src/web.ts"'),
+    'tests/integration/plainV1.test.ts': reader('"src/web.ts"'),
+    'scripts/metrics/static-guards.allowlist.txt': '# guardas\ntests/integration/intentional.test.ts\n',
+  });
+  const cols = Object.fromEntries(runScript(repo, 'classify-tests.mjs', 'files').trim().split(/\r?\n/).map(l => l.split('\t'))
+    .map(c => [path.basename(c[1]), { subject: c[4], content: c[5], guard: c[6], dir: c[7] }]));
+  assert.deepEqual(cols['readsV1.test.ts'], { subject: 'desktop', content: 'v1', guard: 'a', dir: 'tests/desktop' });
+  assert.deepEqual(cols['readsDesktop.test.ts'], { subject: 'desktop', content: 'desktop', guard: 'b', dir: 'tests/desktop' });
+  assert.equal(cols['desktopByContent.test.ts'].guard, 'b');
+  assert.equal(cols['intentional.test.ts'].guard, 'c');
+  assert.equal(cols['plainV1.test.ts'].guard, 'a');
+});
+
+test('E1/F+M: el trinquete mide F+M:a/b/c aparte; sin la 7.ª columna todo cuenta como (a)', t => {
+  const withGuards = { baselineExtra: { 'F+M:a': 0, 'F+M:c': 1 } };
+  const ok = runRatchet(t, { ...withGuards, files: [['F', originalGuard, undefined, 'c']] });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /por contenido a 0, b 0, c 1/);
+  const fail = runRatchet(t, { ...withGuards, files: [['F', originalGuard]] });
+  assert.equal(fail.status, 1);
+  assert.match(fail.stderr, /F\+M:a sube de 0 a 1/);
 });
