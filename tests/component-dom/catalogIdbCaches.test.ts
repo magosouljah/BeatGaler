@@ -2,7 +2,7 @@
 // M3.6 — Caracterización de los adaptadores IndexedDB de las tres cachés locales del catálogo Web (arranque rápido E66, prefijos E71,
 // portadas E79) sobre un doble mínimo de IndexedDB (tests/helpers/fakeIndexedDb.ts). Fijan lo OBSERVABLE: nombre de base de datos, stores, versión,
 // claves, formato de los registros, orden de expulsión y qué hace cada caché ante un fallo de IndexedDB. Escritas contra el código previo a la
-// refactorización y deben seguir en verde después. Las DIFERENCIAS entre cachés son intencionadas aquí (se conservan, no se unifican).
+// refactorización y deben seguir en verde después, con las correcciones de confirmación y plazo de X34.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeIndexedDb, quotaError } from "../helpers/fakeIndexedDb";
 import { createFirstBlockCache, entryKey, indexedDbFirstBlockBackend, type FirstBlockIdentity } from "../../src/features/library/catalog/catalogFirstBlockCache";
@@ -11,12 +11,21 @@ import { createArtworkCache } from "../../src/features/library/catalog/catalogAr
 import type { CatalogPage } from "../../src/features/library/catalog/catalogApi";
 import { Sha256 } from "../../src/features/library/catalog/catalogTransfer";
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+async function expectAtDeadline<T>(operation: Promise<T>, expected: T) {
+  const pending = Symbol("pending");
+  let result: T | typeof pending = pending;
+  void operation.then((value) => { result = value; });
+  await vi.advanceTimersByTimeAsync(249);
+  expect(result).toBe(pending);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(result).toEqual(expected);
+}
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
 const sha = (b: Uint8Array) => new Sha256().update(b).digestHex();
 const bytesOf = (n: number, salt = 1) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = (i * 31 + salt * 7) & 0xff; return b; };
 const blob = (n: number, fill = 7) => new Blob([new Uint8Array(n).fill(fill)]);
-const disk = async (idb: ReturnType<typeof createFakeIndexedDb>, db: string, store: string) => { await settle(); return idb.dump(db, store); }; // las peticiones de prefijos se resuelven antes de confirmar la transacción
+const disk = async (idb: ReturnType<typeof createFakeIndexedDb>, db: string, store: string) => { await settle(); return idb.dump(db, store); };
 const sortedKeys = (m: Map<string, unknown> | undefined) => [...(m?.keys() ?? [])].sort();
 
 // ---------------------------------------------------------------- arranque rápido (E66)
@@ -96,6 +105,13 @@ describe("IndexedDB · arranque rápido (primer bloque)", () => {
     expect(h.closed).toBe(true);
     expect(await cache.read(ID, "q")).not.toBeNull(); expect(idb.opens.length).toBe(2);
   });
+
+  it("si open no responde, devuelve ausencia y rechaza la escritura a los 250 ms", async () => {
+    vi.useFakeTimers();
+    const { idb, cache } = firstBlock();
+    idb.faults.hangOpen = true;
+    await expectAtDeadline(Promise.all([cache.read(ID, "q"), cache.write(ID, "q", page())]), [null, { ok: false, reason: "error" }]);
+  });
 });
 
 // ---------------------------------------------------------------- prefijos (E71)
@@ -161,22 +177,39 @@ describe("IndexedDB · prefijos de audio", () => {
     expect(await re.get("a", sha(g))).toBeNull();
   });
 
-  it("errores de escritura: petición fallida → put=false (rejected); transacción abortada TRAS el éxito de la petición → put=true pero nada queda en disco (asimetría respecto a portadas)", async () => {
+  it("devuelve put=false si falla la petición o si se aborta la transacción después del éxito de la petición", async () => {
     const { idb, cache } = prefix(); const [f1, f2] = [bytesOf(1000, 1), bytesOf(1000, 2)];
     await putPrefix(cache, f1); // carga el índice y crea la base
     idb.faults.failRequest = ({ op }) => (op === "put" ? quotaError() : null);
     expect(await putPrefix(cache, f2)).toBe(false); expect(cache.metrics.rejected).toBe(1);
     idb.faults.failRequest = undefined;
     idb.faults.abortTx = ({ mode }) => (mode === "readwrite" ? quotaError() : null);
-    expect(await putPrefix(cache, f2)).toBe(true);
+    expect(await putPrefix(cache, f2)).toBe(false);
+    expect(cache.metrics).toMatchObject({ puts: 1, rejected: 2, entries: 1 });
     expect(sortedKeys(await disk(idb, PDB, "prefixes"))).toEqual([`a|${sha(f1)}`]);
   });
 
-  it("lectura que no responde → miss al cabo de ~250 ms (sin bloquear la reproducción)", async () => {
+  it("si el índice no responde, devuelve las claves disponibles a los 250 ms", async () => {
+    const { idb, cache } = prefix();
+    idb.faults.hangTx = true;
+    vi.useFakeTimers();
+    await expectAtDeadline(cache.keys("a"), new Set());
+    expect(cache.available).toBe(false);
+  });
+
+  it("si open no responde, devuelve ausencia y rechaza el put a los 250 ms", async () => {
+    vi.useFakeTimers();
+    const { idb, cache } = prefix();
+    idb.faults.hangOpen = true;
+    const f = bytesOf(1000);
+    await expectAtDeadline(Promise.all([cache.get("a", sha(f)), putPrefix(cache, f)]), [null, false]);
+  });
+
+  it("lectura que no responde → miss al cabo de 250 ms", async () => {
     const { idb, cache } = prefix(); const f = bytesOf(1000, 1); await putPrefix(cache, f);
-    idb.faults.hangTx = true; const t0 = Date.now();
-    expect(await prefix({}, idb).cache.get("a", sha(f))).toBeNull();
-    const dt = Date.now() - t0; expect(dt).toBeGreaterThanOrEqual(200); expect(dt).toBeLessThan(1500);
+    idb.faults.hangTx = true;
+    vi.useFakeTimers();
+    await expectAtDeadline(prefix({}, idb).cache.get("a", sha(f)), null);
   });
 });
 
@@ -241,10 +274,12 @@ describe("IndexedDB · portadas originales", () => {
     expect(idb.dump(ADB, "meta")!.size + idb.dump(ADB, "blobs")!.size).toBe(0); expect(cache.metrics).toMatchObject({ misses: 1, entries: 0, bytes: 0 });
   });
 
-  it("abrir no responde → tras ~1 s el índice cae a memoria y la Gallery no se bloquea", async () => {
-    const { idb, cache } = artwork(); idb.faults.hangOpen = true; const t0 = Date.now();
-    expect(await cache.put({ key: "k1", account: "A", beatId: "b1", blob: blob(10) })).toBe(true);
-    const dt = Date.now() - t0; expect(dt).toBeGreaterThanOrEqual(900); expect(dt).toBeLessThan(3000);
+  it("si open no responde, devuelve ausencia y rechaza el put a los 250 ms", async () => {
+    vi.useFakeTimers();
+    const { idb, cache } = artwork();
+    idb.faults.hangOpen = true;
+    const entry = { key: "k1", account: "A", beatId: "b1", blob: blob(10) };
+    await expectAtDeadline(Promise.all([cache.get("k1"), cache.put(entry)]), [null, false]);
   });
 });
 
