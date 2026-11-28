@@ -41,7 +41,7 @@ test('M7.1e: login, sesión y lifecycle con revocación PostgreSQL desde otro pr
       assert.equal((await b.post('sessions', {}, token, 401)).code, 'SESSION_REVOKED');
     }
     assert.deepEqual(await sessionHashes(pool, account), []);
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('M7.1e: cambio escalonado de email con reenvío, rotación del código y revocación', async () => {

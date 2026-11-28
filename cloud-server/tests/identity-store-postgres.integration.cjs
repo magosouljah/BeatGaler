@@ -43,7 +43,7 @@ test('M7.4-char: el almacén es local a cada proceso: sesión y usuario ajenos s
     assert.match(await signIn(fresh, late), /^[A-Za-z0-9_-]{43}$/);
     // Un proceso nuevo sí recibe las sesiones vigentes de PostgreSQL.
     assert.ok((await fresh.post('sessions', {}, tokenA)).sessions.some(session => session.current));
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('M7.4-char: la respuesta de password/change sale con la contraseña ya confirmada en PostgreSQL', async () => {

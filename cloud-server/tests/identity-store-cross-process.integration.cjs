@@ -1,5 +1,8 @@
 'use strict';
 
+// M7.4d-d0 caracteriza dos Clouds de forma deliberada. El arnés con centinela
+// omite la guarda d1 mediante una opción explícita del proceso de prueba.
+
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const test = require('node:test');
@@ -41,7 +44,7 @@ test('X87b: A sigue aceptando la contraseña antigua después de cambiarla en B'
     // El login de A con la clave antigua no deshace el cambio duradero.
     await a.stop();
     await signIn(await start('a'), account, { secret: newPassword });
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('X87: el cambio de correo en B revoca la sesión en A y A rechaza ambos correos hasta reiniciar', async () => {
@@ -70,7 +73,7 @@ test('X87: el cambio de correo en B revoca la sesión en A y A rechaza ambos cor
     await rejectsLogin(restarted, account);
     const newTokenA = await signIn(restarted, account, { email });
     assert.equal((await restarted.post('lifecycle/status', {}, newTokenA)).email_verified, true);
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('X87: el borrado de cuenta en B revoca la sesión que A ya conocía', async () => {
@@ -87,7 +90,7 @@ test('X87: el borrado de cuenta en B revoca la sesión que A ya conocía', async
 
     assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_REVOKED');
     assert.deepEqual(await sessionHashes(pool, account), []);
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('X87: una identidad insertada por SQL permanece invisible para A y B vivos', async () => {
@@ -99,7 +102,7 @@ test('X87: una identidad insertada por SQL permanece invisible para A y B vivos'
     await rejectsLogin(b, late);
     await a.stop();
     await signIn(await start('a'), late);
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('X87: una contraseña actualizada por SQL conserva el valor anterior en A y B vivos', async () => {
@@ -121,7 +124,7 @@ test('X87: una contraseña actualizada por SQL conserva el valor anterior en A y
     const restarted = await start('a');
     await rejectsLogin(restarted, account);
     await signIn(restarted, account, { secret: newPassword });
-  });
+  }, { characterizeMultipleClouds: true });
 });
 
 test('X87: parar y arrancar A recupera las sesiones vigentes de A y B', async () => {
@@ -142,5 +145,5 @@ test('X87: parar y arrancar A recupera las sesiones vigentes de A y B', async ()
       assert.equal(resumed.user.id, account.id);
     }
     assert.equal((await b.post('lifecycle/status', {}, tokenB)).ok, true);
-  });
+  }, { characterizeMultipleClouds: true });
 });
