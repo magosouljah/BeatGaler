@@ -11,6 +11,15 @@
 - **Estado persistente** (sesiones, vínculos de instalación, snapshots JSON, ciclo de vida, diagnóstico Direct): `/var/lib/beatgaler/state` (`BEATGALER_STATE_DIR`). Transporte (pool, MASTER, vaults): `/var/lib/beatgaler/runtime`. Ninguno vive dentro de una release.
 - Arranque: `/usr/local/bin/beatgaler-start cloud|worker`, instalado desde `deploy/aws/beatgaler-start.sh` del SHA activo. Sin secretos en el script: los lee de `/etc/beatgaler-direct.env`, `/etc/beatgaler-production.env`, `/etc/beatgaler-oauth.env`, Secrets Manager y `LoadCredential`.
 
+## Un solo Cloud por autoridad PostgreSQL (M7.4d)
+
+- **Invariante:** un único proceso Cloud por autoridad PostgreSQL. Lo impone `cloud-server/single-cloud-guard.js`: advisory lock `0x424753434c4f5544` en un cliente dedicado, tomado antes de escuchar. Un segundo Cloud reintenta 30 s y sale con `STOP-ENV CLOUD_AUTHORITY_ALREADY_HELD`; si el Cloud pierde el lock (cae la conexión) drena y sale con código 1. El worker (`beatgaler-catalog-worker`) no lo toma.
+- **Nota operativa:** el SQL de identidad hecho fuera del Cloud (SQL manual, `native-cli --reset`) con el Cloud vivo **no se ve hasta reiniciarlo** (el almacén de identidad es por proceso). Con dos procesos la contraseña antigua seguiría valiendo en el que no la cambió (X87/X110); por eso existe la guarda. X87 queda **acotada**, no cerrada: la solución completa (lectura por fila) es M7.5n-n5.
+- **Requisitos para DESPLEGAR la guarda (NO VERIFICADOS; los confirma el propietario):**
+  1. `Restart=` en `beatgaler-cloud.service` (unidad no versionada). Sin él, al perder el lock el Cloud queda caído.
+  2. Confirmar por lectura en el host (A5) que corre un solo Cloud y que la base no la comparte otro entorno: `systemctl cat beatgaler-cloud beatgaler-catalog-worker`, `pgrep -fa 'cloud-server/server.js'`, `nginx -T` (upstream/`proxy_pass`).
+  3. Comportamiento ante failover o reinicio de RDS: el Cloud sale y systemd lo reinicia.
+
 ## Desplegar
 
 ```bash
