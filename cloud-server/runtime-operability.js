@@ -151,7 +151,7 @@ function listenWithRuntime(app, runtime, ...args) {
   if (!runtime) return app.listen(...args);
   installRoutesAndProxy(app, runtime.config);
   const server = configureHttpServer(app.listen(...args), runtime.config);
-  installGracefulShutdown(server, { processLike: runtime.processLike, config: runtime.config, logger: runtime.logger });
+  runtime.shutdown = installGracefulShutdown(server, { processLike: runtime.processLike, config: runtime.config, logger: runtime.logger });
   return server;
 }
 

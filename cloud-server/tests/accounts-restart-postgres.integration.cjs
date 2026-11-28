@@ -68,5 +68,5 @@ test('M7.1f: dos procesos guardan deltas y el reinicio recupera sesiones, overri
     assert.equal((await login(restarted, deletedAccount, { status: 401 })).error, 'Invalid email or password.');
     assert.equal((await login(restarted, resetAccount, { status: 401 })).error, 'Invalid email or password.');
     await signIn(restarted, resetAccount, { secret: newPassword });
-  });
+  }, { characterizeMultipleClouds: true });
 });
