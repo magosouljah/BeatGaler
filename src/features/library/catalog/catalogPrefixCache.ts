@@ -4,11 +4,11 @@
 // vuelve a verificar el archivo entero mientras suena (SHA progresivo) y una discrepancia borra la entrada.
 // Memoria y disco acotados: LRU por bytes (límite configurable); en memoria solo un índice pequeño, los bytes viven en IndexedDB.
 // Fallos de IndexedDB (privado, cuota, bloqueo) = caché vacía: nunca bloquean la reproducción.
-import { createIdbConnection, evictLeastRecentlyUsed, resolveIdbFactory, safe } from "./catalogIdb";
+import { CATALOG_IDB_TIMEOUTS, IdbTimeoutError, createIdbConnection, evictLeastRecentlyUsed, resolveIdbFactory, safe } from "./catalogIdb";
 import { Sha256 } from "./catalogTransfer";
 
 export const PREFIX_BYTES = 128 * 1024;
-export const PREFIX_CACHE_DEFAULTS = Object.freeze({ maxBytes: 256 * 1024 * 1024, readTimeoutMs: 250, dbName: "beatgaler-catalog-prefix", store: "prefixes" });
+export const PREFIX_CACHE_DEFAULTS = Object.freeze({ maxBytes: 256 * 1024 * 1024, timeouts: CATALOG_IDB_TIMEOUTS.prefix, dbName: "beatgaler-catalog-prefix", store: "prefixes" });
 
 export interface PrefixEntry { account: string; fileSha256: string; fileSize: number; prefixSha256: string; bytes: Uint8Array; storedAt: number; lastUsed: number; source: "upload" | "pack" | "stream" }
 export interface PrefixCacheMetrics { hits: number; misses: number; puts: number; evictions: number; rejected: number; bytes: number; entries: number }
@@ -49,24 +49,27 @@ function memoryBackend(): Backend {
   };
 }
 
-function indexedDbBackend(factory: IDBFactory | null, dbName: string, store: string, timeoutMs: number): Backend | null {
+function indexedDbBackend(factory: IDBFactory | null, dbName: string, store: string): Backend | null {
   if (!factory) return null;
-  // Política propia: plazo por operación (lectura `timeoutMs`, escritura ×8), la operación acaba en el onsuccess de la petición (antes de confirmar la
-  // transacción), el rechazo de open() queda cacheado y no hay onversionchange. Las claves son fuera de línea (`cuenta|sha`).
-  const conn = createIdbConnection({ factory, name: dbName, version: 1, stores: [{ name: store }], timeoutMs, settle: "request", retryOpen: false, closeOnVersionChange: false });
+  // El rechazo de open() queda cacheado y no hay onversionchange. Las claves son fuera de línea (`cuenta|sha`).
+  const conn = createIdbConnection({ factory, name: dbName, version: 1, stores: [{ name: store }], settle: "request", retryOpen: false, closeOnVersionChange: false, timeouts: CATALOG_IDB_TIMEOUTS.prefix });
   const run = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> => conn.run<T>(mode, [store], (t) => fn(t.objectStore(store))) as Promise<T>;
   return {
     async get(k) { const v = await run<PrefixEntry | undefined>("readonly", (s) => s.get(k) as IDBRequest<PrefixEntry | undefined>); return v ? { ...v, bytes: new Uint8Array(v.bytes) } : null; },
-    async set(k, v) { await run("readwrite", (s) => s.put(v, k)); },
+    async set(k, v) { await conn.run("readwrite", [store], (t) => t.objectStore(store).put(v, k), "transaction"); },
     async delete(k) { await run("readwrite", (s) => s.delete(k)); },
     async index() {
       const out: Array<{ key: string; size: number; lastUsed: number; account: string; fileSha256: string }> = [];
-      const db = await conn.open(); // el recorrido del índice no lleva plazo (como antes)
-      await new Promise<void>((resolve, reject) => {
-        const req = db.transaction(store, "readonly").objectStore(store).openCursor();
-        req.onsuccess = () => { const c = req.result; if (!c) { resolve(); return; } const v = c.value as PrefixEntry; out.push({ key: String(c.key), size: v.bytes.byteLength, lastUsed: v.lastUsed, account: v.account, fileSha256: v.fileSha256 }); c.continue(); };
-        req.onerror = () => reject(req.error);
-      });
+      await conn.run("readonly", [store], (t) => {
+        const req = t.objectStore(store).openCursor();
+        req.onsuccess = () => {
+          const c = req.result;
+          if (!c) return;
+          const v = c.value as PrefixEntry;
+          out.push({ key: String(c.key), size: v.bytes.byteLength, lastUsed: v.lastUsed, account: v.account, fileSha256: v.fileSha256 });
+          c.continue();
+        };
+      }, "transaction", CATALOG_IDB_TIMEOUTS.prefix.index);
       return out;
     },
   };
@@ -75,17 +78,29 @@ function indexedDbBackend(factory: IDBFactory | null, dbName: string, store: str
 export function createPrefixCache(options: { maxBytes?: number; backend?: "memory" | "indexeddb"; now?: () => number; dbName?: string; /** IDBFactory inyectable (pruebas); por defecto el global. */ idb?: IDBFactory | null } = {}): PrefixCache {
   const maxBytes = options.maxBytes ?? PREFIX_CACHE_DEFAULTS.maxBytes;
   const now = options.now ?? (() => Date.now());
-  const idb = options.backend === "memory" ? null : indexedDbBackend(resolveIdbFactory(options.idb), options.dbName ?? PREFIX_CACHE_DEFAULTS.dbName, PREFIX_CACHE_DEFAULTS.store, PREFIX_CACHE_DEFAULTS.readTimeoutMs);
+  const idb = options.backend === "memory" ? null : indexedDbBackend(resolveIdbFactory(options.idb), options.dbName ?? PREFIX_CACHE_DEFAULTS.dbName, PREFIX_CACHE_DEFAULTS.store);
   let backend: Backend = idb ?? memoryBackend();
   let broken = false;
   const metrics: PrefixCacheMetrics = { hits: 0, misses: 0, puts: 0, evictions: 0, rejected: 0, bytes: 0, entries: 0 };
   // Índice en memoria (sin bytes): tamaño + último uso por clave, cargado perezosamente una vez.
   let index: Map<string, { size: number; lastUsed: number; account: string; fileSha256: string }> | null = null;
-  const loadIndex = async () => {
-    if (index) return index;
-    try { index = new Map((await backend.index()).map((e) => [e.key, e])); } catch { broken = true; backend = memoryBackend(); index = new Map(); }
-    metrics.entries = index.size; metrics.bytes = [...index.values()].reduce((n, e) => n + e.size, 0);
-    return index;
+  type IndexMap = Map<string, { size: number; lastUsed: number; account: string; fileSha256: string }>;
+  let loading: Promise<IndexMap> | null = null; // una sola carga en curso, compartida por todas las llamadas
+  const loadIndex = (): Promise<IndexMap> => {
+    if (index) return Promise.resolve(index);
+    return loading ??= (async (): Promise<IndexMap> => {
+      try {
+        index = new Map((await backend.index()).map((e) => [e.key, e]));
+      } catch (e) {
+        // Un plazo vencido no apaga la caché ni la pasa a memoria: esta llamada ve un índice vacío y la siguiente vuelve a intentar.
+        if (e instanceof IdbTimeoutError) return new Map();
+        broken = true;
+        backend = memoryBackend();
+        index = new Map();
+      } finally { loading = null; }
+      metrics.entries = index.size; metrics.bytes = [...index.values()].reduce((n, e) => n + e.size, 0);
+      return index;
+    })();
   };
 
   async function evict(): Promise<void> {
@@ -101,7 +116,8 @@ export function createPrefixCache(options: { maxBytes?: number; backend?: "memor
     const v = await safe(() => backend.get(k), null);
     if (!v || v.account !== account || v.fileSha256 !== fileSha256 || hashOf(v.bytes) !== v.prefixSha256) { if (v) await drop(account, fileSha256); metrics.misses++; return null; }
     metrics.hits++;
-    const idx = await loadIndex(); const e = idx.get(k); if (e) e.lastUsed = now();
+    // Un acierto no espera el índice: el último uso se anota cuando el índice esté (carga compartida, con su propio plazo).
+    const used = now(); void loadIndex().then((idx) => { const e = idx.get(k); if (e) e.lastUsed = used; });
     return v;
   }
   async function put(input: { account: string; fileSha256: string; fileSize: number; bytes: Uint8Array; prefixSha256?: string | null; source: PrefixEntry["source"] }): Promise<boolean> {
