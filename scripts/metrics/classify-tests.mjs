@@ -1,5 +1,5 @@
 // classify-tests.mjs <repo> [summary|files|F|M|C|O|json]
-// Deterministic, read-only classification of every tracked test file.
+// Deterministic, read-only classification of tracked tests and pending D22 destinations.
 //   C  behaviour  : imports/requires/spawns product code and does NOT read product source as text
 //   F  source-text: reads product source files as text (readFileSync/readFile/?raw) and does not execute product code
 //   M  mixed      : both
@@ -14,6 +14,7 @@
 // imported from a relative product module. Known gap: a spawn aimed at a reader (node -e "readFileSync(...)", grep over
 // source) is exempt like any spawn line; the imported module is not inspected for readFile.
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { repoArg, tracked, read, head } from './lib.mjs';
@@ -23,6 +24,7 @@ const mode = process.argv[3] || 'summary';
 const DIRS = [
   ['tests/component-dom', f => /^tests\/component-dom\/[^/]+\.test\.tsx?$/.test(f)],
   ['tests/integration', f => /^tests\/integration\/[^/]+\.test\.tsx?$/.test(f)],
+  ['tests/desktop', f => /^tests\/desktop\/[^/]+\.test\.tsx?$/.test(f)],
   ['tests/unit+component', f => /^tests\/(unit|component)\/[^/]+\.test\.tsx?$/.test(f)],
   ['tests/e2e-web', f => /^tests\/e2e-web\/[^/]+\.(test|e2e)\.(mjs|cjs)$/.test(f)],
   ['tests/e2e (Desktop)', f => /^tests\/e2e\/[^/]+\.e2e\.mjs$/.test(f)],
@@ -32,7 +34,7 @@ const DIRS = [
   ['cloud-server/tests', f => /^cloud-server\/tests\/[^/]+\.(test|integration|runner)\.(cjs|mjs)$/.test(f)],
   ['cloud-server/tests/catalog', f => /^cloud-server\/tests\/catalog\/[^/]+\.(test|integration)\.cjs$/.test(f)],
   ['cloud-server/tests/catalog-harness', f => /^cloud-server\/tests\/catalog-harness\/[^/]+\.(test|integration)\.cjs$/.test(f)],
-  ['scripts (guards)', f => /^scripts\/(regression-[^/]+|test-[^/]+|[^/]+\.test)\.(mjs|cjs|ts)$/.test(f) || f === 'scripts/run-regressions.mjs' || /^scripts\/catalog-bench\/[^/]+\.test\.cjs$/.test(f)],
+  ['scripts (guards)', f => /^scripts\/(regression-[^/]+|test-[^/]+|[^/]+\.test|run-regressions(?:-desktop)?)\.(mjs|cjs|ts)$/.test(f) || /^scripts\/catalog-bench\/[^/]+\.test\.cjs$/.test(f)],
 ];
 
 const Q = '[\'"`]';
@@ -173,7 +175,10 @@ export function subjectOf(text, isDesktopSrc = f => desktopOnlySrc().has(f)) {
 }
 
 const rows = [];
-const files = tracked(repo, 'tests', 'cloud-server/tests', 'scripts');
+// Include new worktree tests so the ratchet can be checked before the integrator commits.
+const added = execFileSync('git', ['-C', repo, '-c', 'core.quotepath=off', 'ls-files', '--others', '--exclude-standard', '-z', '--', 'tests/desktop', 'scripts/run-regressions-desktop.mjs'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+const files = [...new Set([...tracked(repo, 'tests', 'cloud-server/tests', 'scripts'), ...added])]
+  .filter(f => existsSync(path.join(repo, f))).sort();
 for (const [dir, pred] of DIRS) {
   for (const f of files.filter(pred)) {
     const t = read(repo, f);
@@ -187,7 +192,8 @@ for (const [dir, pred] of DIRS) {
     const executes = importLines.some(l => IMPORT_PRODUCT.test(l)) || SPAWN.test(t) || WDIO.test(t);
     const kind = readsSource && executes ? 'M' : readsSource ? 'F' : executes ? 'C' : 'O';
     const reads = (t.match(/\b(readFileSync|readFile)\s*\(/g) || []).length;
-    const subject = kind === 'F' || kind === 'M' ? subjectOf(t) : '';
+    const hasDesktopEntry = dir === 'tests/desktop' || f === 'scripts/run-regressions-desktop.mjs';
+    const subject = kind === 'F' || kind === 'M' ? hasDesktopEntry ? 'desktop' : subjectOf(t) : '';
     rows.push({ dir, file: f, kind, reads, evidence: evidence.slice(0, 140), subject });
   }
 }

@@ -54,25 +54,72 @@ function textTestPaths(paths, label) {
 }
 
 function parseBaseline(json) {
-  const { metrics, sourceTextTests } = JSON.parse(json);
+  const { metrics, sourceTextTests, desktopRelocations = {} } = JSON.parse(json);
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)
     || !Object.hasOwn(metrics, textMetric) || Object.values(metrics).some(value => !isCount(value))) {
     throw new Error(`${baselinePath}: se esperan umbrales enteros, incluido ${textMetric}`);
   }
-  return { metrics, sourceTextTests: textTestPaths(sourceTextTests, baselinePath) };
+  const files = textTestPaths(sourceTextTests, baselinePath);
+  for (const [destination, origin] of Object.entries(desktopRelocations)) {
+    const regressionSplit = destination === 'scripts/run-regressions-desktop.mjs'
+      && origin === 'scripts/run-regressions.mjs';
+    const vitestMove = typeof origin === 'string'
+      && /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(origin)
+      && destination === `tests/desktop/${path.posix.basename(origin)}`;
+    if (!regressionSplit && !vitestMove) throw new Error(`Traslado Desktop inválido: ${destination}`);
+  }
+  return { metrics, sourceTextTests: files, desktopRelocations };
 }
 
-export function compareBaselines(current, previous) {
+const importLine = /^import\s/;
+const normalizedLines = text => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+
+// D22-c: un traslado Vitest solo es válido si cada línea del destino (salvo imports) ya existía en el origen del ref.
+function relocationContentErrors(destination, origin, content) {
+  if (destination === 'scripts/run-regressions-desktop.mjs') return [];
+  const originText = content.readOrigin(origin);
+  const destinationText = content.readDestination(destination);
+  if (originText === undefined || destinationText === undefined) {
+    return [`Traslado Desktop sin contenido verificable: ${destination}`];
+  }
+  const known = new Set(normalizedLines(originText));
+  const foreign = normalizedLines(destinationText).filter(line => !importLine.test(line) && !known.has(line));
+  return foreign.length
+    ? [`Traslado Desktop con contenido que no existía en ${origin}: ${destination} (${foreign.length} línea(s), p. ej. ${foreign[0]})`]
+    : [];
+}
+
+export function compareBaselines(current, previous, content) {
   const errors = [];
+  // D22-c: el mapa de traslados queda congelado: si el baseline anterior ya lo declara, no admite pares nuevos.
+  const frozen = Object.keys(previous.desktopRelocations ?? {});
+  if (frozen.length) {
+    for (const [destination, origin] of Object.entries(current.desktopRelocations ?? {})) {
+      if (previous.desktopRelocations[destination] !== origin) {
+        errors.push(`Baseline: par de traslado Desktop nuevo tras D22: ${destination} <- ${origin}`);
+      }
+    }
+  }
+  // D22: only named paths already present in the historical baseline can migrate.
+  const relocations = new Map(Object.entries(current.desktopRelocations ?? {})
+    .filter(([destination, origin]) => current.sourceTextTests.has(destination)
+      && !previous.sourceTextTests.has(destination) && previous.sourceTextTests.has(origin)));
+  if (content) {
+    for (const [destination, origin] of relocations) errors.push(...relocationContentErrors(destination, origin, content));
+  }
+  const splits = [...relocations.values()].filter(origin => current.sourceTextTests.has(origin)).length;
+  const v1Decrease = Math.max(0, (previous.metrics[subjectMetrics.v1] ?? 0) - (current.metrics[subjectMetrics.v1] ?? 0));
   for (const [metric, limit] of Object.entries(previous.metrics)) {
+    const extra = metric === textMetric ? splits
+      : metric === subjectMetrics.desktop ? Math.min(relocations.size, splits + v1Decrease) : 0;
     if (!Object.hasOwn(current.metrics, metric)) {
       errors.push(`Baseline: falta el umbral anterior de ${metric}`);
-    } else if (current.metrics[metric] > limit) {
-      errors.push(`Baseline: ${metric} sube de ${limit} a ${current.metrics[metric]}`);
+    } else if (current.metrics[metric] > limit + extra) {
+      errors.push(`Baseline: ${metric} sube de ${limit + extra} a ${current.metrics[metric]}`);
     }
   }
   for (const file of current.sourceTextTests) {
-    if (!previous.sourceTextTests.has(file)) {
+    if (!previous.sourceTextTests.has(file) && !relocations.has(file)) {
       errors.push(`Baseline: archivo nuevo en el conjunto base de pruebas de texto: ${file}`);
     }
   }
@@ -150,7 +197,18 @@ function main() {
   const errors = [];
   if (values.against !== undefined) {
     const previous = readPreviousBaseline(repo, values.against);
-    if (previous) errors.push(...compareBaselines(baseline, previous));
+    if (previous) {
+      const commit = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${values.against}^{commit}`], { encoding: 'utf8' }).trim();
+      const readOrigin = origin => {
+        try {
+          return execFileSync('git', ['-C', repo, 'show', `${commit}:${origin}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+        } catch { return undefined; }
+      };
+      const readDestination = destination => {
+        try { return read(destination); } catch { return undefined; }
+      };
+      errors.push(...compareBaselines(baseline, previous, { readOrigin, readDestination }));
+    }
   }
   const measured = readMetrics(run('metrics.mjs'), baseline.metrics, errors);
   // Métrica 7: ciclos de importación del grafo de ejecución de src (src-reach cycles): nº de ciclos y archivos dentro de ciclos.

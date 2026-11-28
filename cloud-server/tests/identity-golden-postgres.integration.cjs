@@ -336,7 +336,7 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
     const local = json(await a.request('account', { headers: secondAuth }), 200);
     assert.deepEqual(local.user.providers.x, { connected: false });
     assert.equal(local.user.username, unlinked.username);
-  });
+  }, { characterizeMultipleClouds: true }); // dos Cloud vivos a la vez (A y B): excepción histórica del arnés (M7.4d-d1)
 });
 
 test('M7.5n-n0 · confirmación de correo adopta el usuario en el Cloud que responde', async () => {

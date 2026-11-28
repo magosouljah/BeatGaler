@@ -11,6 +11,7 @@ const codeText = [...all].filter(f => /^(scripts|cloud-server\/scripts|deploy|te
 const docText = [...all].filter(f => /\.md$/.test(f)).map(f => [f, read(repo, f)]);
 const PATHRE = /(?:^|[\s"'=(])((?:\.{0,2}[\\/])?(?:[\w.@-]+[\\/])*[\w.@-]+\.(?:mjs|cjs|js|ps1|sh|ts|json|toml|py))(?=$|[\s"')&;])/g;
 function scope(name, cmd) {
+  if (name === 'test:desktop') return 'DESKTOP/RELEASE';
   if (/tauri|cargo|updater|windows|macos|mac-portability|release|packaging|wry|version|upgrade-matrix|e2e:desktop|e2e:import|e2e:downloads|e2e:recovery|github:|build:release|^build$|^check$|^dev$/.test(name) || /src-tauri|cargo |wdio\.e2e|run-tauri|patch-wry/.test(cmd)) return 'DESKTOP/RELEASE';
   return 'V1';
 }

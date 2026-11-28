@@ -39,13 +39,13 @@ async function seedAccount(pool, name, number) {
   return account;
 }
 
-async function withAccountsPostgres(exercise) {
+async function withAccountsPostgres(exercise, { characterizeMultipleClouds = false } = {}) {
   const { url, allow } = runnerDatabase();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-accounts-pg-'));
   const pool = new Pool({ connectionString: url, ssl: false, max: 2, connectionTimeoutMillis: 5000 });
   const workers = [];
 
-  async function start(name, { worker = 'accounts-postgres.worker.cjs', args = [] } = {}) {
+  function launch(name, { retryMs, catalogWorker = false, worker = 'accounts-postgres.worker.cjs', args = [] } = {}) {
     const stateDir = path.join(root, name);
     fs.mkdirSync(stateDir, { recursive: true });
     const env = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'TZ']
@@ -53,6 +53,7 @@ async function withAccountsPostgres(exercise) {
     Object.assign(env, {
       NODE_ENV: 'development', DATABASE_URL: url, BEATGALER_TEST_PG_ALLOW: allow, CATALOG_NET_POLICY: 'loopback',
       BEATGALER_POSTGRES_ENABLED: 'true', BEATGALER_POSTGRES_SSL_MODE: 'disable', BEATGALER_POSTGRES_POOL_MAX: '4',
+      BEATGALER_SHUTDOWN_GRACE_MS: '1000',
       BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: snapshot,
       BEATGALER_SECRET_ENVELOPE_KEY_B64: Buffer.alloc(32, 7).toString('base64'),
       BEATGALER_STATE_DIR: stateDir, BEATGALER_DIRECT_TRANSPORT: 'false',
@@ -63,28 +64,52 @@ async function withAccountsPostgres(exercise) {
       AWS_EC2_METADATA_DISABLED: 'true',
     });
     const preloads = ['catalog-net-guard.cjs', 'no-dotenv.cjs', 'pg-port-guard.cjs'];
-    const child = fork(path.join(__dirname, worker), args, {
+    if (catalogWorker) Object.assign(env, {
+      BEATGALER_CATALOG_WORKER_ENABLED: 'true', BEATGALER_CATALOG_NATIVE_ENABLED: 'true',
+    });
+    const entry = catalogWorker ? '../../catalog-worker.js' : worker;
+    // argv[2] es siempre la configuración JSON del arnés; los workers derivados leen sus banderas del resto.
+    const child = fork(path.join(__dirname, entry), catalogWorker ? [] : [JSON.stringify({ characterizeMultipleClouds, retryMs }), ...args], {
       execArgv: preloads.flatMap(file => ['--require', path.join(__dirname, file)]),
       env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
     });
     let output = '';
-    const capture = chunk => { output = (output + chunk).slice(-4000); };
+    let observation;
+    const capture = chunk => {
+      output = (output + chunk).slice(-4000);
+      if (catalogWorker && output.includes('[catalog-worker] started owner=')) {
+        observation?.({ started: true });
+      }
+    };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
-    const closed = new Promise(resolve => child.once('close', resolve));
+    const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
     async function stop() {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await closed;
     }
     workers.push(stop);
 
-    const port = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Cloud ${name} no llegó a listen.\n${output}`)), 60_000);
-      child.once('message', message => { clearTimeout(timer); resolve(message.port); });
-      child.once('error', error => { clearTimeout(timer); reject(error); });
-      void closed.then(code => { clearTimeout(timer); reject(new Error(`Cloud ${name} salió (${code}).\n${output}`)); });
+    const startedOrExited = new Promise(resolve => {
+      const timer = setTimeout(() => observation({ timeout: true }), 60_000);
+      observation = result => { clearTimeout(timer); resolve(result); };
+      child.once('message', observation);
+      child.once('error', error => observation({ error }));
+      void closed.then(observation);
     });
-    assert.ok(Number.isInteger(port) && port > 0);
+    return {
+      startedOrExited, closed, stateDir, stop,
+      output: () => output,
+      shutdown: () => child.send('shutdown'),
+      send: message => new Promise(resolve => { child.once('message', resolve); child.send(message); }),
+    };
+  }
+
+  async function start(name, options) {
+    const child = launch(name, options);
+    const { port } = await child.startedOrExited;
+    assert.ok(Number.isInteger(port) && port > 0, `Cloud ${name} no llegó a listen.\n${child.output()}`);
+    const { stateDir } = child;
 
     async function request(route, { method = 'POST', body = {}, headers = {} } = {}) {
       const res = await fetch(`http://127.0.0.1:${port}/auth/${route}`, {
@@ -96,11 +121,10 @@ async function withAccountsPostgres(exercise) {
     }
 
     return {
-      stateDir,
-      stop,
-      exited: closed,
+      ...child,
+      port,
+      exited: child.closed.then(({ code }) => code),
       request,
-      send: message => new Promise(resolve => { child.once('message', resolve); child.send(message); }),
       mail() {
         const file = path.join(stateDir, 'mail.jsonl');
         return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
@@ -117,7 +141,7 @@ async function withAccountsPostgres(exercise) {
     await applyMigrations(pool);
     await pool.query(`INSERT INTO control_plane_cutovers(id,snapshot_sha256,state) VALUES('legacy-json-v1',$1,'READY')
       ON CONFLICT (id) DO NOTHING`, [snapshot]);
-    await exercise({ pool, start });
+    await exercise({ pool, start, launch });
   } finally {
     await Promise.all(workers.map(stop => stop()));
     try { await pool.end(); } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }

@@ -54,11 +54,6 @@ const telegramEnv = {
   masterDialogLimit: () => process.env.MASTER_DIALOG_LIMIT,
 };
 
-const backupReadinessEnv = {
-  failureAlertRoute: () => process.env.BACKUP_FAILURE_ALERT_ROUTE ?? 'UNCONFIGURED',
-  dryRunDir: () => process.env.D10_DRY_RUN_DIR ?? '.tmp/d10-backup-readiness',
-};
-
 function criticalPathTraceFile() {
   return String(process.env.STAGE1_CRITICAL_PATH_CLOUD_TRACE_FILE || '').trim() || null;
 }
@@ -76,6 +71,5 @@ module.exports = {
   serverEnv,
   directEnv,
   telegramEnv,
-  backupReadinessEnv,
   criticalPathTraceFile,
 };

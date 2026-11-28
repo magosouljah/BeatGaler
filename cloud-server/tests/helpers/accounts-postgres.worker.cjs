@@ -6,6 +6,24 @@ const { EventEmitter } = require('node:events');
 const https = require('node:https');
 const express = require('express');
 
+const { characterizeMultipleClouds, retryMs } = JSON.parse(process.argv[2]);
+if (characterizeMultipleClouds || retryMs !== undefined) {
+  const guard = require('../../single-cloud-guard');
+  const acquire = guard.acquireSingleCloudGuard;
+  // Solo el arnés con centinela inyecta la excepción histórica o el plazo corto.
+  guard.acquireSingleCloudGuard = characterizeMultipleClouds
+    ? async () => ({ assertHeld() {} })
+    : (config, options) => acquire(config, { ...options, retryMs });
+}
+process.once('message', message => {
+  if (message === 'shutdown') {
+    process.disconnect();
+    process.emit('SIGTERM');
+  }
+});
+process.channel.unref();
+
+// El worker golden lo reutiliza con su propio doble de MASTER.
 if (require.main === module) require('../../master-storage').masterStorageReady = () => false;
 require('../../billing-web-runtime').configure = async () => ({ ready: false, failureCode: 'TEST_PROVIDER_DISABLED' });
 require('../../account-email-ses').createSesEmailNotifier = () => async message => {

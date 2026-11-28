@@ -229,6 +229,26 @@ test('vecino de orden (I2): siguiente/anterior por slot del conjunto; fuera del 
   assert.deepEqual([(await byRating(null, 'next')).beatId, (await byRating('b0004', 'next')).beatId, (await byRating('b0000', 'next')).edge, (await byRating(null, 'previous')).beatId, (await byRating('b0002', 'previous')).beatId], ['b0004', 'b0003', 'end', 'b0000', 'b0003']);
 }));
 
+test('C9: confirmación sin hash declarado conserva la evidencia del proveedor', () => withDb(async (pool) => {
+  const lib = await nativeLibrary(pool);
+  const other = await nativeLibrary(pool);
+  const { ops, media } = modules(pool);
+  const hdr = hdrOf(lib);
+  const part = { partKey: 'm0', slotKey: 'MASTER', role: 'MASTER', partIndex: 0, size: 42, filename: 'test.mp3', mime: 'audio/mpeg' };
+  const op = await ops.createOperation({ ...hdr, idempotencyKey: key(), intent: { kind: 'IMPORT', parts: [part], metadata: { name: 'Sin hash' } } });
+  const req = { ...hdr, operationId: op.operationId, partKey: 'm0' };
+  await ops.markDispatched(req);
+  await ops.putReceipt({ ...req, receipt: { messageId: 42, size: part.size } });
+  await ops.recordVerification({ ...req, evidence: { size: part.size } });
+  assert.equal((await ops.commitOperation(req)).status, 200);
+  const { file_id: fileId } = (await pool.query('SELECT file_id FROM catalog_current_files WHERE user_id = $1 AND beat_id = $2', [lib.userId, op.beatId])).rows[0];
+  const confirm = { userId: lib.userId, fileId, partIndex: 0, sha256: sha('bytes'), size: part.size };
+  assert.deepEqual(await media.confirmBytes(confirm), { partIndex: 0, level: 'PROVIDER', bytesVerified: false, reason: 'NO_DECLARED_HASH' });
+  assert.deepEqual((await pool.query('SELECT verification_level FROM catalog_part_locations WHERE user_id = $1 AND file_id = $2', [lib.userId, fileId])).rows,
+    [{ verification_level: 'PROVIDER' }]);
+  await rejects(media.confirmBytes({ ...confirm, userId: other.userId }), 'NOT_FOUND');
+}));
+
 test('medios (E77): acceso por referencia directa (caché por época/revisión, sin concesiones de bytes), lectura del navegador completa y por rangos, multipart con hash, denegado en TRASH y recuperado al restaurar, otra cuenta', () => withDb(async (pool) => {
   const lib = await nativeLibrary(pool); const other = await nativeLibrary(pool);
   const { ops, cmd, transport, worker, media, server, gateway } = modules(pool);

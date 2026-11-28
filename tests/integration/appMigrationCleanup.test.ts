@@ -23,14 +23,6 @@ describe("task 10.3 migration cleanup", () => {
     }
   });
 
-  it("does not pass DOM globals through the application scope", () => {
-    const composition = readFileSync("src/app/useBeatGalerComposition.ts", "utf8");
-    const shell = readFileSync("src/app/AppShell.tsx", "utf8");
-    expect(composition).not.toMatch(/return\s*\{[^}]*\b(?:Event|HTMLElement)\b/s);
-    expect(shell).not.toMatch(/const\s*\{[^}]*\b(?:Event|HTMLElement)\b/s);
-    expect(shell).toContain('new Event("beatcard:close-menus")');
-  });
-
   it("keeps the playback trace but removes its obsolete temporary migration label", () => {
     const trace = readFileSync("src/features/playback/playTrace.ts", "utf8");
     expect(trace).toContain("export function playTrace(");

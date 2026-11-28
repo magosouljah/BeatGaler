@@ -1,0 +1,149 @@
+'use strict';
+
+// M7.4d-d0 caracteriza dos Clouds de forma deliberada. El arnés con centinela
+// omite la guarda d1 mediante una opción explícita del proceso de prueba.
+
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const test = require('node:test');
+const { emailHash } = require('../email-verification-authority');
+const { hashPassword } = require('../password-kdf');
+const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+
+const invalidCredentials = 'Invalid email or password.';
+
+async function reauthenticate(cloud, token) {
+  const { reauth_token: proof } = await cloud.post('reauth', { password }, token);
+  assert.match(proof, /^reauth_/);
+  return proof;
+}
+
+async function rejectsLogin(cloud, account, options = {}) {
+  const result = await login(cloud, account, { ...options, status: 401 });
+  assert.equal(result.error, invalidCredentials);
+}
+
+test('X87b: A sigue aceptando la contraseña antigua después de cambiarla en B', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'cross-password', 1);
+    await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())',
+      [account.id, emailHash(account.email)]);
+    const a = await start('a');
+    const b = await start('b');
+    const tokenB = await signIn(b, account);
+    const proof = await reauthenticate(b, tokenB);
+    const newPassword = 'cross-process-new-password';
+    assert.equal((await b.post('password/change', {
+      currentPassword: password, newPassword, reauthToken: proof,
+    }, tokenB)).ok, true);
+
+    await rejectsLogin(b, account);
+    await signIn(b, account, { secret: newPassword });
+    await rejectsLogin(a, account, { secret: newPassword });
+    await signIn(a, account);
+    // El login de A con la clave antigua no deshace el cambio duradero.
+    await a.stop();
+    await signIn(await start('a'), account, { secret: newPassword });
+  }, { characterizeMultipleClouds: true });
+});
+
+test('X87: el cambio de correo en B revoca la sesión en A y A rechaza ambos correos hasta reiniciar', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'cross-email', 2);
+    const email = 'cross-email-updated@example.test';
+    const a = await start('a');
+    const b = await start('b');
+    const tokenA = await signIn(a, account);
+    const tokenB = await signIn(b, account);
+    assert.equal((await a.post('lifecycle/status', {}, tokenA)).email_verified, false);
+    const proof = await reauthenticate(b, tokenB);
+    await b.post('email/change/start', { email, reauthToken: proof }, tokenB, 202);
+    const delivery = b.mail().find(message => message.kind === 'email_change_confirmation' && message.to === email);
+    assert.match(delivery?.token, /^emc_/);
+    const confirmed = await b.post('email/change/confirm', { token: delivery.token }, tokenB);
+    assert.deepEqual(confirmed, { ok: true, email, sessions_revoked: true, old_email_notified: true });
+    const newTokenB = await signIn(b, account, { email });
+    assert.equal((await b.post('lifecycle/status', {}, newTokenB)).email_verified, true);
+
+    assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_REVOKED');
+    await rejectsLogin(a, account);
+    await rejectsLogin(a, account, { email });
+    await a.stop();
+    const restarted = await start('a');
+    await rejectsLogin(restarted, account);
+    const newTokenA = await signIn(restarted, account, { email });
+    assert.equal((await restarted.post('lifecycle/status', {}, newTokenA)).email_verified, true);
+  }, { characterizeMultipleClouds: true });
+});
+
+test('X87: el borrado de cuenta en B revoca la sesión que A ya conocía', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'cross-delete', 3);
+    const a = await start('a');
+    const b = await start('b');
+    const tokenA = await signIn(a, account);
+    const tokenB = await signIn(b, account);
+    assert.equal((await a.post('lifecycle/status', {}, tokenA)).ok, true);
+    const proof = await reauthenticate(b, tokenB);
+    const deleted = await b.post('account/delete', { reauthToken: proof }, tokenB);
+    assert.equal(deleted.deleted, true);
+
+    assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_REVOKED');
+    assert.deepEqual(await sessionHashes(pool, account), []);
+  }, { characterizeMultipleClouds: true });
+});
+
+test('X87: una identidad insertada por SQL permanece invisible para A y B vivos', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const a = await start('a');
+    const b = await start('b');
+    const late = await seedAccount(pool, 'cross-sql-insert', 4);
+    await rejectsLogin(a, late);
+    await rejectsLogin(b, late);
+    await a.stop();
+    await signIn(await start('a'), late);
+  }, { characterizeMultipleClouds: true });
+});
+
+test('X87: una contraseña actualizada por SQL conserva el valor anterior en A y B vivos', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'cross-sql-update', 5);
+    const a = await start('a');
+    const b = await start('b');
+    const newPassword = 'cross-process-sql-password';
+    const salt = randomBytes(16).toString('hex');
+    const { rowCount } = await pool.query('UPDATE users SET password_hash=$2,password_salt=$3 WHERE id=$1',
+      [account.id, await hashPassword(newPassword, salt), salt]);
+    assert.equal(rowCount, 1);
+
+    for (const cloud of [a, b]) {
+      await rejectsLogin(cloud, account, { secret: newPassword });
+      await signIn(cloud, account);
+    }
+    await a.stop();
+    const restarted = await start('a');
+    await rejectsLogin(restarted, account);
+    await signIn(restarted, account, { secret: newPassword });
+  }, { characterizeMultipleClouds: true });
+});
+
+test('X87: parar y arrancar A recupera las sesiones vigentes de A y B', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'cross-restart', 6);
+    const a = await start('a');
+    const b = await start('b');
+    const tokenA = await signIn(a, account);
+    const tokenB = await signIn(b, account);
+    assert.equal((await a.post('lifecycle/status', {}, tokenA)).ok, true);
+    assert.equal((await a.post('lifecycle/status', {}, tokenB, 401)).code, 'SESSION_EXPIRED');
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(tokenA), sha256(tokenB)].sort());
+
+    await a.stop();
+    const restarted = await start('a');
+    for (const token of [tokenA, tokenB]) {
+      const resumed = await restarted.post('session', { beatgalerUserId: account.installation }, token);
+      assert.equal(resumed.user.id, account.id);
+    }
+    assert.equal((await b.post('lifecycle/status', {}, tokenB)).ok, true);
+  }, { characterizeMultipleClouds: true });
+});

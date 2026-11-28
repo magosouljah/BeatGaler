@@ -83,8 +83,8 @@ jobs:
 
       - name: Guard persistent Direct architecture and guard failure cases
         run: |
-          node scripts/regression-direct-manager-only.mjs
-          node scripts/regression-direct-manager-only.test.mjs
+          node scripts/regression-direct-manager-only.mjs --v1
+          node scripts/regression-direct-manager-only.test.mjs --v1
 
       - name: Run required Cloud unit gate
         run: npm run test:unit:cloud
@@ -156,8 +156,8 @@ jobs:
           npm run test:unit:ts
           npm run test:component:dom
           npm run test:integration
-      - name: Full regression suite
-        run: npm run test:regressions
+      - name: V1 regression suite
+        run: npm run test:regressions:v1
       - name: Build and smoke real Web bundle
         run: |
           npm run build:web

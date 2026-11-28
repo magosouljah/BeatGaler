@@ -396,6 +396,37 @@ test('conjuntos r4 §3: create BUILDING → pasos ≤240 en orden manual → REA
   await assert.rejects(q.createQuerySet({ userId: lib.userId, query: {}, consumer: { id: 'c', kind: 'NOPE' } }), (e) => e.code === 'INPUT_INVALID');
 }));
 
+test('C9: conjunto, job y lease son atómicos; un job previo con el mismo ID conserva su payload', () => withDb(async (pool) => {
+  const { userId } = await nativeLibrary(pool);
+  const uuid = '00000000-0000-4000-8000-000000000001';
+  const setId = `qs-${uuid}`;
+  const jobId = `job-qs-${setId}`;
+  const q = queries.createCatalogQueries({ pool, authority: auth(pool), cursorKeys: KEYS, randomUUID: () => uuid });
+  const create = (id) => q.createQuerySet({ userId, consumer: { id, kind: 'BUILD' } });
+  const jobs = async () => (await pool.query('SELECT job_id, user_id, kind, operation_id, payload_json::jsonb AS payload FROM catalog_jobs')).rows;
+
+  // Un fallo real en la última escritura debe revertir el conjunto y el job que la preceden.
+  await pool.query("ALTER TABLE catalog_query_set_leases ADD CHECK (consumer_id <> 'reject')");
+  await assert.rejects(create('reject'), { code: 'CATALOG_UNAVAILABLE', detail: { reason: 'SQL_ERROR', sqlstate: '23514' } });
+  assert.deepEqual(await jobs(), []);
+  assert.equal((await pool.query('SELECT 1 FROM catalog_query_sets')).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM catalog_query_set_leases')).rowCount, 0);
+
+  const expected = { job_id: jobId, user_id: userId, kind: 'QUERY_SET_BUILD', operation_id: null, payload: { setId } };
+  assert.equal((await create('first')).setId, setId);
+  assert.deepEqual(await jobs(), [expected]);
+  assert.deepEqual([(await create('first')).reused, (await q.getQuerySet({ userId, setId })).activeLeases], [true, 1]);
+
+  // Simula un job durable anterior al conjunto, con un valor que distingue DO NOTHING de un overwrite.
+  await pool.query('DELETE FROM catalog_query_sets WHERE user_id = $1 AND set_id = $2', [userId, setId]);
+  const prior = { setId, prior: true };
+  await pool.query('UPDATE catalog_jobs SET payload_json = $2 WHERE job_id = $1', [jobId, JSON.stringify(prior)]);
+  assert.equal((await create('second')).created, true);
+  assert.deepEqual(await jobs(), [{ ...expected, payload: prior }]);
+  assert.deepEqual((await pool.query('SELECT user_id, set_id, consumer_id, consumer_kind FROM catalog_query_set_leases')).rows,
+    [{ user_id: userId, set_id: setId, consumer_id: 'second', consumer_kind: 'BUILD' }]);
+}));
+
 test('100k sintéticos: EXPLAIN ANALYZE/BUFFERS de primera página, página profunda, edge=last, COUNT filtrado y resolver legacy 10.000; sin Sort global; >10.000 en rango → 409', () => withDb(async (pool) => {
   const q = mk(pool);
   const lib = await nativeLibrary(pool);

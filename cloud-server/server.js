@@ -34,6 +34,8 @@ const { installSecurityHeaders } = require("./security-headers");
 const { installAuthAbuseControls } = require("./auth-abuse-controls");
 const { postgresConfig } = require("./postgres-runtime-config");
 const { startPostgresControlPlane, installPostgresShutdown } = require("./postgres-bootstrap");
+const { controlPlaneAuthorityConfig } = require("./control-plane-authority");
+const { acquireSingleCloudGuard } = require("./single-cloud-guard");
 const accessGrants = require("./access-grant-runtime");
 const accessRuntime = require("./access-runtime");
 const webBillingRuntime = require("./billing-web-runtime");
@@ -62,6 +64,9 @@ async function start() {
   let authDeliveryWorker = null;
   let emailChangeNoticeWorker = null;
   let catalogGatewayRuntime = null;
+  let closePostgres;
+  let singleCloudGuard;
+  let stopping = false;
 
   if (pgConfig.enabled) {
     const started = await startPostgresControlPlane({
@@ -69,7 +74,8 @@ async function start() {
       onMigrationError: () => operationsRuntime.recordCondition('migration_failure'),
     });
     pool = started.pool;
-    installPostgresShutdown(pool, process, { beforeClose: async () => {
+    closePostgres = installPostgresShutdown(pool, process, { beforeClose: async () => {
+      stopping = true;
       authDeliveryWorker?.stop?.();
       emailChangeNoticeWorker?.stop?.();
       await catalogGatewayRuntime?.close?.();
@@ -79,6 +85,26 @@ async function start() {
   configureRuntimeDependencies({ pool, postgresRequired: pgConfig.enabled });
   directPersistentAssignments.configure({ pool });
 
+  // Adquirir antes de cargar el snapshot de identidad del nuevo proceso.
+  if (pool && controlPlaneAuthorityConfig(getRuntimeEnv()).authority === 'postgres') {
+    const runtime = guardContext.entries.runtime;
+    try {
+      singleCloudGuard = await acquireSingleCloudGuard(pgConfig, { onLost: () => {
+        console.error('[control-plane] STOP-ENV CLOUD_AUTHORITY_LOCK_LOST');
+        process.exitCode = 1;
+        if (runtime.shutdown) {
+          runtime.shutdown('CLOUD_AUTHORITY_LOCK_LOST');
+        } else {
+          // Durante el arranque todavía no existe un servidor HTTP que pueda drenar.
+          setTimeout(() => process.exit(1), runtime.config.shutdownGraceMs + 5000).unref();
+        }
+        void closePostgres();
+      } });
+    } catch (error) {
+      await closePostgres();
+      throw error;
+    }
+  }
   const cutover = await prepareControlPlaneCutover({ pool, env: getRuntimeEnv() });
   const catalogServices = await assembleServerCatalog({
     pool, env: getRuntimeEnv(), cutover,
@@ -238,6 +264,8 @@ async function start() {
   installProductiveTempAuthBoundary(guardContext);
   console.log(`[control-plane] authority=${cutover.authority} claim-coordinator=${installationClaimCoordinator ? "postgres" : "process-local-dev"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
 
+  singleCloudGuard?.assertHeld();
+  if (singleCloudGuard && stopping) return;
   // Install a one-shot loader only for server-core so activation can reuse its
   // in-process user/storage/session primitives without adding internal routes.
   const restoreCoreAuthBridgeLoader = pendingSignupEnabled ? installServerCoreAuthBridgeLoader() : () => {};
