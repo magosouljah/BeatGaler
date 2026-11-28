@@ -14,6 +14,8 @@ const queries = require('../../catalog/queries.js');
 const commands = require('../../catalog/commands.js');
 const codec = require('../../catalog/beat-projection.js');
 const { rebuildDerivedProjections } = require('../../catalog/facets.js');
+const { createLibraryTx } = require('../../catalog/library-tx.js');
+const { CatalogQueryError } = require('../../catalog/cursor.js');
 
 const { Pool } = require(path.join(__dirname, '..', '..', 'node_modules', 'pg'));
 db.validateAdminTarget();
@@ -43,6 +45,92 @@ async function nativeLibrary(pool) {
   const ctx = (await auth(pool).provisionLibrary({ userId: id })).context;
   return { userId: id, generationId: ctx.generation_id, era: ctx.authority_era, epoch: ctx.authority_epoch };
 }
+
+test('C9: perfiles de transacción, contexto del usuario, locks y cuarentena antes del lock', () => withDb(async (pool) => {
+  const own = await nativeLibrary(pool);
+  const other = await nativeLibrary(pool);
+  const make = (variant) => createLibraryTx({ pool, authority: auth(pool), variant });
+  const probe = await pool.connect();
+  const lockRow = (uid) => probe.query('SELECT user_id FROM catalog_libraries WHERE user_id = $1 FOR UPDATE NOWAIT', [uid]);
+  try {
+    for (const [variant, intent, locks, snapshot, timeout] of [
+      ...['commands', 'operations', 'purge', 'playback'].flatMap((name) => [
+        [name, 'mutate', true, false, '1s'],
+        [name, 'read', false, true, '1s'],
+      ]),
+      ['purge', 'continuePurge', true, false, '1s'],
+      ['direct', 'mutate', true, false, '1s'],
+      ['prefixPacks', 'mutate', true, false, '5s'],
+      ['prefixPacks', 'read', false, false, '5s'],
+      ['media', 'read', false, true, '1s'],
+      ['queries', 'read', false, true, '1s'],
+      ['queries', 'deriveWrite', false, false, '1s'],
+    ]) {
+      const tx = make(variant);
+      const body = async ({ uid, ctx, client }) => {
+        const settings = (await client.query(`SELECT current_setting('transaction_isolation') AS isolation,
+          current_setting('transaction_read_only') AS read_only, current_setting('statement_timeout') AS timeout`)).rows[0];
+        assert.deepEqual(settings, { isolation: snapshot ? 'repeatable read' : 'read committed',
+          read_only: snapshot ? 'on' : 'off', timeout }, `${variant}.${intent}`);
+        assert.equal(uid, own.userId);
+        if (variant === 'queries') {
+          assert.deepEqual([ctx.user_id, ctx.active_generation_id, ctx.authority_era, ctx.authority_epoch, ctx.revision],
+            [own.userId, own.generationId, own.era, own.epoch, '1']);
+        } else if (locks) {
+          assert.deepEqual([ctx.generation_id, ctx.authority_era, ctx.authority_epoch], [own.generationId, own.era, own.epoch]);
+        } else assert.equal(ctx, undefined);
+        // La otra conexión puede bloquear la biblioteca ajena incluso durante una mutación.
+        assert.equal((await lockRow(other.userId)).rowCount, 1);
+        if (locks) await assert.rejects(lockRow(own.userId), { code: '55P03' });
+        else assert.equal((await lockRow(own.userId)).rowCount, 1);
+        return uid;
+      };
+      assert.equal(await (locks ? tx[intent](own.userId, own, body) : tx[intent](own.userId, body)), own.userId);
+      assert.equal((await lockRow(own.userId)).rowCount, 1, 'el lock termina con la transacción');
+    }
+
+    const commandTx = make('commands');
+    const forbiddenBody = () => assert.fail('la transacción no debe entrar al callback');
+    await assert.rejects(commandTx.mutate(own.userId, { ...own, era: other.era }, forbiddenBody), { code: 'CATALOG_ERA_MISMATCH' });
+    await assert.rejects(commandTx.mutate(own.userId, { ...own, epoch: String(BigInt(own.epoch) + 1n) }, forbiddenBody), { code: 'CATALOG_EPOCH_STALE' });
+    await pool.query("UPDATE catalog_libraries SET migration_state = 'FROZEN' WHERE user_id = $1", [other.userId]);
+    await assert.rejects(commandTx.mutate(other.userId, other, forbiddenBody), { code: 'LIBRARY_FROZEN' });
+    assert.equal(await make('purge').continuePurge(other.userId, other, ({ ctx }) => ctx.migration_state), 'FROZEN');
+    assert.equal(await make('playback').mutate(other.userId, other, ({ ctx }) => ctx.migration_state), 'FROZEN');
+    await pool.query("UPDATE catalog_libraries SET migration_state = 'IDLE' WHERE user_id = $1", [other.userId]);
+    await pool.query("INSERT INTO control_plane_flush_quarantine(user_id, field, value_sha256) VALUES ($1, 'telegram_chat_id', $2)", [own.userId, H]);
+    await probe.query('BEGIN');
+    await lockRow(own.userId);
+    await assert.rejects(commandTx.mutate(own.userId, own, forbiddenBody), { code: 'VAULT_QUARANTINED' });
+    await assert.rejects(make('queries').deriveWrite(own.userId, forbiddenBody), { code: 'VAULT_QUARANTINED' });
+    assert.equal(await commandTx.mutate(other.userId, other, ({ uid }) => uid), other.userId);
+  } finally {
+    try { await probe.query('ROLLBACK'); } finally { probe.release(); }
+  }
+}));
+
+test('C9: una lectura conserva su revisión mientras otra sesión publica una revisión nueva', () => withDb(async (pool) => {
+  const { userId } = await nativeLibrary(pool);
+  const tx = createLibraryTx({ pool, authority: auth(pool), variant: 'queries' });
+  await tx.read(userId, async ({ ctx, client }) => {
+    await pool.query('UPDATE catalog_libraries SET revision = revision + 1 WHERE user_id = $1', [userId]);
+    assert.equal((await libRow(client, userId)).revision, ctx.revision);
+  });
+  assert.equal(await tx.read(userId, ({ ctx }) => ctx.revision), '2');
+}));
+
+test('C9: una excepción revierte la escritura y commit=true conserva la escritura en una mutación', () => withDb(async (pool) => {
+  const lib = await nativeLibrary(pool);
+  const tx = createLibraryTx({ pool, authority: auth(pool), variant: 'commands' });
+  for (const [jobId, commit, count] of [['job-c9-rollback', 'true', 0], ['job-c9-commit', true, 1]]) {
+    const error = Object.assign(new CatalogQueryError('TEST_ERROR', 409, 'fallo posterior a la escritura'), { commit });
+    await assert.rejects(tx.mutate(lib.userId, lib, async ({ enqueue }) => {
+      await enqueue({ jobId, kind: 'PURGE', payload: {} });
+      throw error;
+    }), (found) => found === error);
+    assert.equal((await pool.query('SELECT 1 FROM catalog_jobs WHERE job_id = $1 AND user_id = $2', [jobId, lib.userId])).rowCount, count);
+  }
+}));
 async function seedBeats(pool, lib, beats, { state = 'ACTIVE' } = {}) {
   const c = await pool.connect();
   try {
@@ -114,6 +202,16 @@ test('PATCH: versión, idempotencia (replay / mismatch), no-op sin versión ni r
   await assert.rejects(cmd.patchBeat({ ...hdr, beatId: 'b0002', idempotencyKey: key(), expectedVersion: '2', patch: { name: 'x' } }), (e) => e.code === 'BEAT_NOT_ACTIVE');
   // era/época viejas → 409 sin escribir
   await assert.rejects(cmd.patchBeat({ ...hdr, epoch: '99', beatId: 'b0000', idempotencyKey: key(), expectedVersion: '1', patch: { name: 'x' } }), (e) => e.code === 'CATALOG_EPOCH_STALE');
+  const facetsBeforeRating = (await q.listFacets({ userId: lib.userId, query: {} })).items;
+  const ratingOnly = { ...hdr, beatId: 'b0001', idempotencyKey: key(), expectedVersion: '2', patch: { rating: 5 } };
+  const rating = await cmd.patchBeat(ratingOnly);
+  assert.deepEqual([rating.beat.version, rating.beat.rating, rating.beat.tags], ['3', 5, ['trap', 'all']]);
+  const ratingReplay = await cmd.patchBeat(ratingOnly);
+  assert.deepEqual([ratingReplay.replay, ratingReplay.revision, ratingReplay.operationId], [true, rating.revision, rating.operationId]);
+  assert.deepEqual((await q.listFacets({ userId: lib.userId, query: {} })).items, facetsBeforeRating);
+  const events = (await cmd.listChanges({ userId: lib.userId, query: { after: '0' } })).events;
+  assert.deepEqual(events.filter((event) => event.operationId === rating.operationId).map((event) => [event.kind, event.beatId, event.version]),
+    [['BEAT_PATCHED', 'b0001', '3']]);
   await assertConsistent(pool, lib);
   const loaded = Object.keys(require.cache).map((k) => k.replace(/\\/g, '/'));
   assert.ok(!loaded.some((k) => /direct-transport-control|master-storage|telegram/.test(k)), '0 transporte cargado');
@@ -267,6 +365,12 @@ test('bulk: operación congelada sobre selección, lotes de 50 con journal/check
   await assert.rejects(cmd.resumeOperation({ ...resume, revision: '5' }), { code: 'OPERATION_TRANSITION_INVALID', status: 409 });
   const resumeJobs = await pool.query("SELECT job_id FROM catalog_jobs WHERE user_id = $1 AND operation_id = $2 AND job_id <> $3", [lib.userId, op.operationId, `job-op-${op.operationId}`]);
   assert.deepEqual(resumeJobs.rows, [{ job_id: `job-op-${op.operationId}-resume-4` }]);
+  const jobs = (await pool.query(`SELECT job_id, user_id, kind, state, payload_json::jsonb AS payload FROM catalog_jobs
+    WHERE operation_id = $1 ORDER BY job_id`, [op.operationId])).rows;
+  assert.deepEqual(jobs, [
+    { job_id: `job-op-${op.operationId}`, user_id: lib.userId, kind: 'OPERATION_STEP', state: 'QUEUED', payload: { operationId: op.operationId } },
+    { job_id: `job-op-${op.operationId}-resume-4`, user_id: lib.userId, kind: 'OPERATION_STEP', state: 'QUEUED', payload: { operationId: op.operationId, resumedAt: '4' } },
+  ]);
   // workers duplicados: dos pasos concurrentes → uno avanza, el otro ve el estado ya avanzado (sin doble aplicación)
   const pools = [new Pool({ ...h.config, max: 2 }), new Pool({ ...h.config, max: 2 })];
   try {

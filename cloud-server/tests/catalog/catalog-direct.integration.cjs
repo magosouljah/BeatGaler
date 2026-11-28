@@ -128,6 +128,11 @@ test('ticket sin informe tras un fallo de envío: otro ticket queda bloqueado (P
     assert.equal(m.server.messages().length, 0);
     // sin informe, otro ticket está bloqueado (no se sabe si hubo efecto)
     await rejects(m.direct.issueSendTicket({ ...hdrOf(lib), operationId: op.operationId, partKey: 'm0' }), 'PART_UNCERTAIN');
+    await rejects(m.direct.issueSendTicket({ ...hdrOf(lib), operationId: op.operationId, partKey: 'm0' }), 'PART_UNCERTAIN');
+    assert.deepEqual((await pool.query(`SELECT job_id, user_id, kind, payload_json::jsonb AS payload FROM catalog_jobs
+      WHERE operation_id = $1`, [op.operationId])).rows, [
+      { job_id: `job-reconcile-${op.operationId}-m0`, user_id: lib.userId, kind: 'TRANSFER_RECONCILE', payload: { partKey: 'm0' } },
+    ]);
   });
 });
 

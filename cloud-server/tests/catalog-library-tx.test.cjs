@@ -110,6 +110,16 @@ for (const [name, availability, checkPool, begin, timeoutMs, deadlineMs, quarant
 }
 
 // §A.3 con los cambios aprobados por D13.1/2 y D13.7.
+test('C9: disponibilidad rechazada evita tomar una conexión y ejecutar el callback', async () => {
+  const unavailable = new CatalogAuthorityError('NATIVE_FLAG_DISABLED', 503, 'catalog disabled');
+  const tx = createLibraryTx({
+    variant: 'commands',
+    authority: { availability: async () => { throw unavailable; } },
+    pool: { connect: () => assert.fail('pool consultado con catálogo deshabilitado') },
+  });
+  await assert.rejects(tx.mutate('u', headers, () => assert.fail('callback ejecutado')), (error) => error === unavailable);
+});
+
 const nativeCodes = ['BGL01', 'BGN04', 'BGA05', 'BGC02'];
 const errorVariants = [
   ['commands', 'mutate', 'reason', 'statement'],
