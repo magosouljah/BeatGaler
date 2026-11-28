@@ -62,17 +62,6 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   if (!authority || typeof authority.requireLibraryForMutation !== 'function') throw new Error('createCatalogCommands requires the catalog authority');
 
   const libraryTx = createLibraryTx({ pool, authority, variant: 'commands' });
-  async function bumpRevision(client, uid, delta = { active: 0, trash: 0 }) {
-    const r = await client.query(`UPDATE catalog_libraries SET revision = revision + 1, active_count = active_count + $2, trash_count = trash_count + $3, updated_at = now()
-      WHERE user_id = $1 RETURNING revision::text AS revision`, [uid, delta.active, delta.trash]);
-    return r.rows[0].revision;
-  }
-  async function emitEvent(client, uid, gen, revision, kind, { beatId = null, version = null, operationId = null, payload = {} } = {}) {
-    const seq = (await client.query('SELECT coalesce(max(event_seq), 0) + 1 AS seq FROM catalog_events WHERE user_id = $1', [uid])).rows[0].seq;
-    await client.query('INSERT INTO catalog_events(user_id, event_seq, generation_id, revision, kind, beat_id, version, operation_id, payload_json) VALUES ($1,$2,$3,$4::bigint,$5,$6,$7::bigint,$8,$9)',
-      [uid, seq, gen, revision, kind, beatId, version, operationId, canonicalJson(payload)]);
-    return String(seq);
-  }
   // Idempotencia C5: misma clave y mismo hash → resultado persistido; distinto → 409 sin efectos.
   async function idempotency(client, uid, key, hash) {
     if (typeof key !== 'string' || !IDEMPOTENCY_KEY_RE.test(key)) throw inputInvalid('IDEMPOTENCY_KEY');
@@ -109,7 +98,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const expected = parseVersion(expectedVersion, ifMatch);
     const payload = { kind: 'PATCH', target: beatId, patch: v.set, expectedVersion: expected };
     const hash = sha256Hex(canonicalJson(payload));
-    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, publish }) => {
       const gen = ctx.generation_id;
       const replay = await idempotency(client, uid, idempotencyKey, hash);
       if (replay) return { ...replay.result, replay: true, operationId: replay.operationId };
@@ -140,11 +129,14 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
           const r = await client.query(`UPDATE catalog_beats SET has_artwork = false, updated_at = now()${changedDoc ? '' : ', version = version + 1'} WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3 RETURNING version::text AS version`, [uid, gen, beatId]);
           version = r.rows[0].version;
         }
-        const revision = await bumpRevision(client, uid);
+        const { revision } = await publish({ counters: { active: 0, trash: 0 } });
         if (tagsChanged) {
           await refreshBeatTagFacets(client, uid, gen, [beatId], facetsBefore, revision);
         }
-        const eventSeq = await emitEvent(client, uid, gen, revision, 'BEAT_PATCHED', { beatId, version, payload: { fields: Object.keys(v.set), ...(artworkSlot ? { artworkUnlinked: artworkSlot.file_id } : {}) } });
+        const { eventSeqs: [eventSeq] } = await publish({ events: [{
+          kind: 'BEAT_PATCHED', beatId, version,
+          payload: { fields: Object.keys(v.set), ...(artworkSlot ? { artworkUnlinked: artworkSlot.file_id } : {}) },
+        }] });
         result = { noop: false, beat: await beatDto(client, uid, gen, beatId), revision, eventSeq };
       }
       const operationId = await recordOperation(client, uid, ctx, { kind: 'PATCH', key: idempotencyKey, hash, payload, result });
@@ -200,7 +192,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const payload = { kind: mode, items: batch };
     const hash = sha256Hex(canonicalJson(payload));
     const from = mode === 'TRASH' ? 'ACTIVE' : 'TRASH';
-    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, publish }) => {
       const gen = ctx.generation_id;
       const replay = await idempotency(client, uid, idempotencyKey, hash);
       if (replay) return { ...replay.result, replay: true, operationId: replay.operationId };
@@ -223,9 +215,10 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
         results.push({ beatId: it.beatId, version });
       }
       const n = batch.length;
-      const revision = await bumpRevision(client, uid, mode === 'TRASH' ? { active: -n, trash: n } : { active: n, trash: -n });
+      const { revision } = await publish({ counters: mode === 'TRASH' ? { active: -n, trash: n } : { active: n, trash: -n } });
       await facets.applyFacetDelta(client, uid, gen, facetsBefore, await facets.snapshotGroups(client, uid, gen, ids), revision);
-      for (const r of results) await emitEvent(client, uid, gen, revision, mode === 'TRASH' ? 'BEAT_TRASHED' : 'BEAT_RESTORED', { beatId: r.beatId, version: r.version });
+      const kind = mode === 'TRASH' ? 'BEAT_TRASHED' : 'BEAT_RESTORED';
+      await publish({ events: results.map(({ beatId, version }) => ({ kind, beatId, version })) });
       const result = { items: results, revision };
       const operationId = await recordOperation(client, uid, ctx, { kind: mode, key: idempotencyKey, hash, payload, result });
       return { ...result, replay: false, operationId };
@@ -448,7 +441,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   async function stepOperation({ userId, era, epoch, operationId, batch = BATCH_MAX } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
     if (!Number.isInteger(batch) || batch < 1 || batch > BATCH_MAX) throw inputInvalid('BATCH', { max: BATCH_MAX });
-    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, publish }) => {
       const gen = ctx.generation_id;
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
@@ -535,7 +528,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
           it.result = 'APPLIED'; it.toVersion = w.version; applied++; touched.push(row.beat_id); events.push(['TAGS_RENAMED', row.beat_id, w.version]);
         }
       }
-      const revision = touched.length ? await bumpRevision(client, uid, delta) : ctx.revision;
+      const { revision } = await publish({ counters: touched.length ? delta : undefined });
       // Facetas por delta bajo el lock de biblioteca; solo se reescriben los grupos de los beats cuyos tags cambiaron.
       const facetIds = [...new Set([...rewriteIds, ...stateOnly])];
       if (facetIds.length) {
@@ -543,7 +536,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
         const facetSet = new Set(facetIds);
         await facets.applyFacetDelta(client, uid, gen, facetsBefore.filter((r) => facetSet.has(r.beat_id)), await facets.snapshotGroups(client, uid, gen, facetIds), revision);
       }
-      for (const [kind, beatId, version] of events) await emitEvent(client, uid, gen, revision, kind, { beatId, version, operationId });
+      await publish({ events: events.map(([kind, beatId, version]) => ({ kind, beatId, version, operationId })) });
       await client.query('INSERT INTO catalog_operation_batches(user_id, operation_id, batch_seq, from_slot, to_slot, item_count, status, committed_revision) VALUES ($1,$2,$3,$4::bigint,$5::bigint,$6,\'COMMITTED\',$7::bigint)',
         [uid, operationId, batchSeq, take[0].slot ?? 0, take[take.length - 1].slot ?? 0, take.length, revision]);
       for (const it of items) await client.query('INSERT INTO catalog_operation_batch_items(user_id, operation_id, batch_seq, beat_id, result, from_version, to_version, detail) VALUES ($1,$2,$3,$4,$5,$6::bigint,$7::bigint,$8)',
@@ -556,7 +549,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
       await client.query(`UPDATE catalog_operations SET status = $3, confirmed = $4::bigint, not_executed = $5::bigint, next_slot = $6::bigint, frontier_beat_id = $7, expected_revision = $8::bigint, committed_revision = $8::bigint,
           completed_at = CASE WHEN $3 IN ('COMPLETED', 'PARTIAL') THEN now() ELSE NULL END WHERE user_id = $1 AND operation_id = $2`, [uid, operationId, status, confirmed, ne, nextSlot, frontier, revision]);
       if (finished && o.selection_id) await client.query("UPDATE catalog_selections SET status = 'INVALIDATED', updated_at = now() WHERE user_id = $1 AND selection_id = $2 AND status = 'FROZEN'", [uid, o.selection_id]);
-      if (finished) await emitEvent(client, uid, gen, revision, 'OPERATION_STATUS', { operationId, payload: { status } });
+      if (finished) await publish({ events: [{ kind: 'OPERATION_STATUS', operationId, payload: { status } }] });
       return opDto((await client.query(OP_SQL, [uid, operationId])).rows[0], { advanced: take.length, batchSeq, revision });
     });
   }
