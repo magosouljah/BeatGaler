@@ -218,3 +218,51 @@ const r = spawnSync('bash', ['-c', 'x',
     'importedReader.test.cjs': 'M',
   });
 });
+
+// D22-c: traslados Desktop (mutación M1 del revisor: archivo F/M nuevo declarado como traslado).
+const origin = 'tests/integration/appX.test.ts';
+const moved = 'tests/desktop/appX.test.ts';
+const originBody = 'import { it } from "vitest";\nit("a", () => {\n  expect(app).toContain("x");\n});\nit("b", () => {\n  expect(app).toContain("y");\n});\n';
+function relocationState(destinationBody, { frozenPairs = {}, pair = { [moved]: origin } } = {}) {
+  const previous = {
+    metrics: { 'F+M': 1, 'F+M:v1': 1, 'F+M:desktop': 0 },
+    sourceTextTests: new Set([origin]),
+    desktopRelocations: frozenPairs,
+  };
+  const current = {
+    metrics: { 'F+M': 2, 'F+M:v1': 1, 'F+M:desktop': 1 },
+    sourceTextTests: new Set([origin, moved]),
+    desktopRelocations: pair,
+  };
+  const content = {
+    readOrigin: file => (file === origin ? originBody : undefined),
+    readDestination: file => (file === moved ? destinationBody : undefined),
+  };
+  return { previous, current, content };
+}
+
+test('M1: un traslado Desktop con contenido ajeno al origen se rechaza', () => {
+  const { previous, current, content } = relocationState('import fs from "node:fs";\nit("nuevo", () => {\n  expect(1).toBe(1);\n});\n');
+  const errors = compareBaselines(current, previous, content);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /contenido que no existía/);
+});
+
+test('un traslado Desktop cuyas líneas existían en el origen (salvo imports) se acepta', () => {
+  const { previous, current, content } = relocationState('import fs from "node:fs";\nit("b", () => {\n  expect(app).toContain("y");\n});\n');
+  assert.deepEqual(compareBaselines(current, previous, content), []);
+});
+
+test('un traslado sin contenido legible del origen no se acepta', () => {
+  const { previous, current } = relocationState('it("b", () => {});\n');
+  const errors = compareBaselines(current, previous, { readOrigin: () => undefined, readDestination: () => 'x' });
+  assert.match(errors[0], /sin contenido verificable/);
+});
+
+test('el mapa de traslados queda congelado: un par nuevo se rechaza', () => {
+  const frozenPairs = { 'tests/desktop/other.test.ts': 'tests/integration/other.test.ts' };
+  const { previous, current } = relocationState('it("b", () => {});\n', { frozenPairs });
+  previous.sourceTextTests.add('tests/integration/other.test.ts');
+  const errors = compareBaselines(current, previous);
+  assert.ok(errors.some(error => error.includes(`par de traslado Desktop nuevo tras D22: ${moved} <- ${origin}`)), errors.join('\n'));
+});

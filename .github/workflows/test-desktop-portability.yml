@@ -51,6 +51,9 @@ jobs:
       - name: Run shared integration contract
         run: npm run test:integration
 
+      - name: Run Desktop source guards
+        run: npx --no-install vitest run tests/desktop --environment jsdom
+
       - name: Run backend unit contract
         run: npm run test:unit:cloud
 

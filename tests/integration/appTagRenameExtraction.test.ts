@@ -7,16 +7,6 @@ const hook = fs.readFileSync("src/features/tags/useTagRename.ts", "utf8");
 const dialog = fs.readFileSync("src/features/tags/components/TagRenameDialog.tsx", "utf8");
 
 describe("App tag rename extraction", () => {
-  it("moves global rename operation and operation state to useTagRename", () => {
-    expect(app).toContain('useTagRename({ beats, setBeats, replaceTagFilter })');
-    expect(app).not.toContain('renameTagEverywhere(');
-    expect(app).not.toContain('const [tagRenameBusy');
-    expect(hook).toContain('await renameTagEverywhere(oldTag, newTag, jobId)');
-    expect(hook).toContain('registerJob(jobId');
-    expect(hook).toContain('updateJob(jobId, { status: "processing"');
-    expect(hook).toContain('updateJob(jobId, { status: "error", message })');
-  });
-
   it("preserves beat order, filter replacement, color rename and recovery feedback", () => {
     expect(hook).toContain('setBeats(current => current.map');
     expect(hook).toContain('beat.tags.map');
