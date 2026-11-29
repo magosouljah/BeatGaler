@@ -32,6 +32,8 @@ const listOnly = args.has("--list");
 
 // Unitarias con sujeto del lado Cloud que viven fuera de cloud-server/tests (ruta relativa a ese directorio); usan cloud-server/node_modules.
 const EXTRA_UNIT = ["../../tests/e2e-web/stage1-cloud-timing.test.cjs"];
+// Integraciones con sujeto fuera de cloud-server/tests (misma convención: base propia creada por el runner).
+const EXTRA_INTEGRATION = ["../../scripts/catalog-bench/generator.smoke.test.cjs"];
 const NEVER = new Set(["postgres-live.integration.cjs"]);
 // Orden implícito heredado de CI: este archivo necesita el esquema que deja el anterior en la MISMA base.
 const SHARES_DB_WITH = { "direct-persistent-legacy-lazy.postgres.integration.cjs": "direct-vault-assignment.postgres.integration.cjs" };
@@ -48,7 +50,7 @@ function select() {
   if (integration) {
     const chosen = files.filter((f) => f.endsWith(".integration.cjs"));
     // Los que comparten base van justo después de su predecesor.
-    const ordered = chosen.filter((f) => !SHARES_DB_WITH[f]);
+    const ordered = [...chosen.filter((f) => !SHARES_DB_WITH[f]), ...EXTRA_INTEGRATION];
     for (const [after, before] of Object.entries(SHARES_DB_WITH)) {
       if (!chosen.includes(after)) continue;
       const i = ordered.indexOf(before);
