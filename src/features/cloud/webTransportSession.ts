@@ -230,7 +230,7 @@ export function webTransportRequestBody(body: Record<string, unknown>): Record<s
 
 function assertNoPermanentCredentials(value: unknown): void {
   const serialized = JSON.stringify(value);
-  for (const forbidden of ["bot_token", "telegram_api_id", "telegram_api_hash", "credential_envelope"]) {
+  for (const forbidden of ["bot_token", "telegram_api_id", "telegram_api_hash", "api_hash", "credential_envelope"]) {
     if (serialized.includes(`\"${forbidden}\"`)) {
       throw new Error("Galer Cloud refused an unsafe transport credential response.");
     }

@@ -74,3 +74,20 @@ describe("Web transport control-plane liveness (M10: comportamiento)", () => {
     }
   });
 });
+
+describe("Web transport permanent-credential guard (X28: comportamiento)", () => {
+  for (const key of ["telegram_api_hash", "api_hash", "bot_token", "telegram_api_id", "credential_envelope"]) {
+    it(`refuses a session response carrying "${key}"`, async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(
+        JSON.stringify({ mode: "galer-direct-temp-mtproto", temp_auth: { dc_id: 2, api_id: 1, expected_bot_id: 1 }, nested: { [key]: "secret" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )));
+      try {
+        const { reserveWebTransportSession } = await import("../../src/features/cloud/webTransportSession");
+        await expect(reserveWebTransportSession()).rejects.toThrow("Galer Cloud refused an unsafe transport credential response.");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  }
+});
