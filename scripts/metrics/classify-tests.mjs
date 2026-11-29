@@ -93,7 +93,37 @@ function spawnOpenAt(ls, j, i) {
   }
   return true;
 }
+// A cpSync/copyFileSync whose destination is then launched (spawn/exec/fork/require/import naming the same destination
+// expression, or the name it is bound to) copies code to RUN it, not to read it. Fail-closed: single-line copy calls only,
+// and any read call that names the destination keeps the copy as source-text evidence.
+const COPY_CALL = /\b(?:cpSync|copyFileSync)\s*\(/;
+function topLevelArgs(text) {
+  const out = []; let depth = 0, quote = '', cur = '';
+  for (const ch of text) {
+    if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; cur += ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) { out.push(cur.trim()); return out; } depth--; }
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  return null;
+}
+function copyIsLaunched(l, ls) {
+  const m = COPY_CALL.exec(l);
+  if (!m) return false;
+  const args = topLevelArgs(l.slice(m.index + m[0].length));
+  if (!args || args.length < 2 || !args[1]) return false;
+  const norm = x => x.replace(/\s+/g, '');
+  const dest = norm(args[1]);
+  const bound = /^[A-Za-z_$][\w$]*$/.test(dest);
+  const names = new RegExp('(?<![\\w$.])' + esc(dest) + '(?![\\w$])');
+  const uses = ls.filter(x => x !== l && (bound ? names.test(x.replace(/'[^'\n]*'|"[^"\n]*"/g, "''")) : norm(x).includes(dest)));
+  if (!uses.length || uses.some(x => READ_CALL.test(x))) return false;
+  return uses.some(x => SPAWN_LINE.test(x) || /\b(require|import)\s*\(/.test(x));
+}
 function notRead(l, ls) {
+  if (copyIsLaunched(l, ls)) return true;
   const decl = /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(l);
   if (decl) {
     const id = new RegExp('(?<![\\w$.])' + esc(decl[1]) + '(?![\\w$])');
