@@ -1,6 +1,13 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeArtworkDataUrl } from "../../src/features/artwork/decodeArtworkDataUrl";
+import {
+  clearCachedBeats,
+  clearUploadPreviewCache,
+  loadCachedBeats,
+  loadCachedSort,
+  saveCachedBeats,
+  saveCachedSort,
+} from "../../src/features/library/libraryPresentationCache";
 import { setActiveWebAccountId } from "../../src/features/auth/activeWebAccount";
 import type { Beat } from "../../src/types";
 import {
@@ -18,12 +25,6 @@ import {
   fileNameFromPath,
   isBackupFolderPath,
 } from "../../src/features/dragdrop/pathHelpers";
-
-const root = process.cwd();
-const cache = readFileSync(resolve(root, "src/features/library/libraryPresentationCache.ts"), "utf8");
-const fingerprints = readFileSync(resolve(root, "src/features/library/libraryFingerprints.ts"), "utf8");
-const journal = readFileSync(resolve(root, "src/features/cloud/interruptedUploadJournal.ts"), "utf8");
-const artworkDecode = readFileSync(resolve(root, "src/features/artwork/decodeArtworkDataUrl.ts"), "utf8");
 
 function beat(overrides: Partial<Beat> = {}): Beat {
   return {
@@ -52,13 +53,74 @@ describe("App 2.3 helper extraction", () => {
   beforeEach(() => { setActiveWebAccountId("user-A"); localStorage.clear(); });
   afterEach(() => setActiveWebAccountId(null));
 
-  it("preserves every storage key and the artwork decode timeout contract", () => {
-    expect(cache).toContain('const LIBRARY_CACHE_KEY = "beatvault:library:v1"');
-    expect(cache).toContain('const SORT_CACHE_KEY = "beatvault:sort:v2"');
-    expect(cache).toContain('localStorage.removeItem("beatvault:upload-cache:v1")');
-    expect(journal).toContain('const INTERRUPTED_UPLOADS_KEY = "beatgaler:active-cloud-uploads:v1"');
-    expect(artworkDecode).toContain("window.setTimeout(() => done(false), 2500)");
-    expect(artworkDecode).toContain('typeof image.decode === "function"');
+  it("preserves every storage key used by the library cache, sort preference and upload journal", () => {
+    const sample = [beat()];
+    // Web: the library cache is scoped per confirmed account.
+    saveCachedBeats(sample);
+    expect(JSON.parse(localStorage.getItem("beatvault:library:v2:user-A")!)).toMatchObject({ version: 2, owner_user_id: "user-A" });
+    expect(localStorage.getItem("beatvault:library:v1")).toBeNull();
+    expect(loadCachedBeats()?.map(item => item.id)).toEqual(["beat-1"]);
+    clearCachedBeats();
+    expect(localStorage.getItem("beatvault:library:v2:user-A")).toBeNull();
+
+    // Sort preference and upload preview cache keys.
+    saveCachedSort("bpm");
+    expect(localStorage.getItem("beatvault:sort:v2")).toBe("bpm");
+    localStorage.setItem("beatvault:sort:v2", "name");
+    expect(loadCachedSort()).toBe("name");
+    localStorage.setItem("beatvault:upload-cache:v1", "stale");
+    clearUploadPreviewCache();
+    expect(localStorage.getItem("beatvault:upload-cache:v1")).toBeNull();
+
+    // Desktop-shaped runtime keeps the unscoped keys.
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    try {
+      saveCachedBeats(sample);
+      expect(Array.isArray(JSON.parse(localStorage.getItem("beatvault:library:v1")!))).toBe(true);
+      markCloudUploadActive(beat());
+      expect(JSON.parse(localStorage.getItem("beatgaler:active-cloud-uploads:v1")!)[0].beatId).toBe("beat-1");
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+  });
+
+  it("settles artwork decoding on load, on decode(), and as failed after the 2.5 s timeout", async () => {
+    vi.useFakeTimers();
+    const originalImage = globalThis.Image;
+    let decodeImpl: (() => Promise<void>) | undefined;
+    let last: { onload?: () => void } | null = null;
+    class FakeImage {
+      onload?: () => void; onerror?: () => void; src = "";
+      get decode() { return decodeImpl; }
+      constructor() { last = this; }
+    }
+    (globalThis as unknown as { Image: unknown }).Image = FakeImage;
+    try {
+      // Never loads: only the timeout settles it, and exactly at 2500 ms.
+      let result: boolean | undefined;
+      void decodeArtworkDataUrl("data:image/png;base64,AAAA").then(value => { result = value; });
+      await vi.advanceTimersByTimeAsync(2499);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toBe(false);
+
+      // Loading before the timeout wins.
+      let loaded: boolean | undefined;
+      void decodeArtworkDataUrl("data:image/png;base64,AAAA").then(value => { loaded = value; });
+      last!.onload!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loaded).toBe(true);
+
+      // image.decode(), when present, also settles it as decoded.
+      decodeImpl = () => Promise.resolve();
+      let decoded: boolean | undefined;
+      void decodeArtworkDataUrl("data:image/png;base64,AAAA").then(value => { decoded = value; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(decoded).toBe(true);
+    } finally {
+      (globalThis as unknown as { Image: unknown }).Image = originalImage;
+      vi.useRealTimers();
+    }
   });
 
   it("preserves the cloud fingerprint fields and keeps presentation artwork out of cloud metadata comparison", () => {
@@ -70,10 +132,15 @@ describe("App 2.3 helper extraction", () => {
 
     expect(cloudBeatFingerprint(presentationOnlyChange)).toBe(cloudBeatFingerprint(original));
     expect(drawerMetadataCommitFingerprint(presentationOnlyChange)).not.toBe(drawerMetadataCommitFingerprint(original));
-    expect(fingerprints).toContain('.join("\\u001e")');
-    expect(fingerprints).toContain('.join("\\u001d")');
-    expect(fingerprints).toContain('.join("\\u001c")');
-    expect(libraryViewFingerprint([original])).toContain(original.id);
+    // Exact field order and separators (\u001f tags, \u001e cloud fields, \u001d view/drawer fields, \u001c rows).
+    expect(cloudBeatFingerprint(original)).toBe(
+      ["beat-1", "Beat One", "120", "Cm", "dark\u001ftrap", "4", "#111111", "#222222", "file-1", "42"].join("\u001e"),
+    );
+    expect(libraryViewFingerprint([original, beat({ id: "beat-2" })])).toBe([
+      ["beat-1", "Beat One", "", "file-1", "42", "120", "Cm", "dark\u001ftrap", "4"].join("\u001d"),
+      ["beat-2", "Beat One", "", "file-1", "42", "120", "Cm", "dark\u001ftrap", "4"].join("\u001d"),
+    ].join("\u001c"));
+    expect(drawerMetadataCommitFingerprint(original).split("\u001d")).toHaveLength(3);
   });
 
   it("preserves interrupted-upload journal payloads and staging paths", () => {

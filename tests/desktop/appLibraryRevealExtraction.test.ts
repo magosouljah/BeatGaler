@@ -39,3 +39,16 @@ describe("task 9.5 library reveal extraction", () => {
     expect(reveal).toContain('if (connectionState !== "online" || !settings.telegram_cloud_connected)');
   });
 });
+
+const composition = readFileSync("src/app/useBeatGalerComposition.ts", "utf8").replaceAll("../", "./");
+
+describe("task 9.5 library reveal ownership", () => {
+  it("moves reveal and startup-loader ownership out of App", () => {
+    expect(composition).toContain('import { useLibraryReveal } from "./features/startup/useLibraryReveal";');
+    expect(composition).toContain("useLibraryReveal({");
+    expect(composition).not.toContain("const revealBeat = useCallback");
+    expect(composition).not.toContain("function dismissBeatGalerStartupLoader");
+    expect(composition).not.toContain("ensureArtworkReady(beat, false)");
+    expect(composition).not.toContain("ensureArtworkReady(beat, true)");
+  });
+});
