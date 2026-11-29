@@ -219,6 +219,40 @@ const r = spawnSync('bash', ['-c', 'x',
   });
 });
 
+test('copiar un script a una raíz temporal para ejecutarlo no es leer texto; copiarlo y asertar su texto sí', t => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'metrics-copy-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const put = (file, text) => {
+    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    writeFileSync(path.join(repo, file), text);
+  };
+  const fn = ['read', 'FileSync'].join('');
+  const head = "const path = require('node:path');\nconst fs = require('node:fs');\nconst { spawnSync } = require('node:child_process');\n"
+    + `fs.${fn}(path.join(process.cwd(), 'out.txt'), 'utf8');\n`;
+  const copy = "fs.cpSync(path.join(repoRoot, 'scripts', 'tool.cjs'), path.join(root, 'scripts', 'tool.cjs'));\n";
+  put('scripts/tool.cjs', 'console.log(1);\n');
+  put('cloud-server/tests/copyRun.test.cjs', `${head}${copy}spawnSync(process.execPath, [path.join(root, 'scripts', 'tool.cjs')]);\n`);
+  put('cloud-server/tests/copyBoundRun.test.cjs', `${head}const dst = path.join(root, 'tool.cjs');\nfs.copyFileSync(path.join(repoRoot, 'scripts', 'tool.cjs'), dst);\nspawnSync(process.execPath, [dst]);\n`);
+  put('cloud-server/tests/copyOnly.test.cjs', `${head}${copy}spawnSync('echo', ['x']);\n`);
+  put('cloud-server/tests/copyAssert.test.cjs', `${head}${copy}const txt = fs.${fn}(path.join(root, 'scripts', 'tool.cjs'), 'utf8');\nspawnSync(process.execPath, [path.join(root, 'scripts', 'tool.cjs')]);\nassert.match(txt, /console/);\n`);
+  put('cloud-server/tests/copyBoundAssert.test.cjs', `${head}const dst = path.join(root, 'tool.cjs');\nfs.copyFileSync(path.join(repoRoot, 'scripts', 'tool.cjs'), dst);\nconst txt = fs.${fn}(dst, 'utf8');\nspawnSync(process.execPath, [dst]);\n`);
+  const git = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  const run = spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/metrics/classify-tests.mjs', import.meta.url)), repo, 'files',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const kind = Object.fromEntries(run.stdout.trim().split(/\r?\n/).map(l => l.split('\t')).map(c => [path.basename(c[1]), c[0]]));
+  assert.deepEqual(kind, {
+    'copyRun.test.cjs': 'C',
+    'copyBoundRun.test.cjs': 'C',
+    'copyOnly.test.cjs': 'M',
+    'copyAssert.test.cjs': 'M',
+    'copyBoundAssert.test.cjs': 'M',
+  });
+});
+
 // D22-c: traslados Desktop (mutación M1 del revisor: archivo F/M nuevo declarado como traslado).
 const origin = 'tests/integration/appX.test.ts';
 const moved = 'tests/desktop/appX.test.ts';
