@@ -49,6 +49,7 @@ const { operationsRuntime } = require('./operations-runtime');
 const directPersistentAssignments = require("./direct-persistent-assignment-runtime");
 
 const { prepareControlPlaneCutover, assembleServerCatalog } = require("./catalog-assembly");
+const { readCatalogConfig } = require("./catalog/config");
 
 const guardContext = createGuardContext();
 installRuntimeOperability(guardContext, { env: getRuntimeEnv() });
@@ -111,8 +112,10 @@ async function start() {
     writeIdentityVault: cutover.writeIdentityVault,
     writeIdentityInstallations: cutover.writeIdentityInstallations,
   });
+  const catalogEnv = getRuntimeEnv();
+  const catalogContext = Object.freeze({ pool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });
   const catalogServices = await assembleServerCatalog({
-    pool, env: getRuntimeEnv(), cutover,
+    ctx: catalogContext, env: catalogEnv, cutover,
     onGatewayConfigured: (runtime) => { catalogGatewayRuntime = runtime; },
   });
   const { assertVaultRebindAllowedIfConfigured } = require('./catalog-boot');

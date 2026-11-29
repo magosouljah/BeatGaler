@@ -57,7 +57,8 @@ test('catalog/ no importa transporte ni red', () => {
     // T06: ./cursor y ./queries son módulos internos (SQL + HMAC); routes.js es el único que requiere express (servidor HTTP, no cliente de red).
     // M4.3: ./library-tx es módulo interno (política de transacción + SQL); sin transporte ni red.
     const allowed = ['crypto', './contract', './beat-projection', './authority', './cursor', './queries', './metadata-rules', './commands', './facets', './name-uniqueness', './library-tx'];
-    if (['authority.js', 'cursor.js', 'queries.js'].includes(f)) allowed.push('../runtime-env'); // Fallback del env inyectado; sin dependencias.
+    if (f === 'config.js') allowed.push('../runtime-env');
+    if (['authority.js', 'cursor.js'].includes(f)) allowed.push('./config');
     if (f === 'worker.js') allowed.length = 1; // transporte inyectado, nunca importado
     if (f === 'transport-gateway.js') allowed.length = 1; // T11: solo crypto; el SDK (telegram/big-integer) y el cliente se inyectan
     if (['worker.js', 'library-tx.js', 'direct.js'].includes(f)) allowed.push('./queue');
@@ -68,6 +69,19 @@ test('catalog/ no importa transporte ni red', () => {
     if (f === 'backup.js') allowed.push('fs', 'path'); // T19-N: almacén de backups en disco local (fake/laboratorio); journal, gateway y proveedor inyectados
     if (f === 'routes.js') allowed.push('express');
     for (const r of reqs) assert.ok(allowed.includes(r), `${f} requiere ${r}`);
+  }
+});
+
+test('ausencia de lecturas de process.env en los consumidores del catálogo', () => {
+  const cloud = path.resolve(__dirname, '..', '..');
+  const dir = path.join(cloud, 'catalog');
+  const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.[cm]?js$/.test(entry.name))
+    .map((entry) => path.join(entry.parentPath, entry.name));
+  files.push(...['catalog-assembly.js', 'catalog-gateway-runtime.js', 'catalog-worker.js'].map((file) => path.join(cloud, file)));
+  for (const file of files) {
+    const source = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(source, /\bprocess\s*(?:\?\.|\.)\s*env\b|\bprocess\s*\[\s*['"`]env['"`]\s*\]|\{[^{}]*\benv\b[^{}]*\}\s*=\s*process\b/, path.relative(cloud, file));
   }
 });
 

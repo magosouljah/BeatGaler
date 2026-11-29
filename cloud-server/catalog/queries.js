@@ -11,7 +11,7 @@
 
 const crypto = require('crypto');
 const { canonicalJson } = require('./authority');
-const { CatalogQueryError, createCursorSigner, keysFromEnv } = require('./cursor');
+const { CatalogQueryError, createCursorSigner, keysFromEnv, keysFromConfig } = require('./cursor');
 const { createLibraryTx, STATEMENT_TIMEOUT_MS, API_TIMEOUT_MS } = require('./library-tx');
 const { SEARCH_TEXT_SEP, QUERY_BEAT_COLUMNS, itemDto } = require('./beat-projection');
 
@@ -205,9 +205,10 @@ function contextDto(lib) {
   };
 }
 
-function createCatalogQueries({ pool = null, authority = null, env, cursorKeys = null, now = () => Date.now(), randomUUID = () => crypto.randomUUID() } = {}) {
+function createCatalogQueries({ pool = null, authority = null, env, catalogConfig, cursorKeys = null, now = () => Date.now(), randomUUID = () => crypto.randomUUID() } = {}) {
   if (!authority || typeof authority.availability !== 'function') throw new Error('createCatalogQueries requires the catalog authority');
-  const keyring = cursorKeys ? { keys: cursorKeys, source: 'explicit' } : keysFromEnv(env);
+  let keyring = { keys: cursorKeys, source: 'explicit' };
+  if (!cursorKeys) keyring = catalogConfig ? keysFromConfig(catalogConfig.cursorKeys) : keysFromEnv(env);
   const signer = createCursorSigner({ keys: keyring.keys });
 
   const libraryTx = createLibraryTx({ pool, authority, variant: 'queries' });
