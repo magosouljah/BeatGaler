@@ -69,4 +69,42 @@ describe("Web Cloud API origin policy", () => {
     expect(requestedUrls.some(url => url.startsWith(STALE_LOOPBACK_API))).toBe(false);
     expect(syncSession).toHaveBeenCalledWith(null, expectedBase);
   });
+
+  it("web resolver fails closed to the same-origin proxy: a remembered remote choice is dropped and nothing is probed", async () => {
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.doMock("../../src/platform", () => ({ platform: { kind: "web", external: {}, account: {}, cloudAuth: {} } }));
+    window.fetch = fetchSpy as unknown as typeof window.fetch;
+    window.localStorage.setItem(API_KEY, "https://desktop-7l93a0j.tailabe8ff.ts.net");
+    const session = await import("../../src/features/auth/webSession");
+    const proxy = `${window.location.origin}/beatgaler-api`;
+    expect(await session.resolveBeatGalerCloudApi()).toBe(proxy);
+    expect(window.localStorage.getItem(API_KEY)).toBe(proxy);
+    expect(session.getResolvedCloudApiBase()).toBe(proxy);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  async function desktopProbes(dev: boolean): Promise<string[]> {
+    const urls: string[] = [];
+    window.localStorage.clear();
+    vi.stubEnv("DEV", dev);
+    vi.doMock("../../src/platform", () => ({ platform: { kind: "desktop", external: {}, account: {}, cloudAuth: {} } }));
+    window.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      urls.push(url);
+      return new Response(JSON.stringify({ account_auth: !url.startsWith(STALE_LOOPBACK_API) }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof window.fetch;
+    const session = await import("../../src/features/auth/webSession");
+    await session.resolveBeatGalerCloudApi();
+    vi.unstubAllEnvs();
+    return urls;
+  }
+
+  it("the development loopback Cloud is only discoverable in dev builds, never in a production build", async () => {
+    const prod = await desktopProbes(false);
+    expect(prod.length).toBeGreaterThan(0);
+    expect(prod.some(url => url.startsWith(STALE_LOOPBACK_API))).toBe(false);
+    vi.resetModules();
+    const dev = await desktopProbes(true);
+    expect(dev[0]?.startsWith(STALE_LOOPBACK_API)).toBe(true);
+  });
 });

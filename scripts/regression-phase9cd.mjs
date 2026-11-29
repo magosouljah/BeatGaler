@@ -6,12 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = relative => readFileSync(path.join(root, relative), "utf8");
 const fail = message => { throw new Error(`Phase 9C/9D regression: ${message}`); };
 
-if (!process.argv.includes("--desktop")) {
-  const browserArtwork = read("src/features/dragdrop/browserArtwork.ts");
-  if (!browserArtwork.includes('application/x-pinterest-closeup-image')) fail("Pinterest custom MIME support disappeared.");
-  if (!browserArtwork.includes('i.pinimg.com')) fail("Pinterest CDN recognition disappeared.");
-  console.log("PASS Phase 9D shared browser artwork");
-}
+// 9D V1 (MIME y CDN de Pinterest): por comportamiento en tests/component-dom/browserArtwork.behavior.test.ts.
 
 if (!process.argv.includes("--v1")) {
   const appEntry = read("src/App.tsx");

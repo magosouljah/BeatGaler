@@ -17,6 +17,7 @@ describe("task 7.4 browser import extraction", () => {
     expect((app.match(/useBrowserImport\(/g) ?? []).length).toBe(1);
     expect(app).not.toContain("const importDroppedBrowserFiles = useCallback");
     expect(app).toContain("browserFileImport: platform.capabilities.browserFileImport");
+    expect(app).toContain("? beatId => platform.importer.releaseBeat(beatId)");
     expect(app).toContain("importDroppedBrowserFiles,");
     expect(htmlDropOwner).toContain("onBrowserLibraryFileDrop: browserFileImport ? importDroppedBrowserFiles : undefined");
   });
