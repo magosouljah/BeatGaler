@@ -172,6 +172,37 @@ function harness(overrides = {}) {
   }
 
   {
+    const commitStarted = Promise.withResolvers();
+    const commit = Promise.withResolvers();
+    const user = { id: "recover-durable", username: "recover-durable", storageChatId: "-10055555" };
+    const { calls, lifecycle } = harness({
+      verifyPrivateUserStorageGroup: async () => { throw new Error("CHANNEL_PRIVATE"); },
+      saveAuthData: write => write(),
+      writeIdentityVault: () => {
+        if (user.storageChatId !== null) return Promise.resolve();
+        commitStarted.resolve();
+        return commit.promise;
+      },
+    });
+    let recoveryFinished = false;
+    const recovery = lifecycle.recoverMissing(user, { expectedStorageChatId: user.storageChatId })
+      .then(result => {
+        recoveryFinished = true;
+        return result;
+      });
+    try {
+      await Promise.race([commitStarted.promise, recovery.then(() => assert.fail("missing vault removal write"))]);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(recoveryFinished, false, "recovery must wait for the old vault removal COMMIT");
+      assert.deepEqual(calls, [], "clearing bindings and provisioning must wait for the removal COMMIT");
+    } finally {
+      commit.resolve();
+      await recovery;
+    }
+    assert.equal(user.storageChatId, "-1009001");
+  }
+
+  {
     const user = { id: "no-recover-on-transient", username: "no-recover-on-transient", storageChatId: "-10077777" };
     const { calls, lifecycle } = harness({
       verifyPrivateUserStorageGroup: async () => { throw new Error("ECONNRESET"); },

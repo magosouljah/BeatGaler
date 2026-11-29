@@ -8,6 +8,7 @@ async function flushIdentityVaults(pool, changedVaults, applyIdentityDelta, { ex
   const maxQuarantinedUsers = quarantine.DEFAULT_MAX_QUARANTINED_USERS;
   const client = await pool.connect();
   const quarantined = new Set();
+  let released = false;
   try {
     // §6.2.2 Cuarentena por usuario antes de BEGIN: los vaults nativos en conflicto salen de la transacción.
     const conflicts = await quarantine.precheckVaultRows(client, changedVaults);
@@ -37,6 +38,7 @@ async function flushIdentityVaults(pool, changedVaults, applyIdentityDelta, { ex
     const triggered = quarantine.triggerQuarantineUser(error);
     if (triggered && !excludedUsers.has(triggered) && !retried) {
       await quarantine.recordQuarantine(client, [{ userId: triggered, field: 'telegram_chat_id', value: `trigger:${error.message}` }]);
+      released = true;
       client.release();
       return flushIdentityVaults(pool, changedVaults, applyIdentityDelta,
         { excludedUsers: new Set([...excludedUsers, ...quarantined, triggered]), retried: true });
@@ -44,7 +46,7 @@ async function flushIdentityVaults(pool, changedVaults, applyIdentityDelta, { ex
     if (triggered) throw new quarantine.ControlPlaneFlushHalted(`vault rebind rejected again after one retry (${error.message}).`, { userId: triggered });
     throw error;
   } finally {
-    client.release();
+    if (!released) client.release();
   }
 }
 

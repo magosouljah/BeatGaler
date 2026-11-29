@@ -8,6 +8,7 @@ const { flushIdentityVaults } = require('../../identity-vault-writer');
 const authority = require('../../catalog/authority.js');
 const quarantine = require('../../catalog/flush-quarantine.js');
 const { mergeAuthSnapshotDelta } = require('../../postgres-auth-multiprocess-compat.js');
+const { PostgresControlPlaneRuntime } = require('../../postgres-control-plane-runtime');
 const { createUserStorageLifecycle } = require('../../user-storage-lifecycle.js');
 
 const ENV_ON = { BEATGALER_CATALOG_NATIVE_ENABLED: 'true' };
@@ -169,29 +170,55 @@ test('flush §6.2: cuarentena por usuario, los demás hacen COMMIT y el respaldo
 
   // Respaldo del trigger: la pre-comprobación no ve el conflicto, el trigger lo rechaza con BGR03 y DETAIL user_id.
   let attempts = 0; const log = [];
-  const client2 = { async query(sql, params) {
+  const retryPool = poolWithStrictRelease(async (sql, params) => {
     log.push({ sql: String(sql), params });
     if (/flush-quarantine/.test(sql)) return { rows: [] };
     if (/INSERT INTO vaults/.test(sql) && params[1] === 'a') { attempts += 1; throw Object.assign(new Error('CATALOG_VAULT_REBIND_FORBIDDEN'), { code: 'BGR03', detail: 'user_id=a' }); }
     if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
     return { rows: [], rowCount: 0 };
-  }, release() {} };
-  const r2 = await mergeAuthSnapshotDelta({ async connect() { return client2; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
+  });
+  const r2 = await mergeAuthSnapshotDelta(retryPool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
   assert.equal(attempts, 1, 'un solo reintento sin el usuario');
   assert.deepEqual(r2.quarantined, ['a']);
   assert.equal(log.filter((s) => s.sql === 'ROLLBACK').length, 1);
   assert.equal(log.filter((s) => s.sql === 'COMMIT').length, 1);
   // El primer intento aborta en 'a' (primera fila); el reintento vuelca solo 'b'.
   assert.deepEqual(log.filter((s) => /INSERT INTO vaults/.test(s.sql)).map((s) => s.params[1]), ['a', 'b']);
-  // Si vuelve a fallar en el reintento, el flush se detiene (fail-closed sistémico).
-  const client3 = { async query(sql, params) {
+  assert.equal(quarantine.triggerQuarantineUser({ code: 'BGR03', detail: 'user_id=zz' }), 'zz');
+  assert.equal(quarantine.triggerQuarantineUser({ code: '23505' }), null);
+});
+
+function poolWithStrictRelease(query) {
+  return {
+    async connect() {
+      let released = false;
+      return {
+        query,
+        release() {
+          if (released) throw new Error('Release called on client which has already been released');
+          released = true;
+        },
+      };
+    },
+  };
+}
+
+test('flush §6.2: el fallo del reintento BGR03 llega al llamador a través de la cola de durabilidad', async () => {
+  const pool = poolWithStrictRelease(async (sql, params) => {
     if (/flush-quarantine/.test(sql)) return { rows: [] };
     if (/INSERT INTO vaults/.test(sql)) throw Object.assign(new Error('x'), { code: 'BGR03', detail: `user_id=${params[1]}` });
     return { rows: [], rowCount: 0 };
-  }, release() {} };
-  await assert.rejects(mergeAuthSnapshotDelta({ async connect() { return client3; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults }), /CONTROL_PLANE_FLUSH_HALTED/);
-  assert.equal(quarantine.triggerQuarantineUser({ code: 'BGR03', detail: 'user_id=zz' }), 'zz');
-  assert.equal(quarantine.triggerQuarantineUser({ code: '23505' }), null);
+  });
+  const runtime = new PostgresControlPlaneRuntime({ pool });
+  const changedVaults = [{ user_id: 'a' }, { user_id: 'b' }];
+  const write = runtime.enqueue('vault write', () => flushIdentityVaults(pool, changedVaults, async () => {}));
+  await assert.rejects(write, error => {
+    assert.match(error.message, /PostgreSQL control-plane durability failed/);
+    assert.equal(error.cause.code, 'CONTROL_PLANE_FLUSH_HALTED');
+    assert.equal(error.cause.detail.userId, 'b');
+    return true;
+  });
+  await assert.rejects(runtime.flush(), error => error === runtime.poisoned);
 });
 
 test('rechazo en origen §6.2.1: recoverMissing no verifica ni toca Telegram si el rebind está prohibido (PASS 10)', async () => {
