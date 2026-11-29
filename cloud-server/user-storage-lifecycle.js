@@ -20,6 +20,7 @@ function createUserStorageLifecycle({
   storageGroupLimit,
   getProvisionedStorageCount,
   saveAuthData,
+  writeIdentityVault,
   clearStorageBindingsForUser,
   rebindStorageBindingsForUser,
   ensureEmptyIndexForStorage,
@@ -100,7 +101,8 @@ function createUserStorageLifecycle({
     user.storageChatTitle = created.title;
     user.storageCreatedAt = now();
     assignedAccount(user);
-    saveAuthData();
+    if (writeIdentityVault) await saveAuthData(writeIdentityVault);
+    else saveAuthData();
     rebindStorageBindingsForUser(user);
 
     await ensureEmptyIndexForStorage(assignedAccount(user));
@@ -108,6 +110,9 @@ function createUserStorageLifecycle({
   }
 
   async function ensureAssigned(user) {
+    // Once the chat is in memory, concurrent callers still wait for its COMMIT.
+    const pending = writeIdentityVault && provisioningFlights.get(String(user?.id || "").trim());
+    if (pending) return pending;
     if (user?.storageChatId) {
       // Login/session restore trusts the durable assignment. This validation is
       // deliberately local: no MASTER client, dialogs scan or manager cleanup.
@@ -180,7 +185,8 @@ function createUserStorageLifecycle({
       user.storageChatId = null;
       user.storageChatTitle = null;
       user.storageCreatedAt = null;
-      saveAuthData();
+      if (writeIdentityVault) await saveAuthData(writeIdentityVault);
+      else saveAuthData();
       clearStorageBindingsForUser(user);
 
       return provisionUnassigned(user);

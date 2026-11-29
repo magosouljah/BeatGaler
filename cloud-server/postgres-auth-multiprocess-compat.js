@@ -6,8 +6,6 @@ const {
   encryptionCallbacks,
 } = require('./postgres-control-plane-runtime');
 
-const quarantine = require('./catalog/flush-quarantine');
-
 const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
 
 function clone(value) {
@@ -64,28 +62,14 @@ async function deleteIds(client, table, column, values) {
   return Number(result.rowCount || 0);
 }
 
-// T05-N (NATIVO r2.1 §6.2): `excludedUsers` saca del flush los vaults en cuarentena; `maxQuarantinedUsers` es el umbral
-// de parada sistémica. Devuelve además `quarantined` (usuarios cuyo vault no se volcó) para que la base del delta no avance.
 async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousAuth, options = {}) {
-  const excludedUsers = new Set([...(options.excludedUsers || [])].map(String));
-  const maxQuarantinedUsers = Number(options.maxQuarantinedUsers ?? quarantine.DEFAULT_MAX_QUARANTINED_USERS);
   const delta = authSnapshotDelta(previousAuth, currentAuth, { previous: options.previousRows, current: options.currentRows });
   const rows = delta.current;
   const internal = Boolean(options.previousRows && options.currentRows);
   const changed = (previousRows, currentRows, key) => changedRows(previousRows, currentRows, key, internal ? cachedRowJson : JSON.stringify);
   const encrypt = encryptionCallbacks(cryptoConfig).encrypt;
-  const client = await pool.connect();
-  const quarantined = new Set();
-  try {
-    // §6.2.2 Cuarentena por usuario antes de BEGIN: los vaults nativos en conflicto salen de la transacción.
-    const changedVaults = changed(delta.previous.vaults, rows.vaults, 'user_id');
-    const conflicts = await quarantine.precheckVaultRows(client, changedVaults);
-    if (conflicts.length) {
-      await quarantine.recordQuarantine(client, conflicts);
-      for (const c of conflicts) quarantined.add(c.userId);
-    }
-    await client.query('BEGIN');
 
+  async function apply(client) {
     const previousUsers = new Map(delta.previous.users.map(row => [String(row.id), row]));
     for (const row of changed(delta.previous.users, rows.users, 'id')) {
       const previous = previousUsers.get(String(row.id));
@@ -115,47 +99,38 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
           ${SECRET_KEY_VERSION_COLUMN}=EXCLUDED.${SECRET_KEY_VERSION_COLUMN},enabled=EXCLUDED.enabled`,
       [row.id,row.user_id,row.factor_type,encrypted.ciphertext,encrypted.nonce,encrypted.keyVersion,row.enabled]);
     }
+  }
 
-    for (const row of changedVaults) {
-      if (quarantined.has(String(row.user_id)) || excludedUsers.has(String(row.user_id))) continue;
-      await client.query(`INSERT INTO vaults(id,user_id,telegram_chat_id,title,created_at,index_bootstrap_pending,updated_at)
-        VALUES($1,$2,$3,$4,$5,true,now())
-        ON CONFLICT(user_id) DO UPDATE SET telegram_chat_id=EXCLUDED.telegram_chat_id,title=EXCLUDED.title,updated_at=now()`,
-      [row.id,row.user_id,row.telegram_chat_id,row.title,row.created_at]);
-    }
+  const quarantined = options.flushVaults
+    ? await options.flushVaults(pool, changed(delta.previous.vaults, rows.vaults, 'user_id'), apply)
+    : await flushDelta(pool, apply);
+  return {
+    users: rows.users.length,
+    sessions: rows.sessions.length,
+    mfa: rows.mfa.length,
+    vaults: rows.vaults.length,
+    removed_sessions: delta.removed_sessions.length,
+    removed_mfa: delta.removed_mfa.length,
+    quarantined,
+  };
+}
 
+async function flushDelta(pool, apply) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await apply(client);
     await client.query('COMMIT');
-    const open = quarantined.size ? await quarantine.countOpenQuarantine(client) : 0;
-    if (open > maxQuarantinedUsers) {
-      throw new quarantine.ControlPlaneFlushHalted(`${open} users quarantined exceeds the threshold ${maxQuarantinedUsers} (STOP-ENV).`, { open, maxQuarantinedUsers });
-    }
-    return {
-      users: rows.users.length,
-      sessions: rows.sessions.length,
-      mfa: rows.mfa.length,
-      vaults: rows.vaults.length,
-      removed_sessions: delta.removed_sessions.length,
-      removed_mfa: delta.removed_mfa.length,
-      quarantined: [...quarantined, ...excludedUsers].sort(),
-    };
+    return [];
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
-    // §6.2.4 Respaldo del trigger 0027: cuarentena del usuario del DETAIL y un único reintento sin él.
-    const triggered = quarantine.triggerQuarantineUser(error);
-    if (triggered && !excludedUsers.has(triggered) && !options.__retried) {
-      await quarantine.recordQuarantine(client, [{ userId: triggered, field: 'telegram_chat_id', value: `trigger:${error.message}` }]);
-      client.release();
-      return mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousAuth,
-        { ...options, excludedUsers: [...excludedUsers, ...quarantined, triggered], __retried: true });
-    }
-    if (triggered) throw new quarantine.ControlPlaneFlushHalted(`vault rebind rejected again after one retry (${error.message}).`, { userId: triggered });
     throw error;
   } finally {
     client.release();
   }
 }
 
-async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth = null } = {}) {
+async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth = null, flushVaults } = {}) {
   if (!runtime || typeof runtime.enqueue !== 'function' || typeof runtime.flush !== 'function') {
     throw new Error('PostgreSQL auth delta compatibility requires PostgresControlPlaneRuntime.');
   }
@@ -190,7 +165,7 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
       // Mismo orden que authSnapshotDelta: previas y luego actuales (si ambas fallan, el error es el de las previas).
       const previousRows = memo && memo.base === previous ? memo.rows : legacyRows(previous);
       const currentRows = legacyRows(captured);
-      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeIdentityRows });
+      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeIdentityRows, flushVaults });
       if (!(result.quarantined || []).length) confirmedRows = { base: captured, rows: currentRows };
       for (const userId of result.quarantined || []) {
         if (!quarantinedBase.has(userId)) {

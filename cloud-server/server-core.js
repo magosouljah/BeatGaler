@@ -644,7 +644,7 @@ const userStorageLifecycle = createUserStorageLifecycle({
   managerBotUsername: MANAGER_BOT_USERNAME,
   storageGroupLimit: MASTER_STORAGE_GROUP_LIMIT,
   getProvisionedStorageCount: () => [...beatGalerUsers.values()].filter(entry => entry.storageChatId).length,
-  saveAuthData,
+  saveAuthData, writeIdentityVault: cloudBoot.writeIdentityVault,
   clearStorageBindingsForUser,
   rebindStorageBindingsForUser,
   ensureEmptyIndexForStorage,

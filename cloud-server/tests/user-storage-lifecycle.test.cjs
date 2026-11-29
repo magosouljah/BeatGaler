@@ -90,6 +90,31 @@ function harness(overrides = {}) {
   }
 
   {
+    const commitStarted = Promise.withResolvers();
+    const commit = Promise.withResolvers();
+    const { calls, lifecycle } = harness({
+      saveAuthData: write => write(),
+      writeIdentityVault: () => {
+        commitStarted.resolve();
+        return commit.promise;
+      },
+    });
+    const user = { id: "durable", username: "durable", storageChatId: null };
+    const first = lifecycle.ensureAssigned(user);
+    await commitStarted.promise;
+    let concurrentFinished = false;
+    const concurrent = lifecycle.ensureAssigned(user).then(() => { concurrentFinished = true; });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(concurrentFinished, false, "concurrent storage lookup waits for the same vault COMMIT");
+    } finally {
+      commit.resolve();
+      await Promise.all([first, concurrent]);
+    }
+    assert.equal(calls.filter(call => call[0] === "create").length, 1);
+  }
+
+  {
     const user = { id: "missing", username: "missing", storageChatId: "-10022222", storageChatTitle: "Old" };
     const { calls, lifecycle } = harness({
       verifyPrivateUserStorageGroup: async () => { throw Object.assign(new Error("CHANNEL_PRIVATE"), { errorMessage: "CHANNEL_PRIVATE" }); },

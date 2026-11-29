@@ -4,6 +4,7 @@
 process.env.DIRECT_DIAGNOSTICS_DIR ||= require('node:path').join(require('node:os').tmpdir(), 'diag');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { flushIdentityVaults } = require('../../identity-vault-writer');
 const authority = require('../../catalog/authority.js');
 const quarantine = require('../../catalog/flush-quarantine.js');
 const { mergeAuthSnapshotDelta } = require('../../postgres-auth-multiprocess-compat.js');
@@ -157,7 +158,7 @@ test('flush §6.2: cuarentena por usuario, los demás hacen COMMIT y el respaldo
     if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
     return { rows: [], rowCount: 0 };
   }, release() {} };
-  const result = await mergeAuthSnapshotDelta({ async connect() { return client; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
+  const result = await mergeAuthSnapshotDelta({ async connect() { return client; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
   assert.deepEqual(result.quarantined, ['a']);
   const vaultInserts = statements.filter((s) => /INSERT INTO vaults/.test(s.sql)).map((s) => s.params[1]);
   assert.deepEqual(vaultInserts, ['b']);
@@ -175,7 +176,7 @@ test('flush §6.2: cuarentena por usuario, los demás hacen COMMIT y el respaldo
     if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
     return { rows: [], rowCount: 0 };
   }, release() {} };
-  const r2 = await mergeAuthSnapshotDelta({ async connect() { return client2; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
+  const r2 = await mergeAuthSnapshotDelta({ async connect() { return client2; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
   assert.equal(attempts, 1, 'un solo reintento sin el usuario');
   assert.deepEqual(r2.quarantined, ['a']);
   assert.equal(log.filter((s) => s.sql === 'ROLLBACK').length, 1);
@@ -188,7 +189,7 @@ test('flush §6.2: cuarentena por usuario, los demás hacen COMMIT y el respaldo
     if (/INSERT INTO vaults/.test(sql)) throw Object.assign(new Error('x'), { code: 'BGR03', detail: `user_id=${params[1]}` });
     return { rows: [], rowCount: 0 };
   }, release() {} };
-  await assert.rejects(mergeAuthSnapshotDelta({ async connect() { return client3; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base), /CONTROL_PLANE_FLUSH_HALTED/);
+  await assert.rejects(mergeAuthSnapshotDelta({ async connect() { return client3; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults }), /CONTROL_PLANE_FLUSH_HALTED/);
   assert.equal(quarantine.triggerQuarantineUser({ code: 'BGR03', detail: 'user_id=zz' }), 'zz');
   assert.equal(quarantine.triggerQuarantineUser({ code: '23505' }), null);
 });

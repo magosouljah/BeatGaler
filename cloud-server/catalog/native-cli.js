@@ -225,8 +225,7 @@ async function compareJsonCompat(client, authJson) {
   return result;
 }
 
-// Escritor del control-plane por defecto: la misma sentencia que el flusher (postgres-auth-multiprocess-compat.js) para que
-// el estado JSON-compat (virtual en modo postgres) y SQL coincidan; el trigger 0027 ve el rebind OPEN en la misma transacción.
+// El rebind explícito escribe directamente, en la transacción que abre el permiso que ve el trigger 0027.
 const sqlControlPlaneWriter = Object.freeze({
   async setVaultChat(client, { userId, vaultId, toChatId }) {
     const r = await client.query('UPDATE vaults SET telegram_chat_id = $1, updated_at = now() WHERE id = $2 AND user_id = $3', [toChatId, vaultId, userId]);
