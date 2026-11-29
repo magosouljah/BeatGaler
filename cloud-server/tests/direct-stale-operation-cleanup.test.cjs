@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -35,15 +36,14 @@ Module._load = function(request, parent, isMain) {
 };
 
 (async () => {
-  const direct = require('../direct-transport-control.js');
+  let monotonicClock = 100;
+  const direct = createDirectFixture({ monotonicNow: () => monotonicClock });
   const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
   const { seedOperation } = require('./helpers/seed-operation.cjs');
   const runtimePool = [{ id: 'Bot01' }];
-  let monotonicClock = 100;
-  direct.__testing.setMonotonicNow(() => monotonicClock);
 
   const { lease } = prepareAssignedLease({
-    directTransport: direct,
+    poolState: direct.poolState,
     status: direct.poolStatus(),
     transportBotId: 'Bot01',
     installationId: 'stale-operation-installation',
@@ -51,20 +51,20 @@ Module._load = function(request, parent, isMain) {
   });
   const operation = {
     operation_id: seedOperation({
-      directTransport: direct, pool: runtimePool, lease, kind: 'get_index',
+      poolState: direct.poolState, pool: runtimePool, lease, kind: 'get_index',
       extra: { document_tab_id: 'tab-1', document_id: 'document-1', document_generation: 1 },
     }),
   };
   // First maintenance pass registers the persisted operation (bounded grace) and keeps it.
-  await direct.__testing.cleanupExpiredSessions();
+  await direct.sweep();
   assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).operations[operation.operation_id], 'fresh operation must survive its first maintenance pass');
 
   monotonicClock += 15_001;
   const beforeRead = fs.readFileSync(stateFile, 'utf8');
-  const readOnlySnapshot = direct.__testing.stateSnapshot(runtimePool);
+  const readOnlySnapshot = direct.poolState.stateSnapshot(runtimePool);
   assert.ok(readOnlySnapshot.operations[operation.operation_id], 'read-only snapshot must not reap stale operations');
   assert.equal(fs.readFileSync(stateFile, 'utf8'), beforeRead, 'read-only snapshot must not write pool state');
-  await direct.__testing.cleanupExpiredSessions();
+  await direct.sweep();
 
   let persisted = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   assert.ok(persisted.leases[lease.session_id], 'valid lease must survive stale operation cleanup');
@@ -79,7 +79,7 @@ Module._load = function(request, parent, isMain) {
   assert.equal(reapCount(), 1, 'stale operation must emit one reap diagnostic');
 
   monotonicClock += 60_000;
-  await direct.__testing.cleanupExpiredSessions();
+  await direct.sweep();
   persisted = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   assert.ok(persisted.leases[lease.session_id], 'later maintenance must preserve the valid lease');
   assert.equal(persisted.operations[operation.operation_id], undefined, 'stale operation must not reappear on disk');
@@ -87,13 +87,13 @@ Module._load = function(request, parent, isMain) {
 
   // An operation whose lease no longer exists is removed by maintenance.
   const { lease: orphanLease } = prepareAssignedLease({
-    directTransport: direct, status: direct.poolStatus(), transportBotId: 'Bot01',
+    poolState: direct.poolState, status: direct.poolStatus(), transportBotId: 'Bot01',
     installationId: 'orphan-operation-installation', chatId: '-1007000000998',
   });
-  const orphanId = seedOperation({ directTransport: direct, pool: runtimePool, lease: orphanLease, kind: 'data' });
-  direct.__testing.mutateState(runtimePool, state => { delete state.leases[orphanLease.session_id]; });
+  const orphanId = seedOperation({ poolState: direct.poolState, pool: runtimePool, lease: orphanLease, kind: 'data' });
+  direct.poolState.mutateState(runtimePool, state => { delete state.leases[orphanLease.session_id]; });
   assert.ok(JSON.parse(fs.readFileSync(stateFile, 'utf8')).operations[orphanId], 'orphan operation is persisted before maintenance');
-  await direct.__testing.cleanupExpiredSessions();
+  await direct.sweep();
   assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).operations[orphanId], undefined, 'operation without a lease must be removed');
 
   console.log('PASS Direct stale operation cleanup: persisted once, diagnosed once, valid lease preserved');

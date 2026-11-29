@@ -56,7 +56,7 @@ function textTestPaths(paths, label) {
 }
 
 function parseBaseline(json) {
-  const { metrics, sourceTextTests, desktopRelocations = {} } = JSON.parse(json);
+  const { metrics, sourceTextTests, desktopRelocations = {}, justifiedRaises = [] } = JSON.parse(json);
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)
     || !Object.hasOwn(metrics, textMetric) || Object.values(metrics).some(value => !isCount(value))) {
     throw new Error(`${baselinePath}: se esperan umbrales enteros, incluido ${textMetric}`);
@@ -70,7 +70,8 @@ function parseBaseline(json) {
       && destination === `tests/desktop/${path.posix.basename(origin)}`;
     if (!regressionSplit && !vitestMove) throw new Error(`Traslado Desktop inválido: ${destination}`);
   }
-  return { metrics, sourceTextTests: files, desktopRelocations };
+  if (!Array.isArray(justifiedRaises)) throw new Error(`${baselinePath}: justifiedRaises debe ser un arreglo`);
+  return { metrics, sourceTextTests: files, desktopRelocations, justifiedRaises };
 }
 
 const importLine = /^import\s/;
@@ -129,6 +130,7 @@ export function compareBaselines(current, previous, content) {
   }
   const splits = [...relocations.values()].filter(origin => current.sourceTextTests.has(origin)).length;
   const v1Decrease = Math.max(0, (previous.metrics[subjectMetrics.v1] ?? 0) - (current.metrics[subjectMetrics.v1] ?? 0));
+  const inheritedRaises = new Set((previous.justifiedRaises ?? []).map(entry => entry?.metric));
   for (const [metric, limit] of Object.entries(previous.metrics)) {
     const restitution = [textMetric, subjectMetrics.v1, guardMetrics.a, guardMetrics.b].includes(metric) ? restituted.size : 0;
     const extra = metric === textMetric ? splits + restitution
@@ -136,7 +138,17 @@ export function compareBaselines(current, previous, content) {
     if (!Object.hasOwn(current.metrics, metric)) {
       errors.push(`Baseline: falta el umbral anterior de ${metric}`);
     } else if (current.metrics[metric] > limit + extra) {
-      errors.push(`Baseline: ${metric} sube de ${limit + extra} a ${current.metrics[metric]}`);
+      const value = current.metrics[metric];
+      const justification = (current.justifiedRaises ?? []).find(entry => entry?.metric === metric
+        && entry.to === value
+        && typeof entry.reason === 'string' && entry.reason.trim()
+        && typeof entry.review === 'string' && entry.review.trim());
+      if (justification && !inheritedRaises.has(metric) && value - limit <= 1) {
+        const reason = justification.reason.trim().replace(/\s+/g, ' ');
+        content?.reportRaise?.(`AUMENTO JUSTIFICADO: ${metric} ${limit}→${value} — ${reason}`);
+      } else {
+        errors.push(`Baseline: ${metric} sube de ${limit + extra} a ${value}`);
+      }
     }
   }
   for (const file of current.sourceTextTests) {
@@ -232,7 +244,7 @@ function main() {
       const readDestination = destination => {
         try { return read(destination); } catch { return undefined; }
       };
-      errors.push(...compareBaselines(baseline, previous, { readOrigin, readDestination }));
+      errors.push(...compareBaselines(baseline, previous, { readOrigin, readDestination, reportRaise: console.log }));
     }
   }
   const measured = readMetrics(run('metrics.mjs'), baseline.metrics, errors);

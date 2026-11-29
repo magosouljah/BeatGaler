@@ -96,6 +96,7 @@ if (on('exports')) {
       if (inTesting && /^ {4}[A-Za-z_$]/.test(l)) seam++;
     }
   }
+  // X1p no cuenta las claves de los objetos devueltos por una fábrica.
   out('X1p public exports of cloud-server/direct-transport-control.js (excl. __testing)', pub, 'goal ~10');
   out('X1t __testing members of cloud-server/direct-transport-control.js (test seams; counted in B1 as one bag)', seam, '');
   const sc = txt('cloud-server/server-core.js');

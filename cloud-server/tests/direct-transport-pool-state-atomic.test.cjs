@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -27,7 +28,8 @@ Module._load = function (request, parent, isMain) {
   if (request === 'telegram/client/uploads') return { CustomFile: class {} };
   return originalLoad.call(this, request, parent, isMain);
 };
-const direct = require('../direct-transport-control.js');
+const fileSystem = { ...fs };
+const direct = createDirectFixture({ fs: fileSystem });
 Module._load = originalLoad;
 const pool = [bot];
 const leftovers = () => fs.readdirSync(tmp).filter(name => name.includes('.tmp-'));
@@ -35,7 +37,7 @@ const leftovers = () => fs.readdirSync(tmp).filter(name => name.includes('.tmp-'
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('la mutación del estado del pool se persiste completa y sin temporales', () => {
-  direct.__testing.mutateState(pool, state => { state.metrics.marker = 'one'; });
+  direct.poolState.mutateState(pool, state => { state.metrics.marker = 'one'; });
   assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).metrics.marker, 'one');
   assert.deepEqual(leftovers(), []);
 });
@@ -44,22 +46,22 @@ test('el estado se vuelca a disco (fsync) antes de reemplazar el archivo por ren
   const order = [];
   const realFsync = fs.fsyncSync;
   const realRename = fs.renameSync;
-  t.mock.method(fs, 'fsyncSync', (fd) => { order.push('fsync'); return realFsync(fd); });
-  t.mock.method(fs, 'renameSync', (from, to) => {
+  t.mock.method(fileSystem, 'fsyncSync', (fd) => { order.push('fsync'); return realFsync(fd); });
+  t.mock.method(fileSystem, 'renameSync', (from, to) => {
     order.push('rename');
     assert.equal(to, stateFile);
     assert.notEqual(from, stateFile);
     assert.equal(JSON.parse(fs.readFileSync(from, 'utf8')).metrics.marker, 'two', 'el temporal ya contiene el estado completo');
     return realRename(from, to);
   });
-  direct.__testing.mutateState(pool, state => { state.metrics.marker = 'two'; });
+  direct.poolState.mutateState(pool, state => { state.metrics.marker = 'two'; });
   assert.deepEqual(order, ['fsync', 'rename']);
 });
 
 test('si el reemplazo falla, el estado anterior queda intacto y no sobran temporales', (t) => {
   const before = fs.readFileSync(stateFile, 'utf8');
-  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('disk gone'), { code: 'EIO' }); });
-  assert.throws(() => direct.__testing.mutateState(pool, state => { state.metrics.marker = 'lost'; }), { code: 'EIO' });
+  t.mock.method(fileSystem, 'renameSync', () => { throw Object.assign(new Error('disk gone'), { code: 'EIO' }); });
+  assert.throws(() => direct.poolState.mutateState(pool, state => { state.metrics.marker = 'lost'; }), { code: 'EIO' });
   t.mock.restoreAll();
   assert.equal(fs.readFileSync(stateFile, 'utf8'), before);
   assert.deepEqual(leftovers(), []);

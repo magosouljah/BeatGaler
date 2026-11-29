@@ -112,6 +112,27 @@ test('permite bajar umbrales y retirar rutas del baseline histórico', () => {
   assert.deepEqual(compareBaselines(current, previous), []);
 });
 
+const raise = { metric: 'X1p', to: 3, reason: 'Nueva fábrica', review: 'Revisión E15' };
+for (const [name, entries, inherited, value, allowed] of [
+  ['acepta la entrada nueva válida', [raise], [], 3, true],
+  ['rechaza la entrada heredada aunque se edite', [raise], [{ ...raise, to: 2 }], 3, false],
+  ['rechaza un destino distinto', [{ ...raise, to: 4 }], [], 3, false],
+  ['rechaza un aumento de dos', [{ ...raise, to: 4 }], [], 4, false],
+  ['rechaza un motivo ausente', [{ ...raise, reason: undefined }], [], 3, false],
+  ['rechaza una revisión en blanco', [{ ...raise, review: '  ' }], [], 3, false],
+  ['rechaza una métrica sin entrada', [], [], 3, false],
+]) {
+  test(`aumentos justificados: ${name}`, () => {
+    const common = { sourceTextTests: new Set() };
+    const previous = { ...common, metrics: { X1p: 2 }, justifiedRaises: inherited };
+    const current = { ...common, metrics: { X1p: value }, justifiedRaises: entries };
+    const notices = [];
+    const errors = compareBaselines(current, previous, { reportRaise: message => notices.push(message) });
+    assert.deepEqual(errors, allowed ? [] : [`Baseline: X1p sube de 2 a ${value}`]);
+    assert.deepEqual(notices, allowed ? ['AUMENTO JUSTIFICADO: X1p 2→3 — Nueva fábrica'] : []);
+  });
+}
+
 test('F+M:v1 y F+M:desktop se miden aparte; sin 5.ª columna cuenta como v1', t => {
   const withKeys = { files: [['F', originalGuard, 'desktop']], baselineExtra: { 'F+M:v1': 0, 'F+M:desktop': 1 } };
   const ok = runRatchet(t, withKeys);

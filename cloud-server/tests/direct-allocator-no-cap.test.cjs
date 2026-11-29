@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -27,12 +28,11 @@ Module._load = function(request, parent, isMain) {
 };
 
 try {
-  const direct = require('../direct-transport-control.js');
+  const direct = createDirectFixture();
   const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
-  const pool = [bot];
   for (let index = 0; index < 5; index += 1) {
     const result = prepareAssignedLease({
-      directTransport: direct,
+      poolState: direct.poolState,
       status: direct.poolStatus(),
       transportBotId: bot.id,
       installationId: `install-${index + 1}`,
@@ -40,10 +40,9 @@ try {
     });
     assert.equal(result.lease.bot_id, 'Bot01');
     assert.equal(result.reused, false);
-    assert.equal(direct.__testing.leasesForBot(direct.__testing.stateSnapshot(pool), 'Bot01').length, index + 1);
+    assert.equal(direct.poolStatus().bots.find(bot => bot.id === 'Bot01').active_vaults, index + 1);
   }
-  const state = direct.__testing.stateSnapshot(pool);
-  assert.equal(direct.__testing.leasesForBot(state, 'Bot01').length, 5);
+  assert.equal(direct.poolStatus().bots.find(bot => bot.id === 'Bot01').active_vaults, 5);
   console.log('PASS Direct allocator has no artificial four-session ceiling');
 } finally {
   Module._load = originalLoad;

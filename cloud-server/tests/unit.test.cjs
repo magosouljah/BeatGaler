@@ -1,11 +1,12 @@
 'use strict';
 
 const assert = require('assert');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const Module = require('module');
-const { test: nodeTest } = require('node:test');
+const { after, test: nodeTest } = require('node:test');
 
 function test(name, fn) {
   try {
@@ -76,10 +77,10 @@ process.env.DIRECT_TOKEN_ROTATION_ENABLED = 'false';
 process.env.DIRECT_HEARTBEAT_INTERVAL_MS = '60000';
 process.env.DIRECT_HEARTBEAT_TIMEOUT_MS = '300000';
 
-const direct = withFakeTelegram(() => require('../direct-transport-control.js'));
+const direct = withFakeTelegram(createDirectFixture);
 const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
 function prepare(botId, installationId, chatId) {
-  return prepareAssignedLease({ directTransport: direct, status: direct.poolStatus(), transportBotId: botId, installationId, chatId });
+  return prepareAssignedLease({ poolState: direct.poolState, status: direct.poolStatus(), transportBotId: botId, installationId, chatId });
 }
 const pool = [
   { id: 'Bot01', token: 'fake-1' },
@@ -87,9 +88,17 @@ const pool = [
   { id: 'Bot03', token: 'fake-3' },
 ];
 
-passed += test('Direct defaults keep token rotation disabled during normal sessions', () => {
-  assert.equal(direct.__testing.TOKEN_ROTATION_ENABLED, false);
-}) ? 1 : 0;
+nodeTest('Direct defaults keep token rotation disabled during normal sessions', async (t) => {
+  const env = process.env;
+  process.env = { ...env, BEATGALER_DIRECT_TRANSPORT: 'true', TELEGRAM_API_ID: '12345', TELEGRAM_API_HASH: 'fake-api-hash' };
+  t.after(() => { process.env = env; });
+  const control = createDirectFixture();
+  fs.writeFileSync(stateFile, JSON.stringify({ bots: { Bot01: { rotation_pending: true } } }));
+  await control.sweep();
+  const bot = control.poolStatus().bots.find(bot => bot.id === 'Bot01');
+  assert.equal(bot.quarantined, false);
+  assert.equal(bot.rotation_pending, false);
+});
 
 passed += test('Direct heartbeat contract remains 60 seconds / 5 minutes', () => {
   const status = direct.poolStatus();
@@ -103,7 +112,7 @@ passed += test('repeated sessions use only the explicitly assigned bot', () => {
     const result = prepare('Bot02', `install-${i}`, `vault-${i}`);
     assert.equal(result.lease.bot_id, 'Bot02');
   }
-  assert.equal(direct.__testing.leasesForBot(direct.__testing.stateSnapshot(pool), 'Bot02').length, 6);
+  assert.equal(direct.poolStatus().bots.find(bot => bot.id === 'Bot02').active_vaults, 6);
 }) ? 1 : 0;
 
 passed += test('assigned bot wins despite higher active load and stale FIFO order', () => {
@@ -119,7 +128,7 @@ passed += test('assigned bot wins despite higher active load and stale FIFO orde
   }));
   const result = prepare('Bot01', 'new', 'new');
   assert.equal(result.lease.bot_id, 'Bot01');
-  assert.equal(direct.__testing.leasesForBot(direct.__testing.stateSnapshot(pool), 'Bot01').length, 3);
+  assert.equal(direct.poolStatus().bots.find(bot => bot.id === 'Bot01').active_vaults, 3);
 }) ? 1 : 0;
 
 passed += test('quarantined and rotating assigned bots fail without fallback', () => {
@@ -130,13 +139,13 @@ passed += test('quarantined and rotating assigned bots fail without fallback', (
   }));
   assert.throws(() => prepare('Bot01', 'blocked1', 'vault1'), { code: 'TRANSPORT_ASSIGNMENT_BOT_QUARANTINED' });
   assert.throws(() => prepare('Bot02', 'blocked2', 'vault2'), { code: 'TRANSPORT_ASSIGNMENT_BOT_ROTATING' });
-  assert.equal(Object.keys(direct.__testing.stateSnapshot(pool).leases).length, 0);
+  assert.equal(Object.keys(direct.poolState.stateSnapshot(pool).leases).length, 0);
   assert.equal(prepare('Bot03', 'new2', 'new2').lease.bot_id, 'Bot03');
 }) ? 1 : 0;
 
 passed += test('pool state drops obsolete FIFO while preserving configured bots', () => {
   fs.writeFileSync(stateFile, JSON.stringify({ version:4, queue:['Bot01','Bot01','unknown'], bots:{}, leases:{}, operations:{}, metrics:{}, rotation:{} }));
-  const state = direct.__testing.stateSnapshot(pool);
+  const state = direct.poolState.stateSnapshot(pool);
   assert.equal(state.queue, undefined);
   assert.deepEqual(Object.keys(state.bots).sort(), ['Bot01','Bot02','Bot03']);
   assert.deepEqual(direct.poolStatus().queue, []);
@@ -245,5 +254,5 @@ nodeTest('registered transport routes sanitize responses before sending them', a
   }
 });
 
-fs.rmSync(tmp, { recursive: true, force: true });
-console.log(`PASS cloud/direct synchronous checks: ${passed}/12`);
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+console.log(`PASS cloud/direct synchronous checks: ${passed}/10`);
