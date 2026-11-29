@@ -6,7 +6,6 @@ const { sha256String: sha256, bearerTokenRequiredRequest: bearerToken } = requir
 const DEFAULT_CAPABILITY_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TENANT_ACTIVE_CAP = 4;
 const LIVE_STATUSES = new Set(["ACTIVE", "AUTHORIZED"]);
-let installedRuntime = null;
 
 function codedError(code, message, status = 403) {
   const error = new Error(`${code}: ${message}`);
@@ -275,19 +274,24 @@ function createPostgresStore(pool, { maxActivePerTenant = DEFAULT_TENANT_ACTIVE_
   };
 }
 
-async function revokeTenantCapabilities(tenantId, reason = "incident") {
-  if (!installedRuntime?.store) throw codedError("DIRECT_CAPABILITY_UNAVAILABLE", "capability store is unavailable.", 503);
-  return installedRuntime.store.revokeTenant({ tenantId: String(tenantId), reason: String(reason || "incident") });
-}
-
+// Runtime state lives in the instance ctx (ctx.entries.directCapability), never at module level:
+// two guard contexts in one process keep separate stores. Arguments are validated before any write.
 function installDirectCapabilityBoundary(ctx, options = {}) {
-  if (ctx.entries.directCapability) return installedRuntime;
-  const entry = ctx.entries.directCapability = {};
+  if (!ctx || typeof ctx.entries !== "object" || ctx.entries === null) {
+    throw new TypeError("installDirectCapabilityBoundary: a guard context with entries is required.");
+  }
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("installDirectCapabilityBoundary: options must be an object.");
+  }
+  if (options.store !== undefined && (!options.store || typeof options.store.revokeAuthSession !== "function")) {
+    throw new TypeError("installDirectCapabilityBoundary: options.store must implement revokeAuthSession.");
+  }
+  if (ctx.entries.directCapability) return ctx.entries.directCapability.runtime;
   const env = options.env || requiredEnv();
   const now = options.now || (() => Date.now());
   const maxActivePerTenant = Math.max(1, Math.min(16, Number(env.BEATGALER_DIRECT_TENANT_ACTIVE_CAP || DEFAULT_TENANT_ACTIVE_CAP)));
   const store = options.store || (options.pool ? createPostgresStore(options.pool, { maxActivePerTenant }) : createMemoryStore({ now, maxActivePerTenant }));
-  installedRuntime = { store };
+  const runtime = { store };
 
   function revokeAuthOnSuccess(reason) {
     return function revokeAuthOnSuccessResponse(req, res, next) {
@@ -317,8 +321,8 @@ function installDirectCapabilityBoundary(ctx, options = {}) {
     };
   }
 
-  entry.handlers = { revokeAuthOnSuccess };
-  return installedRuntime;
+  ctx.entries.directCapability = { runtime, handlers: { revokeAuthOnSuccess } };
+  return runtime;
 }
 
 function wrapDirectCapabilityPost(routePath, handlers) {
@@ -336,7 +340,6 @@ module.exports = {
   DEFAULT_TENANT_ACTIVE_CAP,
   createMemoryStore,
   createPostgresStore,
-  revokeTenantCapabilities,
   installDirectCapabilityBoundary,
   wrapDirectCapabilityPost,
 };
