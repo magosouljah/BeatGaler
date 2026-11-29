@@ -8,13 +8,14 @@
 //                                             bg_test_lab.lab_identity(instance_id) de la base de administración.
 //     Sin ese centinela no se crea ni se toca nada (también con CI=true): una base real nunca lo tiene.
 //   node scripts/run-cloud-tests.mjs --list [--integration]   muestra la selección sin ejecutar
+//   --out <dir>   directorio de los logs COMPLETOS (stdout+stderr) de los archivos que fallan; por defecto <TEMP>/beatgaler-cloud-tests/logs
 //
 // Seguridad: un proceso por archivo con entorno por allowlist (nunca hereda credenciales), cwd en la raíz del repo, precargas
 // catalog-net-guard (solo loopback), no-dotenv (dotenv inerte) y pg-port-guard (ningún puerto PostgreSQL salvo la instancia
 // verificada en --integration), AWS sin configuración, diagnósticos Direct fuera del árbol versionado. Se niega si cloud-server/
 // contiene credenciales/estado locales (helpers/local-secret-files.cjs). `postgres-live.integration.cjs` nunca se ejecuta.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +27,10 @@ const helpers = path.join(testsDir, "helpers");
 const PRELOADS = ["catalog-net-guard.cjs", "no-dotenv.cjs", "pg-port-guard.cjs"].map((f) => path.join(helpers, f));
 const requireHere = createRequire(import.meta.url);
 const { findLocalSecretFiles, REFUSAL_HELP } = requireHere(path.join(helpers, "local-secret-files.cjs"));
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const args = new Set(argv);
+const outIdx = argv.indexOf("--out");
+const outDir = path.resolve(outIdx >= 0 && argv[outIdx + 1] ? argv[outIdx + 1] : path.join(os.tmpdir(), "beatgaler-cloud-tests", "logs"));
 const integration = args.has("--integration");
 const listOnly = args.has("--list");
 
@@ -128,7 +132,15 @@ function runFile(file, env, timeoutMs) {
   const ok = r.status === 0 && !r.error;
   const out = `${r.stdout || ""}${r.stderr || ""}`;
   console.log(`${ok ? "PASS" : "FAIL"} ${file} (${secs}s)${r.error ? ` — ${r.error.code || r.error.message}` : ""}`);
-  if (!ok) console.log(out.trim().split(/\r?\n/).slice(-25).map((l) => `    ${l}`).join("\n"));
+  if (!ok) {
+    console.log(out.trim().split(/\r?\n/).slice(-25).map((l) => `    ${l}`).join("\n"));
+    try {
+      mkdirSync(outDir, { recursive: true });
+      const logPath = path.join(outDir, `${file.replace(/[^A-Za-z0-9._-]/g, "_")}.log`);
+      writeFileSync(logPath, `${out}${r.error ? `\n[runner] ${r.error.code || r.error.message}\n` : ""}`);
+      console.log(`    log completo: ${logPath}`);
+    } catch (e) { console.log(`    no se pudo guardar el log: ${e.message}`); }
+  }
   return ok;
 }
 
