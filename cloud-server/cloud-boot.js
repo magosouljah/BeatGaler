@@ -2,6 +2,7 @@
 
 const { createGuardContext } = require('./account-route-guards');
 const { serverEnv } = require('./runtime-env');
+const { assertIdentityWriterInjected } = require('./identity-reader-guard');
 
 // Explicit handoff from server.js (which prepares the boot) to server-core (which creates the Express app once at load).
 let pending;
@@ -42,6 +43,7 @@ function takeCloudBoot() {
     const missing = REQUIRED_PRODUCTION_ENTRIES.filter(name => !boot.guards?.entries?.[name]);
     if (missing.length) failClosed(`cloud boot without required guard entries (${missing.join(', ')})`);
   }
+  assertIdentityWriterInjected('server-core', boot?.writeIdentitySession);
   if (boot) return boot;
   console.warn('[boot] server-core sin contexto de arranque');
   return { guards: createGuardContext(), catalog: undefined };
