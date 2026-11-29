@@ -104,9 +104,10 @@ function createAuthSessionIssuer({ authSessions, sessionKey, saveAuthData, write
     const hash = sessionKey(token);
     authSessions.set(hash, { userId, createdAt: Date.now(), expiresAt: Date.now() + ttlMs });
     if (writeIdentitySession) {
-      // On failure the shared runtime stays poisoned. Keep the legacy response
-      // decorators and let the durability barrier produce the 503 without cookies.
-      return saveAuthData(() => writeIdentitySession(hash)).then(() => token, () => token);
+      // R3 (M7.5n-n4a-r): the token only exists for the caller after its COMMIT. A failed COMMIT rejects here
+      // (the shared runtime stays poisoned), so no path can build a response or a pending OAuth result with it;
+      // the durability barrier still produces the X80 503 without cookies.
+      return Promise.resolve(saveAuthData(() => writeIdentitySession(hash))).then(() => token);
     }
     saveAuthData();
     return token;
