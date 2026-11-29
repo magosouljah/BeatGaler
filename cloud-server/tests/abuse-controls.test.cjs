@@ -269,6 +269,44 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
+  // E18: two guard contexts in one process do not share rate-limit counters.
+  {
+    const env = { BEATGALER_AUTH_RATE_IP_MAX: "1", BEATGALER_AUTH_FAILURE_DELAY_MS: "0" };
+    const fakeExpress = { json() { return (_req, _res, done) => done(); } };
+    const ctxA = createGuardContext();
+    const ctxB = createGuardContext();
+    installAuthAbuseControls(ctxA, { express: fakeExpress, env });
+    installAuthAbuseControls(ctxB, { express: fakeExpress, env });
+    const controlsA = ctxA.entries.authAbuse.controls;
+    const controlsB = ctxB.entries.authAbuse.controls;
+    assert.notEqual(controlsA, controlsB);
+    assert.equal((await invoke(controlsA, authRequest({ ip: "10.9.9.9" }))).nextCalled, true);
+    assert.equal((await invoke(controlsA, authRequest({ ip: "10.9.9.9" }))).res.statusCode, 429);
+    assert.equal((await invoke(controlsB, authRequest({ ip: "10.9.9.9" }))).nextCalled, true, "ctx B must not inherit ctx A counters");
+    // The shared Express module is patched once, not once per ctx (no double wrapping).
+    const patched = fakeExpress.json;
+    installAuthAbuseControls(createGuardContext(), { express: fakeExpress, env });
+    assert.equal(fakeExpress.json, patched);
+  }
+
+  // E18: install without ctx or express fails immediately, before any state is written.
+  {
+    for (const bad of [undefined, null, {}, { entries: null }]) {
+      assert.throws(() => installAuthAbuseControls(bad, { express: { json() {} } }), TypeError);
+    }
+    const ctx = createGuardContext();
+    for (const express of [undefined, null, {}, { json: "x" }]) {
+      assert.throws(() => installAuthAbuseControls(ctx, { express, env: {} }), TypeError);
+      assert.equal(Object.hasOwn(ctx.entries, "authAbuse"), false, "no half-installed antiabuse entry");
+    }
+    // A later valid install on the same ctx patches express.json and installs controls.
+    const fakeExpress = { json() { return (_req, _res, done) => done(); } };
+    const original = fakeExpress.json;
+    installAuthAbuseControls(ctx, { express: fakeExpress, env: {} });
+    assert.equal(typeof ctx.entries.authAbuse.controls.middleware, "function");
+    assert.notEqual(fakeExpress.json, original);
+  }
+
   console.log("PASS F1 6.2 abuse controls: 401/403/413/429, scoped limits, delays, malformed body, safe upload boundaries/concurrency");
 })().catch(error => {
   console.error(error);

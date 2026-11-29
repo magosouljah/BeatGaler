@@ -104,13 +104,21 @@ function createAuthAbuseControls(options = {}) {
   };
 }
 
-// express.json is patched once per Express module (previously guarded by the global application flag).
+// Counters live per instance (ctx.entries.authAbuse.controls). The only process-level record is
+// which Express modules already carry the express.json patch: the patch mutates that shared module
+// object and is ctx-independent, so it must be applied once per module, not once per ctx (B8).
 const jsonPatchedModules = new WeakSet();
 
 function installAuthAbuseControls(ctx, { express, ...options } = {}) {
-  if (!ctx?.entries || ctx.entries.authAbuse) return;
-  ctx.entries.authAbuse = {};
-  ctx.entries.authAbuse.controls = createAuthAbuseControls(options);
+  if (!ctx || typeof ctx.entries !== "object" || ctx.entries === null) {
+    throw new TypeError("installAuthAbuseControls: a guard context with entries is required.");
+  }
+  if (!express || (typeof express !== "object" && typeof express !== "function") || typeof express.json !== "function") {
+    throw new TypeError("installAuthAbuseControls: options.express with a json() factory is required.");
+  }
+  if (ctx.entries.authAbuse) return;
+  const controls = createAuthAbuseControls(options);
+  ctx.entries.authAbuse = { controls };
   if (jsonPatchedModules.has(express)) return;
   jsonPatchedModules.add(express);
   const originalJson = express.json;

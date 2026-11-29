@@ -376,3 +376,51 @@ test("sensitive account route fails closed when durable capability revocation fa
   assert.equal(result.payload.code, "DIRECT_CAPABILITY_REVOKE_FAILED");
   assert.match(result.payload.error, /revocation could not be committed/i);
 });
+
+test("E18: two guard contexts in one process keep separate capability runtimes", async () => {
+  const env = { BEATGALER_DIRECT_TENANT_ACTIVE_CAP: "1" };
+  const ctxA = createGuardContext();
+  const ctxB = createGuardContext();
+  const runtimeA = installDirectCapabilityBoundary(ctxA, { env, now: () => 1_000 });
+  const runtimeB = installDirectCapabilityBoundary(ctxB, { env, now: () => 1_000 });
+  assert.notEqual(runtimeA.store, runtimeB.store);
+  // Reinstalling on ctx A returns ctx A's runtime, not the last one installed in the process.
+  assert.equal(installDirectCapabilityBoundary(ctxA, { env }), runtimeA);
+  assert.equal(installDirectCapabilityBoundary(ctxB, { env }), runtimeB);
+  // Capabilities and tenant ceiling counters are not shared: A at its cap does not block B.
+  await runtimeA.store.issue(record());
+  await assert.rejects(() => runtimeA.store.issue(record({ capability_hash: "c".repeat(64) })), /DIRECT_TENANT_CAP_REACHED/);
+  assert.equal((await runtimeB.store.authorize(request())).reason, "unknown");
+  await runtimeB.store.issue(record());
+  // Each ctx's sensitive routes revoke through its own store.
+  const calls = { a: [], b: [] };
+  const storeA = { async revokeAuthSession(input) { calls.a.push(input.reason); return 1; } };
+  const storeB = { async revokeAuthSession(input) { calls.b.push(input.reason); return 1; } };
+  const ctxC = createGuardContext();
+  const ctxD = createGuardContext();
+  installDirectCapabilityBoundary(ctxC, { store: storeA, env: process.env });
+  installDirectCapabilityBoundary(ctxD, { store: storeB, env: process.env });
+  const expressC = createFakeExpress();
+  const appC = Object.create(expressC.application);
+  mountAccountRouteGuards(appC, undefined, ctxC);
+  appC.post("/auth/logout", (_req, res) => res.json({ ok: true }));
+  const result = await runRoute(expressC.routes.get("/auth/logout"), { headers: { authorization: "Bearer s" }, body: {} });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(calls, { a: ["logout"], b: [] });
+});
+
+test("E18: install without a guard context or with an invalid store fails immediately without partial state", () => {
+  for (const bad of [undefined, null, {}, { entries: null }]) {
+    assert.throws(() => installDirectCapabilityBoundary(bad, { env: process.env }), TypeError);
+  }
+  const ctx = createGuardContext();
+  assert.throws(() => installDirectCapabilityBoundary(ctx, { store: {}, env: process.env }), TypeError);
+  assert.equal(Object.hasOwn(ctx.entries, "directCapability"), false);
+  // A failure while building the store (invalid pool) leaves no half-installed entry either.
+  assert.throws(() => installDirectCapabilityBoundary(ctx, { pool: {}, env: process.env }), /pool is required/);
+  assert.equal(Object.hasOwn(ctx.entries, "directCapability"), false);
+  // A later valid install on the same ctx still works.
+  const runtime = installDirectCapabilityBoundary(ctx, { env: process.env });
+  assert.equal(typeof runtime.store.revokeAuthSession, "function");
+  assert.equal(typeof ctx.entries.directCapability.handlers.revokeAuthOnSuccess, "function");
+});
