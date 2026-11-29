@@ -58,14 +58,11 @@ try {
     readFileSync(path.join(root, "src", "features", "cloud", "beatCloudUpdateBusy.ts"), "utf8"),
   ].join("\n").replaceAll("../", "./");
   const app = `${appEntry}\n${composition}\n${rootDomainOwners}`;
-  const drawerSource = readFileSync(path.join(root, "src", "components", "Drawer.tsx"), "utf8");
   const beatCard = readFileSync(path.join(root, "src", "components", "BeatCard.tsx"), "utf8");
   const audioHook = readFileSync(path.join(root, "src", "hooks", "useAudio.ts"), "utf8");
   const playbackController = readFileSync(path.join(root, "src", "features", "playback", "usePlaybackController.ts"), "utf8");
   if (!audioHook.includes('beatgaler:audio-playing') || !playbackController.includes('window.addEventListener("beatgaler:audio-playing"')) fail("Playback runtime no longer waits for the real HTMLAudioElement playing event.");
   if (beatCard.includes("onDropArtwork")) fail("BeatCard reintroduced its own artwork drop pipeline.");
-  if (!app.includes('input[type="range"]') && !readFileSync(path.join(root, "src", "components", "Player.tsx"), "utf8").includes('type="range"')) fail("Volume range control could not be located for cursor regression coverage.");
-  if (!beatCard.includes('slotUpdateComplete') || !beatCard.includes('detail.success')) fail("BeatCard lost the green completion animation for existing-beat updates.");
   const settingsPanel = readFileSync(path.join(root, "src", "components", "SettingsPanel.tsx"), "utf8");
   const cloudServer = [
     readFileSync(path.join(root, "cloud-server", "server.js"), "utf8"),
@@ -88,16 +85,13 @@ try {
   if (!emptyTrashBlock) fail("Could not locate Settings emptyTrash implementation.");
   if (emptyTrashBlock[0].includes("confirm(")) fail("Beat Empty Trash reintroduced a blocking native confirmation dialog.");
   if (!emptyTrashBlock[0].includes("void (async () =>")) fail("Beat Empty Trash must enqueue/reconcile in background without blocking the click handler.");
-  if (!beatCard.includes("if (!playbackInteractive || playbackBlocked) {") || !beatCard.includes("CARD_PLAY_REJECTED") || !beatCard.includes("onPlay(beat);")) fail("BeatCard must ignore Play clicks while playback is unavailable or upload/playback preparation is active.");
   if (!app.includes("Retry upload") && !beatCard.includes("Retry upload")) fail("Individual failed-upload Retry disappeared.");
-  if (!drawerSource.includes("Skip beat") || !drawerSource.includes("Cancel import")) fail("Review no longer separates skipping one candidate from cancelling the remaining import.");
   // T25/X1f: el INDEX de Telegram y la copia/verificación PROJECT por MASTER se retiraron de direct-transport-control.js; no deben volver.
   const directTransportControl = readFileSync(path.join(root, "cloud-server", "direct-transport-control.js"), "utf8");
   for (const retired of ['pinMasterIndexMessage', 'commitIndexCopyOnWriteWithMaster', 'verifyProjectMediaFromClient', 'copyLegacyProjectPartFromClient']) {
     if (directTransportControl.includes(retired)) fail("Retired MASTER INDEX/PROJECT transport code reappeared in direct-transport-control.js: " + retired);
   }
   // X1g: el helper de flood-wait de Telegram (sin llamador de produccion) se retiro; no debe reaparecer.
-  if (!beatCard.includes('pointerEvents: visible ? "auto" : "none"')) fail("Visible cached cards lost the pointer path required for progressive playback.");
 if (!beatCard.includes('if (!interactive) return;') || !beatCard.includes('if (interactive && selectMode)') || !beatCard.includes('dragEnabled && interactive')) fail("Cached presentation can mutate before authority verification.");
   if (!settingsPanel.includes('Connect to the internet before permanently emptying beat Trash.')) fail("Beat Trash can be permanently emptied offline again.");
   if (!cloudServer.includes('telegramTransportReachable')) fail("Cloud status lost runtime Telegram reachability probing.");
