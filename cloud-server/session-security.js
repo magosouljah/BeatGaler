@@ -4,7 +4,6 @@ const { sha256String: sha256, bearerTokenOptionalRequest: bearerToken, accountsD
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { virtualIdentity } = require('./identity-store');
 
 const SESSION_COOKIE = '__Host-beatgaler_session';
 const CSRF_COOKIE = '__Host-beatgaler_csrf';
@@ -145,6 +144,7 @@ function normalizePersistentState(input) {
 
 function createSessionSecurityRuntime({
   dataDir = require("./state-dir").STATE_DIR,
+  readIdentity = () => null,
   pool = null,
   now = () => Date.now(),
   randomBytes = size => crypto.randomBytes(size),
@@ -179,7 +179,7 @@ function createSessionSecurityRuntime({
   }
 
   function accountsSnapshot() {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     if (identity) return identity.copy();
     const parsed = readJsonFile(accountsFile, {});
     return {
@@ -191,7 +191,7 @@ function createSessionSecurityRuntime({
   }
 
   function sessionRecord(sessionHash) {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     const record = identity ? identity.session(sessionHash) : accountsSnapshot().sessions?.[sessionHash];
     return record || null;
   }

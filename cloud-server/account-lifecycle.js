@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const passwordKdf = require('./password-kdf');
 const { statusForUser, markVerifiedEmail, clearVerifiedEmail } = require('./email-verification-authority');
-const { IdentitySnapshot, virtualIdentity } = require('./identity-store');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -168,6 +167,7 @@ function normalizeState(input) {
 
 function createAccountLifecycleRuntime({
   dataDir = require('./state-dir').STATE_DIR,
+  readIdentity = () => null,
   env = process.env,
   now = () => Date.now(),
   randomBytes = size => crypto.randomBytes(size),
@@ -197,14 +197,14 @@ function createAccountLifecycleRuntime({
   }
 
   function accountsSnapshot() {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     return identity ? identity.copy() : readAccountsFile();
   }
 
   // M7.4f: para el filtro de registro, que solo necesita los usuarios previos que va a conservar.
   // Equivale a `accountsSnapshot().users` filtrado por la clave de id, sin copiar el resto del índice.
   function accountsUsersWhere(keep) {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     if (identity) return identity.copyUsersWhere(keep);
     return readAccountsFile().users.filter(user => keep(String(user?.id || '')));
   }
@@ -218,7 +218,7 @@ function createAccountLifecycleRuntime({
   }
 
   function accountsRead() {
-    return virtualIdentity(fs, accountsFile) || readAccountsFile();
+    return readIdentity() || readAccountsFile();
   }
 
   function cloudSnapshot() {
@@ -227,12 +227,12 @@ function createAccountLifecycleRuntime({
   }
 
   function userById(userId, snapshot = accountsRead()) {
-    if (snapshot instanceof IdentitySnapshot) return snapshot.userById(userId);
+    if (typeof snapshot.userById === 'function') return snapshot.userById(userId);
     return snapshot.users.find(user => String(user?.id || '') === String(userId)) || null;
   }
 
   function userByEmail(email, snapshot = accountsRead()) {
-    if (snapshot instanceof IdentitySnapshot) return snapshot.userByEmail(email);
+    if (typeof snapshot.userByEmail === 'function') return snapshot.userByEmail(email);
     const normalized = normalizeEmail(email);
     return snapshot.users.find(user => normalizeEmail(user?.email) === normalized) || null;
   }
@@ -249,7 +249,7 @@ function createAccountLifecycleRuntime({
     if (!token) return null;
     const sessionHash = sha256(token);
     if (revokedSessionHashes.has(sessionHash)) return null;
-    const session = snapshot instanceof IdentitySnapshot ? snapshot.session(sessionHash) : snapshot.sessions?.[sessionHash];
+    const session = typeof snapshot.session === 'function' ? snapshot.session(sessionHash) : snapshot.sessions?.[sessionHash];
     if (!session || Number(session?.expiresAt || session?.expires_at || 0) <= now()) return null;
     const userId = String(session?.userId || session?.user_id || '');
     if (!userId || deletedUserIds.has(userId)) return null;

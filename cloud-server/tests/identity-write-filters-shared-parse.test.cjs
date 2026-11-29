@@ -107,7 +107,7 @@ function user(i, extra = {}) {
 }
 const initial = { users: [user(1), user(2), user(3)], sessions: { [sha('s1')]: { userId: 'usr_1', createdAt: NOW, expiresAt: NOW + 1e8 } } };
 const snapshots = [];
-installLegacyJsonCompatibility({
+const { readIdentity } = installLegacyJsonCompatibility({
   fsModule: fs,
   runtime: { saveAuthSnapshot: value => snapshots.push(JSON.stringify(value)), savePersistentSnapshot() {} },
   authPath: auth,
@@ -123,6 +123,7 @@ installAuthPublicRegistrationHardening(ctx, {
 });
 const life = installAccountLifecycle(ctx, {
   express,
+  readIdentity,
   dataDir: dir, env: {}, now: () => NOW,
   getCapabilityStore: () => ({ async revokeAuthSession() {} }),
 });

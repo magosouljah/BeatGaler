@@ -86,13 +86,14 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return undefined;
   };
 
-  return function uninstall() {
+  function uninstall() {
     identity.uninstall();
     fsModule.existsSync = originals.existsSync;
     fsModule.readFileSync = originals.readFileSync;
     fsModule.writeFileSync = originals.writeFileSync;
     fsModule.renameSync = originals.renameSync;
-  };
+  }
+  return Object.assign(uninstall, { readIdentity: identity.read });
 }
 
 function installExpressDurabilityBarrier(expressModule, runtime, { logger = console } = {}) {

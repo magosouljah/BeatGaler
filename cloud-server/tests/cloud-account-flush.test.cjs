@@ -92,7 +92,7 @@ function installFakeCutover(stateDir, { sends, errors, sessionResponses, onInsta
       delete fs[Symbol.for('beatgaler.accountLifecyclePersistenceFilter')];
     };
     onInstall(runtime);
-    return config;
+    return { ...config, readIdentity: uninstallJson.readIdentity };
   };
   return () => {
     restorePersistence?.();

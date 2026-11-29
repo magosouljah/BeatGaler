@@ -84,6 +84,7 @@ function installVirtualIdentity(fsModule, file, initialRaw, isShadowed) {
   const read = () => isShadowed() ? null : current;
   files.set(file, read);
   return {
+    read,
     commit(value) { current = new IdentitySnapshot(value); },
     uninstall() {
       if (previous) files.set(file, previous);

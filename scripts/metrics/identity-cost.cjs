@@ -51,8 +51,9 @@ function measure(mode, n) {
     return out;
   };
   try {
-    const sec = createSessionSecurityRuntime({ dataDir: dir, now: () => now });
-    const life = createAccountLifecycleRuntime({ dataDir: dir, now: () => now });
+    const options = { dataDir: dir, now: () => now, readIdentity: uninstall.readIdentity };
+    const sec = createSessionSecurityRuntime(options);
+    const life = createAccountLifecycleRuntime(options);
     const token = `token-${Math.floor(n / 2)}`;
     const iters = iterOverride || (n >= 10000 ? 60 : n >= 1000 ? 300 : 1000);
     const req = () => ({ method: 'POST', path: '/auth/account', url: '/auth/account', headers: { host: 'x', authorization: `Bearer ${token}` }, body: {} });
