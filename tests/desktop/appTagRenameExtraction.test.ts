@@ -15,3 +15,12 @@ describe("App tag rename extraction", () => {
     expect(hook).toContain('updateJob(jobId, { status: "error", message })');
   });
 });
+
+const appShell = fs.readFileSync("src/app/AppShell.tsx", "utf8");
+
+describe("App tag rename dialog composition", () => {
+  it("mounts the dialog from AppShell, not from the composition hook", () => {
+    expect(appShell).toContain('<TagRenameDialog');
+    expect(app).not.toContain('Rename tag globally</div>');
+  });
+});
