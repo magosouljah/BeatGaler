@@ -1,6 +1,7 @@
 'use strict';
 
 const { sha256String: sha256, bearerTokenOptionalRequest: bearerToken, accountsDataPath } = require('./auth-helpers');
+const { assertIdentityReaderInjected } = require('./identity-reader-guard');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -608,6 +609,7 @@ function wrapSessionSecurityUse(routePathOrHandlers, handlers) {
 
 function installSessionSecurity(ctx, { express, ...options } = {}) {
   if (!ctx?.entries || ctx.entries.sessionSecurity) return ctx?.entries?.sessionSecurity?.runtime || null;
+  assertIdentityReaderInjected('session-security', options);
   const entry = ctx.entries.sessionSecurity = {};
   const runtime = createSessionSecurityRuntime(options);
   entry.runtime = runtime;

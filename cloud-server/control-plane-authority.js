@@ -5,6 +5,11 @@ const { developmentEnvelopeKeyConfig } = require('./secret-envelope-provider');
 
 const SNAPSHOT_SHA_RE = /^[0-9a-f]{64}$/;
 
+// Autoridad declarada, sin validar el resto de la configuración (única lectura de BEATGALER_CONTROL_PLANE_AUTHORITY).
+function controlPlaneAuthorityName(env = requiredEnv()) {
+  return String(env.BEATGALER_CONTROL_PLANE_AUTHORITY || 'json').trim().toLowerCase();
+}
+
 // D17: PostgreSQL es la única autoridad del plano de control. `json` solo existe sin PostgreSQL configurado y fuera de
 // producción (composición de pruebas y desarrollo local); con PostgreSQL la variable de autoridad es obligatoria.
 function controlPlaneAuthorityConfig(env = requiredEnv()) {
@@ -12,7 +17,7 @@ function controlPlaneAuthorityConfig(env = requiredEnv()) {
   if (!env.BEATGALER_CONTROL_PLANE_AUTHORITY && postgresEnabled) {
     throw new Error('BEATGALER_POSTGRES_ENABLED=true requires BEATGALER_CONTROL_PLANE_AUTHORITY=postgres (no default authority with PostgreSQL).');
   }
-  const authority = String(env.BEATGALER_CONTROL_PLANE_AUTHORITY || 'json').trim().toLowerCase();
+  const authority = controlPlaneAuthorityName(env);
   if (!['json', 'postgres'].includes(authority)) {
     throw new Error('BEATGALER_CONTROL_PLANE_AUTHORITY must be json or postgres.');
   }
@@ -47,5 +52,6 @@ function controlPlaneAuthorityConfig(env = requiredEnv()) {
 module.exports = {
   SNAPSHOT_SHA_RE,
   controlPlaneAuthorityConfig,
+  controlPlaneAuthorityName,
   developmentEnvelopeKeyConfig,
 };
