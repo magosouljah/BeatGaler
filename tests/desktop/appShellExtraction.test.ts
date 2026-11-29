@@ -28,4 +28,19 @@ describe("App visual shell extraction", () => {
     expect(publishing).toContain("Uploading to YouTube");
     expect(publishing).toContain("Bulk upload");
   });
+
+  // Composición de los modales auxiliares (su comportamiento: tests/component-dom/appAuxiliaryModals.test.tsx).
+  it("moves both auxiliary modal definitions to their feature owners", () => {
+    const wired = [
+      composition,
+      shell,
+      readFileSync("src/features/edit/useBeatEditing.ts", "utf8"),
+      readFileSync("src/features/dragdrop/useBeatFileDropRouting.ts", "utf8"),
+      readFileSync("src/features/cloud/beatCloudUpdateBusy.ts", "utf8"),
+    ].join("\n").replaceAll("../", "./");
+    expect(wired).toContain('from "./features/downloads/components/CloudFilesModal"');
+    expect(wired).toContain('from "./features/dragdrop/components/BeatFileDropModal"');
+    expect(wired).not.toContain("function CloudFilesModal({");
+    expect(wired).not.toContain("function BeatFileDropModal({");
+  });
 });

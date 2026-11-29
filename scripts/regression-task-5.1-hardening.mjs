@@ -7,8 +7,7 @@ const read = rel => readFileSync(path.join(root, rel), "utf8");
 const fail = message => { throw new Error(`Task 5.1 hardening regression: ${message}`); };
 
 if (!process.argv.includes("--v1")) {
-  const webSession = read("src/features/auth/webSession.ts");
-  if (!webSession.includes('const LOCAL_API = import.meta.env.DEV ? "http://127.0.0.1:4000" : null;')) fail("Desktop-only development Cloud fallback is no longer build-gated");
+  // LOCAL_API solo en dev: comportamiento en tests/integration/webCloudApiOriginPolicy.test.ts.
   const tauri = JSON.parse(read("src-tauri/tauri.conf.json"));
   const capabilities = JSON.parse(read("src-tauri/capabilities/default.json"));
   const csp = String(tauri?.app?.security?.csp || "");
@@ -29,7 +28,6 @@ if (!process.argv.includes("--v1")) {
 if (!process.argv.includes("--desktop")) {
   const vite = read("vite.config.ts");
   const main = read("src/main.tsx");
-  const webSession = read("src/features/auth/webSession.ts");
   const tempAuthBoundary = read("cloud-server/productive-temp-auth-boundary.js");
 
   if (!vite.includes("beatgaler-productive-trust-boundary")) fail("productive Vite trust-boundary transform is missing");
@@ -38,18 +36,7 @@ if (!process.argv.includes("--desktop")) {
   if (!vite.includes("safeId3Loader") || !vite.includes("unsafeId3Loader")) fail("remote ID3 loader stripping is missing");
   if (!main.includes('browserId3Reader') || !main.includes('(window as any).jsmediatags = browserId3Reader')) fail("local browser ID3 parser is not installed before app render");
 
-  if (!webSession.includes('if (platform.kind === "web") return sameOriginProxyApi() || "";')) fail("synchronous Web Cloud base is not fixed to the same-origin proxy");
-  if (!webSession.includes("if (remembered && remembered !== sameOriginProxy) localStorage.removeItem(API_KEY);")) fail("Web no longer discards remembered cross-origin Cloud choices");
-  const resolverStart = webSession.indexOf("export async function resolveBeatGalerCloudApi(): Promise<string> {");
-  const getterStart = webSession.indexOf("export function getResolvedCloudApiBase(): string {", resolverStart);
-  const resolver = resolverStart >= 0 && getterStart > resolverStart ? webSession.slice(resolverStart, getterStart) : "";
-  if (!resolver) fail("Cloud API resolver source could not be located");
-  const webStart = resolver.indexOf('if (platform.kind === "web") {');
-  const desktopStart = resolver.indexOf("if (trustedRememberedApi(remembered)", webStart);
-  if (webStart < 0 || desktopStart < 0) fail("Web/Desktop Cloud resolver boundary is missing");
-  const webResolver = resolver.slice(webStart, desktopStart);
-  if (!webResolver.includes("sameOriginProxy") || !webResolver.includes("throw new Error")) fail("Web resolver does not fail closed on the same-origin proxy");
-  if (webResolver.includes("LOCAL_API") || webResolver.includes("REMOTE_API")) fail("Web resolver can still discover a direct Desktop/remote Cloud origin");
+  // Origen Cloud Web (proxy mismo origen, sin descubrir remoto/desktop): comportamiento en tests/integration/webCloudApiOriginPolicy.test.ts.
 
   // CORS allow-list and API security headers: behaviour test cloud-server/tests/cloud-cors-security-headers.test.cjs (runs the real Cloud).
 
