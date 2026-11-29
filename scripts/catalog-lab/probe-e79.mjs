@@ -27,8 +27,10 @@ const silentMp3 = (salt) => { const frame = Buffer.alloc(417); frame[0] = 0xff; 
 const net = () => ex(() => ({ ...window.__net }));
 const notice = () => ex(() => (document.querySelector('.bg-catalog-notice') || {}).textContent || '');
 const ctx = () => ex(async () => (await (await fetch('/beatgaler-api/catalog/v1/context', { credentials: 'include', headers: { 'X-BeatGaler-Client': 'web' } })).json()));
-const list = (sort = 'rating') => ex(async (s) => ((await (await fetch('/beatgaler-api/catalog/v1/beats?limit=240&sort=' + s, { credentials: 'include', headers: { 'X-BeatGaler-Client': 'web' } })).json()).items || []), sort);
+// Toda la biblioteca (páginas de 240 por cursor): con siembras grandes una sola página no incluye el final del orden (p. ej. «Zzz…» por nombre).
+const list = (sort = 'rating') => ex(async (s) => { const all = []; let cursor = ''; for (let i = 0; i < 40; i++) { const j = await (await fetch('/beatgaler-api/catalog/v1/beats?limit=240&sort=' + s + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { credentials: 'include', headers: { 'X-BeatGaler-Client': 'web' } })).json(); all.push(...(j.items || [])); cursor = j.nextCursor || ''; if (!cursor) break; } return all; }, sort);
 const patch = (beat, body) => ex(async (id, version, p) => { const c = await (await fetch('/beatgaler-api/catalog/v1/context', { credentials: 'include', headers: { 'X-BeatGaler-Client': 'web' } })).json(); const r = await fetch('/beatgaler-api/catalog/v1/beats/' + encodeURIComponent(id), { method: 'PATCH', credentials: 'include', headers: { 'X-BeatGaler-Client': 'web', 'Content-Type': 'application/json', 'X-BeatGaler-CSRF': sessionStorage.getItem('beatgaler:web-csrf:v1') || '', 'X-Catalog-Era': c.authority_era, 'X-Catalog-Epoch': c.authority_epoch, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ expectedVersion: version, patch: p }) }); return { status: r.status, body: await r.json().catch(() => null) }; }, beat.id, beat.version, body);
+const getBeat = (id) => ex(async (i) => { const r = await fetch('/beatgaler-api/catalog/v1/beats/' + encodeURIComponent(i), { credentials: 'include', headers: { 'X-BeatGaler-Client': 'web' } }); const j = await r.json(); return j.beat || j.item || j; }, id);
 const idbCovers = () => ex(async () => { if (!(await indexedDB.databases()).some((d) => d.name === 'beatgaler-catalog-artwork')) return { entries: 0, bytes: 0 }; return new Promise((res) => { const q = indexedDB.open('beatgaler-catalog-artwork'); q.onerror = () => res({ entries: -1, bytes: 0 }); q.onsuccess = () => { try { const g = q.result.transaction('meta', 'readonly').objectStore('meta').getAll(); g.onsuccess = () => res({ entries: g.result.length, bytes: g.result.reduce((n, m) => n + m.size, 0), beats: g.result.map((m) => m.beatId) }); g.onerror = () => res({ entries: -2, bytes: 0 }); } catch (e) { res({ entries: -3, bytes: 0 }); } }; }); });
 // Tarjetas a la vista: cuáles tienen portada pintada (imagen cargada desde blob:).
 const coversShown = () => ex(() => [...document.querySelectorAll('[data-card]')].map((c) => { const img = c.querySelector('.lab-artwork img, img'); return { id: c.getAttribute('data-card'), shown: Boolean(img && (img.currentSrc || img.src || '').startsWith('blob:') && img.naturalWidth > 0), w: img ? img.naturalWidth : 0, src: img ? (img.currentSrc || img.src || '') : '' }; }));
@@ -60,13 +62,18 @@ try {
   // La primera carga tras iniciar sesión (perfil nuevo, sin nada en disco) ES la carga fría: no se navega antes de medirla.
   await sleep(600); const expCold = (await mountedCovers()).length; const cold = await waitCovers(expCold); await sleep(1200);
   const coldNet = await net(); const coldIdb = await idbCovers(); await shot('a1-cold');
+  if (expCold === 0) rec('COVERS-COLD', 'INFO', { reason: 'ninguna tarjeta montada tiene portada: no medible con esta siembra', coversInLibrary: withArt.length, cardsMounted: (await mounted()).length, beatsInLibrary: beats0.length }); else
   rec('COVERS-COLD', cold.ok && expCold > 0 && coldNet.reads === expCold && coldNet.access === expCold && coldIdb.entries === expCold ? 'PASS' : 'FAIL', { coversInLibrary: withArt.length, coversMounted: expCold, cardsMounted: (await mounted()).length, beatsInLibrary: beats0.length, msToAllCovers: cold.ms, cloudAccessRequests: coldNet.access, telegramReads: coldNet.reads, persisted: coldIdb });
   await openGallery(); await sleep(300); const expWarm = (await mountedCovers()).length; const warm = await waitCovers(expWarm); await sleep(800);
   const warmNet = await net(); await shot('a2-warm');
+  if (expCold === 0) rec('COVERS-WARM-RELOAD', 'INFO', { reason: 'ninguna tarjeta montada tiene portada: no medible con esta siembra', coversMounted: expWarm }); else
   rec('COVERS-WARM-RELOAD', warm.ok && expWarm === expCold && warmNet.access === 0 && warmNet.reads === 0 ? 'PASS' : 'FAIL', { coversMounted: expWarm, msToAllCovers: warm.ms, cloudAccessRequests: warmNet.access, telegramReads: warmNet.reads, before: { cloudAccessRequests: coldNet.access, telegramReads: coldNet.reads } });
 
   // ---- A. Reemplazo: otra portada sobre un beat que ya tenía → se lee UNA vez la nueva, sustituye a la anterior en disco; recarga sin red ----
-  const firstMounted = (await mountedCovers())[0]; const target = withArt.find((b) => b.id === firstMounted); const sel = '[data-card="' + target.id + '"]';
+  const firstMounted = (await mountedCovers())[0]; const target = withArt.find((b) => b.id === firstMounted);
+  if (!target) { rec('COVERS-NO-MOUNTED', 'INFO', { reason: 'ninguna tarjeta montada tiene portada: COVERS-REPLACE/UNLINKED no ejecutados (usa una siembra con portadas en el orden por rating)', coversInLibrary: withArt.length, cardsMounted: (await mounted()).length }); }
+  else {
+  const sel = '[data-card="' + target.id + '"]';
   const n0 = await net(); const oldSrc = ((await coversShown()).find((x) => x.id === target.id) || {}).src || '';
   // E80: color único por ejecución (el LAB es persistente) y se espera la imagen NUEVA: antes valía la anterior, aún pintada hasta el refresco en el sitio.
   await dropFile('nueva.png', await png('#' + (Date.now() % 0xffffff).toString(16).padStart(6, '0')), 'image/png', sel); await sleep(1200); await press('Apply crop'); await sleep(400); await press('Replace');
@@ -84,9 +91,11 @@ try {
   await openGallery(); await sleep(300); await waitCovers((await mountedCovers()).length); await sleep(600);
   const gone = (await coversShown()).find((x) => x.id === victim.id);
   rec('COVER-UNLINKED', un.status === 200 && gone && !gone.shown && (await net()).reads === 0 ? 'PASS' : 'FAIL', { patchStatus: un.status, cardStillShowsCover: gone ? gone.shown : null, telegramReads: (await net()).reads });
+  }
 
   // ---- C. Estrellas: siempre visibles; normal, hover y reproducción ----
-  const rated = (await list())[3]; const pr = await patch(rated, { rating: 3 });
+  // Solo tarjetas MONTADAS (ventana virtual) y con una valoración que no las saque de ella: si ya tienen rating se reenvía el mismo; si no, 3 (sube en el orden).
+  await openGallery(); const mountedIds = await domOrder(); const rated = await getBeat(mountedIds[Math.min(3, mountedIds.length - 1)]); const ratedTo = rated.rating > 0 ? rated.rating : 3; const pr = await patch(rated, { rating: ratedTo });
   await openGallery(); await installAudioCapture(); await sleep(800);
   const normal = await starInfo(rated.id);
   await (await browser.$('[data-card="' + rated.id + '"] [data-beat-artwork-id]')).moveTo(); await sleep(400);
@@ -94,12 +103,13 @@ try {
   await (await browser.$('[data-card="' + rated.id + '"] [data-beat-artwork-id]')).click();
   const playing = await waitFor(async () => { const a = (await audioState())[0]; return a && !a.paused && a.t > 0.1 && !a.error ? a : null; }, { timeout: 30000, msg: 'play' }).catch(() => null);
   await sleep(300); const play = await starInfo(rated.id); await (await browser.$('[data-card="' + rated.id + '"]')).saveScreenshot(R.OUT + '/c3-card-playing.png').catch(() => {});
-  const unrated = (await list()).find((b) => b.rating === 0); const zero = await starInfo(unrated.id);
+  const unrated = (await Promise.all((await domOrder()).map(getBeat))).find((b) => b.rating === 0); const zero = unrated ? await starInfo(unrated.id) : null;
+  if (!unrated) rec('STARS-UNRATED-NOT-MOUNTED', 'INFO', { reason: 'ninguna tarjeta montada tiene rating 0: no se mide el caso sin estrellas rellenas con esta siembra' });
   await (await browser.$('.lab-gallery-main')).moveTo({ xOffset: 0, yOffset: 300 }).catch(() => {}); await shot('c1-stars');
   const okState = (s, filled) => s && s.count === 5 && s.opacity === '1' && s.visibility === 'visible' && s.display !== 'none' && s.w > 20 && s.fontSize === '11px' && s.stars.filter((c) => c === 'rgb(242, 242, 242)').length === filled && s.stars.every((c) => contrast(c) >= 3);
   const sameBox = (a, b) => a && b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
-  rec('STARS-ALWAYS-VISIBLE', pr.status === 200 && okState(normal, 3) && okState(hover, 3) && okState(play, 3) && okState(zero, 0) && sameBox(normal, hover) && sameBox(normal, play) && play.playing === 'true' ? 'PASS' : 'FAIL', {
-    normal, hover, playing: play, unrated: zero, contrastEmpty: zero ? contrast(zero.stars[0]) : null, contrastFilled: normal ? contrast(normal.stars[0]) : null, contrastEmptyBefore: contrast('rgb(69, 69, 69)'), audio: playing });
+  rec('STARS-ALWAYS-VISIBLE', pr.status === 200 && okState(normal, ratedTo) && okState(hover, ratedTo) && okState(play, ratedTo) && (!unrated || okState(zero, 0)) && sameBox(normal, hover) && sameBox(normal, play) && play.playing === 'true' ? 'PASS' : 'FAIL', {
+    normal, hover, playing: play, unrated: zero, unratedMeasured: Boolean(unrated), contrastEmpty: zero ? contrast(zero.stars[0]) : null, contrastFilled: normal ? contrast(normal.stars[0]) : null, contrastEmptyBefore: contrast('rgb(69, 69, 69)'), audio: playing });
   rec('REGRESSION-PLAYBACK', playing ? 'PASS' : 'FAIL', { audio: playing });
   await ex(() => { if (window.__v09Audio) window.__v09Audio.pause(); });
 
@@ -107,7 +117,9 @@ try {
   await openGallery('?bgSort=name'); await sleep(800);
   const stamp = Date.now() % 100000; const names = ['Aaa primero ' + stamp, 'Mmm medio ' + stamp, 'Zzz final ' + stamp];
   const cardsBefore = await ex(() => document.querySelectorAll('[data-card]').length);
-  await ex((list0) => { window.__uploadDelay = 3500; window.__frames = []; window.__framesStop = false; const tick = () => { const cards = [...document.querySelectorAll('[data-card]')]; const st = document.querySelector('[data-catalog-state]'); const f = { t: Math.round(performance.now()), cards: cards.length, pending: document.querySelectorAll('[data-pending-import]').length, status: st ? st.getAttribute('data-catalog-state') : null, uploads: Number(document.querySelector('.bg-catalog-shell-status').getAttribute('data-uploads') || 0), named: {}, ord: {} }; for (const n of list0) { const tiles = [...document.querySelectorAll('.lab-beat-tile')].filter((c) => c.textContent.includes(n)); f.named[n] = tiles.length; const own = cards.find((c) => c.textContent.includes(n)); f.ord[n] = own ? Number(own.getAttribute('data-ordinal')) : null; } window.__frames.push(f); if (!window.__framesStop) requestAnimationFrame(tick); }; requestAnimationFrame(tick); }, names);
+  // Beats que ya estaban montados arriba (mitad superior de la ventana, por ordinal): ninguno puede desaparecer mientras se inserta/sube (la ventana virtual puede encoger por abajo).
+  const topBefore = await ex(() => [...document.querySelectorAll('[data-card]')].sort((a, b) => Number(a.getAttribute('data-ordinal')) - Number(b.getAttribute('data-ordinal'))).slice(0, Math.max(1, Math.floor(document.querySelectorAll('[data-card]').length / 2))).map((c) => c.getAttribute('data-card')));
+  await ex((list0) => { window.__uploadDelay = 3500; window.__frames = []; window.__framesStop = false; const tick = () => { const cards = [...document.querySelectorAll('[data-card]')]; const st = document.querySelector('[data-catalog-state]'); const f = { t: Math.round(performance.now()), cards: cards.length, ids: cards.map((c) => c.getAttribute('data-card')), ords: cards.map((c) => Number(c.getAttribute('data-ordinal'))), pending: document.querySelectorAll('[data-pending-import]').length, status: st ? st.getAttribute('data-catalog-state') : null, uploads: Number(document.querySelector('.bg-catalog-shell-status').getAttribute('data-uploads') || 0), named: {}, ord: {} }; for (const n of list0) { const tiles = [...document.querySelectorAll('.lab-beat-tile')].filter((c) => c.textContent.includes(n)); f.named[n] = tiles.length; const own = cards.find((c) => c.textContent.includes(n)); f.ord[n] = own ? Number(own.getAttribute('data-ordinal')) : null; } window.__frames.push(f); if (!window.__framesStop) requestAnimationFrame(tick); }; requestAnimationFrame(tick); }, names);
   for (let i = 0; i < names.length; i++) await startImport(names[i], String(i)); // tres subidas a la vez (cada envío tarda 3,5 s)
   const during = await ex(() => ({ uploads: Number(document.querySelector('.bg-catalog-shell-status').getAttribute('data-uploads') || 0), notice: (document.querySelector('.bg-catalog-notice') || {}).textContent || '' }));
   await shot('b1-uploading');
@@ -118,8 +130,12 @@ try {
   const maxNamed = Math.max(...frames.flatMap((f) => Object.values(f.named))); const ordChanges = names.map((n) => { const seen = frames.filter((f) => f.ord[n] !== null).map((f) => f.ord[n]); return { name: n.slice(0, 3), firstOrdinal: seen[0] ?? null, lastOrdinal: seen[seen.length - 1] ?? null, shownFrames: seen.length }; });
   const finalByName = await ex((list0) => Object.fromEntries(list0.map((n) => { const c = [...document.querySelectorAll('[data-card]')].find((x) => x.textContent.includes(n)); return [n, c ? Number(c.getAttribute('data-ordinal')) : null]; })), names);
   const srv = await list('name'); const srvOrd = Object.fromEntries(names.map((n) => [n, srv.findIndex((b) => b.name === n)]));
-  rec('UPLOAD-SINGLE-STATE-MULTI', maxNamed === 1 && frames.some((f) => f.pending > 0 && f.uploads > 0) && !frames.some((f) => f.status) && Math.min(...frames.map((f) => f.cards)) >= cardsBefore && during.uploads >= 2 && during.notice.includes('Subiendo') && JSON.stringify(dom) === JSON.stringify(serverOrder.slice(0, dom.length)) && names.every((n) => finalByName[n] === null || finalByName[n] === srvOrd[n]) && names.filter((n) => finalByName[n] !== null).length >= 2 ? 'PASS' : 'FAIL', { // null = fuera de la ventana virtual (no montada)
-    frames: frames.length, during, maxCardsPerBeat: maxNamed, provisionalCardsEver: frames.some((f) => f.pending > 0), emptyOrLoadingEver: frames.some((f) => Boolean(f.status)), cardsBefore, minCards: Math.min(...frames.map((f) => f.cards)), maxCards: Math.max(...frames.map((f) => f.cards)),
+  // Ningún beat se duplica ni desaparece: por fotograma, ids y ordinales únicos, ventana contigua, y todos los beats de topBefore siguen montados.
+  const dupFrames = frames.filter((f) => new Set(f.ids).size !== f.ids.length || new Set(f.ords).size !== f.ords.length).length;
+  const gapFrames = frames.filter((f) => f.ords.length > 0 && Math.max(...f.ords) - Math.min(...f.ords) + 1 !== f.ords.length).length;
+  const lostTop = [...new Set(frames.flatMap((f) => topBefore.filter((id) => !f.ids.includes(id))))];
+  rec('UPLOAD-SINGLE-STATE-MULTI', maxNamed === 1 && frames.some((f) => f.pending > 0 && f.uploads > 0) && !frames.some((f) => f.status) && dupFrames === 0 && gapFrames === 0 && lostTop.length === 0 && topBefore.length > 0 && during.uploads >= 2 && during.notice.includes('Subiendo') && JSON.stringify(dom) === JSON.stringify(serverOrder.slice(0, dom.length)) && names.every((n) => finalByName[n] === null || finalByName[n] === srvOrd[n]) && names.filter((n) => finalByName[n] !== null).length >= 2 ? 'PASS' : 'FAIL', { // null = fuera de la ventana virtual (no montada)
+    frames: frames.length, during, maxCardsPerBeat: maxNamed, provisionalCardsEver: frames.some((f) => f.pending > 0), emptyOrLoadingEver: frames.some((f) => Boolean(f.status)), cardsBefore, topBefore: topBefore.length, framesWithDuplicates: dupFrames, framesWithGaps: gapFrames, topBeatsLost: lostTop, minCards: Math.min(...frames.map((f) => f.cards)), maxCards: Math.max(...frames.map((f) => f.cards)),
     ordinals: ordChanges, finalOrdinalDom: finalByName, finalOrdinalPostgres: srvOrd, domOrderMatchesPostgres: JSON.stringify(dom) === JSON.stringify(serverOrder.slice(0, dom.length)), notice: await notice() });
 
   // ---- Regresión: MAIN de prefijos (E75) sigue reconstruyéndose tras el lote ----
