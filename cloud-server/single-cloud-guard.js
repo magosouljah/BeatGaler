@@ -22,6 +22,7 @@ async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
   });
   let held = false;
   let lost = false;
+  let attempts = 0;
   const connectionLost = () => {
     if (lost) return;
     lost = true;
@@ -33,6 +34,7 @@ async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
   try {
     await client.connect();
     while (!lost && performance.now() < deadline) {
+      attempts += 1;
       const { rows } = await client.query({
         text: 'SELECT pg_try_advisory_lock($1::bigint) AS locked',
         values: [LOCK_KEY],
@@ -46,6 +48,7 @@ async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
           if (lost) throw new Error('STOP-ENV CLOUD_AUTHORITY_LOCK_LOST');
         } };
       }
+      console.info(`[single-cloud-guard] lock busy; retry attempt=${attempts}`);
       const remaining = deadline - performance.now();
       if (remaining <= 0 || lost) break;
       await delay(Math.min(250, remaining));
