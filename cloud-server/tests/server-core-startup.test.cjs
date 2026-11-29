@@ -22,7 +22,6 @@ async function checkStartup() {
     return lookup(host, options, callback);
   };
 
-  require('../server-core-auth-bridge-loader');
   const { listenCloudServer } = require('../server-core');
   await nextTurn();
   assert.ok(!process.getActiveResourcesInfo().includes('TCPServerWrap'), 'importing server-core opened a TCP listener');

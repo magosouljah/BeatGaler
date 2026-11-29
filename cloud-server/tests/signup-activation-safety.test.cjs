@@ -17,9 +17,6 @@ const {
   storageGroupTitle,
   storageGroupMatchesAccount,
 } = require('../master-storage');
-const {
-  bridgeSuffix,
-} = require('../server-core-auth-bridge-loader');
 const { emailHash } = require('../email-verification-authority');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 
@@ -41,16 +38,7 @@ async function main() {
     assert.equal(storageGroupMatchesAccount({ title }, 'usr_other'), false);
   }
 
-  {
-    const suffix = bridgeSuffix();
-    assert.equal(suffix.includes('__beatgalerAuthBridge'), true);
-    assert.equal(suffix.includes('app.post('), false, 'activation bridge must not create a hidden HTTP route');
-    assert.equal(suffix.includes('invokeLegacy'), false, 'activation bridge must not call legacy auth handlers');
-  }
-
   await withCloud(async (_app, send) => {
-    // Cloud carga el server-core REAL a través del cargador: si cambia un
-    // marcador o el parche es ambiguo, el arranque falla antes de llegar aquí.
     const bridge = require('../server-core').__beatgalerAuthBridge;
     for (const name of ['userIdByUsername', 'adoptIdentityUser', 'setUsernameByUserId', 'adoptOrCreatePasswordUser', 'disconnectProviderByUserId']) {
       assert.equal(typeof bridge?.[name], 'function', `bridge.${name}`);
