@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,7 +137,22 @@ if (!rust.includes('fn direct_move_beats_to_trash')) fail('Offline Trash no long
 if (!rust.includes('fn direct_permanently_delete_beats')) fail('Permanent Trash delete no longer mutates the current index through the transport bot.');
 }
 
+// E15b · guarda de texto (a): otra instancia de servidor duplicaría la caché y el temporizador.
+export function verifyDirectFactoryReferences(read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8')) {
+  const control = 'cloud-server/direct-transport-control.js';
+  const factory = 'createDirectTransportControl';
+  requireCall(parse(control, read(...control.split('/'))), factory);
+  const files = execFileSync('git', ['ls-files', '-z', '--', 'cloud-server'], { cwd: root, encoding: 'utf8' });
+  const reference = new RegExp(`\\b${factory}\\b`);
+  for (const file of files.split('\0')) {
+    if (file === control || file.startsWith('cloud-server/tests/')
+      || /(?:^|\/)\.env(?:\.|$)/.test(file) || !/\.[cm]?[jt]s$/.test(file)) continue;
+    if (reference.test(read(...file.split('/')))) fail(`${file} references ${factory} outside its module or tests.`);
+  }
+}
+
 export function verifyDirectArchitecture(read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8')) {
+verifyDirectFactoryReferences(read);
 
 const serverEntry = read('cloud-server', 'server.js');
 const serverCore = read('cloud-server', 'server-core.js');

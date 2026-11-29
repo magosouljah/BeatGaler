@@ -50,6 +50,10 @@ const mutations = [
   // See REVISIONES/M0.2-INVESTIGACION-MUTACIONES.md for both retired mutations.
   ['catalog handle skips authenticate', 'cloud-server/catalog/routes.js',
     'const user = authenticate(req, res);', "const user = { id: 'untrusted' };", /call authenticate/],
+  ['second Direct control instance in the server', 'cloud-server/server-core.js',
+    'const directTransport = require("./direct-transport-control");', 'const directTransport = require("./direct-transport-control");\nconst extraControl = directTransport.createDirectTransportControl({});', /server-core\.js references createDirectTransportControl/],
+  ['second Direct control instance inside its module', 'cloud-server/direct-transport-control.js',
+    'const { enabled, poolStatus } = createDirectTransportControl({', 'createDirectTransportControl({});\nconst { enabled, poolStatus } = createDirectTransportControl({', /Expected exactly one call createDirectTransportControl/],
   ['missing Rust shutdown boundary', 'src-tauri/src/commands.rs',
     'fn kill_direct_runtime_without_releasing(', 'fn renamed_shutdown(', /Missing or ambiguous source boundaries/],
 ];

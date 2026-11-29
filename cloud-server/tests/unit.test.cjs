@@ -95,8 +95,9 @@ nodeTest('Direct defaults keep token rotation disabled during normal sessions', 
   const control = createDirectFixture();
   fs.writeFileSync(stateFile, JSON.stringify({ bots: { Bot01: { rotation_pending: true } } }));
   await control.sweep();
-  const rotation = control.poolStatus().bots.find(bot => bot.id === 'Bot01').quarantined;
-  assert.equal(rotation, false);
+  const bot = control.poolStatus().bots.find(bot => bot.id === 'Bot01');
+  assert.equal(bot.quarantined, false);
+  assert.equal(bot.rotation_pending, false);
 });
 
 passed += test('Direct heartbeat contract remains 60 seconds / 5 minutes', () => {
