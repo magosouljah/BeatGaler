@@ -1,15 +1,13 @@
 'use strict';
 // T20 — Prueba de humo del generador sintético + benchmark en proceso (node:test, no en catalog-suites.json).
-// Uso manual: CATALOG_TEST_ADMIN_URL=postgres://catalog_lab_admin@127.0.0.1:54329/catalog_lab_sentinel
-//             CATALOG_TEST_INSTANCE_ID=gha-0-0-00000000000000000000000000000000
-//             node --test scripts/catalog-bench/generator.smoke.test.cjs
-// Crea su propia DB efímera (lab-wsl-descriptor.json, laboratorio WSL ya desechable) y la borra al salir. Sin skips.
+// Se ejecuta con `node scripts/run-cloud-tests.mjs --integration` (BEATGALER_CLOUD_TEST_ADMIN_URL + BEATGALER_CLOUD_TEST_INSTANCE_ID):
+// el arnés verifica el centinela de la instancia efímera, crea la base propia de esta prueba (DATABASE_URL) y la borra al terminar.
+// Sin ese entorno la prueba falla (no se salta).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const crypto = require('crypto');
 
-const db = require(path.join(__dirname, '..', '..', 'cloud-server', 'tests', 'helpers', 'catalog-test-db.cjs'));
 const mig = require(path.join(__dirname, '..', '..', 'cloud-server', 'postgres-migrations.js'));
 const authority = require(path.join(__dirname, '..', '..', 'cloud-server', 'catalog', 'authority.js'));
 const queries = require(path.join(__dirname, '..', '..', 'cloud-server', 'catalog', 'queries.js'));
@@ -17,16 +15,17 @@ const commands = require(path.join(__dirname, '..', '..', 'cloud-server', 'catal
 const { generateLibrary } = require('./generator.cjs');
 
 const { Pool } = require(path.join(__dirname, '..', '..', 'cloud-server', 'node_modules', 'pg'));
-const LAB_DESCRIPTOR = require('./lab-wsl-descriptor.json');
 
 const ENV_ON = { BEATGALER_CATALOG_NATIVE_ENABLED: 'true' };
 const KEYS = [{ kid: 'k1', secret: crypto.randomBytes(32) }];
 const auth = (pool) => authority.createCatalogAuthority({ pool, env: ENV_ON, controlPlaneAuthority: 'postgres' });
 
 async function withDb(fn) {
-  const h = await db.createCatalogTestDb({ descriptor: LAB_DESCRIPTOR });
-  const pool = new Pool({ ...h.config, max: 8 });
-  try { await mig.applyMigrations(pool); return await fn(pool, h); } finally { await pool.end(); await h.cleanup(); }
+  const url = String(process.env.DATABASE_URL || '');
+  assert.ok(url && process.env.BEATGALER_ALLOW_DESTRUCTIVE_PG_TEST === 'true' && process.env.BEATGALER_TEST_PG_ALLOW,
+    'requiere el arnés: node scripts/run-cloud-tests.mjs --integration (base efímera creada por el runner)');
+  const pool = new Pool({ connectionString: url, max: 8 });
+  try { await mig.applyMigrations(pool); return await fn(pool); } finally { await pool.end(); }
 }
 
 test('T20 smoke: generador determinista + consultas reales sobre 10k filas', { timeout: 300000 }, () => withDb(async (pool) => {
