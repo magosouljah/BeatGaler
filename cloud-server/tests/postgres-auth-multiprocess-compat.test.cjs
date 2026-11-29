@@ -78,7 +78,7 @@ const {
     { key: Buffer.alloc(32, 7), keyVersion: 1 }, original);
   assert.equal(statements.some(sql => /(?:INSERT INTO|UPDATE) users\b/.test(sql)), false);
   assert.equal(statements.some(sql => /INSERT INTO provider_identities\b/.test(sql)), false);
-  assert.equal(statements.some(sql => /INSERT INTO auth_sessions\b/.test(sql)), true);
+  assert.equal(statements.some(sql => /\bauth_sessions\b/.test(sql)), false);
   const adopted = {
     users: [...current.users, { id: 'u2', username: 'newhandle', usernameSource: 'x',
       providers: { x: { id: 'x-new' } } }],

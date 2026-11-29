@@ -11,7 +11,7 @@ function serialize(value) {
   return JSON.stringify(value, null, 2);
 }
 
-function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth, initialPersistent }) {
+function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth, initialPersistent, saveIdentitySnapshot }) {
   if (!fsModule) throw new Error('fsModule is required.');
   if (!runtime) throw new Error('PostgreSQL runtime is required.');
 
@@ -66,24 +66,31 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return undefined;
   };
 
-  fsModule.renameSync = function renameSync(oldPath, newPath) {
-    const oldResolved = trackedPath(oldPath);
-    const newResolved = trackedPath(newPath);
-    const isAuthCommit = oldResolved === authTmp && newResolved === auth;
-    const isPersistentCommit = oldResolved === persistentTmp && newResolved === persistent;
-    if (!isAuthCommit && !isPersistentCommit) return originals.renameSync.apply(this, arguments);
-    if (!staged.has(oldResolved)) {
-      throw new Error(`Virtual control-plane temp state is missing: ${oldResolved}`);
+  function promote(from, to) {
+    if (!staged.has(from)) {
+      throw new Error(`Virtual control-plane temp state is missing: ${from}`);
     }
-    const raw = staged.get(oldResolved);
+    const raw = staged.get(from);
     const parsed = JSON.parse(raw);
-    current.set(newResolved, raw);
-    staged.delete(oldResolved);
-    if (isAuthCommit) {
-      identity.commit(parsed);
-      runtime.saveAuthSnapshot(parsed);
-    } else runtime.savePersistentSnapshot(parsed);
-    return undefined;
+    current.set(to, raw);
+    staged.delete(from);
+    return parsed;
+  }
+
+  function commitAuth(createdSessionHash) {
+    const parsed = promote(authTmp, auth);
+    identity.commit(parsed);
+    return saveIdentitySnapshot ? saveIdentitySnapshot(parsed, createdSessionHash) : runtime.saveAuthSnapshot(parsed);
+  }
+
+  fsModule.renameSync = function renameSync(oldPath, newPath) {
+    const from = trackedPath(oldPath);
+    const to = trackedPath(newPath);
+    if (from === authTmp && to === auth) {
+      commitAuth();
+    } else if (from === persistentTmp && to === persistent) {
+      runtime.savePersistentSnapshot(promote(from, to));
+    } else return originals.renameSync.apply(this, arguments);
   };
 
   function uninstall() {
@@ -93,7 +100,7 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     fsModule.writeFileSync = originals.writeFileSync;
     fsModule.renameSync = originals.renameSync;
   }
-  return Object.assign(uninstall, { readIdentity: identity.read });
+  return Object.assign(uninstall, { readIdentity: identity.read, commitAuth });
 }
 
 function installExpressDurabilityBarrier(expressModule, runtime, { logger = console } = {}) {
