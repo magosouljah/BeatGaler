@@ -88,6 +88,11 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
       resolveListen = resolve;
       rejectListen = reject;
     });
+    // X117d: tras listen, el Cloud precarga @mtcute/web sin esperarlo (productive-temp-auth-boundary). Ese import compila el
+    // paquete de forma síncrona y bloquea el bucle de eventos, que esta prueba comparte con su cliente HTTP: ~1 s en frío y
+    // >10 s bajo carga. Si cae después del calentamiento, retiene el login hasta su plazo. Cargarlo aquí, antes del arranque
+    // medido, deja ese coste fuera de las peticiones; el prewarm de producción se ejecuta igual y encuentra el módulo en caché.
+    require(require.resolve('@mtcute/web', { paths: [cloudDir] }));
     const startedAt = performance.now();
     const elapsedMs = () => Math.round(performance.now() - startedAt);
     let startupTimeout;
