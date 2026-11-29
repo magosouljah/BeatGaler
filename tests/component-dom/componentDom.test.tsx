@@ -232,8 +232,9 @@ describe("Player real DOM", () => {
     expect(onSeek).toHaveBeenCalledTimes(releasedCount);
   });
 
-  it("renders Play and a real click calls onToggle exactly once", async () => {
+  it("wires Play and the volume slider to their callbacks", async () => {
     const onToggle = vi.fn();
+    const onVolumeChange = vi.fn();
     const beat = makeBeat();
 
     await render(
@@ -253,7 +254,7 @@ describe("Player real DOM", () => {
         onSeek={() => undefined}
         onPrev={() => undefined}
         onNext={() => undefined}
-        onVolumeChange={() => undefined}
+        onVolumeChange={onVolumeChange}
         onToggleShuffle={() => undefined}
         onCycleRepeat={() => undefined}
         onToggleQueue={() => undefined}
@@ -271,6 +272,13 @@ describe("Player real DOM", () => {
     expect(play).not.toBeNull();
     await click(play!);
     expect(onToggle).toHaveBeenCalledTimes(1);
+
+    await click(host.querySelector('button[title="Volume"]')!);
+    const slider = host.querySelector<HTMLInputElement>('input[type="range"]');
+    expect(slider).not.toBeNull();
+    expect(slider!.value).toBe("0.8");
+    await setInputValue(slider!, "0.35");
+    expect(onVolumeChange).toHaveBeenCalledExactlyOnceWith(0.35);
   });
 
   it("renders Pause when the player is already playing", async () => {
@@ -345,19 +353,79 @@ describe("BeatCard real DOM", () => {
     expect(onPlay).toHaveBeenCalledWith(beat);
   });
 
-  it("UPLOADING artwork stays DOM-disabled and ignores clicks", async () => {
+  it.each([
+    { status: "UPLOADING", playbackInteractive: true },
+    { status: "PLAYBACK_PREPARING", playbackInteractive: true },
+    { status: "SYNCED", playbackInteractive: false },
+  ] as const)("rejects Play for $status when playbackInteractive is $playbackInteractive", async ({ status, playbackInteractive }) => {
     const onPlay = vi.fn();
-    const beat = makeBeat({ cloud_status: "UPLOADING" });
-    await render(<BeatCard {...cardProps(beat, onPlay)} />);
+    const beat = makeBeat({ cloud_status: status });
+    await render(<BeatCard {...cardProps(beat, onPlay)} playbackInteractive={playbackInteractive} />);
 
     const artwork = document.querySelector('[data-beat-artwork-id="beat-1"]');
     expect(artwork?.getAttribute("aria-disabled")).toBe("true");
-    await click(artwork!);
-    expect(onPlay).not.toHaveBeenCalled();
+    vi.stubGlobal("__BG_DIAG__", true);
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      await click(artwork!);
+      expect(onPlay).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('"stage":"CARD_PLAY_REJECTED"'));
+    } finally {
+      info.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows transient completion only for a successful update of this beat", async () => {
+    vi.useFakeTimers();
+    try {
+      const beat = makeBeat();
+      await render(<BeatCard {...cardProps(beat, vi.fn())} />);
+      const update = async (beatId: string, active: boolean, success = false) => {
+        await act(async () => {
+          window.dispatchEvent(new CustomEvent("beatgaler:beat-cloud-busy", { detail: { beatId, active, success } }));
+        });
+      };
+      const completion = () => host.querySelector('[aria-label="Update complete"]');
+
+      await update("other-beat", false, true);
+      expect(completion()).toBeNull();
+      await update(beat.id, true);
+      expect(host.querySelector('[aria-label="Updating beat in Galer Cloud"]')).not.toBeNull();
+      await update(beat.id, false);
+      expect(completion()).toBeNull();
+
+      await update(beat.id, true);
+      await update(beat.id, false, true);
+      expect(completion()).not.toBeNull();
+      await act(async () => { vi.advanceTimersByTime(1050); });
+      expect(completion()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe("Review Beat / Drawer real DOM", () => {
+  it("routes Skip beat and Cancel import to distinct review actions", async () => {
+    const onSkipCurrent = vi.fn();
+    const onSkipAll = vi.fn();
+    const onClose = vi.fn();
+    await render(<Drawer beat={makeBeat()} mode="edit" reviewInfo={{ current: 1, total: 2 }}
+      mutationAllowed onClose={onClose} onSaved={() => undefined} onReleaseAudio={() => undefined}
+      onSkipCurrent={onSkipCurrent} onSkipAll={onSkipAll} />);
+
+    const button = (label: string) => Array.from(host.querySelectorAll("button"))
+      .find(candidate => candidate.textContent?.trim() === label)!;
+    await click(button("Skip beat"));
+    expect(onSkipCurrent).toHaveBeenCalledTimes(1);
+    expect(onSkipAll).not.toHaveBeenCalled();
+    await click(button("Cancel import"));
+    expect(onSkipAll).toHaveBeenCalledTimes(1);
+    expect(onSkipCurrent).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("invalid BPM disables Save; correcting it enables Save again", async () => {
     const beat = makeBeat({ bpm: "140", key: "F#m" });
     await render(
