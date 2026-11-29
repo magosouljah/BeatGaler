@@ -55,8 +55,8 @@ function fixture(t, { virtual } = {}) {
   } else fs.writeFileSync(file, JSON.stringify(initial));
   return {
     file, persistent,
-    lifecycle: createAccountLifecycleRuntime({ dataDir: dir, now: () => now }),
-    security: createSessionSecurityRuntime({ dataDir: dir, now: () => now }),
+    lifecycle: createAccountLifecycleRuntime({ dataDir: dir, now: () => now, readIdentity: uninstall?.readIdentity }),
+    security: createSessionSecurityRuntime({ dataDir: dir, now: () => now, readIdentity: uninstall?.readIdentity }),
   };
 }
 

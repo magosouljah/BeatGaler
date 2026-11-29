@@ -5,7 +5,6 @@ const { bearerTokenRequiredRequest: bearerToken, accountsDataPath } = require(".
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { virtualIdentity } = require("./identity-store");
 
 const FILE_UPLOAD_LIMIT_BYTES = 1_990_000_000;
 const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
@@ -49,6 +48,7 @@ function createHttpContainment(options = {}) {
   const dataDir = options.dataDir || require("./state-dir").STATE_DIR;
   const env = options.env || requiredEnv();
   const now = options.now || (() => Date.now());
+  const { readIdentity = () => null } = options;
   const accountsFile = accountsDataPath(dataDir);
   const cloudFile = path.join(dataDir, "cloud-data.json");
   const bindingsFile = path.join(dataDir, "authz-session-bindings.json");
@@ -63,16 +63,16 @@ function createHttpContainment(options = {}) {
   function accountsData() { return readJson(accountsFile, { users: [], sessions: {} }); }
   // Modo PG virtual: índice del almacén confirmado (copias); modo JSON: lectura actual del archivo.
   function sessionByHash(key) {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     return (identity ? identity.session(key) : accountsData().sessions?.[key]) || undefined;
   }
   function userById(id) {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     if (identity) return identity.userById(id);
     return (accountsData().users || []).find(user => String(user?.id || "") === String(id)) || null;
   }
   function userByEmail(email) {
-    const identity = virtualIdentity(fs, accountsFile);
+    const identity = readIdentity();
     const normalized = String(email || "").trim().toLowerCase();
     if (identity) return identity.userByEmail(normalized);
     return (accountsData().users || []).find(user => String(user?.email || "").trim().toLowerCase() === normalized) || null;

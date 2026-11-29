@@ -126,8 +126,9 @@ test('M7.4-char: archivo virtual de PostgreSQL: solo el rename confirma, se enco
     initialAuth: accounts(), initialPersistent: {},
   });
   try {
-    const security = createSessionSecurityRuntime({ dataDir: dir, now: () => now });
-    const lifecycle = createAccountLifecycleRuntime({ dataDir: dir, now: () => now });
+    const options = { dataDir: dir, now: () => now, readIdentity: uninstall.readIdentity };
+    const security = createSessionSecurityRuntime(options);
+    const lifecycle = createAccountLifecycleRuntime(options);
     assert.equal(through(security, 'valid').accepted, true);
     assert.equal(fs.existsSync(path.join(dir, 'cloud-data.json')), true);
     assert.equal(fs.readdirSync(dir).includes('accounts-data.json'), false, 'el almacén virtual no toca el disco');

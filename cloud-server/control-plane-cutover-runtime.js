@@ -33,7 +33,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
   // process never globally deletes another process's sessions/providers/MFA.
   await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth: initial.auth });
 
-  installLegacyJsonCompatibility({
+  const { readIdentity } = installLegacyJsonCompatibility({
     fsModule: fs,
     runtime,
     authPath,
@@ -46,6 +46,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
   return Object.freeze({
     authority: 'postgres',
     runtime,
+    readIdentity,
     snapshotSha256: config.expectedSnapshotSha256,
     secretKeyVersion: cryptoConfig.activeKeyVersion,
   });

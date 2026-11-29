@@ -8,7 +8,9 @@ const test = require('node:test');
 const { sha256String, accountsDataPath } = require('../auth-helpers');
 const { createHttpContainment } = require('../http-containment');
 const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
-const { virtualIdentity } = require('../identity-store');
+const { IdentitySnapshot, virtualIdentity } = require('../identity-store');
+const { createAccountLifecycleRuntime } = require('../account-lifecycle');
+const { createSessionSecurityRuntime } = require('../session-security');
 
 const now = 1_800_000_000_000;
 const token = 'containment-token';
@@ -22,7 +24,7 @@ function store(userId, email, { expiresAt = now + 1000, extraUsers = [] } = {}) 
   };
 }
 
-function fixture(t, { virtual, initial = store('usr_a', 'A@Example.test') } = {}) {
+function fixture(t, { virtual, initial = store('usr_a', 'A@Example.test'), readIdentity } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-containment-id-'));
   const file = accountsDataPath(dir);
   const persistent = path.join(dir, 'cloud-data.json');
@@ -38,7 +40,7 @@ function fixture(t, { virtual, initial = store('usr_a', 'A@Example.test') } = {}
     fs.writeFileSync(file, JSON.stringify(initial));
     fs.writeFileSync(persistent, JSON.stringify(cloud));
   }
-  const containment = createHttpContainment({ dataDir: dir, env: {}, now: () => now });
+  const containment = createHttpContainment({ dataDir: dir, env: {}, now: () => now, readIdentity: readIdentity ?? uninstall?.readIdentity });
   // Devuelve la función que publica el cambio (en virtual, el rename confirma).
   const commit = value => {
     if (virtual) {
@@ -167,4 +169,51 @@ test('una escritura directa sin rename al archivo final se lee por la vía hered
   const f = fixture(t, { virtual: true });
   fs.writeFileSync(f.file, JSON.stringify(store('usr_direct', 'direct@example.test')));
   assert.equal(f.containment.authenticate(request(), response()).user.id, 'usr_direct');
+});
+
+test('los tres lectores usan el puerto inyectado aunque fs contenga otra identidad', async t => {
+  const initial = store('usr_a', 'fs@example.test', { expiresAt: now });
+  const injected = store('usr_a', 'port@example.test', {
+    extraUsers: [{ id: 'usr_b', email: 'other@example.test' }],
+  });
+  const snapshot = new IdentitySnapshot(injected);
+  const readIdentity = () => ({
+    session: key => snapshot.session(key),
+    userById: id => snapshot.userById(id),
+    userByEmail: email => snapshot.userByEmail(email),
+    copy: () => snapshot.copy(),
+    copyUsersWhere: keep => snapshot.copyUsersWhere(keep),
+  });
+  const { dir, containment } = fixture(t, { virtual: true, initial, readIdentity });
+  const options = { dataDir: dir, env: {}, now: () => now, readIdentity };
+
+  const security = createSessionSecurityRuntime(options);
+  const req = request({ method: 'GET', path: '/auth/sessions' });
+  let accepted = false;
+  security.requestMiddleware(req, response(), () => { accepted = true; });
+  assert.equal(accepted, true, 'session-security acepta la sesión vigente del puerto');
+  const sessions = response();
+  sessions.setHeader = () => {};
+  security.listSessions(req, sessions);
+  assert.deepEqual(sessions.body.sessions.map(item => item.id), [security.publicSessionId(hash)]);
+
+  const deliveries = [];
+  const lifecycle = createAccountLifecycleRuntime({
+    ...options, emailNotifier: async ({ to }) => { deliveries.push(to); },
+  }).api;
+  assert.equal(lifecycle.session.sessionInfoFromRequest(request())?.user.email, 'port@example.test');
+  assert.deepEqual(lifecycle.state.accountsSnapshot(), injected);
+  assert.deepEqual(lifecycle.state.accountsUsersWhere(id => id === 'usr_b'), injected.users.slice(1));
+  await lifecycle.password.requestPasswordReset({ body: { email: 'other@example.test' } }, response());
+  assert.deepEqual(deliveries, ['other@example.test']);
+
+  assert.equal(containment.authenticate(request(), response())?.user.email, 'port@example.test');
+  const login = response();
+  let nexted = false;
+  await containment.guardLoginInstallation(
+    { body: { beatgalerUserId: INSTALLATION, email: 'other@example.test' } },
+    login, () => { nexted = true; },
+  );
+  assert.equal(login.statusCode, 403);
+  assert.equal(nexted, false);
 });

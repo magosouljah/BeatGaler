@@ -207,6 +207,7 @@ async function start() {
   const accountLifecycle = installAccountLifecycle(guardContext, {
     express,
     dataDir: STATE_DIR,
+    readIdentity: cutover.readIdentity,
     env: d8LifecycleEnv(getRuntimeEnv()),
     emailNotifier: accountEmailNotifier,
     pool,
@@ -250,11 +251,12 @@ async function start() {
   installSessionSecurity(guardContext, {
     express,
     dataDir: STATE_DIR,
+    readIdentity: cutover.readIdentity,
     pool,
     getCapabilityStore: () => directCapabilities?.store || null,
   });
   installLifecycleRequestGuard(guardContext, accountLifecycle);
-  installHttpContainment(guardContext, { dataDir: STATE_DIR, installationClaimCoordinator, env: getRuntimeEnv() });
+  installHttpContainment(guardContext, { dataDir: STATE_DIR, readIdentity: cutover.readIdentity, installationClaimCoordinator, env: getRuntimeEnv() });
   directCapabilities = installDirectCapabilityBoundary(guardContext, { pool, env: getRuntimeEnv() });
   installSensitiveAuthCapabilityRevocation(guardContext, { store: directCapabilities?.store });
   // PostgreSQL is mandatory in production. These shared buckets therefore
