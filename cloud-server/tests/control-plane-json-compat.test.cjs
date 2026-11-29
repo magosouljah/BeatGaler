@@ -3,6 +3,7 @@
 const assert = require('assert');
 const path = require('path');
 const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('../control-plane-json-compat.js');
+const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
 
 const passthrough = [];
 const fsModule = {
@@ -11,11 +12,11 @@ const fsModule = {
   writeFileSync(file, data) { passthrough.push(['write', file, String(data)]); },
   renameSync(from, to) { passthrough.push(['rename', from, to]); },
 };
-const saved = { auth: [], persistent: [] };
-const runtime = {
-  saveAuthSnapshot(value) { saved.auth.push(value); return Promise.resolve(); },
-  savePersistentSnapshot(value) { saved.persistent.push(value); return Promise.resolve(); },
-};
+const saved = { auth: [], sql: [] };
+const runtime = new PostgresControlPlaneRuntime({
+  pool: { async query(sql) { saved.sql.push(sql); return { rows: [], rowCount: 1 }; } },
+});
+runtime.saveAuthSnapshot = value => { saved.auth.push(value); return Promise.resolve(); };
 
 const authPath = path.resolve('/virtual/accounts-data.json');
 const persistentPath = path.resolve('/virtual/cloud-data.json');
@@ -50,6 +51,18 @@ console.log('PASS control-plane JSON compatibility: PostgreSQL-backed virtual st
 // Routes backed exclusively by their own awaited durable stores can respond
 // without waiting for unrelated legacy snapshot writes from other requests.
 (async () => {
+  const compat = installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth: {}, initialPersistent: {} });
+  try {
+    const snapshot = { linkedAccounts: { install_test: { beatgalerAccountId: 'u1' } } };
+    fsModule.writeFileSync(`${persistentPath}.tmp`, JSON.stringify(snapshot), 'utf8');
+    fsModule.renameSync(`${persistentPath}.tmp`, persistentPath);
+    await runtime.flush();
+    assert.deepEqual(saved.sql, [], 'el rename del delta no emite SQL de instalaciones');
+    assert.deepEqual(JSON.parse(fsModule.readFileSync(persistentPath, 'utf8')), snapshot);
+  } finally {
+    compat();
+  }
+
   let releaseFlush;
   const flush = new Promise(resolve => { releaseFlush = resolve; });
   const express = { response: { send(body) { this.body = body; this.writableEnded = true; return this; } } };

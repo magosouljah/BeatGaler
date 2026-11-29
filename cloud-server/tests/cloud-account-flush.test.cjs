@@ -69,6 +69,7 @@ function installFakeCutover(stateDir, { sends, errors, sessionResponses, onInsta
     const uninstallJson = installLegacyJsonCompatibility({
       fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),
       initialAuth, initialPersistent,
+      saveInstallations: (_previous, persistent) => runtime.savePersistentSnapshot(persistent),
     });
     const originalSend = express.response.send;
     const originalJson = express.response.json;
@@ -92,7 +93,7 @@ function installFakeCutover(stateDir, { sends, errors, sessionResponses, onInsta
       delete fs[Symbol.for('beatgaler.accountLifecyclePersistenceFilter')];
     };
     onInstall(runtime);
-    return { ...config, readIdentity: uninstallJson.readIdentity };
+    return { ...config, readIdentity: uninstallJson.readIdentity, writeIdentityInstallations: uninstallJson.commitInstallations };
   };
   return () => {
     restorePersistence?.();

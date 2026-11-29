@@ -578,7 +578,7 @@ function bindInstallationToBeatGalerUser(user, beatgalerUserId) {
     storageChatTitle: user.storageChatTitle || user.username,
     storageLinkedAt: user.storageCreatedAt || Date.now(),
   });
-  savePersistentData();
+  return savePersistentData();
 }
 
 async function ensureEmptyIndexForStorage(_account) {
@@ -604,10 +604,10 @@ function clearStorageBindingsForUser(user) {
     changed += 1;
   }
 
-  if (changed) {
-    savePersistentData();
-    console.warn(`[storage] cleared ${changed} stale installation binding(s) for @${user.username}`);
-  }
+  if (!changed) return;
+  const persisted = savePersistentData();
+  console.warn(`[storage] cleared ${changed} stale installation binding(s) for @${user.username}`);
+  return persisted;
 }
 
 function rebindStorageBindingsForUser(user) {
@@ -629,10 +629,10 @@ function rebindStorageBindingsForUser(user) {
     changed += 1;
   }
 
-  if (changed) {
-    savePersistentData();
-    console.log(`[storage] rebound ${changed} installation binding(s) for @${user.username} -> ${storageChatId}`);
-  }
+  if (!changed) return;
+  const persisted = savePersistentData();
+  console.log(`[storage] rebound ${changed} installation binding(s) for @${user.username} -> ${storageChatId}`);
+  return persisted;
 }
 
 const userStorageLifecycle = createUserStorageLifecycle({
@@ -689,6 +689,8 @@ function savePersistentData() {
     messageRedirects: Object.fromEntries(messageRedirects),
   }, null, 2);
   fs.writeFileSync(tmp, payload, "utf8");
+  // The installation writer consumes the staged value after the lifecycle filter.
+  if (cloudBoot.writeIdentityInstallations) return cloudBoot.writeIdentityInstallations();
   fs.renameSync(tmp, DATA_FILE);
 }
 
@@ -921,7 +923,7 @@ app.post("/auth/login", async (req, res) => {
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
     criticalPathTrace.write(req, "auth_bind_installation_begin");
-    bindInstallationToBeatGalerUser(user, beatgalerUserId);
+    await bindInstallationToBeatGalerUser(user, beatgalerUserId);
     criticalPathTrace.write(req, "auth_bind_installation_done");
     const token = await createAuthSession(user.id);
     criticalPathTrace.write(req, "cloud_handler_finished");
@@ -943,7 +945,7 @@ app.post("/auth/session", async (req, res) => {
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
     criticalPathTrace.write(req, "auth_bind_installation_begin");
-    bindInstallationToBeatGalerUser(user, beatgalerUserId);
+    await bindInstallationToBeatGalerUser(user, beatgalerUserId);
     criticalPathTrace.write(req, "auth_bind_installation_done");
     criticalPathTrace.write(req, "cloud_handler_finished");
     res.json(await accountPublicPayload(user, token));
@@ -1125,7 +1127,7 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     await saveAuthData(cloudBoot.writeIdentityProviders);
     await ensureUserStorage(user);
     // OAuth activation does not automatically issue promotional access.
-    bindInstallationToBeatGalerUser(user, flow.beatgalerUserId);
+    await bindInstallationToBeatGalerUser(user, flow.beatgalerUserId);
     const token = flow.linkUserId ? null : await createAuthSession(user.id);
     completedOAuthFlows.set(flow.flowId, { ok: true, userId: user.id, token, expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
     res.status(200).send(`<html><body style="background:#0b0b0b;color:#ddd;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>Connected to BeatGaler</h2><p style="color:#777">You can close this window and return to the app.</p></div></body></html>`);
@@ -1145,7 +1147,7 @@ app.post("/auth/oauth/poll", async (req, res) => {
   if (!result.ok) return res.status(400).json({ error: result.error || "OAuth sign-in failed." });
   const user = beatGalerUsersById.get(result.userId);
   if (!user) return res.status(404).json({ error: "BeatGaler account not found." });
-  if (beatgalerUserId) bindInstallationToBeatGalerUser(user, beatgalerUserId);
+  if (beatgalerUserId) await bindInstallationToBeatGalerUser(user, beatgalerUserId);
   const token = result.token || bearerToken(req);
   res.json({ ...await accountPublicPayload(user, token), linked: !result.token });
 });
@@ -1175,9 +1177,7 @@ app.post("/auth/logout", async (req, res) => {
     if (linked && String(linked.beatgalerAccountId || "") === String(user.id)) linkedAccounts.delete(beatgalerUserId);
   }
   if (token) authSessions.delete(sessionKey(token));
-  const persisted = saveAuthData(cloudBoot.writeIdentitySession);
-  savePersistentData();
-  if (persisted) await persisted.catch(() => {}); // The durability barrier reports a poisoned runtime.
+  await Promise.all([saveAuthData(cloudBoot.writeIdentitySession), savePersistentData()]).catch(() => {}); // The durability barrier reports a poisoned runtime.
   res.json({ ok: true });
 });
 
@@ -1269,12 +1269,12 @@ app.get("/telegram/connect/status", async (req, res) => {
 });
 
 // ── Fase 11 (paso 12/13): desconectar ──
-app.post("/telegram/disconnect", (req, res) => {
+app.post("/telegram/disconnect", async (req, res) => {
   const auth = authenticatedInstallation(req, res);
   if (!auth) return;
   const { beatgalerUserId } = auth;
   linkedAccounts.delete(beatgalerUserId);
-  savePersistentData();
+  await savePersistentData();
   res.json({ ok: true });
 });
 

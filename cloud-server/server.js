@@ -109,6 +109,7 @@ async function start() {
     writeIdentitySession: cutover.writeIdentitySession,
     writeIdentityProviders: cutover.writeIdentityProviders,
     writeIdentityVault: cutover.writeIdentityVault,
+    writeIdentityInstallations: cutover.writeIdentityInstallations,
   });
   const catalogServices = await assembleServerCatalog({
     pool, env: getRuntimeEnv(), cutover,

@@ -11,7 +11,7 @@ function serialize(value) {
   return JSON.stringify(value, null, 2);
 }
 
-function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth, initialPersistent, saveIdentitySnapshot }) {
+function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth, initialPersistent, saveIdentitySnapshot, saveInstallations }) {
   if (!fsModule) throw new Error('fsModule is required.');
   if (!runtime) throw new Error('PostgreSQL runtime is required.');
 
@@ -83,13 +83,18 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return saveIdentitySnapshot ? saveIdentitySnapshot(parsed, createdSessionHash) : runtime.saveAuthSnapshot(parsed);
   }
 
+  function commitInstallations() {
+    const previous = JSON.parse(current.get(persistent));
+    return saveInstallations(previous, promote(persistentTmp, persistent));
+  }
+
   fsModule.renameSync = function renameSync(oldPath, newPath) {
     const from = trackedPath(oldPath);
     const to = trackedPath(newPath);
     if (from === authTmp && to === auth) {
       commitAuth();
     } else if (from === persistentTmp && to === persistent) {
-      runtime.savePersistentSnapshot(promote(from, to));
+      promote(from, to);
     } else return originals.renameSync.apply(this, arguments);
   };
 
@@ -100,7 +105,7 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     fsModule.writeFileSync = originals.writeFileSync;
     fsModule.renameSync = originals.renameSync;
   }
-  return Object.assign(uninstall, { readIdentity: identity.read, commitAuth });
+  return Object.assign(uninstall, { readIdentity: identity.read, commitAuth, commitInstallations });
 }
 
 function installExpressDurabilityBarrier(expressModule, runtime, { logger = console } = {}) {

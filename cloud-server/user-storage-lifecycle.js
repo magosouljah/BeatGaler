@@ -103,7 +103,7 @@ function createUserStorageLifecycle({
     assignedAccount(user);
     if (writeIdentityVault) await saveAuthData(writeIdentityVault);
     else saveAuthData();
-    rebindStorageBindingsForUser(user);
+    await rebindStorageBindingsForUser(user);
 
     await ensureEmptyIndexForStorage(assignedAccount(user));
     return user;
@@ -187,7 +187,7 @@ function createUserStorageLifecycle({
       user.storageCreatedAt = null;
       if (writeIdentityVault) await saveAuthData(writeIdentityVault);
       else saveAuthData();
-      clearStorageBindingsForUser(user);
+      await clearStorageBindingsForUser(user);
 
       return provisionUnassigned(user);
     });

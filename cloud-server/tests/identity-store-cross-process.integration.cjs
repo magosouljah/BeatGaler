@@ -8,9 +8,42 @@ const { randomBytes } = require('node:crypto');
 const test = require('node:test');
 const { emailHash } = require('../email-verification-authority');
 const { hashPassword } = require('../password-kdf');
+const { loadPersistentSnapshot, replacePersistentSnapshot } = require('../postgres-control-plane-runtime');
 const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
 const invalidCredentials = 'Invalid email or password.';
+
+test('X108: dos Cloud guardan instalaciones distintas de la misma cuenta sin perder cambios', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'cross-installations', 9);
+    const installationA = `${account.installation}_a`;
+    const installationB = `${account.installation}_b`;
+    const beatTopics = { 'legacy-installation:beat': { topicId: 42 } };
+    await replacePersistentSnapshot(pool, { beatTopics });
+    const a = await start('a');
+    const b = await start('b');
+
+    const [tokenA, tokenB] = await Promise.all([
+      signIn(a, { ...account, installation: installationA }),
+      signIn(b, { ...account, installation: installationB }),
+    ]);
+    const added = await loadPersistentSnapshot(pool);
+    assert.deepEqual(Object.keys(added.linkedAccounts).sort(), [installationA, installationB],
+      'ambas altas simultáneas sobreviven');
+    assert.equal(added.linkedAccounts[installationA].beatgalerAccountId, account.id);
+    assert.equal(added.linkedAccounts[installationB].beatgalerAccountId, account.id);
+
+    await Promise.all([
+      a.post('logout', { beatgalerUserId: installationA }, tokenA),
+      b.post('session', { beatgalerUserId: installationB }, tokenB),
+    ]);
+    const updated = await loadPersistentSnapshot(pool);
+    assert.deepEqual(Object.keys(updated.linkedAccounts), [installationB]);
+    assert.equal(updated.linkedAccounts[installationB].beatgalerAccountId, account.id);
+    assert.ok(updated.linkedAccounts[installationB].connectedAt > added.linkedAccounts[installationB].connectedAt);
+    assert.deepEqual(updated.beatTopics, beatTopics);
+  }, { characterizeMultipleClouds: true });
+});
 
 async function reauthenticate(cloud, token) {
   const { reauth_token: proof } = await cloud.post('reauth', { password }, token);

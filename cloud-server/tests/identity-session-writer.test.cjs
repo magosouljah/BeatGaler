@@ -59,7 +59,7 @@ test('R1: authority=postgres con escritor -> entrega el contexto con ese escrito
   const writeIdentitySession = () => Promise.resolve();
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders: async () => {}, writeIdentityVault: async () => {} });
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders: async () => {}, writeIdentityVault: async () => {}, writeIdentityInstallations: async () => {} });
     const boot = takeCloudBoot();
     assert.equal(boot.guards, guards);
     assert.equal(boot.writeIdentitySession, writeIdentitySession);
@@ -74,7 +74,7 @@ test('authority=postgres exige también el escritor de proveedores', () => {
     prepareCloudBoot({ guards, writeIdentitySession });
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
       && /requires writeIdentityProviders .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault: async () => {} });
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault: async () => {}, writeIdentityInstallations: async () => {} });
     assert.equal(takeCloudBoot().writeIdentityProviders, writeIdentityProviders);
   });
 });
@@ -88,8 +88,22 @@ test('authority=postgres exige también el escritor de vaults', () => {
     prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders });
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
       && /requires writeIdentityVault .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault });
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault, writeIdentityInstallations: async () => {} });
     assert.equal(takeCloudBoot().writeIdentityVault, writeIdentityVault);
+  });
+});
+
+test('authority=postgres exige también el escritor de instalaciones', () => {
+  const write = async () => {};
+  withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
+    const writers = {
+      guards: fullGuards(), writeIdentitySession: write, writeIdentityProviders: write, writeIdentityVault: write,
+    };
+    prepareCloudBoot(writers);
+    assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
+      && /requires writeIdentityInstallations .*authority=postgres/.test(error.message));
+    prepareCloudBoot({ ...writers, writeIdentityInstallations: write });
+    assert.equal(takeCloudBoot().writeIdentityInstallations, write);
   });
 });
 
