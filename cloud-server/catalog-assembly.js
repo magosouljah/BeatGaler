@@ -17,8 +17,8 @@ async function resolveCatalogAccess(userId) {
   return { maxBeats: max === undefined ? null : max };
 }
 
-function configureCatalogServices(config, env) {
-  const queries = catalogQueries.buildCatalogQueries(config ? { ...config, env } : null);
+function configureCatalogServices(config, catalogConfig) {
+  const queries = catalogQueries.buildCatalogQueries(config ? { ...config, catalogConfig } : null);
   const commands = catalogCommands.buildCatalogCommands(config);
   // T09: la cuota usa Access (quotas.max_beats; null = sin límite).
   const operations = catalogOperations.buildCatalogOperations(config ? { ...config, resolveAccess: resolveCatalogAccess } : null);
@@ -34,7 +34,9 @@ function configurePurge(config, gateway, journalDir) {
   } : null);
 }
 
-async function assembleServerCatalog({ pool, env, cutover, onGatewayConfigured }) {
+async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured }) {
+  const { pool, config: catalogConfig } = ctx;
+  const { directEnabled: directFlag, journalDir, reusedBotRiskAccepted, directPrewarmBots: maxBots } = catalogConfig;
   const catalogPlayback = require('./catalog/playback');
   const catalogMedia = require('./catalog/media');
   const catalogDirect = require('./catalog/direct');
@@ -43,12 +45,11 @@ async function assembleServerCatalog({ pool, env, cutover, onGatewayConfigured }
 
   // T05-N: la autoridad solo se monta con el plano PostgreSQL.
   const authority = cutover.authority === 'postgres' && pool
-    ? createCatalogAuthority({ pool, env, controlPlaneAuthority: cutover.authority }) : null;
+    ? createCatalogAuthority({ pool, catalogConfig, controlPlaneAuthority: cutover.authority }) : null;
   const config = authority ? { pool, authority } : null;
-  const { queries, commands, operations } = configureCatalogServices(config, env);
+  const { queries, commands, operations } = configureCatalogServices(config, catalogConfig);
 
   // Owner-authorized reduced-fencing rollout: distinct from a G2 PASS.
-  const reusedBotRiskAccepted = String(env.BEATGALER_CATALOG_OWNER_G2_RISK_ACCEPTED || '').trim().toLowerCase() === 'true';
   if (reusedBotRiskAccepted) {
     if (!pool || !authority || !authority.config.nativeEnabled) {
       throw new Error('STOP-GATE: reused bot risk acceptance requires an enabled native PostgreSQL authority');
@@ -61,23 +62,20 @@ async function assembleServerCatalog({ pool, env, cutover, onGatewayConfigured }
   }
 
   // T16: sin gateway de medios, transferencias 503 y jobs en reintento.
-  const gatewayRuntime = catalogGateway.gatewayFromEnv({ pool: authority ? pool : null, env, log: console });
+  const gatewayRuntime = catalogGateway.gatewayFromEnv({ pool: authority ? pool : null, env, catalogConfig, log: console });
   // El cierre PostgreSQL debe conocer el gateway aun si falla una configuración posterior.
   onGatewayConfigured(gatewayRuntime);
   const mediaGateway = gatewayRuntime ? gatewayRuntime.gateway : null;
   const playback = catalogPlayback.buildCatalogPlayback(config);
-  const directFlag = String(env.BEATGALER_CATALOG_DIRECT_ENABLED || '').trim().toLowerCase() === 'true';
   const media = catalogMedia.buildCatalogMedia(config);
-  const journalDir = String(env.BEATGALER_CATALOG_JOURNAL_DIR || '').trim();
   const purge = configurePurge(config, mediaGateway, journalDir);
 
   // Direct B (E70): apagado por defecto. En producción exige el dictamen G2 o riesgo aceptado.
-  const directProd = ['production', 'prod'].includes(String(env.BEATGALER_DEPLOYMENT_ENV || env.NODE_ENV || '').trim().toLowerCase());
-  if (directFlag && directProd && String(env.BEATGALER_CATALOG_G2_APPROVED || '').trim().toLowerCase() !== 'true' && !reusedBotRiskAccepted) {
+  if (directFlag && catalogConfig.production && !catalogConfig.g2Approved && !reusedBotRiskAccepted) {
     throw new Error('STOP-GATE: BEATGALER_CATALOG_DIRECT_ENABLED=true in production requires proven G2 or owner-accepted unrotated-bot risk; refusing to start.');
   }
   // E75: el gateway solo comprueba el mensaje publicado por el navegador.
-  const prefixPacks = catalogPrefixPacks.buildPrefixPacks(String(env.BEATGALER_CATALOG_PREFIX_PACKS_ENABLED || '').trim().toLowerCase() === 'true' && authority ? {
+  const prefixPacks = catalogPrefixPacks.buildPrefixPacks(catalogConfig.prefixPacksEnabled && authority ? {
     pool, authority, gateway: mediaGateway, directReads: directFlag, log: console.warn,
   } : null);
   const direct = catalogDirect.buildCatalogDirect(directFlag && authority && operations ? {
@@ -94,8 +92,6 @@ async function assembleServerCatalog({ pool, env, cutover, onGatewayConfigured }
       : null);
 
   // E73: precalentamiento en segundo plano, sin bloquear el arranque ni /readyz.
-  const raw = env.BEATGALER_CATALOG_DIRECT_PREWARM_BOTS;
-  const maxBots = raw === undefined || raw === '' ? 3 : Number(raw);
   if (direct && maxBots > 0) {
     const timer = setTimeout(() => { direct.prewarm({ maxBots }).catch(() => {}); }, 3000);
     if (typeof timer.unref === 'function') timer.unref();
@@ -104,14 +100,15 @@ async function assembleServerCatalog({ pool, env, cutover, onGatewayConfigured }
   return { authority, queries, commands, operations, playback, media, purge, prefixPacks, direct, transportProvisioner };
 }
 
-async function assembleWorkerCatalog({ pool, env }) {
+async function assembleWorkerCatalog({ ctx, env }) {
+  const { pool, config: catalogConfig } = ctx;
   const cutover = await prepareControlPlaneCutover({ pool, env });
   if (cutover.authority !== 'postgres') {
     console.error('[catalog-worker] refused: control-plane authority is not postgres');
     await pool.end();
     return null;
   }
-  const authority = pool ? createCatalogAuthority({ pool, env, controlPlaneAuthority: cutover.authority }) : null;
+  const authority = pool ? createCatalogAuthority({ pool, catalogConfig, controlPlaneAuthority: cutover.authority }) : null;
   if (!authority || !authority.config.nativeEnabled) {
     console.error('[catalog-worker] refused: native catalog flag is off');
     await pool.end();
@@ -120,16 +117,15 @@ async function assembleWorkerCatalog({ pool, env }) {
   await authority.availability();
   accessRuntime.configure({ pool });
   const config = { pool, authority };
-  const { queries, commands, operations } = configureCatalogServices(config, env);
-  const gatewayRuntime = catalogGateway.gatewayFromEnv({ pool, env, log: console });
+  const { queries, commands, operations } = configureCatalogServices(config, catalogConfig);
+  const gatewayRuntime = catalogGateway.gatewayFromEnv({ pool, env, catalogConfig, log: console });
   const mediaGateway = gatewayRuntime ? gatewayRuntime.gateway : null;
-  const journalDir = String(env.BEATGALER_CATALOG_JOURNAL_DIR || '').trim();
-  const purge = configurePurge(config, mediaGateway, journalDir);
+  const purge = configurePurge(config, mediaGateway, catalogConfig.journalDir);
   const { createCatalogWorker } = require('./catalog/worker');
   const worker = createCatalogWorker({
     pool, operations, queries, commands, transport: mediaGateway, purge,
     log: (...args) => console.warn(...args),
-    options: { pollMs: Number(env.BEATGALER_CATALOG_WORKER_POLL_MS || 1000) },
+    options: { pollMs: catalogConfig.workerPollMs },
   });
   return { worker, gatewayRuntime, mediaGateway };
 }

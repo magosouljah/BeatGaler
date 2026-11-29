@@ -6,6 +6,7 @@ const test = require('node:test');
 
 const assemblyPath = require.resolve('../catalog-assembly');
 const gateway = require('../catalog-gateway-runtime');
+const { readCatalogConfig } = require('../catalog/config');
 
 function fixture(t, { cutoverAuthority = 'postgres', nativeEnabled = true, activationRows = [] } = {}) {
   const calls = [];
@@ -32,7 +33,7 @@ function fixture(t, { cutoverAuthority = 'postgres', nativeEnabled = true, activ
     './catalog-gateway-runtime': {
       gatewayFromEnv: (config) => {
         record('gateway')(config);
-        return gateway.gatewayFromEnv(config);
+        return gateway.gatewayFromEnv({ ...config, clientProvider: { open() {} }, sdk: { Api: {}, bigInt: BigInt } });
       },
     },
     './catalog/playback': { buildCatalogPlayback: record('playback') },
@@ -56,8 +57,8 @@ function fixture(t, { cutoverAuthority = 'postgres', nativeEnabled = true, activ
   delete require.cache[assemblyPath];
   t.after(() => { delete require.cache[assemblyPath]; });
   const assembly = require(assemblyPath);
-  const runServer = (env = {}, overrides = {}) => assembly.assembleServerCatalog({
-    pool, env, cutover, onGatewayConfigured: record('publishGateway'), ...overrides,
+  const runServer = (env = {}, { pool: serverPool = pool } = {}) => assembly.assembleServerCatalog({
+    ctx: { pool: serverPool, config: readCatalogConfig(env) }, env, cutover, onGatewayConfigured: record('publishGateway'),
   });
   return {
     assembly, calls, pool, authority, queries, commands, operations, purge, worker, cutover,
@@ -123,7 +124,8 @@ test('G-c: pasa el entorno al gateway y su rechazo precede a G-b', async (t) => 
 test('Ensamblado del worker: conserva cutover, disponibilidad, Access y dependencias del runner', async (t) => {
   const f = fixture(t);
   const env = { BEATGALER_CATALOG_JOURNAL_DIR: ' fake-journal ' };
-  const catalog = await f.assembly.assembleWorkerCatalog({ pool: f.pool, env });
+  const ctx = { pool: f.pool, config: readCatalogConfig(env) };
+  const catalog = await f.assembly.assembleWorkerCatalog({ ctx, env });
   assert.equal(f.assembly.prepareControlPlaneCutover, f.prepareControlPlaneCutover);
   assert.deepEqual(f.order(), ['cutover', 'authority', 'availability', 'access', 'queries', 'commands', 'operations', 'gateway', 'journal', 'purge', 'worker']);
   assert.deepEqual(f.input('cutover'), { pool: f.pool, env });
@@ -136,4 +138,22 @@ test('Ensamblado del worker: conserva cutover, disponibilidad, Access y dependen
   assert.deepEqual(catalog, { worker: f.worker, gatewayRuntime: null, mediaGateway: null });
   assert.deepEqual(await f.input('operations').resolveAccess('user-1'), { maxBeats: 7 });
   assert.deepEqual(f.input('resolveAccess'), { id: 'user-1' });
+});
+
+test('X120: el worker acepta las banderas G2 sin consultar la exposición de la fila SQL', async (t) => {
+  const f = fixture(t, { activationRows: [{ direct_token_exposure: 'ROTATED' }] });
+  const env = {
+    BEATGALER_CATALOG_NATIVE_ENABLED: 'true',
+    BEATGALER_CATALOG_GATEWAY_ENABLED: 'true',
+    BEATGALER_CATALOG_OWNER_G2_RISK_ACCEPTED: 'true',
+    NODE_ENV: 'production',
+  };
+  const config = readCatalogConfig(env);
+  const catalog = await f.assembly.assembleWorkerCatalog({ ctx: { pool: f.pool, config }, env: {} });
+  assert.ok(catalog.mediaGateway);
+  assert.equal(f.order().includes('query'), false);
+  for (const consumer of ['authority', 'queries', 'gateway']) {
+    assert.equal(f.input(consumer).catalogConfig, config);
+  }
+  await assert.rejects(f.runServer(env), /requires REUSED_UNROTATED SQL activation/);
 });

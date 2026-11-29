@@ -6,13 +6,6 @@ function getRuntimeEnv() {
   return process.env;
 }
 
-const WORKER_FLAG = 'BEATGALER_CATALOG_WORKER_ENABLED';
-
-const catalogWorkerEnv = {
-  enabled: () => String(process.env[WORKER_FLAG] || '').toLowerCase() === 'true',
-  healthIntervalMs: () => Number(process.env.BEATGALER_CATALOG_WORKER_HEALTH_MS || 60_000),
-};
-
 const serverEnv = {
   billingProviderEnvironment: () => process.env.BILLING_PROVIDER_ENVIRONMENT || 'unconfigured',
   isProduction: () => String(process.env.NODE_ENV || '') === 'production',
@@ -66,8 +59,6 @@ function requiredEnv() {
 module.exports = {
   getRuntimeEnv,
   requiredEnv,
-  WORKER_FLAG,
-  catalogWorkerEnv,
   serverEnv,
   directEnv,
   telegramEnv,

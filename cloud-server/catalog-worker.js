@@ -4,15 +4,21 @@
 // ejecuta jobs SQL (conjuntos, lotes bulk, commits); los de verificación/reconciliación quedan en reintento acotado.
 // SIGTERM/SIGINT: deja de reclamar, termina los handlers en curso y sale; leases y checkpoints quedan durables (no borra jobs).
 require('dotenv').config({ quiet: true });
-const { getRuntimeEnv, WORKER_FLAG, catalogWorkerEnv } = require('./runtime-env');
+const { getRuntimeEnv } = require('./runtime-env');
+const { readCatalogConfig, WORKER_FLAG } = require('./catalog/config');
 const { startPostgresControlPlane } = require('./postgres-bootstrap');
+const { postgresConfig } = require('./postgres-runtime-config');
 const { assembleWorkerCatalog } = require('./catalog-assembly');
 
 async function main() {
-  if (!catalogWorkerEnv.enabled()) { console.log(`[catalog-worker] disabled (${WORKER_FLAG} != true)`); return 0; }
-  const started = await startPostgresControlPlane({ env: getRuntimeEnv() });
+  const env = getRuntimeEnv();
+  const config = readCatalogConfig(env);
+  if (!config.workerEnabled) { console.log(`[catalog-worker] disabled (${WORKER_FLAG} != true)`); return 0; }
+  const postgres = postgresConfig(env);
+  const started = await startPostgresControlPlane({ env });
   const pool = started.pool;
-  const catalog = await assembleWorkerCatalog({ pool, env: getRuntimeEnv() });
+  const ctx = Object.freeze({ pool, config, postgres });
+  const catalog = await assembleWorkerCatalog({ ctx, env });
   if (!catalog) return 2;
   const { worker, gatewayRuntime, mediaGateway } = catalog;
   let shuttingDown = false;
@@ -28,7 +34,7 @@ async function main() {
   process.on('SIGINT', () => { void shutdown('SIGINT'); });
   worker.start();
   console.log(`[catalog-worker] started owner=${worker.owner} gateway=${mediaGateway ? 'bot-router(lazy)' : 'none'} claimMax=${worker.options.claimMax} lease=${worker.options.leaseMs}ms concurrency=${worker.options.globalConcurrency}/${worker.options.perLibraryConcurrency}`);
-  setInterval(() => { worker.health().then((h) => console.log('[catalog-worker] health', JSON.stringify(h))).catch(() => {}); }, catalogWorkerEnv.healthIntervalMs()).unref();
+  setInterval(() => { worker.health().then((h) => console.log('[catalog-worker] health', JSON.stringify(h))).catch(() => {}); }, config.workerHealthMs).unref();
   return null;
 }
 

@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { getRuntimeEnv, catalogWorkerEnv, criticalPathTraceFile } = require('../runtime-env');
+const { getRuntimeEnv, criticalPathTraceFile } = require('../runtime-env');
+const { readCatalogConfig } = require('../catalog/config');
 
 test('runtime environment keeps the live object and parses the current values on each call', (t) => {
   const keys = [
@@ -21,22 +22,22 @@ test('runtime environment keeps the live object and parses the current values on
 
   const env = getRuntimeEnv();
   assert.equal(env, process.env);
-  assert.equal(catalogWorkerEnv.enabled(), false);
-  assert.equal(catalogWorkerEnv.healthIntervalMs(), 60_000);
+  assert.equal(readCatalogConfig(env).workerEnabled, false);
+  assert.equal(readCatalogConfig(env).workerHealthMs, 60_000);
   assert.equal(criticalPathTraceFile(), null);
 
   env.BEATGALER_CATALOG_WORKER_ENABLED = 'TrUe';
   env.BEATGALER_CATALOG_WORKER_HEALTH_MS = '2500';
   env.STAGE1_CRITICAL_PATH_CLOUD_TRACE_FILE = '  local-trace.jsonl  ';
-  assert.equal(catalogWorkerEnv.enabled(), true);
-  assert.equal(catalogWorkerEnv.healthIntervalMs(), 2500);
+  assert.equal(readCatalogConfig(env).workerEnabled, true);
+  assert.equal(readCatalogConfig(env).workerHealthMs, 2500);
   assert.equal(criticalPathTraceFile(), 'local-trace.jsonl');
 
   env.BEATGALER_CATALOG_WORKER_ENABLED = ' true ';
   env.BEATGALER_CATALOG_WORKER_HEALTH_MS = 'invalid';
   env.STAGE1_CRITICAL_PATH_CLOUD_TRACE_FILE = '   ';
-  assert.equal(catalogWorkerEnv.enabled(), false);
-  assert.ok(Number.isNaN(catalogWorkerEnv.healthIntervalMs()));
+  assert.equal(readCatalogConfig(env).workerEnabled, false);
+  assert.ok(Number.isNaN(readCatalogConfig(env).workerHealthMs));
   assert.equal(criticalPathTraceFile(), null);
 });
 

@@ -304,13 +304,15 @@ test('transformSession y POST /catalog/v1/direct/session emiten bootstrap y vín
   assert.equal(rejected.ok, false);
 
   const { assembleServerCatalog } = require('../catalog-assembly');
+  const { readCatalogConfig } = require('../catalog/config');
   const { createCatalogRouter } = require('../catalog/routes');
+  const env = {
+    NODE_ENV: 'test', BEATGALER_CATALOG_NATIVE_ENABLED: 'true',
+    BEATGALER_CATALOG_DIRECT_ENABLED: 'true', BEATGALER_CATALOG_DIRECT_PREWARM_BOTS: '0',
+  };
   const { authority, queries, direct } = await assembleServerCatalog({
-    pool: fakeCatalogPool(), cutover: { authority: 'postgres' }, onGatewayConfigured() {},
-    env: {
-      NODE_ENV: 'test', BEATGALER_CATALOG_NATIVE_ENABLED: 'true',
-      BEATGALER_CATALOG_DIRECT_ENABLED: 'true', BEATGALER_CATALOG_DIRECT_PREWARM_BOTS: '0',
-    },
+    ctx: { pool: fakeCatalogPool(), config: readCatalogConfig(env) },
+    env, cutover: { authority: 'postgres' }, onGatewayConfigured() {},
   });
   const router = createCatalogRouter({
     authority, queries, direct, authenticate: () => ({ id: 'catalog-user' }),

@@ -7,28 +7,24 @@
 //  - Clientes perezosos: no se abre ninguna sesión (ni se lee ningún token) hasta la primera operación real.
 //  - Bots en cuarentena o con rotación pendiente se rechazan antes de cualquier efecto externo.
 //  - Sin `proveUniqueMatch`: toda reconciliación por búsqueda sigue en revisión manual (Opción A, E5).
-const { requiredEnv } = require('./runtime-env');
+const { readCatalogConfig, GATEWAY_FLAG, G2_FLAG, OWNER_EXCEPTION_FLAG } = require('./catalog/config');
 const { createTelegramGateway, GatewayError } = require('./catalog/transport-gateway');
 
-const GATEWAY_FLAG = 'BEATGALER_CATALOG_GATEWAY_ENABLED';
-const G2_FLAG = 'BEATGALER_CATALOG_G2_APPROVED';
-const OWNER_EXCEPTION_FLAG = 'BEATGALER_CATALOG_OWNER_G2_RISK_ACCEPTED';
-const isTrue = (v) => String(v || '').trim().toLowerCase() === 'true';
-const isProduction = (env) => ['production', 'prod'].includes(String(env.BEATGALER_DEPLOYMENT_ENV || env.NODE_ENV || '').trim().toLowerCase());
-
-function gatewayEnabled(env = requiredEnv()) { return isTrue(env[GATEWAY_FLAG]); }
+function gatewayEnabled(env) { return readCatalogConfig(env).gatewayEnabled; }
 
 // Guarda de arranque: devuelve null si el gateway está apagado; lanza STOP-* si está encendido sin condiciones.
-function assertGatewayAllowed(env = requiredEnv()) {
-  if (!gatewayEnabled(env)) return false;
+function assertGatewayConfigAllowed(config) {
+  if (!config.gatewayEnabled) return false;
   // Owner-accepted rollout with reused, unrotated bots. This NEVER marks G2 PASS.
   // The Cloud bootstrap also verifies the SQL activation row records this mode.
-  const exception = isTrue(env[OWNER_EXCEPTION_FLAG]) && isTrue(env.BEATGALER_CATALOG_NATIVE_ENABLED);
-  if (isProduction(env) && !isTrue(env[G2_FLAG]) && !exception) {
+  const exception = config.reusedBotRiskAccepted && config.nativeEnabled;
+  if (config.production && !config.g2Approved && !exception) {
     throw new Error(`STOP-GATE: ${GATEWAY_FLAG}=true in production requires proven G2 or explicitly accepted reused-bot risk; refusing to start.`);
   }
   return true;
 }
+
+function assertGatewayAllowed(env) { return assertGatewayConfigAllowed(readCatalogConfig(env)); }
 
 function createGatewayRuntime({ pool, clientProvider, sdk, log = null, chatTtlMs = 5_000, now = () => Date.now() } = {}) {
   if (!pool || typeof pool.query !== 'function') throw new Error('gateway runtime requires a PostgreSQL pool');
@@ -148,8 +144,8 @@ function createRealBotClientProvider({ credentialFor, apiCredentials, telegram =
 }
 
 // Montaje desde entorno. Devuelve null si está apagado. `credentialFor` por defecto = pool de transporte vigente.
-function gatewayFromEnv({ pool, env = requiredEnv(), log = null, credentialFor = null, clientProvider = null, sdk = null } = {}) {
-  if (!assertGatewayAllowed(env)) return null;
+function gatewayFromEnv({ pool, env, catalogConfig = readCatalogConfig(env), log = null, credentialFor = null, clientProvider = null, sdk = null } = {}) {
+  if (!assertGatewayConfigAllowed(catalogConfig)) return null;
   if (!pool) throw new Error('STOP-ENV: the catalog gateway requires the PostgreSQL control plane');
   const sdkReal = sdk || (() => { const { Api } = require('telegram'); return { Api, bigInt: require('big-integer') }; })();
   const provider = clientProvider || createRealBotClientProvider({

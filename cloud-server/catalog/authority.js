@@ -7,9 +7,9 @@
 //  - Guardas §12 del control-plane JSON y rechazo en origen de rebind (§6.2.1).
 // No importa INDEX ni consulta Telegram. No contiene ninguna ruta de borrado de cuenta (§6.1 deshabilitado).
 
-const { requiredEnv } = require('../runtime-env');
 const crypto = require('crypto');
 const { requireUserId } = require('./contract');
+const { readCatalogConfig, NATIVE_FLAG_ENV, ACCOUNT_DELETION_FLAG_ENV } = require('./config');
 
 // Alta nativa y reset de la CLI comparten las sentencias, con sus variantes de retorno y procedencia.
 function libraryBirthSql({ eraColumn, origin, revokeReason, valuesIndent, revokeJoin }) {
@@ -31,8 +31,6 @@ const RESET_LIBRARY_SQL = libraryBirthSql({
   eraColumn: 'authority_era::text AS era', origin: 'RESET', revokeReason: 'CATALOG_RESET', valuesIndent: '        ', revokeJoin: ' ',
 });
 
-const NATIVE_FLAG_ENV = 'BEATGALER_CATALOG_NATIVE_ENABLED';
-const ACCOUNT_DELETION_FLAG_ENV = 'BEATGALER_ACCOUNT_DELETION_ENABLED';
 const CATALOG_SESSION_PROTOCOL = 'catalog-v1';
 const INDEX_OPERATION_TYPES = Object.freeze(['get_index', 'replace_index', 'delete_messages']);
 // §8.5: ningún cliente nativo recibe credenciales de Telegram.
@@ -65,14 +63,16 @@ function nativeGenerationDescriptor({ era, chatId, vaultId }) {
   return { schema: 'beatgaler.catalog.generation', version: 1, origin: 'NATIVE', authority_era: String(era), vault_id: String(vaultId), chat_id: String(chatId), beats: 0 };
 }
 
-function catalogNativeConfig(env = requiredEnv()) {
-  const nativeEnabled = String(env[NATIVE_FLAG_ENV] || '').trim().toLowerCase() === 'true';
-  const deletionRaw = String(env[ACCOUNT_DELETION_FLAG_ENV] || '').trim().toLowerCase();
-  if (deletionRaw === 'true' || deletionRaw === '1') {
+function authorityConfig({ nativeEnabled, accountDeletionRequested }) {
+  if (accountDeletionRequested) {
     // §6.1: no existe tarea que lo habilite (implementación T15, habilitación T24, cada una con autorización propia).
     throw new Error(`${ACCOUNT_DELETION_FLAG_ENV} cannot be enabled: controlled account deletion is not implemented (NATIVO r2.1 §6.1).`);
   }
   return Object.freeze({ nativeEnabled, accountDeletionEnabled: false });
+}
+
+function catalogNativeConfig(env) {
+  return authorityConfig(readCatalogConfig(env));
 }
 
 function parseTransportBotIds(text) {
@@ -181,8 +181,8 @@ async function isQuarantined(client, userId) {
   return r.rows.length > 0;
 }
 
-function createCatalogAuthority({ pool = null, env = requiredEnv(), controlPlaneAuthority = null, randomUUID = () => crypto.randomUUID() } = {}) {
-  const config = catalogNativeConfig(env);
+function createCatalogAuthority({ pool = null, env, catalogConfig = readCatalogConfig(env), controlPlaneAuthority = null, randomUUID = () => crypto.randomUUID() } = {}) {
+  const config = authorityConfig(catalogConfig);
 
   // §3.4.1 Precondiciones de disponibilidad. Cualquier fallo: 503 sin efectos. Nunca "catálogo vacío".
   async function availability(client = pool) {
