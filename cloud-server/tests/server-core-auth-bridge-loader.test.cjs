@@ -2,65 +2,55 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { test } = require('node:test');
+const { findLocalSecretFiles } = require('./helpers/local-secret-files.cjs');
+const { attempts } = require('./helpers/catalog-net-guard.cjs');
+require('./helpers/no-dotenv.cjs');
 
-const previousLoader = require.extensions['.js'];
-const {
-  TARGET,
-  bridgeSuffix,
-  installServerCoreAuthBridgeLoader,
-} = require('../server-core-auth-bridge-loader');
-
-test('the installed hook compiles the source with the bridge and restores the previous loader', () => {
-  const source = fs.readFileSync(TARGET, 'utf8');
-  const hooked = require.extensions['.js'];
-  assert.notEqual(hooked, previousLoader);
-  let compiles = 0;
-  hooked({
-    _compile(effective, filename) {
-      compiles++;
-      assert.equal(filename, TARGET);
-      assert.equal(effective, source + bridgeSuffix());
-      assert.equal(require.extensions['.js'], previousLoader);
-    },
-  }, TARGET);
-  assert.equal(compiles, 1);
-});
-
-test('the hook can compile the source without exposing the bridge', () => {
-  const restore = installServerCoreAuthBridgeLoader({ exposeBridge: false });
-  const source = fs.readFileSync(TARGET, 'utf8');
-  let compiles = 0;
+// This filename is also invoked by the auth-hardening package script.
+test('a JSON save retains both stable ids when usernames normalize to the same key', () => {
+  assert.equal(findLocalSecretFiles(path.resolve(__dirname, '../..')).length, 0, 'requires a clean Cloud checkout');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-core-auth-json-'));
+  const originalEnv = process.env;
   try {
-    require.extensions['.js']({
-      _compile(effective, filename) {
-        compiles++;
-        assert.equal(filename, TARGET);
-        assert.equal(effective, source);
-      },
-    }, TARGET);
-    assert.equal(compiles, 1);
-  } finally {
-    restore();
-  }
-});
+    process.env = {
+      NODE_ENV: 'test',
+      BEATGALER_CONTROL_PLANE_AUTHORITY: 'json',
+      BEATGALER_POSTGRES_ENABLED: 'false',
+      BEATGALER_STATE_DIR: stateDir,
+      DIRECT_DIAGNOSTICS_DIR: process.env.DIRECT_DIAGNOSTICS_DIR || stateDir,
+      TRANSPORT_BOTS_FILE: path.join(stateDir, 'no-pool.json'),
+      TRANSPORT_POOL_STATE: path.join(stateDir, 'pool-state.json'),
+      MASTERS_FILE: path.join(stateDir, 'no-masters.json'),
+      VAULT_REGISTRY_FILE: path.join(stateDir, 'vaults.json'),
+      AWS_EC2_METADATA_DISABLED: 'true',
+    };
 
-test('the hook rejects a missing bridge marker before compiling', () => {
-  const marker = 'async function ensureUserStorage(user)';
-  const source = fs.readFileSync(TARGET, 'utf8');
-  assert.ok(source.includes(marker));
-  const restore = installServerCoreAuthBridgeLoader();
-  const readFileSync = fs.readFileSync;
-  fs.readFileSync = (filename, ...args) => filename === TARGET
-    ? source.replace(marker, 'async function renamedStorage(user)')
-    : readFileSync(filename, ...args);
-  try {
-    assert.throws(() => require.extensions['.js']({
-      _compile() { assert.fail('incompatible core was compiled'); },
-    }, TARGET), { code: 'SERVER_CORE_AUTH_BRIDGE_INCOMPATIBLE' });
-    assert.equal(require.extensions['.js'], previousLoader);
+    const file = path.join(stateDir, 'accounts-data.json');
+    fs.writeFileSync(file, JSON.stringify({
+      users: [
+        { id: 'usr_first', username: '@shared', email: 'first@example.test' },
+        { id: 'usr_second', username: 'shared', email: 'second@example.test' },
+      ],
+      sessions: {},
+    }));
+
+    // Load the JSON core directly so the outer stable-id filter cannot repair a bad save.
+    const { __beatgalerAuthBridge: bridge } = require('../server-core');
+    assert.equal(bridge.userIdByUsername('shared'), 'usr_second');
+    bridge.createSession('usr_first');
+
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.users.map(({ id, username }) => ({ id, username })), [
+      { id: 'usr_first', username: 'shared' },
+      { id: 'usr_second', username: 'shared' },
+    ]);
+    assert.deepEqual(Object.values(saved.sessions).map(session => session.userId), ['usr_first']);
+    assert.deepEqual(attempts, []);
   } finally {
-    fs.readFileSync = readFileSync;
-    restore();
+    process.env = originalEnv;
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

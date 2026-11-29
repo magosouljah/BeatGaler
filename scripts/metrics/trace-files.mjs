@@ -13,7 +13,8 @@ const SC = {
     ['src/features/auth/webFetchBoundary.ts', 'window.fetch ='],
     ['src/features/auth/webCsrfFetchCoordinator.ts', 'function createWebCsrfCoordinatedFetch'],
     ['cloud-server/server.js', 'require("./server-core")'],
-    ['cloud-server/server-core-auth-bridge-loader.js', 'installServerCoreAuthBridgeLoader'],
+    // M7.5n-n2: el cargador que reescribía server-core (R1/R2) se retiró; el puente de identidad
+    // (server-core-identity-bridge.js) no interviene en /auth/login, así que el salto se elimina.
     ['cloud-server/runtime-operability.js', 'function wrapRuntimeUse'],
     ['cloud-server/security-headers.js', 'function wrapSecurityHeadersUse'],
     ['cloud-server/http-containment.js', '/auth/login'],

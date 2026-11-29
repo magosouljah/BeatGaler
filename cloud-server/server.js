@@ -19,7 +19,6 @@ const { createPendingSignupRuntime } = require("./pending-signup-runtime");
 const { createPendingSignupService } = require("./pending-signup-service");
 const { installPendingSignupBoundary } = require("./pending-signup-boundary");
 const { createSignupActivationCoordinator } = require("./signup-activation-coordinator");
-const { installServerCoreAuthBridgeLoader, getServerCoreAuthBridge } = require("./server-core-auth-bridge-loader");
 const { createProviderIdentityAuthority } = require("./provider-identity-authority");
 const { createAuthDeliveryWorker } = require("./auth-delivery-worker");
 const { createStagedEmailChange, createStagedEmailChangeNoticeWorker } = require("./staged-email-change");
@@ -159,8 +158,10 @@ async function start() {
   if (serverEnv.isProduction() && !installationClaimCoordinator) {
     throw new Error("Production authorization requires PostgreSQL cross-process installation claim coordination.");
   }
+  let authBridge = null;
+  const getAuthBridge = () => authBridge;
   const providerIdentityAuthority = pool
-    ? createProviderIdentityAuthority({ pool, getBridge: getServerCoreAuthBridge, flushAuthority: () => cutover.runtime.flush() })
+    ? createProviderIdentityAuthority({ pool, getBridge: getAuthBridge, flushAuthority: () => cutover.runtime.flush() })
     : null;
 
   const accountEmailNotifier = createSesEmailNotifier({ env: getRuntimeEnv() });
@@ -219,7 +220,7 @@ async function start() {
       runtime: accountLifecycle,
       emailNotifier: accountEmailNotifier,
       commitLocalEmail: async (userId, email, authoritativeUser) => {
-        const bridge = getServerCoreAuthBridge();
+        const bridge = getAuthBridge();
         if (!bridge?.adoptIdentityUser) {
           const error = new Error('Local auth identity bridge is unavailable.');
           error.code = 'EMAIL_CHANGE_LOCAL_COMMIT_UNAVAILABLE';
@@ -266,23 +267,17 @@ async function start() {
 
   singleCloudGuard?.assertHeld();
   if (singleCloudGuard && stopping) return;
-  // Install a one-shot loader only for server-core so activation can reuse its
-  // in-process user/storage/session primitives without adding internal routes.
-  const restoreCoreAuthBridgeLoader = pendingSignupEnabled ? installServerCoreAuthBridgeLoader() : () => {};
-  try {
-    // Keep this literal require: regression tooling verifies contained core boot order.
-    const { listenCloudServer } = require("./server-core");
-    listenCloudServer();
-  } finally {
-    restoreCoreAuthBridgeLoader();
-  }
+  // Keep this literal require: regression tooling verifies contained core boot order.
+  const { listenCloudServer, __beatgalerAuthBridge } = require("./server-core");
+  authBridge = __beatgalerAuthBridge;
+  listenCloudServer();
 
   if (pendingSignupEnabled) {
-    if (!getServerCoreAuthBridge()) throw new Error('Pending signup activation bridge was not installed into server-core.');
+    if (!authBridge) throw new Error('Pending signup activation bridge was not installed into server-core.');
     pendingSignupActivation = createSignupActivationCoordinator({
       pool,
       service: pendingSignupService,
-      getBridge: getServerCoreAuthBridge,
+      getBridge: getAuthBridge,
       flushAuthority: () => cutover.runtime.flush(),
       installationClaimCoordinator,
       staleMs: serverEnv.signupActivationStaleMs(),

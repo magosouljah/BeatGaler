@@ -47,7 +47,6 @@ const PORT = process.env.PORT || 4000;
 const MANAGER_BOT_USERNAME = String(process.env.MANAGER_BOT_USERNAME_1 || process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").trim();
 const TELEGRAM_MAX_UPLOAD_BYTES = 2000 * 1024 * 1024;
 
-
 // 001BeatGaler is manager-only. The cloud server intentionally has no service
 // bot runtime: no polling, no /start, no vault membership and no media fallback.
 // Its secret exists only as MANAGER_BOT_TOKEN_1 inside direct-transport-control.js.
@@ -131,7 +130,6 @@ const X_CLIENT_SECRET = String(process.env.X_CLIENT_SECRET || "");
 const pendingOAuthFlows = new Map();
 const completedOAuthFlows = new Map();
 
-
 function storageChatId(account) {
   const value = Number(account?.storageChatId);
   if (!Number.isFinite(value) || value === 0) {
@@ -139,7 +137,6 @@ function storageChatId(account) {
   }
   return value;
 }
-
 
 // ── Fase 6: almacenamiento temporal de connect_token ──
 // token -> { beatgalerUserId, createdAt, expiresAt, used }
@@ -181,7 +178,6 @@ function removeCloudEventClient(beatgalerUserId, client) {
   if (clients.size === 0) cloudEventClients.delete(beatgalerUserId);
 }
 
-
 app.post("/events/ticket", (req, res) => {
   const auth = authenticatedInstallation(req, res);
   if (!auth) return;
@@ -213,7 +209,6 @@ app.get("/events", (req, res) => {
   });
 });
 
-
 function normalizeBeatGalerUsername(raw) {
   return String(raw || "").trim().replace(/^@+/, "").toLowerCase();
 }
@@ -229,7 +224,6 @@ function validEmail(email) {
 function validHandleBase(value) {
   return /^[a-z0-9._]{3,20}$/.test(value);
 }
-
 
 function findUserByEmail(raw) {
   const email = normalizeEmail(raw);
@@ -511,7 +505,6 @@ function safeRequestId(value, field = "id") {
   return text;
 }
 
-
 function authenticatedUser(req, res) {
   const user = getAuthUserFromToken(bearerToken(req));
   if (!user) {
@@ -704,7 +697,6 @@ loadPersistentData();
 loadAuthData();
 
 const TOKEN_TTL_MS = 10 * 60 * 1000;
-
 
 // ── BeatGaler account authentication ─────────────────────────────────────
 app.get("/auth/health", (_req, res) => {
@@ -1286,7 +1278,6 @@ app.post("/telegram/disconnect", (req, res) => {
   res.json({ ok: true });
 });
 
-
 // ── Telegram Direct Prototype integration ────────────────────────────────
 // The server is now a control plane for large media. It leases a Managed Bot,
 // adds it to the user's private vault, and returns only an ephemeral runtime
@@ -1309,12 +1300,10 @@ app.get("/transport/status", (req, res) => {
   }
 });
 
-
 exports.listenCloudServer = () => require("./runtime-operability").listenWithRuntime(app, bootGuards.entries.runtime, PORT, "0.0.0.0", () => {
   console.log(`BeatGaler Cloud API escuchando en http://0.0.0.0:${PORT}`);
   console.log(`Transport: Telegram Direct MTProto (MASTER + managed bot pool)`);
 });
-
 
 // ── Generic beat cloud file upload — one Telegram document per slot ─────
 const CLOUD_ROLE_META = {
@@ -1324,7 +1313,6 @@ const CLOUD_ROLE_META = {
   STEMS:   { icon: "", label: "Stems" },
   OTHER:   { icon: "", label: "Other" },
 };
-
 
 // 001BeatGaler has no runtime connection here. It is used only as the manager
 // credential for Managed Bot token issuance/rotation in direct-transport-control.js.
@@ -1347,4 +1335,10 @@ app.use((err, req, res, next) => {
     error: status >= 500 ? `BeatGaler Cloud request failed [${requestId}].` : message,
     request_id: requestId,
   });
+});
+
+// Puente de identidad (§7): dependencias explícitas; el módulo no guarda estado propio.
+exports.__beatgalerAuthBridge = require("./server-core-identity-bridge").createIdentityBridge({
+  beatGalerUsers, beatGalerUsersById, normalizeBeatGalerUsername, normalizeEmail, findUserByEmail, generateBeatGalerHandle,
+  ensurePlanState, saveAuthData, ensureUserStorage, bindInstallationToBeatGalerUser, createAuthSession, accountPublicPayload,
 });
