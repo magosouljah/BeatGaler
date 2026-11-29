@@ -300,11 +300,6 @@ class PostgresControlPlaneRuntime {
     return this.enqueue('auth snapshot', () => replaceAuthSnapshot(this.pool, captured, this.cryptoConfig));
   }
 
-  savePersistentSnapshot(snapshot) {
-    const captured = JSON.parse(JSON.stringify(snapshot));
-    return this.enqueue('runtime compatibility state', () => replacePersistentSnapshot(this.pool, captured));
-  }
-
   async flush() {
     await this.tail;
     if (this.poisoned) throw this.poisoned;

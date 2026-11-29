@@ -1,5 +1,7 @@
 'use strict';
 
+const { createPostgresInstallationWriter } = require('../identity-installation-writer');
+
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -220,7 +222,7 @@ function raw(value) {
     const afterPersistent = JSON.parse(JSON.stringify(initial.persistent));
     delete afterPersistent.pendingTopicDeletes['installation-cutover:beat-old'];
     afterPersistent.messageRedirects['installation-cutover:102'] = 103;
-    await runtime.savePersistentSnapshot(afterPersistent);
+    await createPostgresInstallationWriter(runtime)(initial.persistent, afterPersistent);
     await runtime.flush();
 
     const persistedAuth = await loadAuthSnapshot(pool, cryptoConfig);

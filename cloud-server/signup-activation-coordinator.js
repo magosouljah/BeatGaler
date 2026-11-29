@@ -259,7 +259,7 @@ function createSignupActivationCoordinator({
         await runLedgerStep(client, id, 'installation', async () => {
           const authoritative = await loadAuthoritativeUser(client, userId);
           bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
-          bridge.bindInstallation(userId, String(pending.installation_id));
+          await bridge.bindInstallation(userId, String(pending.installation_id));
           await flushAuthority();
           const binding = await client.query(`
             SELECT payload->'linkedAccounts'->$2::text AS binding

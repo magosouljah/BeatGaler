@@ -12,6 +12,7 @@ const { installMultiprocessAuthSnapshotCompatibility } = require('./postgres-aut
 const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('./control-plane-json-compat');
 const { createPostgresProviderWriter, createPostgresSessionWriter } = require('./identity-store');
 const { flushIdentityVaults } = require('./identity-vault-writer');
+const { createPostgresInstallationWriter } = require('./identity-installation-writer');
 const { STATE_DIR, statePath } = require('./state-dir');
 
 async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretProviderOptions } = {}) {
@@ -35,13 +36,14 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
   // process never globally deletes another process's providers/MFA.
   await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth: initial.auth, flushVaults: flushIdentityVaults });
 
-  const { readIdentity, commitAuth } = installLegacyJsonCompatibility({
+  const { readIdentity, commitAuth, commitInstallations } = installLegacyJsonCompatibility({
     fsModule: fs,
     runtime,
     authPath,
     persistentPath,
     initialAuth: initial.auth,
     initialPersistent: initial.persistent,
+    saveInstallations: createPostgresInstallationWriter(runtime),
     saveIdentitySnapshot: createPostgresSessionWriter(
       runtime, initial.auth, createPostgresProviderWriter(runtime.cryptoConfig, initial.auth),
     ),
@@ -55,6 +57,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     writeIdentitySession: commitAuth,
     writeIdentityProviders: commitAuth,
     writeIdentityVault: commitAuth,
+    writeIdentityInstallations: commitInstallations,
     snapshotSha256: config.expectedSnapshotSha256,
     secretKeyVersion: cryptoConfig.activeKeyVersion,
   });

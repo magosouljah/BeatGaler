@@ -260,10 +260,10 @@ function createIdentityBridge(core = {}) {
       return this.userState(user.id);
     },
 
-    bindInstallation(userId, installationId) {
+    async bindInstallation(userId, installationId) {
       const user = beatGalerUsersById.get(String(userId || '')) || null;
       if (!user) throw Object.assign(new Error('Activation user is not loaded in this process.'), { code: 'AUTH_BRIDGE_USER_NOT_LOADED' });
-      bindInstallationToBeatGalerUser(user, String(installationId || ''));
+      await bindInstallationToBeatGalerUser(user, String(installationId || ''));
       return true;
     },
 
