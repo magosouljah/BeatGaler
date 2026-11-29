@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { flushIdentityVaults } = require('../identity-vault-writer');
 const { createPostgresProviderWriter } = require('../identity-store');
 const { deterministicId } = require('../legacy-import-executor');
 const {
@@ -113,6 +114,11 @@ const {
   };
   await mergeAuthSnapshotDelta({ async connect() { return vaultClient; } }, currentAuth,
     { key: Buffer.alloc(32, 7), keyVersion: 1 }, previousAuth);
+  assert.ok(queries.every(({ sql }) => !/\b(?:vaults|control_plane_flush_quarantine)\b/i.test(sql)),
+    'el delta no consulta ni escribe vaults o cuarentena incluso si cambia el chat');
+  queries.length = 0;
+  await mergeAuthSnapshotDelta({ async connect() { return vaultClient; } }, currentAuth,
+    { key: Buffer.alloc(32, 7), keyVersion: 1 }, previousAuth, { flushVaults: flushIdentityVaults });
   const newVault = queries.find(({ sql }) => /INSERT INTO vaults\s*\(/i.test(sql));
   assert.ok(newVault, 'new u2 storage chat must insert a vault');
   assert.equal(newVault.params[1], 'u2');
@@ -137,7 +143,7 @@ const {
   };
   queries.length = 0;
   await mergeAuthSnapshotDelta({ async connect() { return vaultClient; } }, renamedAuth,
-    { key: Buffer.alloc(32, 7), keyVersion: 1 }, existingAuth);
+    { key: Buffer.alloc(32, 7), keyVersion: 1 }, existingAuth, { flushVaults: flushIdentityVaults });
   const existingVault = queries.find(({ sql }) => /INSERT INTO vaults\s*\(/i.test(sql));
   assert.ok(existingVault, 'changed existing vault must reach the upsert');
   const update = existingVault.sql.match(/ON CONFLICT\s*\(user_id\)\s*DO UPDATE SET\s*([\s\S]*)/i);

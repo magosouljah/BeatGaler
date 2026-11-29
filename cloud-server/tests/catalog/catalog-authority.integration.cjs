@@ -3,6 +3,7 @@
 // Cubre los criterios PASS de NATIVO r2.1 §15 (1–13). Cada test crea su DB efímera y la borra. Sin skips.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { flushIdentityVaults } = require('../../identity-vault-writer');
 const crypto = require('crypto');
 const path = require('path');
 const db = require('../helpers/catalog-test-db.cjs');
@@ -248,7 +249,7 @@ test('PASS 10+7c: rebind en origen, trigger de respaldo, cuarentena del flush y 
   // Flush del control-plane: el nativo en conflicto queda en cuarentena, el otro hace COMMIT y la base no avanza para él.
   const base = { users: [{ id: 'rb', storageChatId: '-8001', storageCreatedAt: 1 }, { id: 'plain', storageChatId: '-8002', storageCreatedAt: 1 }], sessions: {} };
   const changed = JSON.parse(JSON.stringify(base)); changed.users[0].storageChatId = '-8009'; changed.users[1].storageChatId = '-8010';
-  const r = await mergeAuthSnapshotDelta(pool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
+  const r = await mergeAuthSnapshotDelta(pool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
   assert.deepEqual(r.quarantined, ['rb']);
   assert.equal((await pool.query("SELECT telegram_chat_id FROM vaults WHERE user_id='plain'")).rows[0].telegram_chat_id, '-8010');
   assert.equal((await pool.query("SELECT telegram_chat_id FROM vaults WHERE user_id='rb'")).rows[0].telegram_chat_id, '-8001');
@@ -259,7 +260,7 @@ test('PASS 10+7c: rebind en origen, trigger de respaldo, cuarentena del flush y 
   await assert.rejects(auth(pool).provisionLibrary({ userId: u }), (e) => e.code === 'VAULT_QUARANTINED');
   assert.equal((await auth(pool).resolveContext({ userId: other }).catch((e) => e)).code, 'LIBRARY_RESET_REQUIRED', 'el otro usuario no se ve afectado');
   // Un segundo flush con el mismo delta reintenta y acumula intentos sin perderse.
-  const r2 = await mergeAuthSnapshotDelta(pool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
+  const r2 = await mergeAuthSnapshotDelta(pool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
   assert.deepEqual(r2.quarantined, ['rb']);
   assert.equal((await pool.query("SELECT attempts FROM control_plane_flush_quarantine WHERE user_id='rb'")).rows[0].attempts, 2);
   // Rebind autorizado (T17-N rebind-chat): ventana OPEN → el UPDATE pasa, el chat anterior queda RETIRED y las ubicaciones intactas.

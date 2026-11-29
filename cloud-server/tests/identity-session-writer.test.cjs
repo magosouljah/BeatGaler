@@ -59,7 +59,7 @@ test('R1: authority=postgres con escritor -> entrega el contexto con ese escrito
   const writeIdentitySession = () => Promise.resolve();
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders: async () => {} });
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders: async () => {}, writeIdentityVault: async () => {} });
     const boot = takeCloudBoot();
     assert.equal(boot.guards, guards);
     assert.equal(boot.writeIdentitySession, writeIdentitySession);
@@ -74,8 +74,22 @@ test('authority=postgres exige también el escritor de proveedores', () => {
     prepareCloudBoot({ guards, writeIdentitySession });
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
       && /requires writeIdentityProviders .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders });
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault: async () => {} });
     assert.equal(takeCloudBoot().writeIdentityProviders, writeIdentityProviders);
+  });
+});
+
+test('authority=postgres exige también el escritor de vaults', () => {
+  const writeIdentitySession = async () => {};
+  const writeIdentityProviders = async () => {};
+  const writeIdentityVault = async () => {};
+  withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
+    const guards = fullGuards();
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders });
+    assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
+      && /requires writeIdentityVault .*authority=postgres/.test(error.message));
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault });
+    assert.equal(takeCloudBoot().writeIdentityVault, writeIdentityVault);
   });
 });
 

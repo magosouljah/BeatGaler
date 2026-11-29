@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { clone, mergeAuthSnapshotDelta, installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
 const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
 const { SQLSTATE } = require('../catalog/authority');
+const { flushIdentityVaults } = require('../identity-vault-writer');
 
 const CRYPTO = { key: Buffer.alloc(32, 7), keyVersion: 1 };
 const FAR = 9_999_999_999_999;
@@ -70,7 +71,7 @@ function referenceInstall(runtime, pool, initialAuth) {
     }
     desired = captured;
     return runtime.enqueue('auth snapshot delta', async () => {
-      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous);
+      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { flushVaults: flushIdentityVaults });
       for (const userId of result.quarantined || []) {
         if (!quarantinedBase.has(userId)) {
           const user = (previous.users || []).find(item => String(item?.id) === userId) || {};
@@ -136,7 +137,7 @@ async function run({ install, makeRuntime, steps, script, awaitEach = true }) {
   return { log: pool.log, outcomes, quarantine: [...(runtime.__beatgalerFlushQuarantine || new Map()).keys()] };
 }
 
-const productionInstall = (runtime, pool, initialAuth) => installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
+const productionInstall = (runtime, pool, initialAuth) => installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth, flushVaults: flushIdentityVaults });
 const referenceInstallAsync = async (runtime, pool, initialAuth) => referenceInstall(runtime, pool, initialAuth);
 
 async function same(name, config) {

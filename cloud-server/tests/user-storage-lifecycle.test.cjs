@@ -90,6 +90,31 @@ function harness(overrides = {}) {
   }
 
   {
+    const commitStarted = Promise.withResolvers();
+    const commit = Promise.withResolvers();
+    const { calls, lifecycle } = harness({
+      saveAuthData: write => write(),
+      writeIdentityVault: () => {
+        commitStarted.resolve();
+        return commit.promise;
+      },
+    });
+    const user = { id: "durable", username: "durable", storageChatId: null };
+    const first = lifecycle.ensureAssigned(user);
+    await commitStarted.promise;
+    let concurrentFinished = false;
+    const concurrent = lifecycle.ensureAssigned(user).then(() => { concurrentFinished = true; });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(concurrentFinished, false, "concurrent storage lookup waits for the same vault COMMIT");
+    } finally {
+      commit.resolve();
+      await Promise.all([first, concurrent]);
+    }
+    assert.equal(calls.filter(call => call[0] === "create").length, 1);
+  }
+
+  {
     const user = { id: "missing", username: "missing", storageChatId: "-10022222", storageChatTitle: "Old" };
     const { calls, lifecycle } = harness({
       verifyPrivateUserStorageGroup: async () => { throw Object.assign(new Error("CHANNEL_PRIVATE"), { errorMessage: "CHANNEL_PRIVATE" }); },
@@ -144,6 +169,37 @@ function harness(overrides = {}) {
     assert.equal(user.storageChatId, "-10066666");
     assert.equal(calls.filter(call => call[0] === "clear").length, 1);
     assert.equal(calls.filter(call => call[0] === "rebind").length, 1);
+  }
+
+  {
+    const commitStarted = Promise.withResolvers();
+    const commit = Promise.withResolvers();
+    const user = { id: "recover-durable", username: "recover-durable", storageChatId: "-10055555" };
+    const { calls, lifecycle } = harness({
+      verifyPrivateUserStorageGroup: async () => { throw new Error("CHANNEL_PRIVATE"); },
+      saveAuthData: write => write(),
+      writeIdentityVault: () => {
+        if (user.storageChatId !== null) return Promise.resolve();
+        commitStarted.resolve();
+        return commit.promise;
+      },
+    });
+    let recoveryFinished = false;
+    const recovery = lifecycle.recoverMissing(user, { expectedStorageChatId: user.storageChatId })
+      .then(result => {
+        recoveryFinished = true;
+        return result;
+      });
+    try {
+      await Promise.race([commitStarted.promise, recovery.then(() => assert.fail("missing vault removal write"))]);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(recoveryFinished, false, "recovery must wait for the old vault removal COMMIT");
+      assert.deepEqual(calls, [], "clearing bindings and provisioning must wait for the removal COMMIT");
+    } finally {
+      commit.resolve();
+      await recovery;
+    }
+    assert.equal(user.storageChatId, "-1009001");
   }
 
   {
