@@ -157,6 +157,10 @@ async function observeMountedCloud(t) {
     const login = await send('POST', '/auth/login', {
       headers: browser,
       body: { email: account.email, password: account.password, beatgalerUserId: account.beatgalerUserId },
+      // X117: con la batería completa en paralelo, el hash de la contraseña del
+      // login supera el plazo de 2,5 s por defecto; las demás pruebas con login
+      // real ya usan 10–15 s. El plazo solo detecta cuelgues, no mide latencia.
+      timeoutMs: 15_000,
     });
     assert.equal(login.status, 200);
     const headers = {
