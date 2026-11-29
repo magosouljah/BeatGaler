@@ -52,9 +52,8 @@ function ensureAssignedBotAdmissible(state, transportBotId) {
   return botState;
 }
 
-function prepareAssignedLease({ directTransport, status, transportBotId, installationId, chatId }) {
-  const hooks = directTransport?.__testing;
-  if (typeof hooks?.mutateState !== 'function') {
+function prepareAssignedLease({ poolState, status, transportBotId, installationId, chatId }) {
+  if (typeof poolState?.mutateState !== 'function') {
     throw new Error('Direct transport persistent-session adapter requires mutateState().');
   }
 
@@ -74,7 +73,7 @@ function prepareAssignedLease({ directTransport, status, transportBotId, install
   }
 
   const heartbeatTimeoutMs = Number(status?.heartbeat_timeout_ms || 5 * 60_000);
-  const prepared = hooks.mutateState(pool, state => {
+  const prepared = poolState.mutateState(pool, state => {
     const botState = ensureAssignedBotAdmissible(state, botId);
     const existing = Object.values(state.leases || {}).find(lease =>
       String(lease?.installation_id || '') === installation && String(lease?.status || '') !== 'CLEANED'

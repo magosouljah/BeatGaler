@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -33,32 +34,29 @@ Module._load = function(request, parent, isMain) {
 
 
 (async () => {
-  const direct = require('../direct-transport-control.js');
+  const direct = createDirectFixture();
   const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
   const { seedOperation } = require('./helpers/seed-operation.cjs');
   const pool = [{ id: 'Bot01' }];
   const chatId = '-1007000000777';
-  const first = prepareAssignedLease({ directTransport: direct, status: direct.poolStatus(), transportBotId: 'Bot01', installationId: 'live-device', chatId }).lease;
+  const first = prepareAssignedLease({ poolState: direct.poolState, status: direct.poolStatus(), transportBotId: 'Bot01', installationId: 'live-device', chatId }).lease;
   // An INDEX operation persisted by an earlier Cloud process (X1d: seeded directly;
   // beginOperation was retired together with the unregistered /transport/operation/begin route).
-  const operationId = seedOperation({ directTransport: direct, pool, lease: first, kind: 'replace_index' });
-  assert.ok(direct.__testing.stateSnapshot(pool).operations[operationId], 'seeded INDEX operation must be persisted');
+  const operationId = seedOperation({ poolState: direct.poolState, pool, lease: first, kind: 'replace_index' });
+  assert.ok(direct.poolState.stateSnapshot(pool).operations[operationId], 'seeded INDEX operation must be persisted');
 
-  // Simulate a real Cloud restart: reload the module so PROCESS_INSTANCE_ID and
+  // Simulate a real Cloud restart: create a new runtime so PROCESS_INSTANCE_ID and
   // its monotonic clock are new. The new process must not compare the persisted
   // operation against its own performance clock: it first gives the operation a
   // bounded re-confirmation window and then reaps it.
-  const directPath = require.resolve('../direct-transport-control.js');
-  delete require.cache[directPath];
-  const restarted = require('../direct-transport-control.js');
   let clockB = 1_000;
-  restarted.__testing.setMonotonicNow(() => clockB);
+  const restarted = createDirectFixture({ monotonicNow: () => clockB });
 
-  await restarted.__testing.cleanupExpiredSessions();
-  assert.ok(restarted.__testing.stateSnapshot(pool).operations[operationId], 'fresh process keeps the persisted operation during its grace');
+  await restarted.sweep();
+  assert.ok(restarted.poolState.stateSnapshot(pool).operations[operationId], 'fresh process keeps the persisted operation during its grace');
   clockB += 14_999;
-  await restarted.__testing.cleanupExpiredSessions();
-  assert.ok(restarted.__testing.stateSnapshot(pool).operations[operationId], 'operation is retained until the liveness bound');
+  await restarted.sweep();
+  assert.ok(restarted.poolState.stateSnapshot(pool).operations[operationId], 'operation is retained until the liveness bound');
 
   // No confirmation: the operation is reaped at the local bound, even when wall
   // time moves backward. Restart recovery must not trust stale process-local
@@ -67,11 +65,11 @@ Module._load = function(request, parent, isMain) {
   const originalNow = Date.now;
   Date.now = () => originalNow() - 60 * 60_000;
   try {
-    await restarted.__testing.cleanupExpiredSessions();
+    await restarted.sweep();
   } finally {
     Date.now = originalNow;
   }
-  const state = restarted.__testing.stateSnapshot(pool);
+  const state = restarted.poolState.stateSnapshot(pool);
   assert.equal(state.operations[operationId], undefined, 'a dead owner operation is reaped after the short liveness bound');
   assert.ok(state.leases[first.session_id], 'reaping the operation keeps the valid lease');
 

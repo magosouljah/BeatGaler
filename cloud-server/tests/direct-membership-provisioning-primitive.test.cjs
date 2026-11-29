@@ -4,10 +4,17 @@ const assert = require('node:assert/strict');
 
 process.env.BEATGALER_DIRECT_TRANSPORT = 'false';
 
-const direct = require('../direct-transport-control.js');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
+const { createCatalogTelegramTransport } = require('../catalog-telegram-transport');
 
 async function main() {
-  const inviteAndPromote = direct?.__testing?.inviteAndPromote;
+  let inviteAndPromote;
+  createDirectFixture({
+    configureCatalogTelegramTransport(dependencies) {
+      ({ inviteAndPromote } = dependencies);
+      return createCatalogTelegramTransport(dependencies);
+    },
+  });
   assert.equal(typeof inviteAndPromote, 'function', 'real Direct provisioning primitive must be testable');
 
   // Telegram can report USER_ALREADY_PARTICIPANT when repair races propagation

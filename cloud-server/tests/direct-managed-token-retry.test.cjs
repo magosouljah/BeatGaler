@@ -37,8 +37,8 @@ Module._load = function(request, parent, isMain) {
   return originalLoad.call(this, request, parent, isMain);
 };
 
-const direct = require('../direct-transport-control.js');
-const bot = JSON.parse(fs.readFileSync(poolFile, 'utf8')).bots[0];
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
+const botId = 'BotTest';
 
 function transientFetchError() {
   const cause = Object.assign(new Error('socket hang up'), {
@@ -64,28 +64,30 @@ function apiFailure(status, description) {
   };
 }
 
-function resetHarness() {
-  direct.__testing.resetManagedTokenFetchTestHooks();
-  direct.__testing.setManagedTokenFetchRetryPolicy({ attempts: 3, baseMs: 0, maxMs: 0 });
+function createHarness(managerBotFetch, retryPolicy = {}) {
   fs.rmSync(diagnosticsDir, { recursive: true, force: true });
+  fs.rmSync(stateFile, { force: true });
+  const { catalogTransport } = createDirectFixture({
+    managerBotFetch,
+    managedTokenRetryPolicy: { attempts: 3, baseMs: 0, maxMs: 0, ...retryPolicy },
+  });
+  return async () => (await catalogTransport.catalogBotCredential(botId)).token;
 }
 
 test.after(() => {
-  direct.__testing.resetManagedTokenFetchTestHooks();
   Module._load = originalLoad;
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 test('managed token fetch retries a transient network failure and then succeeds', async () => {
-  resetHarness();
   let calls = 0;
-  direct.__testing.setManagerBotFetch(async () => {
+  const readToken = createHarness(async () => {
     calls += 1;
     if (calls === 1) throw transientFetchError();
     return ok(returnedSecret);
   });
 
-  assert.equal(await direct.__testing.resolveManagedToken(bot), returnedSecret);
+  assert.equal(await readToken(), returnedSecret);
   assert.equal(calls, 2);
   const log = fs.readFileSync(diagnosticsFile, 'utf8');
   assert.match(log, /MANAGED_TOKEN_FETCH_RETRY/);
@@ -95,14 +97,13 @@ test('managed token fetch retries a transient network failure and then succeeds'
 });
 
 test('managed token fetch exhausts only its bounded transient retry budget', async () => {
-  resetHarness();
   let calls = 0;
-  direct.__testing.setManagerBotFetch(async () => {
+  const readToken = createHarness(async () => {
     calls += 1;
     throw transientFetchError();
   });
 
-  await assert.rejects(() => direct.__testing.resolveManagedToken(bot), /fetch failed/);
+  await assert.rejects(() => readToken(), /fetch failed/);
   assert.equal(calls, 3);
   const log = fs.readFileSync(diagnosticsFile, 'utf8');
   assert.equal((log.match(/MANAGED_TOKEN_FETCH_RETRY/g) || []).length, 2);
@@ -112,10 +113,8 @@ test('managed token fetch exhausts only its bounded transient retry budget', asy
 });
 
 test('managed token fetch bounds a hung fetch and retries its timeout', async () => {
-  resetHarness();
-  direct.__testing.setManagedTokenFetchRetryPolicy({ attempts: 3, baseMs: 0, maxMs: 0, timeoutMs: 5 });
   let calls = 0;
-  direct.__testing.setManagerBotFetch(async (_url, options) => {
+  const readToken = createHarness(async (_url, options) => {
     calls += 1;
     return new Promise((_resolve, reject) => {
       // AbortSignal.timeout() intentionally does not keep Node alive; a real
@@ -126,9 +125,9 @@ test('managed token fetch bounds a hung fetch and retries its timeout', async ()
         reject(options.signal.reason);
       }, { once: true });
     });
-  });
+  }, { timeoutMs: 5 });
 
-  await assert.rejects(() => direct.__testing.resolveManagedToken(bot));
+  await assert.rejects(() => readToken());
   assert.equal(calls, 3);
   const log = fs.readFileSync(diagnosticsFile, 'utf8');
   assert.equal((log.match(/MANAGED_TOKEN_FETCH_RETRY/g) || []).length, 2);
@@ -137,14 +136,13 @@ test('managed token fetch bounds a hung fetch and retries its timeout', async ()
 });
 
 test('managed token fetch does not retry definitive Telegram API responses', async () => {
-  resetHarness();
   let calls = 0;
-  direct.__testing.setManagerBotFetch(async () => {
+  const readToken = createHarness(async () => {
     calls += 1;
     return apiFailure(401, 'Unauthorized');
   });
 
-  await assert.rejects(() => direct.__testing.resolveManagedToken(bot), /Unauthorized/);
+  await assert.rejects(() => readToken(), /Unauthorized/);
   assert.equal(calls, 1);
   const log = fs.readFileSync(diagnosticsFile, 'utf8');
   assert.match(log, /MANAGED_TOKEN_FETCH_FAILED/);
@@ -153,12 +151,11 @@ test('managed token fetch does not retry definitive Telegram API responses', asy
 });
 
 test('managed token diagnostics never serialize manager or managed token secrets', async () => {
-  resetHarness();
-  direct.__testing.setManagerBotFetch(async () => {
+  const readToken = createHarness(async () => {
     throw transientFetchError();
   });
 
-  await assert.rejects(() => direct.__testing.resolveManagedToken(bot));
+  await assert.rejects(() => readToken());
   const log = fs.readFileSync(diagnosticsFile, 'utf8');
   assert.doesNotMatch(log, new RegExp(managerSecret));
   assert.doesNotMatch(log, new RegExp(returnedSecret));
@@ -166,28 +163,26 @@ test('managed token diagnostics never serialize manager or managed token secrets
 });
 
 test('a fetched managed token serves concurrent and later sessions until credential version changes', async () => {
-  resetHarness();
   let calls = 0;
-  direct.__testing.setManagerBotFetch(async () => {
+  let reply = () => ok(returnedSecret);
+  const readToken = createHarness(async () => {
     calls += 1;
-    return ok(calls === 1 ? returnedSecret : `${returnedSecret}-rotated`);
+    return reply();
   });
-
-  const first = await Promise.all([
-    direct.__testing.tokenForCredentialVersion(bot, 77),
-    direct.__testing.tokenForCredentialVersion(bot, 77),
-  ]);
+  const writeVersion = (credential_version) => {
+    fs.writeFileSync(stateFile, JSON.stringify({ bots: { [botId]: { credential_version } } }));
+  };
+  writeVersion(77);
+  const first = await Promise.all([readToken(), readToken()]);
   assert.deepEqual(first, [returnedSecret, returnedSecret]);
   assert.equal(calls, 1);
 
-  direct.__testing.setManagerBotFetch(async () => { throw transientFetchError(); });
-  assert.equal(await direct.__testing.tokenForCredentialVersion(bot, 77), returnedSecret);
+  reply = () => { throw transientFetchError(); };
+  assert.equal(await readToken(), returnedSecret);
   assert.equal(calls, 1);
 
-  direct.__testing.setManagerBotFetch(async () => {
-    calls += 1;
-    return ok(`${returnedSecret}-rotated`);
-  });
-  assert.equal(await direct.__testing.tokenForCredentialVersion(bot, 78), `${returnedSecret}-rotated`);
+  reply = () => ok(`${returnedSecret}-rotated`);
+  writeVersion(78);
+  assert.equal(await readToken(), `${returnedSecret}-rotated`);
   assert.equal(calls, 2);
 });

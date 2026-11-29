@@ -8,9 +8,9 @@ const crypto = require('crypto');
 // Shape = what the retired beginOperation persisted, written by ANOTHER process:
 // numeric monotonic stamps that mean nothing to this process plus a foreign
 // `liveness_owner_instance` (bounded re-confirmation grace applies, never the stamps).
-function seedOperation({ directTransport, pool, lease, kind = 'data', operationId = null, extra = {} }) {
+function seedOperation({ poolState, pool, lease, kind = 'data', operationId = null, extra = {} }) {
   const id = operationId || `op_${crypto.randomBytes(12).toString('hex')}`;
-  directTransport.__testing.mutateState(pool, state => {
+  poolState.mutateState(pool, state => {
     const current = state.leases[lease.session_id];
     if (!current) throw new Error('seedOperation requires an existing lease.');
     state.operations[id] = {
