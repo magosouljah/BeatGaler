@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const passwordKdf = require('./password-kdf');
 const { statusForUser, markVerifiedEmail, clearVerifiedEmail } = require('./email-verification-authority');
+const { assertIdentityReaderInjected } = require('./identity-reader-guard');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -879,6 +880,7 @@ function createAccountLifecycleRuntime({
 
 function installAccountLifecycle(ctx, { express, ...options } = {}) {
   if (!ctx?.entries || ctx.entries.accountLifecycle) return ctx?.entries?.accountLifecycle?.runtime || null;
+  assertIdentityReaderInjected('account-lifecycle', options);
   const entry = ctx.entries.accountLifecycle = {};
   const runtime = createAccountLifecycleRuntime(options);
   entry.runtime = runtime;

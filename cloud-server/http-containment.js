@@ -2,6 +2,7 @@
 
 const { requiredEnv } = require('./runtime-env');
 const { bearerTokenRequiredRequest: bearerToken, accountsDataPath } = require("./auth-helpers");
+const { assertIdentityReaderInjected } = require("./identity-reader-guard");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -439,6 +440,7 @@ function createHttpContainment(options = {}) {
 
 function installHttpContainment(ctx, options = {}) {
   if (!ctx?.entries || ctx.entries.httpContainment) return;
+  assertIdentityReaderInjected("http-containment", options);
   ctx.entries.httpContainment = {};
   ctx.entries.httpContainment.containment = createHttpContainment(options);
 }
