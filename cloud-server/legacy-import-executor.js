@@ -18,6 +18,21 @@ function providerEntries(user) {
   return Object.entries(providers).filter(([, value]) => value && typeof value === 'object');
 }
 
+function providerIdentityRows(user) {
+  const userId = String(user.id);
+  return providerEntries(user).map(([provider, record]) => {
+    const subject = String(record.id || record.sub || '').trim();
+    if (!subject) throw new Error(`Legacy provider ${provider} for ${userId} is missing subject id.`);
+    return {
+      id: deterministicId('prv', userId, provider, subject),
+      user_id: userId,
+      provider,
+      provider_subject: subject,
+      record,
+    };
+  });
+}
+
 function assertStorageEnvelope(value, label) {
   if (!value || !Buffer.isBuffer(value.ciphertext) || !Buffer.isBuffer(value.nonce) || !Number.isInteger(value.keyVersion)) {
     throw new Error(`${label} encryption callback must return ciphertext Buffer, nonce Buffer and keyVersion.`);
@@ -25,7 +40,7 @@ function assertStorageEnvelope(value, label) {
   return value;
 }
 
-function buildLegacyRows(authData, { includeEntitlements = true } = {}) {
+function buildLegacyRows(authData, { includeEntitlements = true, includeProviders = true } = {}) {
   const users = [];
   const sessions = [];
   const providers = [];
@@ -50,16 +65,8 @@ function buildLegacyRows(authData, { includeEntitlements = true } = {}) {
       throw new Error(`Legacy password user ${userId} is missing passwordSalt.`);
     }
 
-    for (const [provider, record] of providerEntries(user)) {
-      const subject = String(record.id || record.sub || '').trim();
-      if (!subject) throw new Error(`Legacy provider ${provider} for ${userId} is missing subject id.`);
-      providers.push({
-        id: deterministicId('prv', userId, provider, subject),
-        user_id: userId,
-        provider,
-        provider_subject: subject,
-        record,
-      });
+    if (includeProviders) {
+      for (const row of providerIdentityRows(user)) providers.push(row);
     }
 
     if (user.mfaSecret) {
@@ -184,4 +191,4 @@ async function importLegacyControlPlane(client, authData, { encryptSecretForStor
   }
 }
 
-module.exports = { deterministicId, buildLegacyRows, importLegacyControlPlane };
+module.exports = { deterministicId, buildLegacyRows, importLegacyControlPlane, providerIdentityRows };

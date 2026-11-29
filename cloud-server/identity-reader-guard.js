@@ -17,10 +17,10 @@ function assertIdentityReaderInjected(component, options, env = getRuntimeEnv())
 // R1 (M7.5n-n4a-r): con autoridad PostgreSQL, el núcleo debe recibir el escritor de sesiones del cutover
 // (`writeIdentitySession`); sin él, las sesiones nuevas no se insertarían en auth_sessions y nada lo avisaría.
 // Fallo cerrado al tomar el arranque. En modo json (sin PostgreSQL) no cambia nada: sigue la ruta síncrona heredada.
-function assertIdentityWriterInjected(component, writeIdentitySession, env = getRuntimeEnv()) {
+function assertIdentityWriterInjected(component, writerName, writer, env = getRuntimeEnv()) {
   if (controlPlaneAuthorityName(env) !== 'postgres') return;
-  if (typeof writeIdentitySession === 'function') return;
-  const error = new Error(`${component} requires writeIdentitySession from the PostgreSQL control-plane cutover (authority=postgres); refusing to issue sessions that would not be persisted.`);
+  if (typeof writer === 'function') return;
+  const error = new Error(`${component} requires ${writerName} from the PostgreSQL control-plane cutover (authority=postgres); refusing to acknowledge identity writes that would not be persisted.`);
   error.code = 'IDENTITY_WRITER_REQUIRED';
   throw error;
 }

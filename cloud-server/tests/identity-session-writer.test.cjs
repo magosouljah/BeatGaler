@@ -59,10 +59,23 @@ test('R1: authority=postgres con escritor -> entrega el contexto con ese escrito
   const writeIdentitySession = () => Promise.resolve();
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, writeIdentitySession });
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders: async () => {} });
     const boot = takeCloudBoot();
     assert.equal(boot.guards, guards);
     assert.equal(boot.writeIdentitySession, writeIdentitySession);
+  });
+});
+
+test('authority=postgres exige también el escritor de proveedores', () => {
+  const writeIdentitySession = async () => {};
+  const writeIdentityProviders = async () => {};
+  withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
+    const guards = fullGuards();
+    prepareCloudBoot({ guards, writeIdentitySession });
+    assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
+      && /requires writeIdentityProviders .*authority=postgres/.test(error.message));
+    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders });
+    assert.equal(takeCloudBoot().writeIdentityProviders, writeIdentityProviders);
   });
 });
 

@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createPostgresProviderWriter } = require('../identity-store');
+const { deterministicId } = require('../legacy-import-executor');
 const {
   removedKeys,
   authSnapshotDelta,
@@ -49,17 +51,13 @@ const {
 
   const delta = authSnapshotDelta(previous, current);
   assert.deepEqual(delta.removed_sessions, ['s1']);
-  assert.equal(delta.removed_providers.length, 1);
-  assert.equal(delta.current.providers.length, 1);
-  assert.equal(delta.current.providers[0].provider, 'google');
   assert.equal(delta.removed_mfa.length, 1);
   assert.equal(delta.current.sessions.some(row => row.session_key_hash === 's3'), true);
 
-  // A session/provider created by another process is absent from both this
+  // A session created by another process is absent from both this
   // process's previous and current snapshots, so it can never appear in the
   // removal lists.
   assert.equal(delta.removed_sessions.includes('foreign-session'), false);
-  assert.equal(delta.removed_providers.includes('foreign-provider'), false);
 }
 
 // A stale process adding a session must not restore an email or provider that
@@ -88,6 +86,19 @@ const {
   await mergeAuthSnapshotDelta({ async connect() { return client; } }, adopted,
     { key: Buffer.alloc(32, 7), keyVersion: 1 }, current);
   assert.equal(statements.some(sql => /INSERT INTO users\b[\s\S]*ON CONFLICT\(id\) DO NOTHING/.test(sql)), true);
+
+  assert.equal(statements.some(sql => /\bprovider_identities\b/.test(sql)), false);
+
+  const providerQueries = [];
+  const providerClient = { async query(sql, params) { providerQueries.push({ sql, params }); } };
+  const writeProviders = createPostgresProviderWriter({ key: Buffer.alloc(32, 7), keyVersion: 1 }, current);
+  await writeProviders(adopted)(providerClient);
+  await writeProviders({ ...adopted, users: [{ ...adopted.users[0], providers: {} }, adopted.users[1]] })(providerClient);
+  assert.equal(providerQueries.length, 2);
+  assert.match(providerQueries[0].sql, /^INSERT INTO provider_identities/);
+  assert.deepEqual(providerQueries[0].params.slice(0, 4), [deterministicId('prv', 'u2', 'x', 'x-new'), 'u2', 'x', 'x-new']);
+  assert.match(providerQueries[1].sql, /^DELETE FROM provider_identities/);
+  assert.deepEqual(providerQueries[1].params, [[deterministicId('prv', 'u1', 'x', 'x-alpha')]]);
 
   // A new storage chat must opt in to the first INDEX publication.
   const previousAuth = { users: [{ id: 'u1', username: 'alpha#0001' }], sessions: {} };

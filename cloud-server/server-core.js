@@ -419,7 +419,7 @@ async function syncXIdentity(user, force = false) {
     } else if (user.usernameSource !== "x") {
       user.usernameSource = "x";
     }
-    saveAuthData();
+    await saveAuthData(cloudBoot.writeIdentityProviders);
     return true;
   } catch (error) {
     console.warn(`[auth] X profile sync failed for ${user.id}:`, error?.message || error);
@@ -1122,7 +1122,7 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     };
     if (provider === "google" && !user.email && identity.email) user.email = normalizeEmail(identity.email);
     if (provider === "x" && identity.username) setUserUsername(user, identity.username, "x");
-    saveAuthData();
+    await saveAuthData(cloudBoot.writeIdentityProviders);
     await ensureUserStorage(user);
     // OAuth activation does not automatically issue promotional access.
     bindInstallationToBeatGalerUser(user, flow.beatgalerUserId);
@@ -1150,7 +1150,7 @@ app.post("/auth/oauth/poll", async (req, res) => {
   res.json({ ...await accountPublicPayload(user, token), linked: !result.token });
 });
 
-app.post("/auth/oauth/disconnect", (req, res) => {
+app.post("/auth/oauth/disconnect", async (req, res) => {
   const user = getAuthUserFromToken(bearerToken(req));
   if (!user) return res.status(401).json({ error: "Session expired. Sign in again." });
   const provider = String(req.body?.provider || "").toLowerCase();
@@ -1162,7 +1162,7 @@ app.post("/auth/oauth/disconnect", (req, res) => {
     const fallbackBase = normalizeBeatGalerUsername(user.username).replace(/[^a-z0-9._]/g, "").slice(0, 20) || "user";
     setUserUsername(user, generateBeatGalerHandle(fallbackBase.length >= 3 ? fallbackBase : `user.${crypto.randomBytes(2).toString("hex")}`), "beatgaler");
   }
-  saveAuthData();
+  await saveAuthData(cloudBoot.writeIdentityProviders);
   res.json({ ok: true });
 });
 
@@ -1340,5 +1340,5 @@ app.use((err, req, res, next) => {
 // Puente de identidad (§7): dependencias explícitas; el módulo no guarda estado propio.
 exports.__beatgalerAuthBridge = require("./server-core-identity-bridge").createIdentityBridge({
   beatGalerUsers, beatGalerUsersById, normalizeBeatGalerUsername, normalizeEmail, findUserByEmail, generateBeatGalerHandle,
-  ensurePlanState, saveAuthData, ensureUserStorage, bindInstallationToBeatGalerUser, createAuthSession, accountPublicPayload,
+  ensurePlanState, saveAuthData, saveProviderIdentity: () => saveAuthData(cloudBoot.writeIdentityProviders), ensureUserStorage, bindInstallationToBeatGalerUser, createAuthSession, accountPublicPayload,
 });

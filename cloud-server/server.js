@@ -104,7 +104,11 @@ async function start() {
     }
   }
   const cutover = await prepareControlPlaneCutover({ pool, env: getRuntimeEnv() });
-  prepareCloudBoot({ guards: guardContext, writeIdentitySession: cutover.writeIdentitySession });
+  prepareCloudBoot({
+    guards: guardContext,
+    writeIdentitySession: cutover.writeIdentitySession,
+    writeIdentityProviders: cutover.writeIdentityProviders,
+  });
   const catalogServices = await assembleServerCatalog({
     pool, env: getRuntimeEnv(), cutover,
     onGatewayConfigured: (runtime) => { catalogGatewayRuntime = runtime; },
