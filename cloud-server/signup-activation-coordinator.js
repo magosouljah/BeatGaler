@@ -285,7 +285,7 @@ function createSignupActivationCoordinator({
       // Session issuance is deliberately after the durable ACTIVE transition.
       // If only session delivery fails, the account stays ACTIVE and the user can
       // retry verification or simply sign in with email + password.
-      const token = bridge.createSession(userId);
+      const token = await bridge.createSession(userId);
       await flushAuthority();
       const account = await bridge.publicPayload(userId, token);
       return {

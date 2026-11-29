@@ -17,8 +17,8 @@ function failClosed(message) {
   throw new Error(`STOP: ${message}; refusing to start in production (server.js must prepare the boot).`);
 }
 
-function prepareCloudBoot({ guards, catalog } = {}) {
-  pending = { guards: guards || createGuardContext(), catalog };
+function prepareCloudBoot({ guards, catalog, writeIdentitySession } = {}) {
+  pending = { guards: guards || createGuardContext(), catalog, writeIdentitySession };
 }
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.

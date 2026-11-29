@@ -104,14 +104,9 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
       await client.query(`UPDATE users SET ${columns.map((column, index) => `${column}=$${index + 2}`).join(',')},updated_at=now() WHERE id=$1`, [row.id, ...values]);
     }
 
-    await deleteIds(client, 'auth_sessions', 'session_key_hash', delta.removed_sessions);
-    for (const row of changed(delta.previous.sessions, rows.sessions, 'session_key_hash')) {
-      if (!row.expires_at) throw new Error(`Legacy session ${row.session_key_hash} has no expiresAt.`);
-      await client.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
-        VALUES($1,$2,$3,$4)
-        ON CONFLICT(session_key_hash) DO UPDATE SET user_id=EXCLUDED.user_id,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
-      [row.session_key_hash,row.user_id,row.created_at,row.expires_at]);
-    }
+    // The identity store supplies session writes explicitly. Sharing the transaction keeps
+    // the user FK, rollback and quarantine retry in their original order.
+    if (options.writeSessions) await options.writeSessions(client);
 
     await deleteIds(client, 'provider_identities', 'id', delta.removed_providers);
     for (const row of changed(delta.previous.providers, rows.providers, 'id')) {
@@ -202,7 +197,7 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
   // privado e inmutable). Solo sustituyen a buildLegacyRows(previous) cuando `previous` ES ese objeto; un fallo o una
   // cuarentena lo anulan. Mismas filas que reconstruirlas: buildLegacyRows es función pura del objeto.
   let confirmedRows = null;
-  runtime.saveAuthSnapshot = function saveAuthSnapshotDelta(snapshot) {
+  runtime.saveAuthSnapshot = function saveAuthSnapshotDelta(snapshot, writeSessions) {
     const captured = clone(snapshot);
     // Sin cuarentena, `previous` es la base deseada sin modificar: se usa tal cual (nadie muta `desired`) en vez de clonarla.
     let previous = desired;
@@ -220,7 +215,7 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
       // Mismo orden que authSnapshotDelta: previas y luego actuales (si ambas fallan, el error es el de las previas).
       const previousRows = memo && memo.base === previous ? memo.rows : legacyRows(previous);
       const currentRows = legacyRows(captured);
-      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows });
+      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeSessions });
       if (!(result.quarantined || []).length) confirmedRows = { base: captured, rows: currentRows };
       for (const userId of result.quarantined || []) {
         if (!quarantinedBase.has(userId)) {

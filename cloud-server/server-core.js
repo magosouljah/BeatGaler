@@ -40,6 +40,7 @@ const webhookRuntime = require("./billing-webhook-runtime");
 const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
 const { createPlanMeHandler, createAccountHandler, accountPublicPayload: buildAccountPublicPayload } = require("./access-consumer-handlers");
+const { createAuthSessionIssuer } = require("./identity-store");
 const { hashPassword, verifyPassword } = require("./password-kdf");
 const { createUserStorageLifecycle } = require("./user-storage-lifecycle");
 
@@ -453,26 +454,24 @@ function loadAuthData() {
   }
 }
 
-function saveAuthData() {
+function saveAuthData(commit) {
   const tmp = `${AUTH_DATA_FILE}.tmp`;
   const payload = JSON.stringify({
     users: [...beatGalerUsersById.values()],
     sessions: Object.fromEntries(authSessions),
   }, null, 2);
   fs.writeFileSync(tmp, payload, "utf8");
+  if (commit) return commit();
   fs.renameSync(tmp, AUTH_DATA_FILE);
 }
 
-function createAuthSession(userId) {
-  const token = crypto.randomBytes(32).toString("base64url");
-  authSessions.set(sessionKey(token), {
-    userId,
-    createdAt: Date.now(),
-    expiresAt: Date.now() + AUTH_SESSION_TTL_MS,
-  });
-  saveAuthData();
-  return token;
-}
+const createAuthSession = createAuthSessionIssuer({
+  authSessions,
+  sessionKey,
+  saveAuthData,
+  writeIdentitySession: cloudBoot.writeIdentitySession,
+  ttlMs: AUTH_SESSION_TTL_MS,
+});
 
 function getAuthUserFromToken(token) {
   const key = sessionKey(token);
@@ -480,7 +479,7 @@ function getAuthUserFromToken(token) {
   if (!session) return null;
   if (Number(session.expiresAt || 0) <= Date.now()) {
     authSessions.delete(key);
-    saveAuthData();
+    saveAuthData(cloudBoot.writeIdentitySession);
     return null;
   }
   return beatGalerUsersById.get(session.userId) || null;
@@ -924,7 +923,7 @@ app.post("/auth/login", async (req, res) => {
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     bindInstallationToBeatGalerUser(user, beatgalerUserId);
     criticalPathTrace.write(req, "auth_bind_installation_done");
-    const token = createAuthSession(user.id);
+    const token = await createAuthSession(user.id);
     criticalPathTrace.write(req, "cloud_handler_finished");
     res.json(await accountPublicPayload(user, token));
   } catch (error) {
@@ -1127,7 +1126,7 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     await ensureUserStorage(user);
     // OAuth activation does not automatically issue promotional access.
     bindInstallationToBeatGalerUser(user, flow.beatgalerUserId);
-    const token = flow.linkUserId ? null : createAuthSession(user.id);
+    const token = flow.linkUserId ? null : await createAuthSession(user.id);
     completedOAuthFlows.set(flow.flowId, { ok: true, userId: user.id, token, expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
     res.status(200).send(`<html><body style="background:#0b0b0b;color:#ddd;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>Connected to BeatGaler</h2><p style="color:#777">You can close this window and return to the app.</p></div></body></html>`);
   } catch (error) {
@@ -1167,7 +1166,7 @@ app.post("/auth/oauth/disconnect", (req, res) => {
   res.json({ ok: true });
 });
 
-app.post("/auth/logout", (req, res) => {
+app.post("/auth/logout", async (req, res) => {
   const token = bearerToken(req);
   const user = getAuthUserFromToken(token);
   const beatgalerUserId = String(req.body?.beatgalerUserId || "").trim();
@@ -1176,8 +1175,9 @@ app.post("/auth/logout", (req, res) => {
     if (linked && String(linked.beatgalerAccountId || "") === String(user.id)) linkedAccounts.delete(beatgalerUserId);
   }
   if (token) authSessions.delete(sessionKey(token));
-  saveAuthData();
+  const persisted = saveAuthData(cloudBoot.writeIdentitySession);
   savePersistentData();
+  if (persisted) await persisted.catch(() => {}); // The durability barrier reports a poisoned runtime.
   res.json({ ok: true });
 });
 

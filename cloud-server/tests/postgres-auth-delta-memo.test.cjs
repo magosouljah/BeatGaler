@@ -106,6 +106,7 @@ const STEPS = {
   revocacion(s) { delete s.sessions[sha('t1')]; },
   borrado(s) { s.users = s.users.filter(u => u.id !== 'u3'); delete s.sessions[sha('t3')]; },
   sesion2(s) { s.sessions[sha('t5')] = { userId: 'u1', createdAt: 51, expiresAt: FAR }; },
+  retirarProveedor(s) { delete s.users.find(u => u.id === 'u2').providers.google; },
   chatU2(s) { s.users.find(u => u.id === 'u2').storageChatId = '-2002'; },
   tituloU2(s) { s.users.find(u => u.id === 'u2').storageChatTitle = 'B2'; },
   chatU1(s) { s.users.find(u => u.id === 'u1').storageChatId = '-2001'; },
@@ -146,7 +147,7 @@ async function same(name, config) {
   return got;
 }
 
-const sessionInsertFails = () => ({ rules: [{ match: /^INSERT INTO auth_sessions/, throw: () => new Error('injected auth_sessions failure') }] });
+const providerDeleteFails = () => ({ rules: [{ match: /^DELETE FROM provider_identities/, throw: () => new Error('injected provider_identities failure') }] });
 const vaultTrigger = userId => () => ({ rules: [{ match: /^INSERT INTO vaults/, once: false, throw: () => Object.assign(new Error('vault rebind forbidden'), { code: SQLSTATE.VAULT_REBIND_FORBIDDEN, detail: `user_id=${userId}` }) }], openQuarantine: 1 });
 const nativeVault = (userId, chat) => ({ user_id: userId, id: `v-${userId}`, telegram_chat_id: chat, native: true, open_rebind_to: null });
 
@@ -158,9 +159,8 @@ const nativeVault = (userId, chat) => ({ user_id: userId, id: `v-${userId}`, tel
     const sqls = r.log.map(entry => entry.sql);
     assert.ok(sqls.some(s => /^INSERT INTO users/.test(s)), 'alta inserta el usuario');
     assert.ok(r.log.some(e => /^UPDATE users SET email=\$2/.test(e.sql) && e.params[1] === 'a2@example.test'), 'cambio de email');
-    assert.ok(r.log.some(e => /^DELETE FROM auth_sessions/.test(e.sql) && e.params[0].includes(sha('t1'))), 'revocación');
+    assert.ok(sqls.every(s => !/\bauth_sessions\b/i.test(s)), 'el delta no escribe altas ni revocaciones de sesión');
     assert.ok(r.log.some(e => /^DELETE FROM mfa_factors/.test(e.sql)) && r.log.some(e => /^DELETE FROM provider_identities/.test(e.sql)), 'borrado');
-    assert.equal(r.log.filter(e => /^INSERT INTO auth_sessions/.test(e.sql) && e.params[0] === sha('t4')).length, 1, 'una sesión se emite una sola vez');
     assert.equal(r.log.filter(e => /^INSERT INTO users/.test(e.sql)).length, 1, 'un usuario sin cambios no se reemite');
   }
   // Renames seguidos antes del primer flush (la cola se llena sin respuesta intermedia).
@@ -168,13 +168,13 @@ const nativeVault = (userId, chat) => ({ user_id: userId, id: `v-${userId}`, tel
 
   // Flush fallido seguido de reintento: con el runtime real queda envenenado; con uno que no envenena el delta siguiente se
   // calcula sobre la base deseada (comportamiento heredado), no sobre el último flush confirmado.
-  const failReal = await same('fallo + reintento (real)', { makeRuntime: realRuntime, steps: ['email', 'sesion', 'sesion2', 'tituloU2'], script: sessionInsertFails });
+  const failReal = await same('fallo + reintento (real)', { makeRuntime: realRuntime, steps: ['email', 'retirarProveedor', 'sesion2', 'tituloU2'], script: providerDeleteFails });
   assert.deepEqual(failReal.outcomes.map(o => o.ok), [true, false, false, false]);
-  const failLenient = await same('fallo + reintento (sin veneno)', { makeRuntime: () => lenientRuntime(), steps: ['email', 'sesion', 'sesion2', 'tituloU2', 'revocacion'], script: sessionInsertFails });
+  const failLenient = await same('fallo + reintento (sin veneno)', { makeRuntime: () => lenientRuntime(), steps: ['email', 'retirarProveedor', 'sesion2', 'tituloU2', 'revocacion'], script: providerDeleteFails });
   assert.deepEqual(failLenient.outcomes.map(o => o.ok), [true, false, true, true, true]);
-  assert.equal(failLenient.log.filter(e => /^INSERT INTO auth_sessions/.test(e.sql) && e.params[0] === sha('t2')).length, 1,
-    'la sesión del flush fallido no se reemite (heredado)');
-  await same('fallo + reintento encolado (sin veneno)', { makeRuntime: () => lenientRuntime(), steps: ['email', 'sesion', 'sesion2', 'tituloU2'], script: sessionInsertFails, awaitEach: false });
+  assert.equal(failLenient.log.filter(e => /^DELETE FROM provider_identities/.test(e.sql)).length, 1,
+    'el borrado del flush fallido no se reemite (heredado)');
+  await same('fallo + reintento encolado (sin veneno)', { makeRuntime: () => lenientRuntime(), steps: ['email', 'retirarProveedor', 'sesion2', 'tituloU2'], script: providerDeleteFails, awaitEach: false });
 
   // Fallo al construir filas (sal ausente) en el flush N: N+1 calcula su delta sobre N y falla igual.
   STEPS.salRota = s => { delete s.users.find(u => u.id === 'u1').passwordSalt; };

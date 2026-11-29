@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { randomBytes } = require('node:crypto');
 const { normalizeEmail } = require('./auth-helpers');
 
 const virtualFiles = new WeakMap();
@@ -97,4 +98,44 @@ function virtualIdentity(fsModule, file) {
   return virtualFiles.get(fsModule)?.get(path.resolve(file))?.();
 }
 
-module.exports = { IdentitySnapshot, installVirtualIdentity, virtualIdentity };
+function createAuthSessionIssuer({ authSessions, sessionKey, saveAuthData, writeIdentitySession, ttlMs }) {
+  return function createAuthSession(userId) {
+    const token = randomBytes(32).toString('base64url');
+    const hash = sessionKey(token);
+    authSessions.set(hash, { userId, createdAt: Date.now(), expiresAt: Date.now() + ttlMs });
+    if (writeIdentitySession) {
+      // On failure the shared runtime stays poisoned. Keep the legacy response
+      // decorators and let the durability barrier produce the 503 without cookies.
+      return saveAuthData(() => writeIdentitySession(hash)).then(() => token, () => token);
+    }
+    saveAuthData();
+    return token;
+  };
+}
+
+function createPostgresSessionWriter(runtime, initialAuth) {
+  let previousSessions = initialAuth.sessions || {};
+
+  return function saveIdentitySnapshot(snapshot, createdSessionHash) {
+    const sessions = snapshot.sessions || {};
+    const removed = Object.keys(previousSessions).filter(hash => !Object.hasOwn(sessions, hash));
+    previousSessions = sessions;
+    // Use the record that passed the legacy lifecycle and registration filters.
+    const created = createdSessionHash && sessions[createdSessionHash];
+    return runtime.saveAuthSnapshot(snapshot, removed.length || created ? async client => {
+      if (removed.length) {
+        await client.query('DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])', [removed]);
+      }
+      if (created) {
+        await client.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
+          VALUES($1,$2,$3,$4)
+          ON CONFLICT(session_key_hash) DO UPDATE SET user_id=EXCLUDED.user_id,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
+        [createdSessionHash, String(created.userId), new Date(created.createdAt), new Date(created.expiresAt)]);
+      }
+    } : undefined);
+  };
+}
+
+module.exports = {
+  IdentitySnapshot, installVirtualIdentity, virtualIdentity, createAuthSessionIssuer, createPostgresSessionWriter,
+};

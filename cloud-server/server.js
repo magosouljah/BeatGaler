@@ -54,7 +54,6 @@ const guardContext = createGuardContext();
 installRuntimeOperability(guardContext, { env: getRuntimeEnv() });
 installSecurityHeaders(guardContext);
 installLegacyMediaUploadDisable(guardContext);
-prepareCloudBoot({ guards: guardContext });
 
 async function start() {
   assertProductionStateDir(getRuntimeEnv());
@@ -105,6 +104,7 @@ async function start() {
     }
   }
   const cutover = await prepareControlPlaneCutover({ pool, env: getRuntimeEnv() });
+  prepareCloudBoot({ guards: guardContext, writeIdentitySession: cutover.writeIdentitySession });
   const catalogServices = await assembleServerCatalog({
     pool, env: getRuntimeEnv(), cutover,
     onGatewayConfigured: (runtime) => { catalogGatewayRuntime = runtime; },

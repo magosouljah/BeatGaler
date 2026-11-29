@@ -10,6 +10,7 @@ const { resolveSecretEnvelopeKeyring } = require('./secret-envelope-provider');
 const { PostgresControlPlaneRuntime } = require('./postgres-control-plane-runtime');
 const { installMultiprocessAuthSnapshotCompatibility } = require('./postgres-auth-multiprocess-compat');
 const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('./control-plane-json-compat');
+const { createPostgresSessionWriter } = require('./identity-store');
 const { STATE_DIR, statePath } = require('./state-dir');
 
 async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretProviderOptions } = {}) {
@@ -30,16 +31,17 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
   const initial = await runtime.initialize();
   // Multiple cloud processes share this authority. Install per-process auth
   // deltas before virtual JSON writes can reach saveAuthSnapshot(), so one
-  // process never globally deletes another process's sessions/providers/MFA.
+  // process never globally deletes another process's providers/MFA.
   await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth: initial.auth });
 
-  const { readIdentity } = installLegacyJsonCompatibility({
+  const { readIdentity, commitAuth } = installLegacyJsonCompatibility({
     fsModule: fs,
     runtime,
     authPath,
     persistentPath,
     initialAuth: initial.auth,
     initialPersistent: initial.persistent,
+    saveIdentitySnapshot: createPostgresSessionWriter(runtime, initial.auth),
   });
   installExpressDurabilityBarrier(express, runtime);
 
@@ -47,6 +49,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     authority: 'postgres',
     runtime,
     readIdentity,
+    writeIdentitySession: commitAuth,
     snapshotSha256: config.expectedSnapshotSha256,
     secretKeyVersion: cryptoConfig.activeKeyVersion,
   });
