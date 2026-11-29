@@ -18,8 +18,8 @@ function failClosed(message) {
   throw new Error(`STOP: ${message}; refusing to start in production (server.js must prepare the boot).`);
 }
 
-function prepareCloudBoot({ guards, catalog, writeIdentitySession } = {}) {
-  pending = { guards: guards || createGuardContext(), catalog, writeIdentitySession };
+function prepareCloudBoot({ guards, catalog, writeIdentitySession, writeIdentityProviders } = {}) {
+  pending = { guards: guards || createGuardContext(), catalog, writeIdentitySession, writeIdentityProviders };
 }
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.
@@ -43,7 +43,8 @@ function takeCloudBoot() {
     const missing = REQUIRED_PRODUCTION_ENTRIES.filter(name => !boot.guards?.entries?.[name]);
     if (missing.length) failClosed(`cloud boot without required guard entries (${missing.join(', ')})`);
   }
-  assertIdentityWriterInjected('server-core', boot?.writeIdentitySession);
+  assertIdentityWriterInjected('server-core', 'writeIdentitySession', boot?.writeIdentitySession);
+  assertIdentityWriterInjected('server-core', 'writeIdentityProviders', boot?.writeIdentityProviders);
   if (boot) return boot;
   console.warn('[boot] server-core sin contexto de arranque');
   return { guards: createGuardContext(), catalog: undefined };

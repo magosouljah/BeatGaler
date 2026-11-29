@@ -23,7 +23,8 @@ function createIdentityBridge(core = {}) {
   }
   const {
     beatGalerUsers, beatGalerUsersById, normalizeBeatGalerUsername, normalizeEmail, findUserByEmail, generateBeatGalerHandle,
-    ensurePlanState, saveAuthData, ensureUserStorage, bindInstallationToBeatGalerUser, createAuthSession, accountPublicPayload,
+    ensurePlanState, saveAuthData, saveProviderIdentity = saveAuthData, ensureUserStorage,
+    bindInstallationToBeatGalerUser, createAuthSession, accountPublicPayload,
   } = core;
 
   return Object.freeze({
@@ -86,8 +87,13 @@ function createIdentityBridge(core = {}) {
       }
       beatGalerUsers.set(nextUsername, user);
       // Sin persistir, el almacén (accountsSnapshot) conserva el email anterior y el inicio de sesión con el nuevo falla.
+      const result = { userId: user.id, username: user.username, storageReady: Boolean(user.storageChatId) };
+      if (provider && providerSubject) {
+        const persisted = saveProviderIdentity();
+        return persisted ? persisted.then(() => result) : result;
+      }
       saveAuthData();
-      return { userId: user.id, username: user.username, storageReady: Boolean(user.storageChatId) };
+      return result;
     },
 
     setUsernameByUserId(userIdInput, usernameInput, sourceInput = 'beatgaler') {
@@ -121,8 +127,9 @@ function createIdentityBridge(core = {}) {
         this.setUsernameByUserId(userId, authoritativeUsername, 'beatgaler');
       }
       if (user.providers) delete user.providers[provider];
-      saveAuthData();
-      return { found: true, userId, username: user.username };
+      const result = { found: true, userId, username: user.username };
+      const persisted = saveProviderIdentity();
+      return persisted ? persisted.then(() => result) : result;
     },
 
     adoptOrCreatePasswordUser(input = {}) {

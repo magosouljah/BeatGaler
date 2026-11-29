@@ -110,10 +110,11 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     if (!subject) throw coded('Google subject is required.', 'GOOGLE_SUBJECT_REQUIRED');
     if (identity?.email_verified !== true || !email) throw coded('Google did not verify this email address.', 'GOOGLE_EMAIL_NOT_VERIFIED');
     const client = await pool.connect();
+    let existing;
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`provider:google:${subject}`]);
-      const existing = await providerOwner(client, 'google', subject);
+      existing = await providerOwner(client, 'google', subject);
       if (linkUserId && existing && String(existing.id) !== String(linkUserId)) {
         throw coded('That Google account is already connected to another BeatGaler account.', 'PROVIDER_ALREADY_CONNECTED');
       }
@@ -127,14 +128,14 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
         }
       }
       await client.query('COMMIT');
-      if (existing) getBridge()?.adoptIdentityUser?.(bridgeIdentityInput(existing, 'google', subject, identity));
-      return { allow: true, existingUserId: existing ? String(existing.id) : null };
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       throw error;
     } finally {
       client.release();
     }
+    if (existing) await getBridge()?.adoptIdentityUser?.(bridgeIdentityInput(existing, 'google', subject, identity));
+    return { allow: true, existingUserId: existing ? String(existing.id) : null };
   }
 
   async function prepareX({ identity, linkUserId = null, registrationOpen = false } = {}) {
@@ -244,7 +245,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     const bridge = getBridge();
     if (renamed) bridge?.setUsernameByUserId?.(renamed.userId, renamed.to, 'beatgaler');
     if (staleLocal) bridge?.setUsernameByUserId?.(staleLocal.userId, staleLocal.username, staleLocal.source);
-    if (existing) bridge?.adoptIdentityUser?.(bridgeIdentityInput(existing, 'x', subject, identity));
+    if (existing) await bridge?.adoptIdentityUser?.(bridgeIdentityInput(existing, 'x', subject, identity));
     return { allow: true, existingUserId: existing ? String(existing.id) : null, handle, renamed, created: Boolean(created) };
   }
 
@@ -290,7 +291,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
       client.release();
     }
 
-    getBridge()?.disconnectProviderByUserId?.(userId, provider, authoritativeUsername);
+    await getBridge()?.disconnectProviderByUserId?.(userId, provider, authoritativeUsername);
     await flushAuthority();
     return { ok: true, connected, provider, userId, ...(temporary ? { username: temporary } : {}) };
   }

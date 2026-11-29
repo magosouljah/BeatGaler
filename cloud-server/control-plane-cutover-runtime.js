@@ -10,7 +10,7 @@ const { resolveSecretEnvelopeKeyring } = require('./secret-envelope-provider');
 const { PostgresControlPlaneRuntime } = require('./postgres-control-plane-runtime');
 const { installMultiprocessAuthSnapshotCompatibility } = require('./postgres-auth-multiprocess-compat');
 const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('./control-plane-json-compat');
-const { createPostgresSessionWriter } = require('./identity-store');
+const { createPostgresProviderWriter, createPostgresSessionWriter } = require('./identity-store');
 const { STATE_DIR, statePath } = require('./state-dir');
 
 async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretProviderOptions } = {}) {
@@ -41,7 +41,9 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     persistentPath,
     initialAuth: initial.auth,
     initialPersistent: initial.persistent,
-    saveIdentitySnapshot: createPostgresSessionWriter(runtime, initial.auth),
+    saveIdentitySnapshot: createPostgresSessionWriter(
+      runtime, initial.auth, createPostgresProviderWriter(runtime.cryptoConfig, initial.auth),
+    ),
   });
   installExpressDurabilityBarrier(express, runtime);
 
@@ -50,6 +52,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     runtime,
     readIdentity,
     writeIdentitySession: commitAuth,
+    writeIdentityProviders: commitAuth,
     snapshotSha256: config.expectedSnapshotSha256,
     secretKeyVersion: cryptoConfig.activeKeyVersion,
   });

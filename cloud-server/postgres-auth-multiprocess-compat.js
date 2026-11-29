@@ -3,7 +3,6 @@
 const { buildLegacyRows } = require('./legacy-import-executor');
 const {
   loadAuthSnapshot,
-  providerProfile,
   encryptionCallbacks,
 } = require('./postgres-control-plane-runtime');
 
@@ -40,7 +39,7 @@ function cachedRowJson(row) {
 }
 
 function legacyRows(auth) {
-  return buildLegacyRows(auth || { users: [], sessions: {} }, { includeEntitlements: false });
+  return buildLegacyRows(auth || { users: [], sessions: {} }, { includeEntitlements: false, includeProviders: false });
 }
 
 function changedColumns(previous, current, columns) {
@@ -53,7 +52,6 @@ function authSnapshotDelta(previousAuth, currentAuth, rows = {}) {
   const current = rows.current || legacyRows(currentAuth);
   return {
     removed_sessions: removedKeys(previous.sessions, current.sessions, 'session_key_hash'),
-    removed_providers: removedKeys(previous.providers, current.providers, 'id'),
     removed_mfa: removedKeys(previous.mfa, current.mfa, 'id'),
     previous,
     current,
@@ -76,7 +74,6 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
   const internal = Boolean(options.previousRows && options.currentRows);
   const changed = (previousRows, currentRows, key) => changedRows(previousRows, currentRows, key, internal ? cachedRowJson : JSON.stringify);
   const encrypt = encryptionCallbacks(cryptoConfig).encrypt;
-  const originalUsers = new Map((currentAuth?.users || []).map(user => [String(user.id), user]));
   const client = await pool.connect();
   const quarantined = new Set();
   try {
@@ -104,29 +101,9 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
       await client.query(`UPDATE users SET ${columns.map((column, index) => `${column}=$${index + 2}`).join(',')},updated_at=now() WHERE id=$1`, [row.id, ...values]);
     }
 
-    // The identity store supplies session writes explicitly. Sharing the transaction keeps
+    // The identity store supplies session and provider writes explicitly. Sharing the transaction keeps
     // the user FK, rollback and quarantine retry in their original order.
-    if (options.writeSessions) await options.writeSessions(client);
-
-    await deleteIds(client, 'provider_identities', 'id', delta.removed_providers);
-    for (const row of changed(delta.previous.providers, rows.providers, 'id')) {
-      const original = originalUsers.get(String(row.user_id))?.providers?.[row.provider] || row.record || {};
-      const access = original.accessToken ? encrypt(original.accessToken, { aad: `provider:${row.provider}:${row.user_id}:access` }) : null;
-      const refresh = original.refreshToken ? encrypt(original.refreshToken, { aad: `provider:${row.provider}:${row.user_id}:refresh` }) : null;
-      const keyVersions = [access?.keyVersion, refresh?.keyVersion].filter(Boolean);
-      if (new Set(keyVersions).size > 1) throw new Error(`Provider ${row.provider} for ${row.user_id} used mixed key versions.`);
-      await client.query(`INSERT INTO provider_identities(
-          id,user_id,provider,provider_subject,profile,access_token_ciphertext,access_token_nonce,
-          refresh_token_ciphertext,refresh_token_nonce,${SECRET_KEY_VERSION_COLUMN},token_expires_at
-        ) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11)
-        ON CONFLICT(id) DO UPDATE SET
-          user_id=EXCLUDED.user_id,provider=EXCLUDED.provider,provider_subject=EXCLUDED.provider_subject,profile=EXCLUDED.profile,
-          access_token_ciphertext=EXCLUDED.access_token_ciphertext,access_token_nonce=EXCLUDED.access_token_nonce,
-          refresh_token_ciphertext=EXCLUDED.refresh_token_ciphertext,refresh_token_nonce=EXCLUDED.refresh_token_nonce,
-          ${SECRET_KEY_VERSION_COLUMN}=EXCLUDED.${SECRET_KEY_VERSION_COLUMN},token_expires_at=EXCLUDED.token_expires_at,updated_at=now()`,
-      [row.id,row.user_id,row.provider,row.provider_subject,JSON.stringify(providerProfile(original)),access?.ciphertext || null,access?.nonce || null,
-        refresh?.ciphertext || null,refresh?.nonce || null,keyVersions[0] || null,original.tokenExpiresAt ? new Date(Number(original.tokenExpiresAt)) : null]);
-    }
+    if (options.writeIdentityRows) await options.writeIdentityRows(client);
 
     await deleteIds(client, 'mfa_factors', 'id', delta.removed_mfa);
     for (const row of changed(delta.previous.mfa, rows.mfa, 'id')) {
@@ -155,11 +132,9 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
     return {
       users: rows.users.length,
       sessions: rows.sessions.length,
-      providers: rows.providers.length,
       mfa: rows.mfa.length,
       vaults: rows.vaults.length,
       removed_sessions: delta.removed_sessions.length,
-      removed_providers: delta.removed_providers.length,
       removed_mfa: delta.removed_mfa.length,
       quarantined: [...quarantined, ...excludedUsers].sort(),
     };
@@ -197,7 +172,7 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
   // privado e inmutable). Solo sustituyen a buildLegacyRows(previous) cuando `previous` ES ese objeto; un fallo o una
   // cuarentena lo anulan. Mismas filas que reconstruirlas: buildLegacyRows es función pura del objeto.
   let confirmedRows = null;
-  runtime.saveAuthSnapshot = function saveAuthSnapshotDelta(snapshot, writeSessions) {
+  runtime.saveAuthSnapshot = function saveAuthSnapshotDelta(snapshot, writeIdentityRows) {
     const captured = clone(snapshot);
     // Sin cuarentena, `previous` es la base deseada sin modificar: se usa tal cual (nadie muta `desired`) en vez de clonarla.
     let previous = desired;
@@ -215,7 +190,7 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
       // Mismo orden que authSnapshotDelta: previas y luego actuales (si ambas fallan, el error es el de las previas).
       const previousRows = memo && memo.base === previous ? memo.rows : legacyRows(previous);
       const currentRows = legacyRows(captured);
-      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeSessions });
+      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeIdentityRows });
       if (!(result.quarantined || []).length) confirmedRows = { base: captured, rows: currentRows };
       for (const userId of result.quarantined || []) {
         if (!quarantinedBase.has(userId)) {

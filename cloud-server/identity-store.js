@@ -3,6 +3,10 @@
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { normalizeEmail } = require('./auth-helpers');
+const { providerIdentityRows } = require('./legacy-import-executor');
+const { encryptionCallbacks, providerProfile } = require('./postgres-control-plane-runtime');
+
+const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
 
 const virtualFiles = new WeakMap();
 const userIdKey = user => String(user?.id || '');
@@ -114,7 +118,7 @@ function createAuthSessionIssuer({ authSessions, sessionKey, saveAuthData, write
   };
 }
 
-function createPostgresSessionWriter(runtime, initialAuth) {
+function createPostgresSessionWriter(runtime, initialAuth, prepareProviderWrite) {
   let previousSessions = initialAuth.sessions || {};
 
   return function saveIdentitySnapshot(snapshot, createdSessionHash) {
@@ -123,7 +127,8 @@ function createPostgresSessionWriter(runtime, initialAuth) {
     previousSessions = sessions;
     // Use the record that passed the legacy lifecycle and registration filters.
     const created = createdSessionHash && sessions[createdSessionHash];
-    return runtime.saveAuthSnapshot(snapshot, removed.length || created ? async client => {
+    const writeProviders = prepareProviderWrite?.(snapshot);
+    return runtime.saveAuthSnapshot(snapshot, removed.length || created || writeProviders ? async client => {
       if (removed.length) {
         await client.query('DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])', [removed]);
       }
@@ -133,10 +138,67 @@ function createPostgresSessionWriter(runtime, initialAuth) {
           ON CONFLICT(session_key_hash) DO UPDATE SET user_id=EXCLUDED.user_id,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
         [createdSessionHash, String(created.userId), new Date(created.createdAt), new Date(created.expiresAt)]);
       }
+      if (writeProviders) await writeProviders(client);
     } : undefined);
+  };
+}
+
+function captureProviderRows(snapshot) {
+  let rows;
+  return () => {
+    if (rows) return rows;
+    const captured = new Map();
+    for (const user of snapshot.users || []) {
+      for (const row of providerIdentityRows(user)) {
+        captured.set(row.id, { ...row, json: JSON.stringify(row) });
+      }
+    }
+    rows = captured;
+    return rows;
+  };
+}
+
+function createPostgresProviderWriter(cryptoConfig, initialAuth) {
+  const { encrypt } = encryptionCallbacks(cryptoConfig);
+  let previousRows = captureProviderRows(initialAuth);
+
+  // Filtered snapshots retain subject replacement, tombstone removal and scrubbing
+  // of legacy X tokens even on saves from other account operations.
+  return function prepareProviderWrite(snapshot) {
+    const readPrevious = previousRows;
+    const readCurrent = captureProviderRows(snapshot);
+    previousRows = readCurrent;
+    return async client => {
+      const previous = readPrevious();
+      const current = readCurrent();
+      const removed = [...previous.keys()].filter(id => !current.has(id));
+      if (removed.length) {
+        await client.query('DELETE FROM provider_identities WHERE id=ANY($1::text[])', [removed]);
+      }
+      for (const [id, row] of current) {
+        if (previous.get(id)?.json === row.json) continue;
+        const { user_id: userId, provider, provider_subject: subject, record: original } = row;
+        const access = original.accessToken ? encrypt(original.accessToken, { aad: `provider:${provider}:${userId}:access` }) : null;
+        const refresh = original.refreshToken ? encrypt(original.refreshToken, { aad: `provider:${provider}:${userId}:refresh` }) : null;
+        const keyVersions = [access?.keyVersion, refresh?.keyVersion].filter(Boolean);
+        if (new Set(keyVersions).size > 1) throw new Error(`Provider ${provider} for ${userId} used mixed key versions.`);
+        await client.query(`INSERT INTO provider_identities(
+            id,user_id,provider,provider_subject,profile,access_token_ciphertext,access_token_nonce,
+            refresh_token_ciphertext,refresh_token_nonce,${SECRET_KEY_VERSION_COLUMN},token_expires_at
+          ) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11)
+          ON CONFLICT(id) DO UPDATE SET
+            user_id=EXCLUDED.user_id,provider=EXCLUDED.provider,provider_subject=EXCLUDED.provider_subject,profile=EXCLUDED.profile,
+            access_token_ciphertext=EXCLUDED.access_token_ciphertext,access_token_nonce=EXCLUDED.access_token_nonce,
+            refresh_token_ciphertext=EXCLUDED.refresh_token_ciphertext,refresh_token_nonce=EXCLUDED.refresh_token_nonce,
+            ${SECRET_KEY_VERSION_COLUMN}=EXCLUDED.${SECRET_KEY_VERSION_COLUMN},token_expires_at=EXCLUDED.token_expires_at,updated_at=now()`,
+        [id,userId,provider,subject,JSON.stringify(providerProfile(original)),access?.ciphertext || null,access?.nonce || null,
+          refresh?.ciphertext || null,refresh?.nonce || null,keyVersions[0] || null,original.tokenExpiresAt ? new Date(Number(original.tokenExpiresAt)) : null]);
+      }
+    };
   };
 }
 
 module.exports = {
   IdentitySnapshot, installVirtualIdentity, virtualIdentity, createAuthSessionIssuer, createPostgresSessionWriter,
+  createPostgresProviderWriter,
 };
