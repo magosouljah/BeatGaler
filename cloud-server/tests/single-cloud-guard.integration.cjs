@@ -32,21 +32,11 @@ test('Cloud toma el lock dedicado, rechaza al segundo tras reintentar y permite 
     const [held, ...others] = await lockHolders(pool);
 
     const second = launch('second', { retryMs: 2500 });
-    const attempts = new Set();
     const outcome = second.startedOrExited;
-    const settled = outcome.then(() => true);
-    while (attempts.size < 2 && !await Promise.race([settled, delay(25, false)])) {
-      const { rows } = await pool.query(`
-        SELECT query_start::text FROM pg_stat_activity
-        WHERE datname = current_database()
-          AND application_name = 'beatgaler-single-cloud-guard'
-          AND pid <> $1 AND query LIKE 'SELECT pg_try_advisory_lock%'
-      `, [held?.pid ?? 0]);
-      for (const row of rows) attempts.add(row.query_start);
-    }
     assert.deepEqual(await outcome, { code: 1, signal: null }, second.output());
     assert.match(second.output(), /STOP-ENV CLOUD_AUTHORITY_ALREADY_HELD/);
-    assert.ok(attempts.size >= 2, 'El segundo Cloud debe volver a intentar el lock.');
+    const retries = second.output().match(/\[single-cloud-guard\] lock busy; retry attempt=\d+/g) ?? [];
+    assert.ok(retries.length >= 2,'El segundo Cloud debe volver a intentar el lock.');
     assert.equal(held?.application_name, 'beatgaler-single-cloud-guard');
     assert.deepEqual(others, []);
     assert.deepEqual(await lockHolders(pool), [held]);
