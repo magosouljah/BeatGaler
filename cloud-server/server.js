@@ -12,6 +12,7 @@ const { installDirectCapabilityBoundary } = require("./direct-capability-boundar
 const { installSensitiveAuthCapabilityRevocation } = require("./sensitive-auth-capability-revocation");
 const { installSessionSecurity } = require("./session-security");
 const { installAccountLifecycle } = require("./account-lifecycle");
+const { createPostgresAccountTombstones } = require("./account-tombstones");
 const { installAuthPublicRegistrationHardening } = require("./auth-public-registration-hardening");
 const { installSensitiveAuthContainment } = require("./sensitive-auth-containment");
 const { installDurableAuthAbuseControls } = require("./auth-durable-abuse-controls");
@@ -221,7 +222,12 @@ async function start() {
     emailNotifier: accountEmailNotifier,
     pool,
     getCapabilityStore: () => directCapabilities?.store || null,
+    // X111: con autoridad postgres la lápida de cuenta borrada es durable y compartida entre procesos.
+    tombstones: pool && cutover.authority === 'postgres' ? createPostgresAccountTombstones(pool) : null,
   });
+  // Antes de que D8 purgue las lápidas locales y de que server-core escriba nada: las heredadas pasan a PostgreSQL
+  // y el proceso carga todas las durables. Fallo cerrado: sin ellas no se sirve.
+  await accountLifecycle.api.state.syncAccountTombstones();
   installLifecyclePasswordAuthority(accountLifecycle);
 
   if (pool) {

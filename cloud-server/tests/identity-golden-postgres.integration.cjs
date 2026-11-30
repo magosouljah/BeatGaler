@@ -438,7 +438,7 @@ test('M7.5n-n0 · syncXIdentity (server-core:427) no llega a guardar en postgres
   });
 });
 
-test('M7.5n-n0 · borrado de cuenta: lápida en proceso; tras reiniciar la cuenta vuelve (hecho actual, X109/D8)', async () => {
+test('M7.5n-n0 · borrado de cuenta: lápida durable en PostgreSQL; tras reiniciar la cuenta sigue borrada (X111)', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'golden-tomb', 58);
     const other = await seedAccount(pool, 'golden-tomb-other', 59);
@@ -464,12 +464,16 @@ test('M7.5n-n0 · borrado de cuenta: lápida en proceso; tras reiniciar la cuent
     assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), { error: 'Invalid email or password.' });
     assert.deepEqual(await userRow(pool, account.id), before);
     await cloud.stop();
-    // DISCREPANCIA registrada: con el mismo directorio de estado, el arranque purga las lápidas (retención 0)
-    // y la fila PG intacta vuelve a autenticar. Si M9 lo corrige, esta aserción debe invertirse a propósito.
-    const restarted = await start('tomb', { worker });
-    const later = json(await restarted.request('login', { body: loginBody(account) }), 200);
-    assert.equal(later.user.id, account.id);
-    assert.deepEqual(await sessionHashes(pool, account), [sha256(later.token)]);
+    // X111 (decisión del propietario 2026-11-29; aserción invertida a propósito): la lápida vive en PostgreSQL. Tras
+    // reiniciar, con el mismo directorio de estado o con uno nuevo, la cuenta responde igual que antes del reinicio.
+    assert.deepEqual((await pool.query('SELECT user_id,receipt_id,source FROM account_tombstones WHERE user_id=$1', [account.id])).rows,
+      [{ user_id: account.id, receipt_id: deleted.receipt.id, source: 'ACCOUNT_DELETE' }]);
+    for (const dir of ['tomb', 'tomb-fresh-host']) {
+      const restarted = await start(dir, { worker });
+      assert.deepEqual(json(await restarted.request('login', { body: loginBody(account) }), 401), { error: 'Invalid email or password.' });
+      assert.deepEqual(await sessionHashes(pool, account), []);
+      await restarted.stop();
+    }
   });
 });
 

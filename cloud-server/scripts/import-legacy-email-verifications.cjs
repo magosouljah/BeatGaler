@@ -34,6 +34,12 @@ async function importLegacyEmailVerifications(pool, state, { dryRun = false } = 
         report.SKIPPED_MISSING_USER += 1;
         continue;
       }
+      // X111: la lápida durable vive en PostgreSQL; una cuenta borrada no recupera su verificación heredada.
+      const deleted = await client.query('SELECT 1 FROM account_tombstones WHERE user_id=$1', [userId]);
+      if (deleted.rows.length) {
+        report.SKIPPED_MISSING_USER += 1;
+        continue;
+      }
       const result = await client.query(
         dryRun ? 'SELECT email FROM users WHERE id=$1' : 'SELECT email FROM users WHERE id=$1 FOR UPDATE',
         [userId],

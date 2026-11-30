@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const passwordKdf = require('./password-kdf');
 const { statusForUser, markVerifiedEmail, clearVerifiedEmail } = require('./email-verification-authority');
-const { assertIdentityReaderInjected } = require('./identity-reader-guard');
+const { assertIdentityReaderInjected, assertIdentityWriterInjected } = require('./identity-reader-guard');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -40,6 +40,9 @@ const NOTIFICATION_ROUTES = new Map([
   ['/auth/mfa/disable', 'mfa_disabled'],
   ['/auth/oauth/disconnect', 'provider_disconnected'],
 ]);
+// X111: fallo cerrado cuando no se puede comprobar la lápida en PostgreSQL. Mismo código que los demás fallos del
+// servicio de autenticación (en /auth/* la guarda de registro normaliza cualquier 5xx a esta forma).
+const TOMBSTONE_UNAVAILABLE = Object.freeze({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_SERVICE_UNAVAILABLE' });
 
 function normalizeIdentifier(value) {
   return String(value || '').trim().toLowerCase();
@@ -175,6 +178,8 @@ function createAccountLifecycleRuntime({
   emailNotifier = null,
   pool = null,
   getCapabilityStore = () => null,
+  // X111: almacén durable de lápidas (account-tombstones.js). Sin él (modo json/composición) solo vale el estado local.
+  tombstones = null,
 } = {}) {
   const stateFile = path.join(dataDir, STATE_FILE_NAME);
   const accountsFile = accountsDataPath(dataDir);
@@ -195,6 +200,53 @@ function createAccountLifecycleRuntime({
   function saveState() {
     persisted.revoked_session_hashes = [...revokedSessionHashes].sort();
     atomicWriteJson(stateFile, persisted);
+  }
+
+  // X111: con PostgreSQL la lápida durable vive en `account_tombstones`; `deletedUserIds` es su copia en el proceso
+  // (las lápidas nunca se retiran, así que un id ya conocido no se vuelve a consultar). Los errores se propagan:
+  // quien consulta deniega el acceso, nunca lo trata como «no borrada».
+  async function refreshDeletedUsers(userIds) {
+    if (!tombstones) return;
+    const pending = [...new Set((userIds || []).map(id => String(id || '')).filter(id => id && !deletedUserIds.has(id)))];
+    if (!pending.length) return;
+    for (const userId of await tombstones.deletedAmong(pending)) deletedUserIds.add(String(userId));
+  }
+
+  // Arranque: las lápidas heredadas del archivo local pasan a PostgreSQL antes de que D8 las purgue, y el proceso
+  // carga todas las de PostgreSQL antes de servir. Con autoridad postgres el almacén es obligatorio.
+  async function syncAccountTombstones() {
+    assertIdentityWriterInjected('account-lifecycle', 'tombstones', tombstones?.record);
+    if (!tombstones) return;
+    for (const [userId, record] of Object.entries(persisted.tombstones)) {
+      await tombstones.record(userId, { receiptId: record?.receipt_id ?? null, deletedAt: record?.deleted_at, source: 'LEGACY_STATE_FILE' });
+    }
+    for (const userId of await tombstones.listDeleted()) deletedUserIds.add(String(userId));
+  }
+
+  // Borrado: la lápida durable se confirma (COMMIT) antes de tocar el estado local y antes de responder.
+  // Sin almacén (modo json) no hace nada: el llamador conserva su orden local de siempre.
+  async function recordAccountTombstone(userId, { receiptId, deletedAt }) {
+    if (!tombstones) return;
+    await tombstones.record(String(userId), { receiptId, deletedAt, source: 'ACCOUNT_DELETE' });
+    // La copia local sigue a PostgreSQL desde el COMMIT, aunque falle un paso posterior del borrado.
+    deletedUserIds.add(String(userId));
+  }
+
+  function sessionUserId(req, snapshot = accountsRead()) {
+    const token = bearerToken(req);
+    if (!token) return '';
+    const sessionHash = sha256(token);
+    const session = typeof snapshot.session === 'function' ? snapshot.session(sessionHash) : snapshot.sessions?.[sessionHash];
+    return String(session?.userId || session?.user_id || '');
+  }
+
+  // Candidatos de /auth/*: el dueño de la sesión del portador y, en login, el dueño local del email.
+  function tombstoneGate(routePath, req, res, next) {
+    if (!tombstones) return next();
+    const snapshot = accountsRead();
+    const ids = [sessionUserId(req, snapshot)];
+    if (routePath === '/auth/login') ids.push(userByEmail(String(req?.body?.email || req?.body?.identifier || ''), snapshot)?.id);
+    refreshDeletedUsers(ids).then(() => next(), () => res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }));
   }
 
   function accountsSnapshot() {
@@ -550,6 +602,7 @@ function createAccountLifecycleRuntime({
     const email = normalizeEmail(req?.body?.email);
     const session = sessionInfoFromRequest(req, snapshot);
     const user = session?.user || userByEmail(email, snapshot);
+    try { if (user) await refreshDeletedUsers([user.id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
     if (user && !deletedUserIds.has(String(user.id))) {
       await issueEmailToken({ kind: 'email_verification', user, email: user.email });
       addNotification(String(user.id), 'email_verification_requested', { delivery_configured: deliveryConfigured });
@@ -563,6 +616,8 @@ function createAccountLifecycleRuntime({
 
   async function confirmEmailVerification(req, res) {
     const rawToken = String(req?.body?.token || '');
+    // X111: la lápida se comprueba antes de consumir el token (un fallo de lectura no lo gasta).
+    try { await refreshDeletedUsers([persisted.tokens[sha256(rawToken)]?.user_id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
     const record = consumeToken(rawToken, 'email_verification');
     if (!record) return res.status(400).json({ error: 'Verification link is invalid or expired.', code: 'EMAIL_VERIFICATION_INVALID' });
     const user = userById(record.user_id);
@@ -587,6 +642,7 @@ function createAccountLifecycleRuntime({
   async function requestPasswordReset(req, res) {
     const email = normalizeEmail(req?.body?.email || req?.body?.identifier);
     const user = userByEmail(email);
+    try { if (user) await refreshDeletedUsers([user.id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
     if (user && !deletedUserIds.has(String(user.id))) {
       await issueEmailToken({ kind: 'password_reset', user, email: user.email });
       addNotification(String(user.id), 'password_reset_requested', { delivery_configured: deliveryConfigured });
@@ -602,6 +658,8 @@ function createAccountLifecycleRuntime({
     const rawToken = String(req?.body?.token || '');
     const newPassword = String(req?.body?.newPassword || '');
     if (!validPassword(newPassword)) return res.status(400).json({ error: 'New password must be 8-200 characters.', code: 'PASSWORD_RESET_INVALID_PASSWORD' });
+    // X111: la lápida se comprueba antes de consumir el token (un fallo de lectura no lo gasta).
+    try { await refreshDeletedUsers([persisted.tokens[sha256(rawToken)]?.user_id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
     const record = consumeToken(rawToken, 'password_reset');
     if (!record) return res.status(400).json({ error: 'Reset link is invalid or expired.', code: 'PASSWORD_RESET_INVALID' });
     const user = userById(record.user_id);
@@ -713,6 +771,11 @@ function createAccountLifecycleRuntime({
     const receiptId = `delete_${randomBytes(12).toString('hex')}`;
     const deletedAt = now();
     const purgeAt = deletedAt + retentionDays * 24 * 60 * 60 * 1000;
+    try {
+      await recordAccountTombstone(userId, { receiptId, deletedAt });
+    } catch {
+      return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE });
+    }
     await clearVerifiedEmail(pool, userId);
     deletedUserIds.add(userId);
     persisted.tombstones[userId] = {
@@ -842,6 +905,10 @@ function createAccountLifecycleRuntime({
       lifecycleStatus,
       responseDecorator,
       deletedUserIds,
+      refreshDeletedUsers,
+      syncAccountTombstones,
+      recordAccountTombstone,
+      tombstoneGate,
       stateFile,
     }),
     data: Object.freeze({
@@ -930,6 +997,9 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
     const pathName = String(routePath || '');
     const extras = [];
     if (pathName.startsWith('/auth/')) {
+      // X111: antes de cualquier comprobación local de lápida, refrescarla desde PostgreSQL (otro proceso o un
+      // arranque anterior pudo borrar la cuenta). Fallo de lectura ⇒ 503, nunca acceso.
+      extras.push((req, res, next) => runtime.api.state.tombstoneGate(pathName, req, res, next));
       extras.push((req, res, next) => {
         const route = String(req?.path || req?.url || pathName).split('?')[0];
         if (SAFE_PUBLIC_AUTH_ROUTES.has(route)) return next();

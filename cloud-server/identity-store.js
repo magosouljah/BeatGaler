@@ -133,8 +133,12 @@ function createPostgresSessionWriter(runtime, initialAuth, prepareProviderWrite)
         await client.query('DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])', [removed]);
       }
       if (created) {
+        // X111: no se persiste ninguna sesión nueva para una cuenta con lápida durable, aunque este proceso aún no
+        // la conozca (otro Cloud la borró): otro proceso o un reinicio no la verán. NO invalida la sesión en la memoria
+        // de este proceso ni las sesiones previas fuera de /auth/*; eso exige proceso único (advisory lock) o n5.
         await client.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
-          VALUES($1,$2,$3,$4)
+          SELECT $1::text,$2::text,$3::timestamptz,$4::timestamptz
+          WHERE NOT EXISTS (SELECT 1 FROM account_tombstones WHERE user_id=$2::text)
           ON CONFLICT(session_key_hash) DO UPDATE SET user_id=EXCLUDED.user_id,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
         [createdSessionHash, String(created.userId), new Date(created.createdAt), new Date(created.expiresAt)]);
       }

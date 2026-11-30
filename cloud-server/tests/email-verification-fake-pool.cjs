@@ -6,6 +6,7 @@ function createEmailVerificationFakePool(initialUsers = []) {
   const users = new Map(initialUsers.map(user => [String(user.id), { ...user }]));
   const verifications = new Map();
   const statements = [];
+  const tombstones = new Set();
 
   async function query(sql, params = []) {
     const text = String(sql).replace(/\s+/g, ' ').trim();
@@ -17,6 +18,9 @@ function createEmailVerificationFakePool(initialUsers = []) {
       const verification = verifications.get(String(params[0])) || {};
       const uniqueEmail = [...users.values()].filter(row => normalizeEmail(row.email) === normalizeEmail(user.email)).length === 1;
       return { rows: [{ email: user.email, ...verification, unique_email: uniqueEmail }], rowCount: 1 };
+    }
+    if (text === 'SELECT 1 FROM account_tombstones WHERE user_id=$1') {
+      return tombstones.has(String(params[0])) ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 };
     }
     if (text === 'SELECT email FROM users WHERE id=$1 FOR UPDATE' || text === 'SELECT email FROM users WHERE id=$1') {
       const user = users.get(String(params[0]));
@@ -44,7 +48,7 @@ function createEmailVerificationFakePool(initialUsers = []) {
   }
 
   const client = { query, release() {} };
-  return { users, verifications, statements, query, async connect() { return client; } };
+  return { users, verifications, tombstones, statements, query, async connect() { return client; } };
 }
 
 module.exports = { createEmailVerificationFakePool };
