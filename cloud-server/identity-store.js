@@ -133,8 +133,9 @@ function createPostgresSessionWriter(runtime, initialAuth, prepareProviderWrite)
         await client.query('DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])', [removed]);
       }
       if (created) {
-        // X111: ninguna sesión nueva para una cuenta con lápida durable, aunque este proceso aún no la conozca
-        // (otro Cloud la borró). Sin fila no hay sesión válida: igual que la sesión filtrada del proceso que borró.
+        // X111: no se persiste ninguna sesión nueva para una cuenta con lápida durable, aunque este proceso aún no
+        // la conozca (otro Cloud la borró): otro proceso o un reinicio no la verán. NO invalida la sesión en la memoria
+        // de este proceso ni las sesiones previas fuera de /auth/*; eso exige proceso único (advisory lock) o n5.
         await client.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
           SELECT $1::text,$2::text,$3::timestamptz,$4::timestamptz
           WHERE NOT EXISTS (SELECT 1 FROM account_tombstones WHERE user_id=$2::text)
