@@ -52,6 +52,13 @@ function installImmediateAccountDeletion(runtime, { randomBytes = size => crypto
 
     const deletedAt = now();
     const receiptId = `delete_${randomBytes(12).toString('hex')}`;
+    // X111: la lápida durable (PostgreSQL) se confirma antes de tocar el estado local y antes de responder. Si el
+    // COMMIT falla, el borrado responde error y la cuenta sigue viva (sin «medio borrado» visible como éxito).
+    try {
+      await runtime.api.state.recordAccountTombstone?.(userId, { receiptId, deletedAt });
+    } catch {
+      return res.status(503).json({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_SERVICE_UNAVAILABLE' });
+    }
     await runtime.api.email.clearEmailVerificationForUser(userId);
     runtime.api.state.deletedUserIds.add(userId);
     const state = runtime.api.state.stateSnapshot();
