@@ -10,10 +10,18 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/lib/dialog", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../src/lib/dialog")>()), appAlert: vi.fn(async () => {}) }));
+// La revisión usa el Shell y el Drawer reales. jsdom no necesita dibujar la barra ni las tarjetas.
+vi.mock("../../src/features/design/GALLERY/GalleryChrome", () => ({ default: () => null }));
+vi.mock("../../src/features/library/catalog/CatalogBeatCards", () => ({
+  CatalogBeatCard: () => null,
+  ProvisionalBeatCard: () => null,
+}));
 vi.mock("../../src/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/platform")>(); const { fakeImporter } = await import("../helpers/catalogImportHarness");
   return { ...actual, platform: { ...actual.platform, importer: { ...actual.platform.importer, ...fakeImporter.port } } };
 });
+import { CatalogAppShell } from "../../src/features/library/catalog/CatalogAppShell";
+import { platform } from "../../src/platform";
 import { mountEditHarness, mp3, wav, type EditHarness } from "../helpers/catalogEditHarness";
 import { fakeImporter, reviewBeat } from "../helpers/catalogImportHarness";
 
@@ -215,6 +223,85 @@ describe("I5 · cancelación por el usuario", () => {
     expect(Object.keys(sc()).filter((k) => /cancel.*(upload|import)|abort/i.test(k))).toEqual([]);
     await act(async () => { sc().imports.cancelReview(); }); expect(fakeImporter.released).toEqual([]); await settle();
     expect(sc().notice).toBe("«En curso» importado."); expect(fakeImporter.released).toEqual([b.id]);
+  });
+});
+
+describe("X118 · acciones de revisión en la Gallery Web", () => {
+  async function clickButton(label: string) {
+    const button = Array.from(h.host.querySelectorAll("button")).find((item) => item.textContent?.trim().startsWith(label));
+    expect(button, label).toBeDefined();
+    expect(button!.disabled, label).toBe(false);
+    await act(async () => { button!.click(); });
+  }
+
+  async function pickCandidate(name: string) {
+    const beat = reviewBeat(name);
+    fakeImporter.retain(beat.id, mp3(`${name}.mp3`));
+    vi.mocked(platform.importer.pickBeat).mockResolvedValueOnce({ beat, hydrated: Promise.resolve(beat) });
+    await clickButton("Add beat");
+    await clickButton("Choose MP3 or WAV");
+    return beat;
+  }
+
+  const reviewName = () => h.host.querySelector<HTMLInputElement>("input[aria-invalid]")?.value;
+
+  beforeEach(async () => {
+    vi.spyOn(platform.importer, "pickBeat");
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    h = await mountEditHarness({}, (props) => <CatalogAppShell {...props} />);
+    await h.flush();
+  });
+
+  it("Skip beat libera solo el candidato visible y abre el siguiente", async () => {
+    const current = await pickCandidate("Visible");
+    const next = await pickCandidate("Siguiente");
+    const last = await pickCandidate("Último");
+    expect(reviewName()).toBe(current.name);
+    const mark = h.mark();
+
+    await clickButton("Skip beat");
+
+    expect(reviewName()).toBe(next.name);
+    expect(fakeImporter.released).toEqual([current.id]);
+    expect([...fakeImporter.files.keys()]).toEqual([next.id, last.id]);
+    expect(h.writes(mark)).toEqual([]);
+    expect(h.server.directSent).toEqual([]);
+  });
+
+  it("Cancel import libera el visible y ambos en cola mientras termina la subida guardada", async () => {
+    const releaseSend = gateSend();
+    try {
+      const saved = await pickCandidate("Guardado");
+      const mark = h.mark();
+      await clickButton("Save and finish");
+      await h.flush();
+      expect(reviewName()).toBeUndefined();
+      expect(h.host.querySelector("[data-uploads]")?.getAttribute("data-uploads")).toBe("1");
+      expect(h.server.directSent).toEqual([]);
+
+      const current = await pickCandidate("Visible");
+      const next = await pickCandidate("Siguiente");
+      const last = await pickCandidate("Último");
+      expect(reviewName()).toBe(current.name);
+
+      await clickButton("Cancel import");
+
+      expect(reviewName()).toBeUndefined();
+      expect(fakeImporter.released).toEqual([current.id, next.id, last.id]);
+      expect([...fakeImporter.files.keys()]).toEqual([saved.id]);
+      expect(h.host.querySelector("[data-uploads]")?.getAttribute("data-uploads")).toBe("1");
+
+      await act(async () => { releaseSend(); });
+      await settle();
+      expect(reviewName()).toBeUndefined();
+      expect(fakeImporter.released).toEqual([current.id, next.id, last.id, saved.id]);
+      expect(h.host.querySelector("[data-uploads]")?.getAttribute("data-uploads")).toBe("0");
+      expect(opCreates(mark).map((request) => request.body.metadata.name)).toEqual([saved.name]);
+      expect(h.server.directSent.map((part) => part.filename)).toEqual([`${saved.name}.mp3`]);
+      expect([...h.server.beats.values()].filter((beat) => [saved, current, next, last].some(({ name }) => beat.name === name)).map((beat) => beat.name)).toEqual([saved.name]);
+    } finally {
+      await act(async () => { releaseSend(); });
+    }
   });
 });
 

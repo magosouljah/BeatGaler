@@ -140,7 +140,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
 
   // ---- importación (T12) desde «Add beat» del navegador ----
   const [showAdd, setShowAdd] = useState(false);
-  const { open: addBeatsAndReview, cancelReview, save: saveReview } = importSession;
+  const { open: addBeatsAndReview, cancelReview, cancelImport, save: saveReview } = importSession;
   useEffect(() => { importSession.advanceReview(); }, [importSession, review]);
   const { residentIds, pendingCards } = useMemo(() => projectPendingCards(pendingImports, snapshot.blocks),
     [pendingImports, snapshot.blocks]);
@@ -179,7 +179,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
     selection: { selectMode, selectedCount, selectedBeats, toggleSelection, toggleSelectAll, finishSelection, handleEditBulk, handleRemoveBulk, applyBulkUpdate },
     rename: { tagRename, busy: rename?.stage === "running", error: rename?.error ?? null, affectedCount: (rename?.preview?.countActive ?? 0) + (rename?.preview?.countTrash ?? 0), open: openTagRename, setNewTag: setTagRenameNewTag, onContinue: continueTagRename, back: backTagRename, cancel: cancelTagRename, confirm: confirmTagRename, },
     downloads: { cloudFiles, busyId: downloadBusy, downloaded, open: openDownloads, close: closeDownloads, download: downloadKind },
-    imports: { showAdd, setShowAdd, addBeatsAndReview, review, cancelReview, saveReview, uploads, pendingCards },
+    imports: { showAdd, setShowAdd, addBeatsAndReview, review, cancelReview, cancelImport, saveReview, uploads, pendingCards },
     editor: { drawer, setDrawer, saveWebDrawer, saveDrawerToCatalog, commitDrawerCloudMutation, deleteBeat, replaceAudioByDrop, replaceArtworkByDrop },
     settings: { showSettings, setShowSettings, handleDisconnectTelegramAccount },
     connectionState, cloudSessionVerified, loading, rejectOfflineMutation, reloadLibrary, notice: notice ?? uploadNotice ?? interaction.selection.notice ?? null, dismissNotice,
