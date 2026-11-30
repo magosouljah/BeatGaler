@@ -40,6 +40,8 @@ ln -sfn /var/www/beatgaler-web/releases/<sha12-anterior> /var/www/beatgaler-web/
 systemctl restart beatgaler-cloud beatgaler-catalog-worker
 ```
 
+**Migraciones y vuelta atrás.** El Cloud aplica las migraciones nuevas al arrancar. Un binario anterior se niega a arrancar (Cloud y worker) si la base tiene migraciones que no conoce (`CATALOG_SCHEMA_AHEAD`, `cloud-server/postgres-migrations.js:263-271`), y eso incluye el rollback automático de `activate-release.sh`. Antes de desplegar un SHA que añade migraciones (p. ej. `0043_account_tombstones.sql`, X111), hacer el respaldo SQL y decidir el procedimiento de vuelta atrás. Volver a un SHA sin esa migración exige retirar su fila de `schema_migrations`; la tabla aditiva puede quedarse, porque el código anterior no la usa. Esa operación es manual, sobre la base de producción, y necesita autorización del propietario.
+
 ## Flags efectivos (catálogo)
 
 | Flag | LOCAL (LAB real3) | AWS |
