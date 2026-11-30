@@ -163,7 +163,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
       {scope.imports.showAdd && <AddBeatModal key={droppedFile ? "drop" : "pick"} initialFile={droppedFile ?? undefined} onClose={closeAdd} onAdd={scope.imports.addBeatsAndReview} existingBeats={[]} />}
       {scope.imports.review && !drawer && (
         <Drawer beat={scope.imports.review.beat} mode="edit" tagSuggestions={scope.filters.tagSuggestions} reviewInfo={{ current: 1, total: 1 }} closeAfterSave={false}
-          onClose={scope.imports.cancelReview} onSkipCurrent={scope.imports.cancelReview} onSkipAll={scope.imports.cancelReview} isReviewNameTaken={() => false}
+          onClose={scope.imports.cancelReview} onSkipCurrent={scope.imports.cancelReview} onSkipAll={scope.imports.cancelImport} isReviewNameTaken={() => false}
           mutationAllowed={scope.connectionState === "online"} maxNameChars={BEAT_NAME_MAX} onWebSave={scope.editor.saveWebDrawer} onReleaseAudio={() => {}} />
       )}
       {scope.settings.showSettings && (

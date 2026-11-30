@@ -93,6 +93,7 @@ function pendingNotice(name: string, why: string): string {
 export interface ImportSession {
   open(beats: Beat[], hydrated?: Promise<Beat>[]): void;
   cancelReview(): void;
+  cancelImport(): void;
   advanceReview(): void;
   save(updated: Beat, onProgress?: (progress: MutationProgress) => void): Promise<void>;
   noteResident(ids: ReadonlySet<string>): void;
@@ -250,6 +251,12 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
     },
     cancelReview() {
       if (snapshot.review) importer.releaseBeat(snapshot.review.beat.id);
+      update({ review: null });
+    },
+    cancelImport() {
+      if (snapshot.review) importer.releaseBeat(snapshot.review.beat.id);
+      for (const entry of queue) importer.releaseBeat(entry.beat.id);
+      queue = [];
       update({ review: null });
     },
     // La revisión anterior sale del render antes de montar la siguiente.

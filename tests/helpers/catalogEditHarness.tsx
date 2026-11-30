@@ -23,7 +23,7 @@ function Probe({ options, onScope }: { options: Parameters<typeof useCatalogGall
 
 export interface EditHarnessOptions { n?: number; transferVerifyAfterPolls?: number; /** Deja la tonalidad heredada «Cm» (el Drawer la normaliza a «cm»). Por defecto «cm»: sin normalización espuria. */ legacyKey?: boolean }
 
-export async function mountEditHarness(options: EditHarnessOptions = {}) {
+export async function mountEditHarness(options: EditHarnessOptions = {}, renderGallery?: (props: Parameters<typeof useCatalogGalleryScope>[0]) => React.ReactNode) {
   const beats = fakeBeats(options.n ?? 4).map((b) => (options.legacyKey ? b : { ...b, key: "cm" }));
   const server = createCatalogFakeCommands({ beats, transferVerifyAfterPolls: options.transferVerifyAfterPolls });
   const api = createCatalogFakeApi({ n: beats.length, generate: (i) => ({ ...beats[i], state: "ACTIVE", manualRank: beats[i].rank }) });
@@ -49,7 +49,8 @@ export async function mountEditHarness(options: EditHarnessOptions = {}) {
   window.addEventListener("beatgaler:beat-cloud-busy", onBusy);
   const originalHref = window.location.href; const originalHistory = window.history.state;
   window.history.replaceState(null, "", "/gallery");
-  await act(async () => { root.render(<Probe options={{ services, accountId, context }} onScope={(s) => { scope = s; }} />); });
+  const props = { services, accountId, context };
+  await act(async () => { root.render(renderGallery ? renderGallery(props) : <Probe options={props} onScope={(s) => { scope = s; }} />); });
   const dto = (id: string) => scope.snapshot.blocks.flatMap((b) => b.items).find((i) => i.id === id)!;
   /** Avanza el reloj falso hasta que la promesa se resuelve (commit/sondeo). */
   async function drive<T>(p: Promise<T>, stepMs = 1500, maxSteps = 500): Promise<T> {
@@ -61,7 +62,7 @@ export async function mountEditHarness(options: EditHarnessOptions = {}) {
   }
   const flush = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(50); }); };
   return {
-    server, api, services, reqs, busy, scope: () => scope, dto, drive, flush,
+    server, api, services, reqs, busy, host, scope: () => scope, dto, drive, flush,
     /** Vuelve a renderizar el hook con las mismas opciones (sin cambio de estado): mide la estabilidad referencial de los grupos. */
     rerender: () => act(async () => { root.render(<Probe options={{ services, accountId, context: { ...context } }} onScope={(s) => { scope = s; }} />); }),
     /** Atrapa/ejecuta algo justo ANTES de que la petición llegue al Cloud falso (p. ej. una edición ajena). */
