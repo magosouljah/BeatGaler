@@ -25,7 +25,7 @@ async function observe({ subscription = null, grants = [], now = NOW } = {}) {
   const getUser = () => user;
   const bearerToken = () => 'session';
   app.get('/plans/me', createPlanMeHandler({ getUser, bearerToken, resolveUserPlan: access.resolveUserPlan }));
-  app.post('/auth/account', createAccountHandler({ getUser, bearerToken, resolveUserPlan: access.resolveUserPlan, userProvider: () => null, syncIdentity: async () => {} }));
+  app.post('/auth/account', createAccountHandler({ getUser, getVault: () => null, bearerToken, resolveUserPlan: access.resolveUserPlan, userProvider: () => null, syncIdentity: async () => {} }));
   const server = await new Promise(resolve => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -135,7 +135,11 @@ test('a PostgreSQL read failure never falls back to stale Auth planState', async
 
 test('Account serializer and catalog use resolved Access', async () => {
   const access = createAccessRuntime({ pool: { query: async () => ({ rows: [] }) }, now: () => NOW });
-  const payload = await accountPublicPayload(user, 'session', { resolveUserPlan: access.resolveUserPlan, userProvider: () => null });
+  const serialize = (account, vault) => accountPublicPayload(account, 'session',
+    { vault, resolveUserPlan: access.resolveUserPlan, userProvider: () => null });
+  const payload = await serialize({ ...user, storageChatId: '-1001' }, null);
+  assert.equal(payload.user.storage_ready, false, 'the local account does not decide the vault');
+  assert.equal((await serialize(user, { telegram_chat_id: '-1001' })).user.storage_ready, true);
   assert.equal(payload.user.plan.effective_plan_id, 'free');
   assert.equal(payload.user.plan.base_plan_id, 'free');
   const catalog = access.planCatalog();

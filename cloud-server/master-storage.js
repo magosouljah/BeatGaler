@@ -62,6 +62,7 @@ function storageGroupResult(entity) {
   };
 }
 
+// This search only finds a group. An empty result never authorizes creating one: only the caller's `beforeSend` does.
 async function findStorageChannelByAccountId(client, accountId) {
   const marker = storageAccountMarker(accountId);
   const { dialogs, complete } = await readStorageDialogs(client);
@@ -80,7 +81,9 @@ async function findStorageChannelByAccountId(client, accountId) {
     error.code = "STORAGE_RECONCILIATION_AMBIGUOUS";
     throw error;
   }
-  requireCompleteStorageDialogs(complete);
+  if (dialogs.length >= DIALOG_LIMIT) throw incompleteStorageDialogsError();
+  // The count proves neither that a dialog is missing nor that all of them are here.
+  if (!complete) console.warn("[storage] Telegram dialog count does not match the dialogs received.");
   return channel || null;
 }
 
@@ -186,7 +189,11 @@ async function closeMasterClient({ transport, client }, timeouts, failed, result
   }
 }
 
+// Returns the group that already exists, or creates one. `beforeSend({ signal })` runs after an empty search, right before
+// the only CreateChannel, and authorizes it by resolving. It can still be running when this function rejects, but nothing
+// is sent after that: the connection is sealed first. `creationOutcome` classifies every rejection except its own.
 async function createPrivateUserStorageGroup({ username, accountId, beforeSend, timeouts: overrides }) {
+  if (typeof beforeSend !== "function") throw new TypeError("beforeSend must be a function.");
   const timeouts = { ...MASTER_TIMEOUTS, ...overrides };
   let master, failed, callbackFailure, result;
   let creationOutcome = "not_sent";
@@ -211,16 +218,14 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
         megagroup: true,
         forum: true,
       });
-      if (beforeSend) {
-        await withMasterDeadline("callback", timeouts, async () => {
-          try {
-            await beforeSend();
-          } catch (error) {
-            callbackFailure = { error };
-            throw error;
-          }
-        });
-      }
+      await withMasterDeadline("callback", timeouts, async signal => {
+        try {
+          await beforeSend({ signal });
+        } catch (error) {
+          if (!signal.aborted) callbackFailure = { error };
+          throw error;
+        }
+      });
 
       creationOutcome = "uncertain";
       let created;

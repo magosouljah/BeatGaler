@@ -17,12 +17,13 @@ const token = `signup:${signupId}`;
 function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt = NOW - 3_600_000, staleMs, ledger = new Map(), user = null } = {}) {
   const events = [];
   const port = createMemorySessionPort();
+  const errors = [];
   for (const operation of ['reserve', 'renew', 'linkNewAccount']) port.before[operation] = async () => { events.push(operation); };
   const pending = {
     id: signupId, status, email_normalized: 'signup@example.test', username_base: 'signup', password_hash: 'hash',
     password_salt: 'salt', installation_id: installationId, verified_at: new Date(NOW), created_at: new Date(NOW), updated_at: new Date(updatedAt),
   };
-  const state = { user, local: user };
+  const state = { user, local: user, vault: user?.telegram_chat_id ?? null, openTransaction: false };
   const query = async (sql, params = []) => {
     const text = String(sql).replace(/\s+/g, ' ').trim();
     if (text.includes('pg_advisory_lock') && String(params[0]).startsWith('signup-activation')) events.push('lock');
@@ -44,7 +45,9 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
     if (text.startsWith('UPDATE auth_provisioning_ledger') && text.includes("state='DONE'")) {
       ledger.set(key, { state: 'DONE', external_ref: JSON.parse(params[2]) });
     }
-    if (text.startsWith('SELECT u.id,u.username')) return { rows: state.user ? [{ ...state.user }] : [] };
+    if (text.startsWith('SELECT u.id,u.username')) {
+      return { rows: state.user ? [{ ...state.user, telegram_chat_id: state.vault, vault_title: 'Vault', vault_created_at: new Date(NOW) }] : [] };
+    }
     if (text.startsWith('SELECT email FROM users')) return { rows: [{ email: pending.email_normalized }], rowCount: 1 };
     if (text.startsWith('INSERT INTO user_email_verifications')) return { rows: [{ user_id: userId }], rowCount: 1 };
     return { rows: [], rowCount: 0 };
@@ -55,14 +58,17 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
       state.local = { id: input.id, username: input.username, email: input.email, password_hash: 'hash', password_salt: 'salt' };
     },
     adoptAuthoritativeUser() {},
-    async ensureStorage(id, { beforeCreate }) {
+    async ensureStorage(id, { vault, beforeCreate }) {
       assert.equal(id, userId);
+      assert.equal(state.openTransaction, false, 'el alta no bloquea ninguna fila mientras decide la autoridad');
+      state.givenVault = vault;
       events.push('storage');
       state.onStorage?.();
+      if (vault) return vault;
       await beforeCreate();
       events.push('telegram');
       state.onTelegram?.();
-      state.local = { ...state.local, telegram_chat_id: '-1001' };
+      if (!state.unsavedVault) state.vault = '-1001';
     },
     createSession: async () => { events.push('session'); return 'token'; },
     publicPayload: async () => ({}),
@@ -76,6 +82,8 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
           if (activation) state.lockClient = client;
           if (activation && state.lockLost) throw new Error('fixture: the lock connection is gone');
           if (activation) await state.beforeQuery?.(String(sql));
+          if (activation && /^\s*BEGIN/.test(sql)) state.openTransaction = true;
+          if (activation && /^\s*(?:COMMIT|ROLLBACK)/.test(sql)) state.openTransaction = false;
           return query(sql, params);
         },
         release(discard) { if (activation) events.push(discard ? 'client discarded' : 'client released'); },
@@ -86,11 +94,14 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
       status: async () => ({ status }),
       async claimActivation({ db }) {
         assert.equal(db, state.lockClient, 'el alta se reclama con el cliente del cerrojo');
+        await db.query('BEGIN');
         await db.query("UPDATE pending_signups SET status='ACTIVATING'", [signupId]);
+        await db.query('COMMIT');
         events.push('claim');
         return { claimed: true, row: { ...pending } };
       },
-      async setActivationState(_id, next, { db }) {
+      async setActivationState(_id, next, { db, errorCode }) {
+        if (errorCode) errors.push(errorCode);
         assert.equal(db, state.lockClient, 'el estado cambia con el cliente del cerrojo');
         await db.query('UPDATE pending_signups SET status=$2', [signupId, next]);
         pending.status = next;
@@ -104,7 +115,7 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
     ...(staleMs && { staleMs }),
   });
   return {
-    events, port, pending, ledger, state,
+    events, port, pending, ledger, state, errors,
     activate: () => coordinator.activate({ signupId, continuationSecret: 'secret' }),
   };
 }
@@ -126,6 +137,48 @@ test('reserva, crea, renueva, vincula y libera, en ese orden y dentro de su cerr
   const short = fixture({ staleMs: 90_000 });
   await short.activate();
   assert.equal(short.port.calls.find(([name]) => name === 'reserve')[1].ttlMs, 90_000);
+});
+
+test('el ledger solo indica el progreso: el vault se lee de PostgreSQL antes de marcar DONE, y nunca se copia', async () => {
+  // Un intento anterior guardó el vault pero no el ledger: se usa el de PostgreSQL, sin Telegram.
+  const user = { id: userId, username: 'signup#0001', email: 'signup@example.test', password_hash: 'hash', password_salt: 'salt' };
+  const resumed = fixture({ user: { ...user, telegram_chat_id: '-1007' }, ledger: new Map([['vault', { state: 'RUNNING', external_ref: {} }]]) });
+  assert.equal((await resumed.activate()).status, 'ACTIVE');
+  assert.deepEqual(resumed.state.givenVault, { telegram_chat_id: '-1007', title: 'Vault', created_at: new Date(NOW) });
+  assert.equal(resumed.events.includes('telegram'), false);
+  assert.deepEqual(resumed.ledger.get('vault'), { state: 'DONE', external_ref: { user_id: userId, telegram_chat_id: '-1007' } });
+
+  // RUNNING o RETRYABLE no prueban un envío ni autorizan otro: decide la autoridad.
+  for (const state of ['RUNNING', 'RETRYABLE']) {
+    const asked = fixture({ user, ledger: new Map([['vault', { state, external_ref: {} }]]) });
+    assert.equal((await asked.activate()).status, 'ACTIVE');
+    assert.equal(asked.state.givenVault, null);
+  }
+
+  // Si PostgreSQL no lo tiene, no hay DONE. Y un DONE sin vault tampoco termina el alta ni autoriza crear.
+  const unsaved = fixture();
+  unsaved.state.unsavedVault = true;
+  await assert.rejects(unsaved.activate(), { code: 'AUTH_VAULT_DURABILITY_FAILED' });
+  assert.notEqual(unsaved.ledger.get('vault')?.state, 'DONE');
+  const lost = fixture({ user, ledger: new Map([['vault', { state: 'DONE', external_ref: { telegram_chat_id: '-1007' } }]]) });
+  await assert.rejects(lost.activate(), { code: 'AUTH_VAULT_DURABILITY_FAILED' });
+  assert.equal(lost.events.includes('storage'), false);
+  for (const { pending, events } of [unsaved, lost]) {
+    assert.equal(pending.status, 'RETRYABLE');
+    assert.deepEqual([events.includes('session'), events.at(-1)], [false, 'client released']);
+  }
+});
+
+test('un intento pendiente deja el alta RETRYABLE y recuperable, sin un código nuevo visible', async () => {
+  const { pending, state, port, errors, events, activate } = fixture();
+  state.onStorage = () => { throw new Error('A previous creation of this private storage has not been confirmed yet.'); };
+  await assert.rejects(activate(), error => error.code === undefined);
+  assert.equal(pending.status, 'RETRYABLE');
+  assert.deepEqual(errors, ['SIGNUP_ACTIVATION_FAILED']);
+  assert.deepEqual([port.reserved.size, events.at(-1)], [0, 'client released']);
+  // Encontrado el grupo, la misma alta termina.
+  state.onStorage = () => { state.vault = '-1001'; };
+  assert.equal((await activate()).status, 'ACTIVE');
 });
 
 test('un alta ACTIVATING reciente responde pendiente sin reservar ni liberar, aunque la instalación sea de otro', async () => {

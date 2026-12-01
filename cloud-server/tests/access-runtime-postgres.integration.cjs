@@ -34,7 +34,7 @@ test('PostgreSQL Access reads billing and grants without trusting Auth planState
     const bearerToken = () => 'session';
     const getUser = () => user;
     app.get('/plans/me', createPlanMeHandler({ getUser, bearerToken, resolveUserPlan: runtime.resolveUserPlan }));
-    app.post('/auth/account', createAccountHandler({ getUser, bearerToken, resolveUserPlan: runtime.resolveUserPlan, userProvider: () => null }));
+    app.post('/auth/account', createAccountHandler({ getUser, getVault: () => null, bearerToken, resolveUserPlan: runtime.resolveUserPlan, userProvider: () => null }));
     server = await new Promise(resolve => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
     const base = `http://127.0.0.1:${server.address().port}`;
 

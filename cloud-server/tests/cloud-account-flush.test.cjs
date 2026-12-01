@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
-const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
+const { preparePostgresBridgeForJsonCloud, takeVaults } = require('./helpers/composition-postgres-bridge.cjs');
 const { createPostgresSessionPort } = require('../identity-store');
 const { createSessionPoolDouble } = require('./helpers/session-fixtures.cjs');
 
@@ -67,7 +67,7 @@ function installFakeCutover(stateDir, { pool, sends, errors, sessionResponses, o
     const config = await prepareCutover(options);
     const express = require('express');
     const authPath = path.join(stateDir, 'accounts-data.json');
-    const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+    const initialAuth = takeVaults(JSON.parse(fs.readFileSync(authPath, 'utf8')), pool.vaults);
     const runtime = fakePersistence({ auth: initialAuth });
     const uninstallJson = bridge.install({
       fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),

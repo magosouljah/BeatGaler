@@ -221,19 +221,18 @@ test('flush §6.2: el fallo del reintento BGR03 llega al llamador a través de l
   await assert.rejects(runtime.flush(), error => error === runtime.poisoned);
 });
 
-test('rechazo en origen §6.2.1: recoverMissing no verifica ni toca Telegram si el rebind está prohibido (PASS 10)', async () => {
-  let verified = 0;
+test('rechazo en origen §6.2.1: el núcleo nunca sustituye un vault ni toca Telegram si ya existe (PASS 10)', async () => {
+  const unexpected = async () => assert.fail('operación inesperada');
+  const vault = { telegram_chat_id: '-1001' };
   const lifecycle = createUserStorageLifecycle({
-    validateStoredChatId: (v) => v, createPrivateUserStorageGroup: async () => ({ botApiChatId: '-2', title: 't' }),
-    verifyPrivateUserStorageGroup: async () => { verified += 1; return { status: 'missing', definitive: true }; },
-    ensurePrivateUserStorageBotAbsent: async () => {}, masterStorageReady: () => true, storageGroupLimit: 10, getProvisionedStorageCount: () => 0,
-    saveAuthData: () => {}, clearStorageBindingsForUser: () => {}, rebindStorageBindingsForUser: () => {}, ensureEmptyIndexForStorage: async () => {},
-    assertVaultRebindAllowed: async ({ userId }) => { if (userId === 'native') throw new authority.CatalogAuthorityError('CATALOG_VAULT_REBIND_FORBIDDEN', 409, 'rebind'); return { native: false }; },
+    validateStoredChatId: (v) => v, createPrivateUserStorageGroup: unexpected, verifyPrivateUserStorageGroup: unexpected,
+    ensurePrivateUserStorageBotAbsent: unexpected, masterStorageReady: () => assert.fail('no consulta MASTER'), storageGroupLimit: 10,
+    vaults: { read: async () => vault, flush: unexpected, begin: unexpected, assign: unexpected, cancel: unexpected },
+    ensureEmptyIndexForStorage: unexpected,
   });
-  const user = { id: 'native', storageChatId: '-1001' };
-  await assert.rejects(lifecycle.recoverMissing(user, { expectedStorageChatId: '-1001' }), /CATALOG_VAULT_REBIND_FORBIDDEN/);
-  assert.equal(verified, 0);
-  assert.equal(user.storageChatId, '-1001');
+  // E4c retiró `recoverMissing`: solo `rebind-chat` cambia el chat de un vault.
+  assert.equal(lifecycle.recoverMissing, undefined);
+  assert.equal(await lifecycle.ensureAssigned({ id: 'native', storageChatId: '-1009' }), vault);
   const { assertVaultRebindAllowedIfConfigured } = require('../../catalog-boot');
   assert.deepEqual(await assertVaultRebindAllowedIfConfigured(null, { userId: 'x' }), { native: false, configured: false });
 });

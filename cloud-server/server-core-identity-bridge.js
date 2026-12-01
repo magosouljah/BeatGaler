@@ -52,9 +52,6 @@ function createIdentityBridge(core = {}) {
           passwordSalt: input.passwordSalt || null,
           passwordHash: input.passwordHash || null,
           createdAt: Number(input.createdAt || Date.now()),
-          storageChatId: input.storageChatId == null ? null : String(input.storageChatId),
-          storageChatTitle: input.storageChatTitle || null,
-          storageCreatedAt: input.storageCreatedAt || null,
           providers: {},
         };
         ensurePlanState(user, { newAccount: false });
@@ -70,9 +67,6 @@ function createIdentityBridge(core = {}) {
         if (input.passwordHash !== undefined) user.passwordHash = input.passwordHash || null;
         if (input.passwordSalt !== undefined) user.passwordSalt = input.passwordSalt || null;
         if (input.createdAt != null) user.createdAt = Number(input.createdAt) || user.createdAt;
-        if (input.storageChatId !== undefined) user.storageChatId = input.storageChatId == null ? null : String(input.storageChatId);
-        if (input.storageChatTitle !== undefined) user.storageChatTitle = input.storageChatTitle || null;
-        if (input.storageCreatedAt !== undefined) user.storageCreatedAt = input.storageCreatedAt || null;
       }
 
       user.providers = user.providers || {};
@@ -87,7 +81,7 @@ function createIdentityBridge(core = {}) {
       }
       beatGalerUsers.set(nextUsername, user);
       // Sin persistir, el almacén (accountsSnapshot) conserva el email anterior y el inicio de sesión con el nuevo falla.
-      const result = { userId: user.id, username: user.username, storageReady: Boolean(user.storageChatId) };
+      const result = { userId: user.id, username: user.username };
       if (provider && providerSubject) {
         const persisted = saveProviderIdentity();
         return persisted ? persisted.then(() => result) : result;
@@ -154,7 +148,6 @@ function createIdentityBridge(core = {}) {
           created: false,
           userId: existingById.id,
           username: existingById.username,
-          storageReady: Boolean(existingById.storageChatId),
         };
       }
 
@@ -187,16 +180,13 @@ function createIdentityBridge(core = {}) {
         passwordSalt,
         passwordHash,
         createdAt: Number(input.createdAt || Date.now()),
-        storageChatId: input.storageChatId == null ? null : String(input.storageChatId),
-        storageChatTitle: input.storageChatTitle || null,
-        storageCreatedAt: input.storageCreatedAt || null,
         providers: input.providers && typeof input.providers === 'object' ? input.providers : {},
       };
       ensurePlanState(user, { newAccount: false });
       beatGalerUsers.set(username, user);
       beatGalerUsersById.set(user.id, user);
       saveAuthData();
-      return { created: true, userId: user.id, username: user.username, storageReady: Boolean(user.storageChatId) };
+      return { created: true, userId: user.id, username: user.username };
     },
 
     adoptAuthoritativeUser(input = {}) {
@@ -233,11 +223,8 @@ function createIdentityBridge(core = {}) {
       current.passwordHash = passwordHash;
       current.passwordSalt = passwordSalt;
       if (input.createdAt != null) current.createdAt = Number(input.createdAt) || current.createdAt;
-      if (input.storageChatId != null) current.storageChatId = String(input.storageChatId);
-      if (input.storageChatTitle != null) current.storageChatTitle = input.storageChatTitle;
-      if (input.storageCreatedAt != null) current.storageCreatedAt = input.storageCreatedAt;
       beatGalerUsers.set(nextUsername, current);
-      return { userId: current.id, username: current.username, storageReady: Boolean(current.storageChatId) };
+      return { userId: current.id, username: current.username };
     },
 
     userState(userId) {
@@ -247,17 +234,13 @@ function createIdentityBridge(core = {}) {
         userId: user.id,
         username: user.username,
         email: user.email || null,
-        storageReady: Boolean(user.storageChatId),
-        storageChatId: user.storageChatId || null,
-        storageChatTitle: user.storageChatTitle || null,
       };
     },
 
     async ensureStorage(userId, options) {
       const user = beatGalerUsersById.get(String(userId || '')) || null;
       if (!user) throw Object.assign(new Error('Activation user is not loaded in this process.'), { code: 'AUTH_BRIDGE_USER_NOT_LOADED' });
-      await ensureUserStorage(user, options);
-      return this.userState(user.id);
+      return ensureUserStorage(user, options);
     },
 
     createSession(userId) {

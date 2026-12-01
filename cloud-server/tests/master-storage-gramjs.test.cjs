@@ -19,7 +19,7 @@ const pinId = Api.channels.UpdatePinnedForumTopic.CONSTRUCTOR_ID;
 const ackId = Api.MsgsAck.CONSTRUCTOR_ID;
 const pingId = Api.Ping.CONSTRUCTOR_ID;
 const dialogsId = Api.messages.GetDialogs.CONSTRUCTOR_ID;
-const account = { username: 'test-user', accountId: 'usr_gramjs' };
+const account = { username: 'test-user', accountId: 'usr_gramjs', async beforeSend() {} };
 const title = 'test-user [BG:usr_gramjs]';
 const success = { title, channelId: '123', botApiChatId: -100123 };
 const timeouts = { connect: 1000, search: 1000, create: 250, topic: 250, close: 250 };
@@ -492,6 +492,7 @@ for (const omission of ['none', 'missing entity', 'missing message', 'duplicate 
         unreadMutedPeersCount: 0, unreadUnmutedPeersCount: 0, unreadMutedMessagesCount: 0, unreadUnmutedMessagesCount: 0,
       });
     }
+    const warn = t.mock.method(console, 'warn', () => {});
     const { sent, dialogRequests } = await fixture(t, recordSuccess, {
       dialogs: request => {
         if (request.limit === 1) return dialogPage(batch.slice(0, 1), omission === 'changing count' ? 100 : 101);
@@ -499,20 +500,19 @@ for (const omission of ['none', 'missing entity', 'missing message', 'duplicate 
         return dialogPage([tail]);
       },
     });
-    if (omission === 'none') {
-      await assert.doesNotReject(async () => assert.deepEqual(await create({ ...account, timeouts }), success));
-    } else if (omission === 'missing message') {
+    // An omission that GramJS hides does not authorize or prevent anything: only the callback decides. An error does stop it.
+    if (omission === 'missing message') {
       await assert.rejects(create({ ...account, timeouts }), {
         name: 'TypeError', creationOutcome: 'not_sent',
       });
     } else {
-      await assert.rejects(create({ ...account, timeouts }), {
-        code: 'STORAGE_RECONCILIATION_INCOMPLETE', creationOutcome: 'not_sent',
-      });
+      await assert.doesNotReject(async () => assert.deepEqual(await create({ ...account, timeouts }), success));
     }
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments), ['none', 'missing message'].includes(omission) ? []
+      : [['[storage] Telegram dialog count does not match the dialogs received.']]);
     assert.deepEqual(dialogRequests.map(frame => frame.request.limit), [1, 100, 100]);
     assert.equal(dialogRequests[2].request.offsetId, 1);
-    assert.equal(sent.length, omission === 'none' ? 1 : 0);
+    assert.equal(sent.length, omission === 'missing message' ? 0 : 1);
   });
 }
 

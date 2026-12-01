@@ -119,7 +119,6 @@ async function start() {
     guards: guardContext,
     sessions,
     writeIdentityProviders: cutover.writeIdentityProviders,
-    writeIdentityVault: cutover.writeIdentityVault,
   });
   const catalogEnv = getRuntimeEnv();
   const catalogContext = Object.freeze({ pool, externalWaitPool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });

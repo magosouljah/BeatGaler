@@ -64,7 +64,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
   const pool = new Pool({ connectionString: url, ssl: false, max: 2, connectionTimeoutMillis: 5000 });
   const workers = [];
 
-  function launch(name, { retryMs, catalogWorker = false, worker = 'accounts-postgres.worker.cjs', args = [], poolMax = 4 } = {}) {
+  function launch(name, { retryMs, catalogWorker = false, worker = 'accounts-postgres.worker.cjs', args = [], poolMax = 4, env: extraEnv = {} } = {}) {
     const stateDir = path.join(root, name);
     fs.mkdirSync(stateDir, { recursive: true });
     const env = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'TZ']
@@ -81,6 +81,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
       DIRECT_DIAGNOSTICS_DIR: path.join(stateDir, 'diag'),
       AWS_CONFIG_FILE: path.join(stateDir, 'no-aws-config'), AWS_SHARED_CREDENTIALS_FILE: path.join(stateDir, 'no-aws-credentials'),
       AWS_EC2_METADATA_DISABLED: 'true',
+      BEATGALER_VAULT_CREATION: 'open', ...extraEnv,
     });
     const preloads = ['catalog-net-guard.cjs', 'no-dotenv.cjs', 'pg-port-guard.cjs'];
     if (catalogWorker) Object.assign(env, {

@@ -4,6 +4,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const { accountsDataPath, sha256String } = require('./auth-helpers');
 const { createJsonInstallations } = require('./identity-installations-json');
+const { createJsonVaults } = require('./identity-vaults-json');
 const { SESSION_TTL_MS } = require('./session-authority');
 
 function failure(code) {
@@ -36,6 +37,8 @@ function createJsonSessionPort({
       sessions: sessions && typeof sessions === 'object' && !Array.isArray(sessions) ? sessions : {},
     };
   }
+
+  const vaults = createJsonVaults({ readUsers: () => read().users, rebindStorage: installations.rebindStorage });
 
   function row(sessionHash, record) {
     const expiresAt = Number(record?.expiresAt || record?.expires_at || 0);
@@ -78,9 +81,13 @@ function createJsonSessionPort({
       const { users, sessions } = read();
       const session = Object.hasOwn(sessions, sessionHash) ? row(sessionHash, sessions[sessionHash]) : null;
       const user = session && users.find(entry => String(entry?.id || '') === session.user_id);
+      const vault = vaults.vaultOf(user);
       return user ? {
         ...session, username: user.username, username_source: user.usernameSource, email: user.email,
         ...installations.ofSession(sessionHash, session, session.user_id),
+        vault_chat_id: vault?.telegram_chat_id ?? null,
+        vault_title: vault?.title ?? null,
+        vault_created_at: vault?.created_at ?? null,
       } : null;
     },
     async issue({ userId, installation, isPasswordOverrideCurrent }) {
@@ -131,9 +138,11 @@ function createJsonSessionPort({
         return installations.unbind({ installationId, userId });
       },
     }),
+    vaults: vaults.operations,
     json: Object.freeze({
       clearInstallationStorage: installations.clearStorage,
       rebindInstallationStorage: installations.rebindStorage,
+      onAssignVault: vaults.onAssign,
       load(sessions) {
         for (const [hash, record] of Object.entries(sessions || {})) {
           if (Number(record?.expiresAt || 0) > now()) records.set(hash, record);

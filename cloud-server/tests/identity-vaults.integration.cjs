@@ -14,6 +14,9 @@ const { createIdentityVaults } = require('../identity-vaults');
 const { applyMigrations, listMigrations } = require('../postgres-migrations');
 const { deterministicId } = require('../legacy-import-executor');
 const { createNativeCli } = require('../catalog/native-cli');
+const { createSessionAuthority } = require('../session-authority');
+const { createUserStorageLifecycle } = require('../user-storage-lifecycle');
+const { createMasterDouble } = require('./helpers/master-double.cjs');
 
 const UNKNOWN = { code: 'IDENTITY_COMMIT_INDETERMINATE' };
 const INVALID = { code: 'SESSION_INVALID' };
@@ -46,9 +49,9 @@ async function waitForLock(observer, applicationName) {
   assert.fail('PostgreSQL no observó un bloqueo pendiente');
 }
 
-function vaults(pool, { txPool = pool, beforeQuery, beforeCommit, ...timeouts } = {}) {
+function vaults(pool, { txPool = pool, beforeQuery, beforeCommit, creationOpen = true, ...timeouts } = {}) {
   const executor = createIdentityTransactions({ pool: txPool });
-  return createIdentityVaults({ pool, transactions: {
+  return createIdentityVaults({ pool, creationOpen, transactions: {
     run(work, options) {
       return executor.run(async tx => {
         const result = await work({
@@ -94,6 +97,12 @@ function loseCommit(pool, mode, afterApplied) {
   return {
     txPool,
     connections: () => connections,
+    // The COMMIT that PostgreSQL receives late.
+    async commit() {
+      const client = orphan;
+      orphan = null;
+      try { assert.equal((await client.query('COMMIT')).command, 'COMMIT'); } finally { client.release(); }
+    },
     async close() {
       if (!orphan) return;
       try { await orphan.query('ROLLBACK'); } finally { orphan.release(); }
@@ -112,7 +121,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
   const A = vaults(a);
   const B = vaults(b);
   let seq = 0;
-  const chat = () => `-100900719925474${String(++seq).padStart(5, '0')}`;
+  const chat = () => `-1001${String(++seq).padStart(9, '0')}`;
   const attempt = async userId => (await a.query(
     'SELECT attempt_id, created_chat_id FROM vault_creations WHERE user_id = $1', [userId],
   )).rows[0];
@@ -233,6 +242,20 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
     );
     assert.deepEqual(results, [{ value: create }, { value: full }]);
     assert.equal(await attempt(second.userId), undefined);
+  });
+
+  await step('con la creación cerrada no se guarda ningún intento; leer, adoptar y cancelar siguen funcionando', async seed => {
+    const user = await seed();
+    const cancelling = await seed();
+    assert.deepEqual(await A.begin(begin(cancelling)), create);
+    const closed = vaults(b, { creationOpen: false });
+    assert.deepEqual(await closed.begin(begin(user)), { status: 'closed' });
+    assert.deepEqual(await closed.begin(begin({ ...cancelling, attemptId: randomUUID() })), pending);
+    assert.equal(await attempt(user.userId), undefined);
+    const input = assign({ ...user, attemptId: undefined });
+    assert.deepEqual(await closed.assign(input), expectedVault(input));
+    assert.deepEqual(await closed.begin(begin(user)), expectedVault(input));
+    assert.equal(await closed.cancel(cancelling), true);
   });
 
   await step('449/450 cuenta usuarios distintos, intentos huérfanos y cuentas con lápida', async (seed, ids) => {
@@ -418,6 +441,144 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
       });
     }
   }
+
+  // R9: PostgreSQL confirma `begin` después de que su autor dejara de esperarlo. Nadie envió nada.
+  for (const when of ['antes del reintento', 'durante la espera']) {
+    await step(`begin confirmado tarde, ${when}: cancel espera el mismo bloqueo y no deja intento`, async seed => {
+      const user = await seed();
+      const fault = loseCommit(b, 'active');
+      try {
+        await assert.rejects(vaults(b, { txPool: fault.txPool, lockTimeoutMs: 300 }).begin(begin(user)), UNKNOWN);
+        assert.equal(await attempt(user.userId), undefined, 'aún sin confirmar');
+        if (when === 'antes del reintento') {
+          await assert.rejects(vaults(b, { lockTimeoutMs: 300 }).cancel(user), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+          await fault.commit();
+          assert.deepEqual(await attempt(user.userId), { attempt_id: user.attemptId, created_chat_id: null });
+          assert.equal(await B.cancel(user), true);
+        } else {
+          const cancelling = observed(B.cancel(user));
+          assert.match(await waitForLock(a, b.options.application_name), /FOR NO KEY UPDATE/);
+          await fault.commit();
+          assert.deepEqual(await cancelling, { value: true });
+        }
+      } finally {
+        await fault.close();
+      }
+      assert.equal(await attempt(user.userId), undefined);
+      assert.deepEqual(await A.begin(begin({ ...user, attemptId: randomUUID() })), create);
+    });
+  }
+
+  await step('cancel con el acuse perdido se puede repetir; nunca borra el intento nuevo de otro proceso', async seed => {
+    const lost = await seed();
+    assert.deepEqual(await A.begin(begin(lost)), create);
+    await assert.rejects(vaults(b, { txPool: loseCommit(b, 'unapplied').txPool }).cancel(lost), UNKNOWN);
+    assert.equal(await B.cancel(lost), true);
+
+    const late = await seed();
+    assert.deepEqual(await A.begin(begin(late)), create);
+    const fault = loseCommit(b, 'active');
+    try {
+      await assert.rejects(vaults(b, { txPool: fault.txPool, lockTimeoutMs: 300 }).cancel(late), UNKNOWN);
+      await fault.commit();
+    } finally {
+      await fault.close();
+    }
+    assert.equal(await B.cancel(late), false, 'ya se había borrado');
+    assert.equal(await attempt(late.userId), undefined);
+
+    // Otro proceso empieza de nuevo entre el COMMIT y el testigo.
+    const raced = await seed();
+    const attemptId = randomUUID();
+    assert.deepEqual(await A.begin(begin(raced)), create);
+    const { txPool } = loseCommit(b, 'applied', async () => {
+      assert.deepEqual(await A.begin(begin({ ...raced, attemptId })), create);
+    });
+    await assert.rejects(vaults(b, { txPool }).cancel(raced), UNKNOWN);
+    assert.equal(await B.cancel(raced), false);
+    assert.deepEqual(await attempt(raced.userId), { attempt_id: attemptId, created_chat_id: null });
+  });
+
+  await step('R3: otro usuario libera el chat entre el INSERT y la lectura; repetir assign guarda vault y evidencia', async seed => {
+    const other = await seed();
+    const user = await seed();
+    const input = assign(user);
+    assert.deepEqual(await A.assign({ ...input, ...other, attemptId: undefined }).then(result => result.status), 'assigned');
+    assert.deepEqual(await A.begin(begin(user)), create);
+    let freed = false;
+    const racing = vaults(b, { beforeQuery: async (_tx, sql) => {
+      if (freed || !sql.includes(' AS other_owner')) return;
+      freed = true;
+      await a.query('DELETE FROM vaults WHERE user_id = $1', [other.userId]);
+    } });
+    await assert.rejects(racing.assign(input), ABORTED);
+    assert.deepEqual(await attempt(user.userId), { attempt_id: user.attemptId, created_chat_id: null }, 'la evidencia se revirtió');
+    assert.deepEqual(await racing.assign(input), expectedVault(input));
+    assert.deepEqual(await attempt(user.userId), { attempt_id: user.attemptId, created_chat_id: input.chatId });
+  });
+
+  await step('R2/R3: el ciclo de vida recupera ambos casos con los plazos de producción y un solo envío', async seed => {
+    const user = await seed();
+    const account = { id: user.userId, username: 'lifecycle' };
+    const groupChat = chat();
+    let sends = 0;
+    let send = async () => {};
+    const authority = api => createSessionAuthority({ vaults: { ...api, flush: async () => {} } }).vaults;
+    const production = options => createIdentityVaults({
+      pool: b, transactions: createIdentityTransactions({ pool: b }), creationOpen: true, ...options,
+    });
+    const lifecycle = api => createUserStorageLifecycle({
+      validateStoredChatId: Number, masterStorageReady: () => true, storageGroupLimit: 450, vaults: authority(api),
+      createPrivateUserStorageGroup: createMasterDouble({
+        async send() { sends += 1; await send(); return { botApiChatId: Number(groupChat) }; },
+      }),
+      verifyPrivateUserStorageGroup: async () => {}, ensurePrivateUserStorageBotAbsent: async () => {},
+      ensureEmptyIndexForStorage: async () => null, logger: { warn() {} },
+    });
+
+    // `begin` queda sin acuse, con su transacción abierta. El primer `cancel` no obtiene el bloqueo. Después se confirma.
+    const fault = loseCommit(b, 'active');
+    const cancels = [];
+    const orphaned = production({ transactions: createIdentityTransactions({ pool: fault.txPool }) });
+    try {
+      await assert.rejects(lifecycle({ ...production(), begin: orphaned.begin, async cancel(input) {
+        const result = await observed(production().cancel(input));
+        cancels.push(result.error?.code ?? result.value);
+        if (cancels.length === 1) await fault.commit();
+        if (result.error) throw result.error;
+        return result.value;
+      } }).ensureAssigned(account), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+    } finally {
+      await fault.close();
+    }
+    assert.deepEqual(cancels, ['SESSION_AUTHORITY_UNAVAILABLE', true]);
+    assert.equal(sends, 0);
+    assert.equal(await attempt(user.userId), undefined);
+
+    // Con el grupo creado, otra transacción bloquea al usuario más que `lock_timeout`. `assign` se repite.
+    const blocker = await a.connect();
+    const assigns = [];
+    send = async () => {
+      await blocker.query('BEGIN');
+      await blocker.query(userLock, [user.userId]);
+    };
+    try {
+      const vault = await lifecycle({ ...production(), async assign(input) {
+        assigns.push(input);
+        const result = await observed(production().assign(input));
+        if (assigns.length === 1) await blocker.query('COMMIT');
+        if (result.error) throw result.error;
+        return result.value;
+      } }).ensureAssigned(account);
+      assert.equal(vault.telegram_chat_id, groupChat);
+    } finally {
+      try { await blocker.query('ROLLBACK'); } finally { blocker.release(); }
+    }
+    assert.equal(assigns.length, 2);
+    assert.deepEqual(assigns[0], assigns[1]);
+    assert.equal(sends, 1);
+    assert.equal(await attempt(user.userId).then(row => row.created_chat_id), groupChat);
+  });
 
   await step('acuse aplicado de assign con conflicto o lápida: se acredita la evidencia antes de responder', async seed => {
     const owner = await seed();

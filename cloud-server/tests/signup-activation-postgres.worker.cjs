@@ -10,6 +10,7 @@ const { createPendingSignupService } = require('../pending-signup-service');
 const { createSignupActivationCoordinator } = require('../signup-activation-coordinator');
 const { createPostgresSessionPort } = require('../identity-store');
 const { createSessionAuthority } = require('../session-authority');
+const { createUserStorageLifecycle } = require('../user-storage-lifecycle');
 
 async function main() {
   const groups = JSON.parse(process.env.TEST_TELEGRAM_GROUPS || '[]');
@@ -55,7 +56,7 @@ async function main() {
   process.env.BEATGALER_MASTER_SESSION = 'activation-test-session';
   process.env.TELEGRAM_API_ID = '12345';
   process.env.TELEGRAM_API_HASH = 'activation-test-hash';
-  const { createPrivateUserStorageGroup } = require('../master-storage');
+  const masterStorage = require('../master-storage');
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: false, max: 6 });
   const pepper = 'activation-integration-pepper-32-bytes';
   const runtime = createPendingSignupRuntime({ pool, keyring: { key: Buffer.alloc(32, 7), keyVersion: 1 },
@@ -66,25 +67,19 @@ async function main() {
     adoptOrCreatePasswordUser() { throw new Error('durable user was not found after restart'); },
     adoptAuthoritativeUser(input) {
       local = { id: input.id, username: input.username, email: input.email,
-        passwordHash: input.passwordHash, passwordSalt: input.passwordSalt,
-        storageChatId: input.storageChatId || null, storageChatTitle: input.storageChatTitle || null };
+        passwordHash: input.passwordHash, passwordSalt: input.passwordSalt };
     },
-    async ensureStorage(_userId, { beforeCreate }) {
-      await beforeCreate();
-      const created = await createPrivateUserStorageGroup({ username: local.username, accountId: local.id });
-      local.storageChatId = String(created.botApiChatId);
-      local.storageChatTitle = created.title;
-    },
+    ensureStorage: (_userId, options) => storage.ensureAssigned(local, options),
     createSession: userId => sessions.issue({ userId }),
     async publicPayload(_userId, token) { return { token }; },
   };
-  async function flushAuthority() {
-    if (!local) return;
-    if (local.storageChatId) await pool.query(`INSERT INTO vaults(id,user_id,telegram_chat_id,title)
-      VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING`,
-    [`vault_${local.id}`, local.id, local.storageChatId, local.storageChatTitle]);
-  }
-  const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority }));
+  // The user is already durable, so this process has no legacy write.
+  async function flushAuthority() {}
+  const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority, vaultCreationOpen: true }));
+  const storage = createUserStorageLifecycle({
+    ...masterStorage, validateStoredChatId: Number, storageGroupLimit: 450, vaults: sessions.vaults,
+    ensureEmptyIndexForStorage: async () => null, logger: { warn() {} },
+  });
   try {
     const coordinator = createSignupActivationCoordinator({ pool, service, getBridge: () => bridge,
       flushAuthority,

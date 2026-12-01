@@ -10,7 +10,7 @@ const {
   assertIdentityReaderInjected, assertIdentityWriterInjected, assertSessionAuthorityInjected,
 } = require('./identity-reader-guard');
 const { createJsonSessionPort } = require('./identity-sessions-json');
-const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable } = require('./session-authority');
+const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable, sessionVault } = require('./session-authority');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -728,11 +728,12 @@ function createAccountLifecycleRuntime({
     const result = consumeReauth(req, String(req?.body?.reauthToken || req?.headers?.['x-beatgaler-reauth'] || ''));
     if (!result.ok) return res.status(401).json({ error: 'Recent reauthentication is required.', code: result.code });
     const user = result.info.user;
+    const vault = sessionVault(requestSession(req).record);
     const providers = Object.entries(user.providers || {}).map(([provider, value]) => sanitizedProvider(provider, value)).filter(Boolean);
     const linkedInstallations = installationIds.map(installationId => ({
       installation_id: installationId,
-      storage_chat_id: user.storageChatId ? Number(user.storageChatId) : null,
-      storage_chat_title: user.storageChatTitle || user.username || null,
+      storage_chat_id: vault ? Number(vault.telegram_chat_id) : null,
+      storage_chat_title: vault?.title || user.username || null,
     }));
     const receiptId = `export_${randomBytes(12).toString('hex')}`;
     addNotification(result.info.userId, 'account_exported', { receipt_id: receiptId });

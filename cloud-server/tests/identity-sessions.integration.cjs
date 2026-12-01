@@ -174,7 +174,21 @@ test('autoridad de sesiones entre dos pools de PostgreSQL efímero', { timeout: 
     const hash = sha256String(await A.issue({ userId }));
     const resolved = await B.resolve(hash);
     assert.deepEqual(resolved, { user_id: userId, username: userId, username_source: 'beatgaler', email: `${userId}@example.test`,
-      expires_at: resolved.expires_at, installation_id: null, installation_linked_at: null });
+      expires_at: resolved.expires_at, installation_id: null, installation_linked_at: null,
+      vault_chat_id: null, vault_title: null, vault_created_at: null });
+    // El vault llega con la misma consulta, siempre el que está confirmado.
+    const createdAt = new Date('2026-12-01T12:34:56.789Z');
+    await a.query('INSERT INTO vaults (id, user_id, telegram_chat_id, title, created_at) VALUES ($1, $1, $2, $3, $4)',
+      [userId, '-1004500460001', 'Vault', createdAt]);
+    const vaultOf = async () => {
+      const { vault_chat_id: chat, vault_title: title, vault_created_at: created } = await B.resolve(hash);
+      return [chat, title, created];
+    };
+    assert.deepEqual(await vaultOf(), ['-1004500460001', 'Vault', createdAt]);
+    await a.query("UPDATE vaults SET telegram_chat_id = '-1004500460002', title = NULL WHERE user_id = $1", [userId]);
+    assert.deepEqual(await vaultOf(), ['-1004500460002', null, createdAt]);
+    await a.query('DELETE FROM vaults WHERE user_id = $1', [userId]);
+    assert.deepEqual(await vaultOf(), [null, null, null]);
     const [{ created_at, expires_at }] = await B.list(userId);
     assert.equal(expires_at - created_at, 30 * 24 * 60 * 60 * 1000);
     assert.deepEqual(expires_at, resolved.expires_at);

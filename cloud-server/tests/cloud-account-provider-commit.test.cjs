@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
-const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
+const { preparePostgresBridgeForJsonCloud, takeVaults } = require('./helpers/composition-postgres-bridge.cjs');
 const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 const { decryptSecretFromStorage, encryptSecretForStorage } = require('../secret-envelope');
 
@@ -132,7 +132,8 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
         cutover.prepareControlPlaneCutover = async options => {
           const config = await prepareCutover(options);
           const authPath = path.join(stateDir, 'accounts-data.json');
-          const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+          const sessions = createMemorySessionPort();
+          const initialAuth = takeVaults(JSON.parse(fs.readFileSync(authPath, 'utf8')), sessions.vaultRows);
           const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key, keyVersion } });
           await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
           const prepareProviderWrite = createPostgresProviderWriter(runtime.cryptoConfig, initialAuth);
@@ -147,7 +148,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
             return originalSend.call(this, body);
           };
           return {
-            ...config, readIdentity: uninstall.readIdentity, identitySessions: createMemorySessionPort(),
+            ...config, readIdentity: uninstall.readIdentity, identitySessions: sessions,
             writeIdentityProviders: uninstall.commitAuth,
           };
         };

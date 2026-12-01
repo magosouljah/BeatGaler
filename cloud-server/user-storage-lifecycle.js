@@ -1,5 +1,9 @@
 "use strict";
 
+const { randomUUID } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
+const { VAULT_OPERATIONS } = require("./session-authority");
+
 const DEFINITIVE_MISSING_STORAGE_RE = /could not be found|group chat was deleted|supergroup chat was deleted|CHANNEL_INVALID|CHANNEL_PRIVATE|peer id invalid/i;
 
 function storageErrorMessage(error) {
@@ -10,6 +14,24 @@ function isDefinitiveMissingStorageError(error) {
   return DEFINITIVE_MISSING_STORAGE_RE.test(storageErrorMessage(error));
 }
 
+// Only these outcomes prove that Telegram created nothing.
+const NOTHING_CREATED = new Set(["not_sent", "definitive_rejection"]);
+
+// The window must outlast an orphaned transaction. PostgreSQL ends it, and frees its user lock, after the 5 s of
+// idle_in_transaction_session_timeout.
+const COMMAND_RETRY = Object.freeze({ windowMs: 10_000, delayMs: 500 });
+
+// Runs `check` until it settles or the signal aborts. Nothing may follow an aborted check, even if it finishes later.
+async function beforeAbort(signal, check) {
+  const aborted = new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  await Promise.race([aborted, Promise.resolve().then(check)]);
+  signal.throwIfAborted();
+}
+
+// `vaults` (PostgreSQL, or JSON in development) is the only authority for the chat of an account. Nothing here is kept as
+// one: every call starts with a vault that the authority returned, and ends with one that it confirmed.
 function createUserStorageLifecycle({
   validateStoredChatId,
   createPrivateUserStorageGroup,
@@ -18,19 +40,15 @@ function createUserStorageLifecycle({
   masterStorageReady,
   managerBotUsername = "",
   storageGroupLimit,
-  getProvisionedStorageCount,
-  saveAuthData,
-  writeIdentityVault,
-  clearStorageBindingsForUser,
-  rebindStorageBindingsForUser,
+  vaults,
   ensureEmptyIndexForStorage,
-  // T05-N (NATIVO r2.1 §6.2.1): rechazo en origen. Un vault con biblioteca POSTGRES no cambia de chat sin rebind-chat.
-  assertVaultRebindAllowed = async () => ({ native: false }),
   now = () => Date.now(),
+  retry = COMMAND_RETRY,
   logger = console,
 } = {}) {
-  // user ID -> { result, refused }. `refused` means that this flight's own `beforeCreate` rejected, so it requested no
-  // group. That only concerns its caller. The rejection can be any value, so it cannot carry this itself.
+  // user ID -> { result, refused }. This only avoids a second MASTER client for the user in this process. `refused`
+  // means that this flight's own `beforeCreate` failed, so it sent nothing. That only concerns its caller. The
+  // rejection can be any value, so it cannot carry this itself.
   const provisioningFlights = new Map();
 
   const requiredFunctions = {
@@ -39,11 +57,8 @@ function createUserStorageLifecycle({
     verifyPrivateUserStorageGroup,
     ensurePrivateUserStorageBotAbsent,
     masterStorageReady,
-    getProvisionedStorageCount,
-    saveAuthData,
-    clearStorageBindingsForUser,
-    rebindStorageBindingsForUser,
     ensureEmptyIndexForStorage,
+    ...Object.fromEntries(VAULT_OPERATIONS.map(name => [`vaults.${name}`, vaults?.[name]])),
   };
   for (const [name, value] of Object.entries(requiredFunctions)) {
     if (typeof value !== "function") throw new TypeError(`${name} must be a function.`);
@@ -58,122 +73,181 @@ function createUserStorageLifecycle({
     return id;
   }
 
-  function assignedAccount(user) {
-    const storageChatId = validateStoredChatId(user?.storageChatId);
-    return {
-      telegramUserId: storageChatId,
-      storageChatId,
-      storageChatTitle: user?.storageChatTitle,
-    };
+  // This validation is local: no MASTER client, dialogs scan or manager cleanup.
+  function usable(vault) {
+    validateStoredChatId(vault.telegram_chat_id);
+    return vault;
   }
 
-  async function withProvisioningFlight(user, operation) {
-    const key = userKey(user);
-    const existing = provisioningFlights.get(key);
-    if (existing) return existing.result;
+  // Repeats an idempotent command, without a client between attempts. Only SESSION_INVALID is final: the authority
+  // answers every lock, pool or uncertain COMMIT failure with one code.
+  async function persist(command) {
+    const end = performance.now() + retry.windowMs;
+    for (;;) {
+      try {
+        return await command();
+      } catch (error) {
+        if (error?.code === "SESSION_INVALID" || performance.now() + retry.delayMs >= end) throw error;
+      }
+      await delay(retry.delayMs);
+    }
+  }
 
-    const flight = { refused: false };
-    flight.result = Promise.resolve().then(() => operation(flight));
-    provisioningFlights.set(key, flight);
+  // Another writer got there first. Any leftover group and its evidence stay for review.
+  async function currentVault(userId) {
+    const vault = await vaults.read(userId);
+    if (!vault) throw new Error("Private storage could not be assigned to this account.");
+    return vault;
+  }
+
+  // Without this, an attempt that sent nothing would block the account. If it cannot be removed, it stays.
+  async function cancelAttempt(input) {
     try {
-      return await flight.result;
-    } finally {
-      if (provisioningFlights.get(key) === flight) provisioningFlights.delete(key);
+      await persist(() => vaults.cancel(input));
+    } catch {
+      logger.warn?.("[storage] an unused vault creation attempt could not be cancelled and needs review.");
     }
   }
 
-  // `beforeCreate` runs right before the Telegram group is created. If it rejects, nothing is created.
-  async function provisionUnassigned(user, flight, { beforeCreate } = {}) {
-    if (user.storageChatId) {
-      assignedAccount(user);
-      return user;
+  function refusalFor(status) {
+    if (status === "full") {
+      return `Master Telegram storage account is full (${storageGroupLimit} user groups). Add master account #2 before registering more users.`;
     }
+    if (status === "closed") return "New private storage cannot be created at the moment.";
+    if (status === "pending") {
+      logger.warn?.("[storage] a vault creation attempt is still unresolved: its group was not found.");
+      return "A previous creation of this private storage has not been confirmed yet.";
+    }
+    return "Private storage creation was not authorized.";
+  }
 
-    const used = Number(getProvisionedStorageCount());
-    if (!Number.isSafeInteger(used) || used < 0) {
-      throw new Error("Provisioned storage count is invalid.");
-    }
-    if (used >= storageGroupLimit) {
-      throw new Error(`Master Telegram storage account is full (${storageGroupLimit} user groups). Add master account #2 before registering more users.`);
-    }
+  // `beforeCreate` is the caller's own check. It runs after an empty search, right before `begin`.
+  async function provision(user, userId, flight, beforeCreate) {
     if (!masterStorageReady()) {
       throw new Error("Master Telegram storage account is not configured. Run: node setup-master-account.js");
     }
+    // Until E5, the account itself can still be waiting in the legacy queue.
+    await vaults.flush();
 
+    // A new ID for the only `begin` of this flight. `begun` is null until it is called, and "unknown" until it answers.
+    const attempt = { userId, attemptId: randomUUID() };
+    let begun = null;
+    let authorized = false;
+    let callback;
+
+    async function authorize(signal) {
+      if (beforeCreate) {
+        try {
+          await beforeAbort(signal, beforeCreate);
+        } catch (error) {
+          flight.refused = true;
+          throw error;
+        }
+      }
+      signal.throwIfAborted();
+      begun = "unknown";
+      try {
+        ({ status: begun } = await vaults.begin({ ...attempt, limit: storageGroupLimit }));
+      } catch (error) {
+        if (error?.code === "SESSION_INVALID") begun = "deleted";
+        throw error;
+      }
+      signal.throwIfAborted();
+      if (begun !== "create") throw new Error(refusalFor(begun));
+      authorized = true;
+    }
+
+    let group;
     try {
-      await beforeCreate?.();
+      group = await createPrivateUserStorageGroup({
+        username: user.username,
+        accountId: userId,
+        beforeSend: ({ signal }) => {
+          callback = authorize(signal);
+          return callback;
+        },
+      });
     } catch (error) {
-      flight.refused = true;
+      // MASTER is sealed, so nothing else can be sent. After a deadline, `begin` may still be running and commit later:
+      // wait for it before deciding. Its own deadline bounds this wait, and an aborted `beforeCreate` is abandoned.
+      await callback?.catch(() => {});
+      if (begun === "assigned") return currentVault(userId);
+      const nothingCreated = !authorized || NOTHING_CREATED.has(error?.creationOutcome);
+      if (nothingCreated && (begun === "create" || begun === "unknown")) await cancelAttempt(attempt);
       throw error;
     }
-    const created = await createPrivateUserStorageGroup({ username: user.username, accountId: user.id });
-    user.storageChatId = String(created.botApiChatId);
-    user.storageChatTitle = created.title;
-    user.storageCreatedAt = now();
-    assignedAccount(user);
-    if (writeIdentityVault) await saveAuthData(writeIdentityVault);
-    else saveAuthData();
-    await rebindStorageBindingsForUser(user);
 
-    await ensureEmptyIndexForStorage(assignedAccount(user));
-    return user;
+    // MASTER only asks for authorization after an empty search. So if it was given, this group comes from that send. A
+    // group found by the search can belong to an older attempt, and never carries this one.
+    const input = {
+      userId, chatId: String(group.botApiChatId), title: group.title, createdAt: now(),
+      ...(authorized && { attemptId: attempt.attemptId }),
+    };
+    const { status, vault } = await persist(() => vaults.assign(input));
+    if (status === "assigned") return vault;
+    logger.warn?.("[storage] a vault assignment conflicted: the confirmed vault was kept.");
+    return currentVault(userId);
   }
 
-  async function ensureAssigned(user, options) {
-    // Once the chat is in memory, concurrent callers still wait for its COMMIT.
-    const pending = provisioningFlights.get(String(user?.id || "").trim());
-    if (pending && (writeIdentityVault || !user.storageChatId)) {
-      // Callers share every result, except another caller's own refusal. That flight has already ended, so one of them
-      // starts the next one with its own check. A failure during or after the creation is never repeated here.
-      return pending.result.catch(error => {
-        if (!pending.refused) throw error;
-        return ensureAssigned(user, options);
-      });
-    }
-    if (user?.storageChatId) {
-      // Login/session restore trusts the durable assignment. This validation is
-      // deliberately local: no MASTER client, dialogs scan or manager cleanup.
-      assignedAccount(user);
-      return user;
-    }
+  async function launch(user, userId, flight, beforeCreate) {
+    const vault = usable(await provision(user, userId, flight, beforeCreate));
+    await ensureEmptyIndexForStorage(vault);
+    return vault;
+  }
 
-    return withProvisioningFlight(user, async flight => {
-      // Re-check after joining the flight so concurrent first-use calls cannot
-      // create two vaults for the same account.
-      if (user.storageChatId) {
-        assignedAccount(user);
-        return user;
+  function startFlight(user, userId, beforeCreate) {
+    const flight = { refused: false };
+    provisioningFlights.set(userId, flight);
+    flight.result = Promise.resolve()
+      .then(() => launch(user, userId, flight, beforeCreate))
+      .finally(() => provisioningFlights.delete(userId));
+    return flight;
+  }
+
+  // Returns the vault that the authority confirmed. `vault` is the one that it returned for this same request, if any.
+  async function ensureAssigned(user, { vault = null, beforeCreate } = {}) {
+    const userId = userKey(user);
+    for (;;) {
+      const current = vault ?? await vaults.read(userId);
+      if (current) return usable(current);
+      const joined = provisioningFlights.get(userId);
+      const flight = joined ?? startFlight(user, userId, beforeCreate);
+      try {
+        return await flight.result;
+      } catch (error) {
+        // Callers share every result, except another caller's own refusal. That flight has ended and sent nothing, so
+        // each of them reads the authority again, and one starts the next flight with its own check.
+        if (!joined || !flight.refused) throw error;
       }
-      return provisionUnassigned(user, flight, options);
-    });
+    }
   }
 
-  async function verifyForRecovery(user, { cleanupManagerBot = true } = {}) {
-    if (!user?.storageChatId) return { status: "unprovisioned", definitive: false };
+  async function verifyForRecovery({ username, vault }, { cleanupManagerBot = true } = {}) {
+    if (!vault) return { status: "unprovisioned", definitive: false };
 
-    const account = assignedAccount(user);
+    const account = usable(vault);
     if (!masterStorageReady()) {
       return { status: "unavailable", definitive: false, account };
     }
 
     try {
-      await verifyPrivateUserStorageGroup({ botApiChatId: user.storageChatId });
+      await verifyPrivateUserStorageGroup({ botApiChatId: vault.telegram_chat_id });
     } catch (error) {
       if (isDefinitiveMissingStorageError(error)) {
         return { status: "missing", definitive: true, account, error: storageErrorMessage(error) };
       }
-      logger.warn?.(`[storage] vault verification unavailable for @${user.username}:`, storageErrorMessage(error));
+      logger.warn?.(`[storage] vault verification unavailable for @${username}:`, storageErrorMessage(error));
       return { status: "unavailable", definitive: false, account, error: storageErrorMessage(error) };
     }
 
     if (cleanupManagerBot && managerBotUsername) {
       try {
         await ensurePrivateUserStorageBotAbsent({
-          botApiChatId: user.storageChatId,
+          botApiChatId: vault.telegram_chat_id,
           botUsername: managerBotUsername,
         });
       } catch (error) {
-        logger.warn?.(`[storage] manager-bot cleanup deferred for @${user.username}:`, storageErrorMessage(error));
+        logger.warn?.(`[storage] manager-bot cleanup deferred for @${username}:`, storageErrorMessage(error));
         return { status: "healthy", definitive: false, account, maintenanceDeferred: true };
       }
     }
@@ -181,39 +255,9 @@ function createUserStorageLifecycle({
     return { status: "healthy", definitive: false, account };
   }
 
-  async function recoverMissing(user, { expectedStorageChatId } = {}) {
-    const expected = String(expectedStorageChatId || "").trim();
-    if (!expected) throw new Error("Controlled storage recovery requires expectedStorageChatId.");
-
-    return withProvisioningFlight(user, async flight => {
-      const current = String(user?.storageChatId || "").trim();
-      if (current !== expected) {
-        throw new Error("Storage assignment changed before recovery; refusing stale recovery.");
-      }
-
-      // Rechazo en origen antes de cualquier verificación o efecto en Telegram: CATALOG_VAULT_REBIND_FORBIDDEN.
-      await assertVaultRebindAllowed({ userId: userKey(user), fromChatId: current });
-
-      const verification = await verifyForRecovery(user, { cleanupManagerBot: false });
-      if (verification.status !== "missing" || verification.definitive !== true) {
-        throw new Error(`Storage recovery requires a definitive missing-vault verification; got ${verification.status}.`);
-      }
-
-      user.storageChatId = null;
-      user.storageChatTitle = null;
-      user.storageCreatedAt = null;
-      if (writeIdentityVault) await saveAuthData(writeIdentityVault);
-      else saveAuthData();
-      await clearStorageBindingsForUser(user);
-
-      return provisionUnassigned(user, flight);
-    });
-  }
-
   return {
     ensureAssigned,
     verifyForRecovery,
-    recoverMissing,
   };
 }
 

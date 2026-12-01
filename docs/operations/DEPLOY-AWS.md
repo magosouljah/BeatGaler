@@ -62,6 +62,14 @@ systemctl restart beatgaler-cloud beatgaler-catalog-worker
 | `BEATGALER_CATALOG_JOURNAL_DIR` (eliminación física) | — | **no configurado** (deshabilitada a propósito) |
 | Pool de bots | Bot20 `managed:false` | Bot01–03 gestionados por MANAGER (`getManagedBotToken`) |
 
+## Creación de grupos de Telegram
+
+- `BEATGALER_VAULT_CREATION` abre o cierra **solo la creación** del grupo privado de cada cuenta. Solo `open` la abre. Sin valor, o con cualquier otro, está **cerrada**, y el Cloud lo avisa al arrancar (`[storage] vault creation is closed`). Se lee al arrancar, así que cada cambio exige reiniciar el Cloud. No hay ninguna ruta HTTP para cambiarla.
+- Cerrada, las cuentas con grupo funcionan igual, y si la búsqueda en Telegram encuentra un grupo existente, se asigna. Una cuenta nueva no termina su alta ni su primer inicio de sesión: recibe un error temporal y puede reintentar.
+- **Antes de arrancar el Cloud sobre una base restaurada** (copia lógica o completa, también de un punto anterior), quitar `open`. La copia lógica **no incluye** `vault_creations`, y una copia completa antigua puede haber perdido intentos posteriores. Sin ellos, una cuenta podría recibir un segundo grupo. Con un Cloud ya arrancado y abierto, primero hay que pararlo.
+- Para volver a abrirla: inventario de los grupos de MASTER con los escritores parados (unión de carpetas), comprobación de los intentos y autorización. **E8 fija y ensaya ese procedimiento.** Lo mismo vale para la primera apertura. Nunca borrar a mano filas de `vault_creations` ni grupos.
+- Si el log repite `a vault creation attempt is still unresolved`, hay una cuenta con un intento sin resolver: hay que buscar su grupo, no crear otro.
+
 ## Restauración de PostgreSQL
 
 Procedimiento, alcance y pasos pendientes de verificar: [POSTGRES-RESTORE.md](POSTGRES-RESTORE.md).

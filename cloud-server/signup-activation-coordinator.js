@@ -67,9 +67,6 @@ function authoritativeBridgeInput(row) {
     passwordHash: row.password_hash || null,
     passwordSalt: row.password_salt || null,
     createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
-    storageChatId: row.telegram_chat_id || null,
-    storageChatTitle: row.vault_title || null,
-    storageCreatedAt: row.vault_created_at ? new Date(row.vault_created_at).getTime() : null,
   };
 }
 
@@ -83,6 +80,11 @@ async function loadAuthoritativeUser(client, userId) {
     LIMIT 1
   `, [String(userId)]);
   return result.rows[0] || null;
+}
+
+// The same shape as `vaults.read`, so the activation reads its vault with the client it already holds.
+function authoritativeVault({ telegram_chat_id, vault_title, vault_created_at }) {
+  return telegram_chat_id ? { telegram_chat_id, title: vault_title, created_at: vault_created_at } : null;
 }
 
 async function loadEmailOwner(client, email) {
@@ -255,10 +257,12 @@ function createSignupActivationCoordinator({
         const authoritative = await loadAuthoritativeUser(client, userId);
         if (!authoritative) throw coded('Activation user disappeared before storage provisioning.', 'AUTH_USER_DURABILITY_FAILED');
         bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
-        await bridge.ensureStorage(userId, { beforeCreate: beforeEffect });
+        // The ledger only records progress: the vault authority decides whether to create a group. This client has no open
+        // transaction, so the authority never waits for a row that this activation locks, and nothing else needs its lock.
+        await bridge.ensureStorage(userId, { vault: authoritativeVault(authoritative), beforeCreate: beforeEffect });
         await flushAuthority();
         const durable = await loadAuthoritativeUser(client, userId);
-        if (!durable?.telegram_chat_id) throw coded('Vault was not durable after control-plane flush.', 'AUTH_VAULT_DURABILITY_FAILED');
+        if (!durable?.telegram_chat_id) throw coded('Vault was not durable after its assignment.', 'AUTH_VAULT_DURABILITY_FAILED');
         return { user_id: userId, telegram_chat_id: String(durable.telegram_chat_id) };
       });
       // A DONE ledger row skips its work after restart. Reload the durable

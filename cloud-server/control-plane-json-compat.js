@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { installVirtualIdentity } = require('./identity-store');
+const { assertWithoutVaults, installVirtualIdentity } = require('./identity-store');
 
 function normalize(filePath) {
   return path.resolve(String(filePath));
@@ -73,8 +73,8 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     const encoding = typeof options === 'string' ? options : options?.encoding || 'utf8';
     const value = Buffer.isBuffer(data) ? data.toString(encoding) : String(data);
     // Validate before accepting a virtual write. A malformed in-memory snapshot
-    // must fail synchronously instead of poisoning PostgreSQL later.
-    JSON.parse(value);
+    // must fail synchronously instead of poisoning PostgreSQL later. So must a vault, before any copy changes.
+    assertWithoutVaults(JSON.parse(value));
     staged.set(resolved, value);
     return undefined;
   };

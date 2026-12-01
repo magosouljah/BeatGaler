@@ -46,7 +46,7 @@ async function main() {
     assert.equal(bridge.userIdByUsername(account.username), account.id);
 
     const adopted = bridge.adoptIdentityUser({ id: 'usr_adopted', username: 'adopted_one', email: 'adopted@example.test' });
-    assert.deepEqual(adopted, { userId: 'usr_adopted', username: 'adopted_one', storageReady: false });
+    assert.deepEqual(adopted, { userId: 'usr_adopted', username: 'adopted_one' });
     assert.equal(bridge.userIdByUsername('adopted_one'), 'usr_adopted');
     assert.throws(() => bridge.adoptIdentityUser({ id: 'usr_other', username: 'adopted_one' }),
       error => error?.code === 'AUTH_BRIDGE_USERNAME_CONFLICT');
@@ -139,6 +139,7 @@ async function main() {
     const userId = stableUserId(pending.id);
     const ledger = new Map();
     let durableUser = null;
+    let durableVault = { telegram_chat_id: null, vault_title: null, vault_created_at: null };
     let localUser = null;
     let vaultCreates = 0;
     let userCreates = 0;
@@ -167,7 +168,7 @@ async function main() {
           else ledger.set(key, { state: 'RETRYABLE', external_ref: {}, last_error_code: params[2] });
           return { rows: [] };
         }
-        if (text.startsWith('SELECT u.id,u.username')) return { rows: durableUser ? [{ ...durableUser }] : [] };
+        if (text.startsWith('SELECT u.id,u.username')) return { rows: durableUser ? [{ ...durableUser, ...durableVault }] : [] };
         if (text.startsWith('SELECT id FROM users WHERE lower(email)')) return { rows: [] };
         if (text.startsWith('SELECT id FROM users WHERE lower(username)')) return { rows: [] };
         if (text === 'SELECT email FROM users WHERE id=$1 FOR UPDATE') {
@@ -209,9 +210,6 @@ async function main() {
           password_hash: input.passwordHash,
           password_salt: input.passwordSalt,
           created_at: new Date(input.createdAt),
-          telegram_chat_id: null,
-          vault_title: null,
-          vault_created_at: null,
         };
         return { created: true, userId: input.id, username: input.username };
       },
@@ -224,17 +222,14 @@ async function main() {
           password_hash: input.passwordHash,
           password_salt: input.passwordSalt,
           created_at: new Date(input.createdAt),
-          telegram_chat_id: input.storageChatId,
-          vault_title: input.storageChatTitle,
-          vault_created_at: input.storageCreatedAt ? new Date(input.storageCreatedAt) : null,
         };
-        return { userId: input.id, username: input.username, storageReady: Boolean(input.storageChatId) };
+        assert.deepEqual(Object.keys(input).filter(name => name.startsWith('storage')), [], 'the local copy gets no vault');
+        return { userId: input.id, username: input.username };
       },
-      async ensureStorage() {
+      async ensureStorage(_userId, { vault }) {
+        assert.equal(vault, null);
         vaultCreates += 1;
-        localUser.telegram_chat_id = '-1001234567890';
-        localUser.vault_title = 'faultuser [BG:test]';
-        localUser.vault_created_at = new Date();
+        durableVault = { telegram_chat_id: '-1001234567890', vault_title: 'faultuser [BG:test]', vault_created_at: new Date() };
       },
       createSession() {
         assert.equal(client.borrowed, 0, 'session issuance must not hold the activation client');

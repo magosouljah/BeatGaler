@@ -7,7 +7,7 @@ const test = require('node:test');
 const { Api, errors } = require('telegram');
 const { createPrivateUserStorageGroup: create, ensurePrivateUserStorageBotAbsent } = require('../master-storage');
 
-const account = { username: 'test-user', accountId: 'usr_safety' };
+const account = { username: 'test-user', accountId: 'usr_safety', async beforeSend() {} };
 const title = 'test-user [BG:usr_safety]';
 const group = {
   id: 123, title, className: 'Channel', creator: true, megagroup: true, forum: true,
@@ -112,10 +112,6 @@ test('counts two matching groups as duplicates even if one is ambiguous', async 
 for (const [label, search] of [
   ['one match at the limit', { dialogs: [group, ...Array(999).fill({ title: 'other' })] }],
   ['no match at the limit', { dialogs: Array(1000).fill({ title: 'other' }) }],
-  ['one match with omitted dialogs', { dialogs: [group], count: 2 }],
-  ['one match with a higher count during the search', { dialogs: [group], scanCount: 2 }],
-  ['no match with omitted dialogs', { count: 2, scanCount: 0 }],
-  ['an unknown count', { count: NaN }],
 ]) {
   test(`blocks creation and adoption for ${label}`, async t => {
     const calls = fixture(t, search);
@@ -125,6 +121,40 @@ for (const [label, search] of [
     assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
   });
 }
+
+// The count proves nothing. It only warns, and `beforeSend` decides whether to create.
+for (const [label, search] of [
+  ['omitted dialogs', { count: 2 }], ['a higher count during the search', { scanCount: 2 }],
+  ['a lower count', { count: 0, scanCount: 0 }], ['an unknown count', { count: NaN }],
+]) {
+  for (const adopts of [true, false]) {
+    test(`${adopts ? 'adopts one match' : 'asks before creating'} with ${label}, with a warning without data`, async t => {
+      const warn = t.mock.method(console, 'warn', () => {});
+      const calls = fixture(t, { dialogs: adopts ? [group] : [{ title: 'other' }], ...search });
+      const refused = new Error('not authorized');
+      const beforeSend = async () => { calls.push('callback'); throw refused; };
+      if (adopts) assert.deepEqual(await create({ ...account, beforeSend }), found);
+      else await assert.rejects(create({ ...account, beforeSend }), error => error === refused);
+      assert.deepEqual(calls, ['connect', 'count', 'search', ...(adopts ? [] : ['callback']), 'close']);
+      assert.deepEqual(warn.mock.calls.map(call => call.arguments),
+        [['[storage] Telegram dialog count does not match the dialogs received.']]);
+    });
+  }
+}
+
+test('a search with 999 dialogs is complete, without a warning when the count matches', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const calls = fixture(t, { dialogs: Array(999).fill({ title: 'other' }) });
+  assert.deepEqual(await create(account), found);
+  assert.equal(calls.includes('channels.CreateChannel'), true);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('nothing starts without a callback that authorizes the send', async t => {
+  const calls = fixture(t);
+  await assert.rejects(create({ ...account, beforeSend: undefined }), { name: 'TypeError', message: 'beforeSend must be a function.' });
+  assert.deepEqual(calls, []);
+});
 
 test('waits for the callback after the search and before submitting a new vault', async t => {
   const calls = fixture(t, { dialogs: [{ ...group, title: 'test-user [BG:usr_safety_other]' }] });
@@ -228,7 +258,7 @@ for (const stage of ['connect', 'search', 'callback', 'create']) {
     const calls = fixture(t, { [stage]: stall });
     await assert.rejects(create({
       ...account,
-      beforeSend: stage === 'callback' ? stall : undefined,
+      ...(stage === 'callback' && { beforeSend: stall }),
       timeouts: { [stage]: 10 },
     }), {
       code: 'MASTER_DEADLINE_EXCEEDED',
@@ -277,6 +307,37 @@ test('a callback that resolves after its deadline never submits the group', asyn
   delayed.resolve();
   await nextTurn();
   assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+});
+
+test('the callback signal aborts with the deadline error, before MASTER closes, and not otherwise', async t => {
+  const calls = fixture(t);
+  let signal;
+  let reason;
+  await assert.rejects(create({
+    ...account,
+    beforeSend: input => new Promise((_, reject) => {
+      signal = input.signal;
+      signal.addEventListener('abort', () => {
+        calls.push('abort');
+        reason = signal.reason;
+        reject(reason); // The same error object. Its classification must not be lost.
+      });
+    }),
+    timeouts: { callback: 10 },
+  }), error => {
+    assert.equal(error, reason);
+    assert.deepEqual([error.code, error.creationOutcome], ['MASTER_DEADLINE_EXCEEDED', 'not_sent']);
+    return true;
+  });
+  assert.deepEqual(calls, ['connect', 'count', 'search', 'abort', 'close']);
+
+  assert.deepEqual(await create({ ...account, beforeSend: async input => { signal = input.signal; } }), found);
+  assert.equal(signal.aborted, false);
+});
+
+test('the callback deadline covers renewing an installation and begin with its witness', async () => {
+  const { MASTER_TIMEOUTS } = require('../master-storage-transport');
+  assert.ok(MASTER_TIMEOUTS.callback > 5000 + 5000 + 1500);
 });
 
 test('late callback rejection during close preserves the classified deadline error', async t => {

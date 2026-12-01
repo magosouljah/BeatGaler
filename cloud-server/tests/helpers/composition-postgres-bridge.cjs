@@ -25,7 +25,19 @@ function preparePostgresBridgeForJsonCloud() {
   };
 }
 
-// Compone el server.js real con el puerto de sesiones de PostgreSQL sobre `pool` (doble) y la cola, el veneno y el espejo
+// Como la carga de producción: los vaults del archivo pasan a PostgreSQL (`vaults`, usuario → fila), y la instantánea
+// heredada no los contiene.
+function takeVaults(auth, vaults) {
+  for (const user of auth.users) {
+    if (!user.storageChatId) continue;
+    vaults.set(user.id, {
+      telegram_chat_id: String(user.storageChatId), title: user.storageChatTitle, created_at: new Date(user.storageCreatedAt),
+    });
+  }
+  return require('../../identity-store').withoutVaults(auth);
+}
+
+// Compone el server.js real con el puerto de identidad de PostgreSQL sobre `pool` (doble) y la cola, el veneno y el espejo
 // heredados. Con `barrier`, también la barrera HTTP. Debe llamarse en `prepare` y devuelve cómo restaurarlo todo.
 function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersistent = {}, beforeProviderWrite = () => {}, onRuntime = () => {} }) {
   const fs = require('node:fs');
@@ -44,7 +56,7 @@ function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersist
     const config = await original(options);
     const authPath = path.join(stateDir, 'accounts-data.json');
     const { users } = JSON.parse(fs.readFileSync(authPath, 'utf8'));
-    const initialAuth = { users };
+    const initialAuth = takeVaults({ users }, pool.vaults);
     const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key: Buffer.alloc(32, 7), keyVersion: 1 } });
     await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
     uninstall = bridge.install({
@@ -55,7 +67,7 @@ function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersist
     onRuntime(runtime);
     return {
       ...config, readIdentity: uninstall.readIdentity, writeIdentityProviders() { beforeProviderWrite(); return uninstall.commitAuth(); },
-      identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush() }),
+      identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush(), vaultCreationOpen: true }),
     };
   };
   return () => {
@@ -66,4 +78,4 @@ function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersist
   };
 }
 
-module.exports = { preparePostgresBridgeForJsonCloud, prepareSessionCutover };
+module.exports = { preparePostgresBridgeForJsonCloud, prepareSessionCutover, takeVaults };

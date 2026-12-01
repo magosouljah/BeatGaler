@@ -11,7 +11,7 @@
 //   3. npm install
 //   4. node server.js
 //
-// PostgreSQL guarda las cuentas, las sesiones y las instalaciones vinculadas.
+// PostgreSQL guarda las cuentas, las sesiones, las instalaciones vinculadas y los vaults.
 // Sin PostgreSQL (solo desarrollo y pruebas) se guardan en archivos JSON.
 
 require("dotenv").config();
@@ -39,7 +39,7 @@ const webhookRuntime = require("./billing-webhook-runtime");
 const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
 const { createPlanMeHandler, createAccountHandler, accountPublicPayload: buildAccountPublicPayload } = require("./access-consumer-handlers");
-const { installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionUnavailable } = require("./session-authority");
+const { installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionUnavailable, sessionVault } = require("./session-authority");
 const { hashPassword, verifyPassword, verifyPasswordCredential } = require("./password-kdf");
 const { createUserStorageLifecycle } = require("./user-storage-lifecycle");
 
@@ -115,7 +115,7 @@ app.use('/catalog/v1/prefix-packs/main', express.json({ limit: '6mb' }));
 app.use(express.json({ limit: "256kb" }));
 // T06: API nativa /catalog/v1 (solo lectura + provision). Sin autoridad configurada responde 503 CATALOG_UNAVAILABLE.
 // T16: rondas, medios, purge y transferencias montados; sin gateway real responden 503 TRANSFER_UNAVAILABLE / jobs en reintento (fail-closed).
-const assertVaultRebindAllowed = require('./catalog-boot').mountCatalog(app, (req, res) => authenticatedUser(req, res), cloudBoot.catalog);
+require('./catalog-boot').mountCatalog(app, (req, res) => authenticatedUser(req, res), cloudBoot.catalog);
 const { statePath } = require("./state-dir");
 const AUTH_DATA_FILE = statePath("accounts-data.json");
 const MASTER_STORAGE_GROUP_LIMIT = Math.max(1, Math.min(450, Number(process.env.BEATGALER_MASTER_GROUP_LIMIT || 450)));
@@ -129,14 +129,6 @@ const LINK_SESSION_INVALID = "The session that started this request is no longer
 const pendingOAuthFlows = new Map();
 const completedOAuthFlows = new Map();
 
-function storageChatId(account) {
-  const value = Number(account?.storageChatId);
-  if (!Number.isFinite(value) || value === 0) {
-    throw new Error("BeatGaler private storage is not provisioned for this account.");
-  }
-  return value;
-}
-
 // ── Fase 6: almacenamiento temporal de connect_token ──
 // token -> { beatgalerUserId, createdAt, expiresAt, used }
 const pendingConnections = new Map();
@@ -145,7 +137,7 @@ const pendingConnections = new Map();
 // control the private Telegram storage group assigned to their BeatGaler account.
 const beatGalerUsers = new Map();       // normalized username -> user record
 const beatGalerUsersById = new Map();   // account id -> same record
-const { sessions } = cloudBoot;         // session and installation authority (PostgreSQL, or JSON until E6)
+const { sessions } = cloudBoot;         // session, installation and vault authority (PostgreSQL, or JSON until E6)
 
 const eventStreams = require("./cloud-event-streams").createEventStreams({ sessions, authenticatedInstallation, safeRequestId });
 app.post("/events/ticket", eventStreams.issueTicket);
@@ -405,11 +397,23 @@ function saveAuthData(commit) {
 }
 
 sessions.json?.onChange(() => saveAuthData());
+// Only the JSON adapter keeps each vault in its user's record.
+sessions.json?.onAssignVault(({ userId, chatId, title, createdAt }) => {
+  const user = beatGalerUsersById.get(userId);
+  Object.assign(user, { storageChatId: chatId, storageChatTitle: title, storageCreatedAt: createdAt });
+  saveAuthData();
+  return user;
+});
 
 // The local account object stays until E5 moves its writers. Only the request's resolved session selects it.
 function sessionUser(req) {
   const session = requestSession(req);
   return session ? beatGalerUsersById.get(session.userId) || null : null;
+}
+
+// The vault that PostgreSQL returned together with the request's session, or null.
+function requestVault(req) {
+  return sessionVault(requestSession(req)?.record);
 }
 
 // ── Security boundary v1 ────────────────────────────────────────────────────
@@ -477,14 +481,8 @@ const userStorageLifecycle = createUserStorageLifecycle({
   masterStorageReady,
   managerBotUsername: MANAGER_BOT_USERNAME,
   storageGroupLimit: MASTER_STORAGE_GROUP_LIMIT,
-  getProvisionedStorageCount: () => [...beatGalerUsers.values()].filter(entry => entry.storageChatId).length,
-  saveAuthData, writeIdentityVault: cloudBoot.writeIdentityVault,
-  // PostgreSQL links keep no copy of the account's storage. Only the JSON adapter does.
-  clearStorageBindingsForUser: user => sessions.json?.clearInstallationStorage(user),
-  rebindStorageBindingsForUser: user => sessions.json?.rebindInstallationStorage(user),
+  vaults: sessions.vaults,
   ensureEmptyIndexForStorage,
-  // T05-N (NATIVO r2.1 §6.2.1): rechazo en origen del cambio de chat de un vault con biblioteca nativa.
-  assertVaultRebindAllowed,
   logger: console,
 });
 
@@ -492,8 +490,8 @@ async function ensureUserStorage(user, options) {
   return userStorageLifecycle.ensureAssigned(user, options);
 }
 
-function accountPublicPayload(user, token) {
-  return buildAccountPublicPayload(user, token, { resolveUserPlan: accessRuntime.resolveUserPlan, userProvider });
+function accountPublicPayload(user, token, vault) {
+  return buildAccountPublicPayload(user, token, { vault, resolveUserPlan: accessRuntime.resolveUserPlan, userProvider });
 }
 
 loadAuthData();
@@ -725,14 +723,14 @@ app.post("/auth/login", async (req, res) => {
 
   try {
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
-    await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
+    const vault = await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
     if (res.destroyed) return; // Nobody would receive the session.
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     // The link and the session share one COMMIT, which decides the owner if another sign-in wants the same installation.
     const token = await sessions.issue({ userId: user.id, ...verified, installation: { installationId } });
     criticalPathTrace.write(req, "auth_bind_installation_done");
     criticalPathTrace.write(req, "cloud_handler_finished");
-    res.json(await accountPublicPayload(user, token));
+    res.json(await accountPublicPayload(user, token, vault));
   } catch (error) {
     // The account or password changed after verification.
     if (error?.code === "SESSION_INVALID") return res.status(401).json({ error: "Invalid username/email or password." });
@@ -752,13 +750,14 @@ app.post("/auth/session", async (req, res) => {
 
   try {
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
-    await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
+    const vault = await criticalPathTrace.step(req, "auth_ensure_storage",
+      () => ensureUserStorage(user, { vault: requestVault(req) }));
     if (res.destroyed) return;
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     await sessions.installations.link({ userId: user.id, sessionHash: own.innerHash, installation: { installationId } });
     criticalPathTrace.write(req, "auth_bind_installation_done");
     criticalPathTrace.write(req, "cloud_handler_finished");
-    res.json(await accountPublicPayload(user, own.presentedToken));
+    res.json(await accountPublicPayload(user, own.presentedToken, vault));
   } catch (error) {
     if (sendAuthorityFailure(res, error)) return;
     res.status(503).json({ error: `Private cloud storage is not ready: ${error?.message || error}` });
@@ -766,7 +765,7 @@ app.post("/auth/session", async (req, res) => {
 });
 
 app.post("/auth/account", createAccountHandler({
-  getUser: sessionUser, bearerToken: req => requestSession(req).presentedToken, resolveUserPlan: accessRuntime.resolveUserPlan,
+  getUser: sessionUser, getVault: requestVault, bearerToken: req => requestSession(req).presentedToken, resolveUserPlan: accessRuntime.resolveUserPlan,
   userProvider, syncIdentity: syncXIdentity,
 }));
 
@@ -781,7 +780,7 @@ app.post("/auth/email/change", async (req, res) => {
   if (existing && existing.id !== user.id) return res.status(409).json({ error: "That email is already attached to another BeatGaler account." });
   user.email = email;
   saveAuthData();
-  res.json(await accountPublicPayload(user, requestSession(req).presentedToken));
+  res.json(await accountPublicPayload(user, requestSession(req).presentedToken, requestVault(req)));
 });
 
 app.post("/auth/password/change", async (req, res) => {
@@ -951,7 +950,7 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     if (provider === "x" && identity.username) setUserUsername(user, identity.username, "x");
     await saveAuthData(cloudBoot.writeIdentityProviders);
     // The containment guard reserved the installation and releases it when this handler ends. Renew it again right before
-    // the Telegram group is created.
+    // the Telegram group is authorized and created.
     const installation = req.beatgalerInstallationReservation;
     await ensureUserStorage(user, { beforeCreate: () => sessions.installations.renew({ ...installation, userId: user.id }) });
     // OAuth activation does not automatically issue promotional access.
@@ -1008,7 +1007,7 @@ app.post("/auth/oauth/poll", async (req, res) => {
     }
   }
   const token = result.token || own.presentedToken;
-  res.json({ ...await accountPublicPayload(user, token), linked: !result.token });
+  res.json({ ...await accountPublicPayload(user, token, sessionVault(session)), linked: !result.token });
 });
 
 app.post("/auth/oauth/disconnect", async (req, res) => {
@@ -1043,7 +1042,7 @@ app.post("/telegram/connect/start", (req, res) => {
   if (!auth) return;
   // Telegram identity linking is no longer part of the product architecture.
   // BeatGaler account login provisions/binds storage through MASTER directly.
-  if (auth.user.storageChatId) {
+  if (requestVault(req)) {
     return res.json({ connected: true, storage_ready: true, manager_only: true });
   }
   return res.status(409).json({ error: "Sign in to BeatGaler to prepare private cloud storage." });
@@ -1098,7 +1097,8 @@ app.get("/telegram/connect/status", async (req, res) => {
   const auth = authenticatedInstallation(req, res);
   if (!auth) return;
   const { user, linkedAt } = auth;
-  const storageChatId = user.storageChatId ? String(user.storageChatId) : null;
+  const vault = requestVault(req);
+  const storageChatId = vault && vault.telegram_chat_id;
   const reachable = await telegramTransportReachable();
   return res.json({
     connected: true,
@@ -1110,7 +1110,7 @@ app.get("/telegram/connect/status", async (req, res) => {
     connected_at: linkedAt.getTime(),
     storage_ready: !!storageChatId,
     storage_chat_id: storageChatId,
-    storage_chat_title: user.storageChatTitle || user.username,
+    storage_chat_title: vault?.title || user.username,
   });
 });
 
@@ -1191,5 +1191,6 @@ app.use((err, req, res, next) => {
 exports.__beatgalerAuthBridge = require("./server-core-identity-bridge").createIdentityBridge({
   beatGalerUsers, beatGalerUsersById, normalizeBeatGalerUsername, normalizeEmail, findUserByEmail, generateBeatGalerHandle,
   ensurePlanState, saveAuthData, saveProviderIdentity: () => saveAuthData(cloudBoot.writeIdentityProviders), ensureUserStorage,
-  createAuthSession: userId => sessions.issue({ userId }), accountPublicPayload,
+  createAuthSession: userId => sessions.issue({ userId }),
+  accountPublicPayload: async (user, token) => accountPublicPayload(user, token, await sessions.vaults.read(user.id)),
 });

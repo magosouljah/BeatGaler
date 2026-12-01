@@ -13,11 +13,12 @@ const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
 const NOT_AUTHORIZED = 'INSTALLATION_NOT_AUTHORIZED';
 
-// `i` matches only while the session's user owns the session's installation.
+// `i` matches only while the session's user owns the session's installation. A user has at most one vault.
 const LIVE_SESSION = `
   FROM auth_sessions AS s
   JOIN users AS u ON u.id = s.user_id
   LEFT JOIN account_installations AS i ON i.installation_id = s.installation_id AND i.user_id = s.user_id
+  LEFT JOIN vaults AS v ON v.user_id = s.user_id
   WHERE s.expires_at > statement_timestamp()
     AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = u.id)`;
 
@@ -33,10 +34,11 @@ function createIdentitySessions({ pool, transactions }) {
   }
 
   // `installation_id` is the session's installation, or null if it has none. `installation_linked_at` is null unless the
-  // session's user owns that installation.
+  // session's user owns that installation. The `vault_*` fields are null if the user has no vault.
   function resolve(sessionHash) {
     return read(`SELECT s.user_id, s.expires_at, u.username, u.username_source, u.email,
-        s.installation_id, i.linked_at AS installation_linked_at
+        s.installation_id, i.linked_at AS installation_linked_at,
+        v.telegram_chat_id AS vault_chat_id, v.title AS vault_title, v.created_at AS vault_created_at
       ${LIVE_SESSION} AND s.session_key_hash = $1`, [sessionHash]).then(rows => rows[0] ?? null);
   }
 

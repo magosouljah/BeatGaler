@@ -36,11 +36,9 @@ async function allocateTemporaryUsername(client, base, userId) {
 async function providerOwner(client, provider, subject) {
   const result = await client.query(`
     SELECT u.id,u.username,u.username_source,u.email,u.password_hash,u.password_salt,u.created_at,
-           v.telegram_chat_id,v.title AS vault_title,v.created_at AS vault_created_at,
            p.profile
     FROM provider_identities p
     JOIN users u ON u.id=p.user_id
-    LEFT JOIN vaults v ON v.user_id=u.id
     WHERE p.provider=$1 AND p.provider_subject=$2
     LIMIT 1
   `, [String(provider), String(subject)]);
@@ -88,9 +86,6 @@ function bridgeIdentityInput(row, provider, subject, identity = {}) {
     passwordHash: row.password_hash || null,
     passwordSalt: row.password_salt || null,
     createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
-    storageChatId: row.telegram_chat_id || null,
-    storageChatTitle: row.vault_title || null,
-    storageCreatedAt: row.vault_created_at ? new Date(row.vault_created_at).getTime() : null,
     provider,
     providerSubject: String(subject),
     providerProfile: {

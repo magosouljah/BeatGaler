@@ -237,7 +237,7 @@ test('M7.5n-n0 · alta pendiente con el puente, MASTER y correo dobles', async (
     assert.equal(durable.password_salt, record.password_salt);
     assert.equal(durable.password_hash, await hashPassword(password, durable.password_salt));
     assert.deepEqual((await pool.query('SELECT telegram_chat_id,title FROM vaults WHERE user_id=$1', [id])).rows,
-      [{ telegram_chat_id: '-1000000121', title: 'Vault [BG:' + id + ']' }]);
+      [{ telegram_chat_id: '-10011000000121', title: 'Vault [BG:' + id + ']' }]);
     assert.equal(await installationOwner(pool, installationId), id);
     assert.deepEqual(await sessionHashes(pool, { id }), [sha256(activated.token)]);
     assert.equal(activated.user.storage_ready, true);
