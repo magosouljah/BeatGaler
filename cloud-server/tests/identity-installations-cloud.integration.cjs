@@ -20,8 +20,8 @@ let earlierReservations;
 const reservations = async pool => (await pool.query('SELECT installation_id FROM account_installations WHERE user_id IS NULL'))
   .rows.map(entry => entry.installation_id);
 
-async function until(check, message) {
-  for (let i = 0; i < 1000; i++) {
+async function until(check, message, tries = 1000) {
+  for (let i = 0; i < tries; i++) {
     const value = await check();
     if (value) return value;
     await delay(10);
@@ -79,6 +79,7 @@ function withClouds(exercise) {
   return withAccountsPostgres(async ({ pool, start }) => {
     earlierReservations ??= new Set(await reservations(pool));
     const barriers = await startBarriers();
+    const clouds = [];
     try {
       await exercise({
         pool, barriers,
@@ -86,7 +87,10 @@ function withClouds(exercise) {
           const worker = 'identity-installations.worker.cjs';
           chatBase += 1000;
           const child = await start(name, { worker, poolMax, args: [`--barrier=${barriers.port}`, `--chat-base=${chatBase}`] });
+          clouds.push(child);
           return Object.assign(child, {
+            // Los correos de alta salen de una tabla común: puede enviarlos cualquier proceso del caso, no solo este.
+            deliveries: () => clouds.flatMap(each => each.mail()),
             stats: () => child.send({ stats: true }),
             async call(method, path, { token, body, signal = AbortSignal.timeout(30_000) } = {}) {
               const response = await fetch(`http://127.0.0.1:${child.port}${path}`, {
@@ -151,7 +155,10 @@ async function startSignup(cloud, name, installationId) {
   const registered = json(await cloud.call('POST', '/auth/register', {
     body: { email, username_base: name.replaceAll('-', '').slice(0, 20), password, beatgalerUserId: installationId },
   }), 202);
-  const message = await until(() => cloud.mail().find(mail => mail.to === email), `no llegó el correo de ${email}`);
+  const received = () => cloud.deliveries().filter(mail => mail.kind === 'email_verification' && mail.to === email);
+  const messages = await until(() => received().length > 0 && received(), `no llegó el correo de ${email}`);
+  assert.equal(messages.length, 1, `correos de ${email}`);
+  const [message] = messages;
   const signup = { signup_id: registered.signup_id, continuation_secret: registered.continuation_secret };
   return {
     email, credentials: signup, userId: stableUserId(registered.signup_id), token: `signup:${registered.signup_id}`,
@@ -483,6 +490,32 @@ test('si la reserva vence durante el proveedor, OAuth no crea ni cambia cuenta, 
   });
 });
 
+test('si la reserva se pierde tras preparar X, el núcleo no guarda nada ni contacta con Telegram', { timeout: 120_000 }, async () => {
+  await withClouds(async ({ pool, barriers, cloud }) => {
+    const rival = await seedAccount(pool, 'prepared-login', 216);
+    const a = await cloud('prepared-a');
+    const b = await cloud('prepared-b');
+    const flow = await startOAuth(a, 'prepared-user', 'prepared-installation', { provider: 'x' });
+    const paused = barriers.hold('x-prepared:prepared-user');
+    const callback = flow.callback();
+    await paused.reach(callback);
+    // `prepareX` ya confirmó la identidad (E5). Lo siguiente que confirmaría un proveedor es el núcleo.
+    const prepared = await traces(pool, 'prepared-user');
+    const saving = barriers.hold('commit:provider');
+    const telegram = barriers.hold('telegram:');
+    await expireReservation(pool, 'prepared-installation');
+    await signIn(b, rival, 'prepared-installation');
+    paused.release();
+    const outcome = await Promise.race([callback.then(({ status }) => status), saving.arrived, telegram.arrived]);
+    assert.equal(outcome, 403, 'el núcleo siguió sin su reserva');
+    assert.deepEqual(await traces(pool, 'prepared-user'), prepared);
+    assert.equal(await owner(pool, 'prepared-installation'), rival.id);
+    saving.release();
+    telegram.release();
+    assert.equal(json(await flow.poll(), 403).error, busy);
+  });
+});
+
 test('si la reserva se pierde mientras se guarda la cuenta, OAuth no contacta con Telegram', { timeout: 120_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
     const rival = await seedAccount(pool, 'saving-login', 215);
@@ -508,6 +541,48 @@ test('si la reserva se pierde mientras se guarda la cuenta, OAuth no contacta co
   });
 });
 
+// Los procesos que tienen (`granted`) o esperan el cerrojo de esa alta.
+const ACTIVATION_LOCK = `FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS key) AS k
+  WHERE l.locktype = 'advisory' AND l.granted = $2 AND l.objsubid = 1
+    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND l.classid::bigint = ((k.key >> 32) & 4294967295) AND l.objid::bigint = (k.key & 4294967295)`;
+
+test('si PG corta la espera del cerrojo de una ejecución viva, la segunda no cambia su estado ni libera su reserva', { timeout: 120_000 }, async () => {
+  await withClouds(async ({ pool, barriers, cloud }) => {
+    const a = await cloud('wait-a');
+    const b = await cloud('wait-b');
+    const signup = await startSignup(a, 'wait-signup', 'wait-installation');
+    const paused = barriers.hold(`telegram:${signup.userId}`);
+    const first = signup.verify();
+    await paused.reach(first);
+    // Aunque el alta parezca abandonada, B debe esperar: A tiene el cerrojo y sigue en Telegram.
+    await pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1", [signup.credentials.signup_id]);
+    const state = async () => [await signup.state(pool), await row(pool, 'wait-installation'), (await pool.query(
+      'SELECT step, state, attempt_count FROM auth_provisioning_ledger WHERE signup_id = $1 ORDER BY step',
+      [signup.credentials.signup_id])).rows];
+    const before = await state();
+    assert.deepEqual(before.slice(0, 2), ['PROVISIONING', { user_id: null, reserved_by: signup.token, live: true }]);
+
+    const second = b.call('POST', '/auth/signup/status', { body: signup.credentials });
+    const lock = [`signup-activation:${signup.credentials.signup_id}`, false];
+    const waiting = await until(async () => (await pool.query(`SELECT l.pid ${ACTIVATION_LOCK}`, lock)).rows[0], 'B no esperó el cerrojo');
+    // El mismo error que `statement_timeout` (57014): falla la consulta y la conexión sigue viva.
+    assert.deepEqual((await pool.query('SELECT pg_cancel_backend($1) AS cancelled', [waiting.pid])).rows, [{ cancelled: true }]);
+    const response = await second;
+    assert.ok(response.status >= 500, response.text);
+    assert.deepEqual(await state(), before, 'B no escribió ni liberó nada de A');
+    await noneBorrowed(b);
+    // Se comprueba pronto: el pool también cierra, mucho después, los clientes que nadie usa.
+    await until(async () => (await pool.query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [waiting.pid])).rowCount === 0,
+      'B devolvió al pool el cliente de un cerrojo sin confirmar', 200);
+
+    paused.release();
+    assert.equal(json(await first).status, 'ACTIVE');
+    assert.deepEqual(await row(pool, 'wait-installation'), { user_id: signup.userId, reserved_by: null, live: null });
+    assert.equal(await vaults(pool, signup.userId), 1);
+  });
+});
+
 test('un alta que perdió la conexión de su cerrojo no suelta la reserva ni cambia el estado de su reintento', { timeout: 180_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
     const a = await cloud('lock-a');
@@ -517,12 +592,8 @@ test('un alta que perdió la conexión de su cerrojo no suelta la reserva ni cam
     const first = signup.verify();
     await paused.reach(first);
     // PostgreSQL libera el cerrojo cuando termina la conexión que lo tiene. A sigue vivo, en Telegram.
-    const { rows } = await pool.query(`SELECT pg_terminate_backend(l.pid) AS ended
-      FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS key) AS k
-      WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
-        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND l.classid::bigint = ((k.key >> 32) & 4294967295) AND l.objid::bigint = (k.key & 4294967295)`,
-    [`signup-activation:${signup.credentials.signup_id}`]);
+    const { rows } = await pool.query(`SELECT pg_terminate_backend(l.pid) AS ended ${ACTIVATION_LOCK}`,
+      [`signup-activation:${signup.credentials.signup_id}`, true]);
     assert.deepEqual(rows, [{ ended: true }]);
     await pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1", [signup.credentials.signup_id]);
 

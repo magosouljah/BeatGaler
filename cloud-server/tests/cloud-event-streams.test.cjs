@@ -61,7 +61,7 @@ test('una revocación durante el canje rechaza el ticket aunque PG respondiera a
   assert.deepEqual([res.statusCode, res.body?.code, res.chunks], [401, 'SESSION_INVALID', []]);
 });
 
-test('una respuesta anterior a la revocación no abre el stream aunque la comprobación posterior siga pendiente', async () => {
+test('una respuesta anterior a la revocación no abre el stream: decide una sola lectura posterior', async () => {
   const { port, sessions, sessionHash, open } = await fixture();
   const originalResolve = port.resolve;
   const answer = Promise.withResolvers();
@@ -75,7 +75,6 @@ test('una respuesta anterior a la revocación no abre el stream aunque la compro
       await answer.promise;
       return row;
     }
-    if (calls === 2) return new Promise(() => {}); // La comprobación del aviso de revocación no responde.
     return originalResolve(hash);
   };
   const res = response();
@@ -85,7 +84,7 @@ test('una respuesta anterior a la revocación no abre el stream aunque la compro
   answer.resolve();
   await opening;
   assert.deepEqual([res.statusCode, res.body?.code, res.chunks], [401, 'SESSION_INVALID', []]);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2, 'el aviso no consulta por su cuenta');
 });
 
 test('el stream se abre con la sesión vigente, se cierra al revocarla y deja de observar al desconectarse', async () => {
@@ -178,6 +177,93 @@ test('E3: un disconnect durante el canje lo rechaza con 403 aunque la consulta y
   };
   const res = await open(response());
   assert.deepEqual([res.statusCode, res.chunks], [403, []]);
+});
+
+// Ejecuta `change` después de la primera lectura del canje y antes de que su respuesta llegue al stream.
+function duringRedeem(port, change) {
+  const { resolve } = port;
+  let calls = 0;
+  port.resolve = async hash => {
+    calls += 1;
+    if (calls > 1) return resolve(hash);
+    const answer = await resolve(hash).then(value => () => value, error => () => { throw error; });
+    await change();
+    await new Promise(setImmediate);
+    return answer();
+  };
+  return () => calls;
+}
+
+test('E3: si la lectura que sigue a un aviso falla, 503 y nunca 401; si falló la anterior, decide la posterior', async () => {
+  // Con el aviso de otra sesión de la cuenta: la del ticket sigue viva y autorizada.
+  const broken = await fixture();
+  const elsewhere = sha256String(await broken.sessions.issue({ userId: 'usr_1' }));
+  const calls = duringRedeem(broken.port, async () => {
+    broken.port.before.resolve = async () => { throw new Error('down'); };
+    await broken.sessions.revoke({ userId: 'usr_1', sessionHash: elsewhere });
+  });
+  const refused = await broken.open(response());
+  assert.deepEqual([refused.statusCode, refused.body?.code, refused.chunks], [503, 'SESSION_AUTHORITY_UNAVAILABLE', []]);
+  assert.equal(calls(), 2);
+  assert.equal(broken.port.rows.has(broken.sessionHash), true, 'la sesión del ticket sigue viva');
+
+  const recovered = await fixture();
+  recovered.port.before.resolve = async () => { throw new Error('down'); };
+  duringRedeem(recovered.port, async () => {
+    delete recovered.port.before.resolve;
+    recovered.sessions.notifyRevoked('usr_1');
+  });
+  const opened = await recovered.open(response());
+  assert.deepEqual([opened.statusCode, opened.chunks.length, opened.ended], [200, 1, undefined]);
+});
+
+test('E3: un vínculo confirmado o dudoso durante el canje obliga a leer de nuevo', async () => {
+  for (const uncertain of [false, true]) {
+    const { port, sessions, sessionHash, open } = await fixture();
+    if (uncertain) {
+      const { link } = port.installations;
+      port.installations.link = async input => { await link(input); throw new Error('fixture: lost COMMIT acknowledgement'); };
+    }
+    duringRedeem(port, async () => {
+      const moving = sessions.installations.link({ userId: 'usr_1', sessionHash, installation: { installationId: 'install_2' } });
+      if (uncertain) await assert.rejects(moving);
+      else await moving;
+    });
+    const res = await open(response());
+    assert.deepEqual([res.statusCode, res.chunks], [403, []], `dudoso: ${uncertain}`);
+  }
+  // Un login devuelve la instalación a la sesión del ticket, que la lectura anterior daba por perdida.
+  const { port, sessions, open } = await fixture();
+  port.owners.delete('install_1');
+  duringRedeem(port, () => sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_1' } }));
+  const res = await open(response());
+  assert.deepEqual([res.statusCode, res.chunks.length], [200, 1]);
+});
+
+test('E3: con el stream abierto, mover su sesión lo cierra; los demás vínculos y logins no añaden consultas', async () => {
+  for (const uncertain of [false, true]) {
+    const { port, sessions, sessionHash, open } = await fixture();
+    const other = sha256String(await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_2' } }));
+    const res = await open(response());
+    const before = port.count('resolve');
+    await sessions.installations.link({ userId: 'usr_1', sessionHash, installation: { installationId: 'install_1' } });
+    await sessions.installations.link({ userId: 'usr_1', sessionHash: other, installation: { installationId: 'install_3' } });
+    await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_1' } });
+    await new Promise(setImmediate);
+    assert.equal(port.count('resolve'), before);
+    assert.equal(res.ended, undefined);
+
+    // Con el acuse perdido, la comprobación posterior no responde: sin confirmar la autorización, se cierra.
+    if (uncertain) {
+      port.before.link = async () => { throw new Error('fixture: lost COMMIT acknowledgement'); };
+      port.before.resolve = async () => { throw new Error('down'); };
+    }
+    const moving = sessions.installations.link({ userId: 'usr_1', sessionHash, installation: { installationId: 'install_2' } });
+    if (uncertain) await assert.rejects(moving);
+    else await moving;
+    await new Promise(setImmediate);
+    assert.equal(res.ended, true, `dudoso: ${uncertain}`);
+  }
 });
 
 test('E3: la comprobación periódica cierra el stream si otro proceso cambió el dueño', async t => {

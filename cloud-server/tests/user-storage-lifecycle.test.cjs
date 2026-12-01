@@ -101,6 +101,45 @@ function harness(overrides = {}) {
   }
 
   {
+    // Any refusal value reaches its caller unchanged, and is not shared.
+    for (const refusal of ["refused", null, undefined, 0, Object.freeze(new Error("frozen"))]) {
+      const { calls, lifecycle } = harness();
+      const user = { id: "any-refusal", username: "any-refusal", storageChatId: null };
+      const [first, second] = await Promise.allSettled([
+        lifecycle.ensureAssigned(user, { beforeCreate: async () => { throw refusal; } }),
+        lifecycle.ensureAssigned(user, { beforeCreate: async () => {} }),
+      ]);
+      assert.equal(first.status, "rejected");
+      assert.equal(first.reason, refusal);
+      assert.deepEqual([second.status, second.value], ["fulfilled", user], String(refusal));
+      assert.equal(calls.filter(([name]) => name === "create").length, 1);
+    }
+
+    // One error object can refuse a flight and, in the next one, be a failure during or after Telegram. That failure is
+    // shared, and nobody repeats the creation.
+    for (const stage of ["during", "after"]) {
+      const reused = new Error("reused");
+      let creates = 0;
+      const { lifecycle } = harness({
+        createPrivateUserStorageGroup: async () => {
+          creates += 1;
+          if (stage === "during") throw reused;
+          return { botApiChatId: -1009001, title: "created" };
+        },
+        saveAuthData: () => {
+          user.storageChatId = null; // The save failed, so the next caller would create another group.
+          throw reused;
+        },
+      });
+      const user = { id: "reused", username: "reused", storageChatId: null };
+      await assert.rejects(lifecycle.ensureAssigned(user, { beforeCreate: async () => { throw reused; } }), error => error === reused);
+      const waiters = [1, 2, 3].map(() => lifecycle.ensureAssigned(user, { beforeCreate: async () => {} }));
+      for (const result of await Promise.allSettled(waiters)) assert.equal(result.reason, reused);
+      assert.equal(creates, 1, `${stage} Telegram`);
+    }
+  }
+
+  {
     // The check runs right before the external effect. If it fails, nothing is created and a later call can try again.
     const { calls, lifecycle } = harness();
     const user = { id: "guarded", username: "guarded", storageChatId: null };

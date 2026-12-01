@@ -30,6 +30,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
   const responses = [];
   const track = ({ response }) => responses.push(response);
   const originalFetch = globalThis.fetch;
+  let providerFetch; // El doble del proveedor, sin el parche de fetch.
   const kdf = require('../password-kdf');
   const originalVerify = kdf.verifyPasswordCredential;
   const realNow = Date.now;
@@ -362,6 +363,52 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(json(await broken.poll(), 503).code, unavailable);
       });
 
+      await t.test('OAuth: sin renovación, sin contexto o con la reserva perdida tras preparar, el núcleo no cambia nada', async () => {
+        const refusals = {
+          // El parche de fetch renueva y, después, la petición se queda sin renovación.
+          'sin-renovacion': [503, (_id, req) => { req.beatgalerRenewInstallation = async () => { delete req.beatgalerRenewInstallation; }; }],
+          // Alguien sustituyó fetch: el proveedor responde sin pasar por el parche.
+          'sin-parche': [503, () => { globalThis.fetch = providerFetch; }],
+          // La reserva se pierde entre la renovación del parche y el núcleo.
+          perdida: [403, (id, req) => {
+            const renew = req.beatgalerRenewInstallation;
+            req.beatgalerRenewInstallation = async () => {
+              req.beatgalerRenewInstallation = renew;
+              pool.installations.set(id, { reserved_by: 'signup:rival', reserved_until: Date.now() + 60_000 });
+            };
+          }],
+        };
+        const patched = globalThis.fetch;
+        for (const [name, [status, change]] of Object.entries(refusals)) {
+          for (const linking of [false, true]) {
+            const id = `required-${name}-${linking ? 'link' : 'new'}`;
+            let options;
+            if (linking) {
+              const { headers } = await signIn(noVault(1).email, id);
+              const { reauth_token: reauthToken } = json(await post('/auth/reauth', { password: account.password }, headers));
+              json(await post('/telegram/disconnect', {}, headers));
+              options = { headers, body: { reauthToken } };
+            }
+            const flow = await startOAuth(id, `${id}-subject`, options);
+            const before = [accounts(), groups.length, pool.rows.size];
+            hooks.fetch = () => { delete hooks.fetch; change(id, responses.at(-1).req); };
+            let response;
+            try {
+              response = await flow.callback();
+            } finally {
+              globalThis.fetch = patched;
+            }
+            assert.equal(response.status, status, `${id}: ${response.data}`);
+            assert.deepEqual([accounts(), groups.length, pool.rows.size], before, `${id}: sin cuenta, proveedor, grupo ni sesión`);
+            assert.equal(ownerOf(id), undefined);
+          }
+        }
+        // Tampoco quedó nada en memoria: el siguiente guardado escribe todas las cuentas.
+        assert.equal((await (await startOAuth('required-none', 'allowed-subject')).callback()).status, 200);
+        assert.ok(accounts().includes('allowed-subject'));
+        assert.doesNotMatch(accounts(), /required-/);
+      });
+
       await t.test('OAuth: si PG falla al reservar, 503; el flujo ha terminado y otro nuevo funciona al recuperarse', async () => {
         const failed = await startOAuth('oauth-recovered', 'recovered-subject');
         pool.before.reserve = down;
@@ -527,7 +574,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           await hooks.kdf?.();
           return verified;
         };
-        globalThis.fetch = async (url, init = {}) => {
+        providerFetch = globalThis.fetch = async (url, init = {}) => {
           if (String(url) === 'https://oauth2.googleapis.com/token') {
             const code = new URLSearchParams(init.body).get('code');
             await hooks.fetch?.();

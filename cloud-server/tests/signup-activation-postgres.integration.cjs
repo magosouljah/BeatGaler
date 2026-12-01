@@ -8,7 +8,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { Pool } = require('pg');
+const { Client, Pool } = require('pg');
 const { applyMigrations } = require('../postgres-migrations');
 const { createPendingSignupService } = require('../pending-signup-service');
 const { digest, createPendingSignupRuntime } = require('../pending-signup-runtime');
@@ -31,6 +31,7 @@ async function main() {
   const admin = new Pool({ connectionString: databaseUrl(base, 'postgres'), ssl: false, max: 1 });
   let poolA;
   let poolB;
+  let poolC;
   const originalLoad = Module._load;
   const groups = new Map();
   const telegram = { creates: 0, failure: null };
@@ -314,14 +315,14 @@ async function main() {
     assert.deepEqual(await installationRow(`install_${killedId}`), { user_id: null, reserved_by: `signup:${killedId}`, live: true });
     await poolA.query("UPDATE pending_signups SET updated_at=now()-interval '2 minutes' WHERE id=$1", [killedId]);
     assert.equal(await service.recoverStaleActivations({ staleMs: 60_000 }), 1);
-    let restartedWorker;
-    await assert.doesNotReject(async () => {
-      restartedWorker = await execFileAsync(process.execPath, [worker], {
-        env: { ...process.env, DATABASE_URL: url, TEST_SIGNUP_ID: killedId,
-          TEST_TELEGRAM_GROUPS: JSON.stringify([...groups.values()]) },
-        timeout: 20_000,
-      });
-    }, 'the same signup must resume with its own live reservation');
+    const { installations: authority } = createSessionAuthority(createPostgresSessionPort({ pool: poolB, flush: async () => {} }));
+    assert.equal(await authority.reserve({ installationId: `install_${killedId}`, token: `signup:${killedId}`,
+      userId: stableUserId(killedId), ttlMs: 60_000 }), 'reserved', 'the same live token must reserve again');
+    const restartedWorker = await execFileAsync(process.execPath, [worker], {
+      env: { ...process.env, DATABASE_URL: url, TEST_SIGNUP_ID: killedId,
+        TEST_TELEGRAM_GROUPS: JSON.stringify([...groups.values()]) },
+      timeout: 20_000,
+    });
     assert.equal(JSON.parse(restartedWorker.stdout).createAttempts, 0);
     await assertDurable(killedId);
 
@@ -354,24 +355,84 @@ async function main() {
     // Another flow's reservation is retryable: nothing is created while it lasts, and the same signup works afterwards.
     const busyId = 'psu_install_busy';
     await seed(busyId);
-    const rival = createSessionAuthority(createPostgresSessionPort({ pool: poolB, flush: async () => {} })).installations;
     const reservation = { installationId: `install_${busyId}`, token: 'oauth:rival-flow' };
-    assert.equal(await rival.reserve(reservation), 'reserved');
+    assert.equal(await authority.reserve(reservation), 'reserved');
     await assert.rejects(coordinator(poolA, busyId).activate({ signupId: busyId,
       continuationSecret: continuation }), error => error?.code === 'INSTALLATION_CLAIM_BUSY');
     assert.equal((await poolA.query('SELECT count(*)::int AS n FROM users WHERE id=$1', [stableUserId(busyId)])).rows[0].n, 0);
     assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [busyId])).rows[0].status, 'RETRYABLE');
     assert.equal((await installationRow(`install_${busyId}`)).reserved_by, reservation.token);
-    assert.equal(await rival.release(reservation), true);
+    assert.equal(await authority.release(reservation), true);
     assert.equal((await coordinator(poolA, busyId).activate({ signupId: busyId,
       continuationSecret: continuation })).status, 'ACTIVE');
     await assertDurable(busyId);
+
+    // The client that held the activation lock never returns to the pool with a transaction or a lock. Faults are not
+    // sent to PostgreSQL, so its connection stays alive. `refuse` sees only that client.
+    poolC = new Pool({ connectionString: url, ssl: false, max: 4 });
+    let refuse = () => {};
+    let lockPid = null;
+    const connect = poolC.connect.bind(poolC);
+    poolC.connect = callback => (callback ? connect(callback) : connect().then(client => {
+      client.query = (...args) => {
+        const [sql, values] = args;
+        const key = String(values?.[0]);
+        if (key.startsWith('signup-activation:') && sql.includes('pg_advisory_lock')) lockPid = client.processID;
+        if (client.processID !== lockPid) return Client.prototype.query.apply(client, args);
+        const replacement = refuse(String(sql), key);
+        if (replacement === 'not sent') return Promise.reject(new Error('injected: statement not sent'));
+        return Client.prototype.query.apply(client, replacement ? [replacement] : args);
+      };
+      return client;
+    }));
+    const eventually = async (query, values) => {
+      for (let i = 0; i < 100; i += 1) {
+        if ((await poolA.query(query, values)).rowCount === 0) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return false;
+    };
+    for (const [id, fault, expected, reserved] of [
+      // A real error aborts the claim, and its ROLLBACK never arrives: the transaction is still open.
+      ['psu_dirty_rollback', (sql) => (sql.startsWith("UPDATE pending_signups SET status='ACTIVATING'") ? 'SELECT 1/0'
+        : sql === 'ROLLBACK' && 'not sent'), { code: '22012' }, true],
+      ['psu_dirty_unlock', (sql, key) => sql.includes('pg_advisory_unlock') && key.startsWith('signup-activation:') && 'not sent',
+        /injected crash after user/, false],
+    ]) {
+      await seed(id);
+      if (!reserved) activeFaults.set(id, 'before-vault');
+      refuse = fault;
+      lockPid = null;
+      await assert.rejects(coordinator(poolC, id).activate({ signupId: id, continuationSecret: continuation }), expected);
+      refuse = () => {};
+      assert.ok(Number.isInteger(lockPid), id);
+      assert.equal(await eventually('SELECT 1 FROM pg_stat_activity WHERE pid=$1', [lockPid]), true, `${id}: the client was reused`);
+      assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [id])).rows[0].status,
+        reserved ? 'VERIFIED' : 'RETRYABLE');
+      assert.equal((await installationRow(`install_${id}`))?.reserved_by ?? null, reserved ? `signup:${id}` : null);
+      assert.equal((await coordinator(poolB, id).activate({ signupId: id, continuationSecret: continuation })).status, 'ACTIVE');
+      await assertDurable(id);
+    }
+    // If only the username unlock fails, the last unlock also frees that lock and the client is reused.
+    const usernameId = 'psu_dirty_username';
+    await seed(usernameId);
+    refuse = (sql, key) => sql.includes('pg_advisory_unlock') && key.startsWith('username-base:') && 'not sent';
+    lockPid = null;
+    assert.equal((await coordinator(poolC, usernameId).activate({ signupId: usernameId,
+      continuationSecret: continuation })).status, 'ACTIVE');
+    refuse = () => {};
+    assert.ok(Number.isInteger(lockPid));
+    assert.equal(await eventually("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=$1", [lockPid]), true,
+      'the pool received a client that holds the username lock');
+    assert.equal((await poolA.query('SELECT 1 FROM pg_stat_activity WHERE pid=$1', [lockPid])).rowCount, 1);
+    await assertDurable(usernameId);
     assert.deepEqual((await poolA.query('SELECT state_key FROM runtime_compat_state')).rows, []);
     console.log('signup activation PostgreSQL fault injection: PASS');
   } finally {
     Module._load = originalLoad;
     if (poolA) await poolA.end();
     if (poolB) await poolB.end();
+    if (poolC) await poolC.end();
     await admin.query(`DROP DATABASE IF EXISTS "${name}"`).catch(() => {});
     await admin.end();
   }

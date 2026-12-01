@@ -346,10 +346,14 @@ function createPendingSignupRuntime({
     return pendingPublic(row);
   }
 
-  // `db` in both functions is the client that holds the activation lock. Without that lock, an activation cannot change
-  // the state.
-  async function claimActivation({ signupId, continuationSecret, db = null } = {}) {
-    const client = db || await pool.connect();
+  // An activation only changes its state with `db`, the client that holds its lock. There is no default client.
+  function requireLockClient(db) {
+    if (typeof db?.query === 'function') return db;
+    throw Object.assign(new Error('Signup activation requires the client that holds its lock.'), { code: 'SIGNUP_LOCK_CLIENT_REQUIRED' });
+  }
+
+  async function claimActivation({ signupId, continuationSecret, db } = {}) {
+    const client = requireLockClient(db);
     try {
       await client.query('BEGIN');
       const result = await client.query('SELECT * FROM pending_signups WHERE id=$1 FOR UPDATE', [String(signupId || '')]);
@@ -366,12 +370,14 @@ function createPendingSignupRuntime({
       await client.query('COMMIT');
       return { claimed: true, row: updated.rows[0] };
     } catch (error) {
+      // The caller owns the client. It must confirm that the transaction ended before it reuses it.
       try { await client.query('ROLLBACK'); } catch {}
       throw error;
-    } finally { if (!db) client.release(); }
+    }
   }
 
-  async function setActivationState(signupId, status, { userId = null, errorCode = null, db = pool } = {}) {
+  async function setActivationState(signupId, status, { userId = null, errorCode = null, db } = {}) {
+    requireLockClient(db);
     const allowed = new Set(['PROVISIONING','ACTIVE','RETRYABLE']);
     if (!allowed.has(String(status))) throw new Error('Invalid activation state.');
     const result = await db.query(`UPDATE pending_signups SET status=$2,

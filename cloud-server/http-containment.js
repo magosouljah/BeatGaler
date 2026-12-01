@@ -264,8 +264,9 @@ function createHttpContainment(options = {}) {
         }
         // If the expected owner has the installation, nothing was reserved and the token can only confirm that link.
         req.beatgalerInstallationReservation = reservation;
-        // The flow calls this after the provider answers, before its first change to an account (the fetch patch in
-        // auth-public-registration-hardening). The provider can take longer than the reservation lasts.
+        // Required after the provider answers, before any change to an account: the fetch patch in
+        // auth-public-registration-hardening and the core both call it (`renewRequestInstallation`). The provider can
+        // take longer than the reservation lasts.
         req.beatgalerRenewInstallation = () => installations.renew({ ...reservation, userId: guard.expectedOwnerId });
         return await handler(req, res, next);
       } finally {

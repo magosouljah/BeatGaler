@@ -25,8 +25,9 @@ function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-installations-json-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = { now: START };
+  const capabilities = { async revokeAuthSession() {} };
   const port = createJsonSessionPort({
-    dataDir: dir, now: () => clock.now, getCapabilityStore: () => ({ async revokeAuthSession() {} }),
+    dataDir: dir, now: () => clock.now, getCapabilityStore: () => capabilities,
   });
   const accountsFile = accountsDataPath(dir);
   // server-core guarda juntos usuarios y sesiones.
@@ -35,7 +36,7 @@ function fixture(t) {
   port.json.onChange(saveAccounts);
   const sessions = createSessionAuthority(port);
   const raw = name => fs.readFileSync(path.join(dir, name), 'utf8');
-  return { dir, clock, sessions, port, saveAccounts, state: () => raw('cloud-data.json'), bindings: () => raw('authz-session-bindings.json') };
+  return { dir, clock, capabilities, sessions, port, saveAccounts, state: () => raw('cloud-data.json'), bindings: () => raw('authz-session-bindings.json') };
 }
 
 // Forma, orden y formato que escribía server-core.
@@ -223,6 +224,33 @@ test('logout y disconnect no usan una instalación que la sesión ya dejó', asy
   const unbound = sha256String(await sessions.issue({ userId: 'usr_a' }));
   await sessions.revoke({ userId: 'usr_a', sessionHash: unbound, installationId: 'before' });
   assert.deepEqual(await installations.list('usr_a'), ['after']);
+});
+
+test('dos logouts de la misma sesión con un login entre ambos: solo desvincula el que la borró', async t => {
+  const { capabilities, sessions } = fixture(t);
+  const installation = { installationId: 'one' };
+  const old = sha256String(await sessions.issue({ userId: 'usr_a', installation }));
+  const waiting = [];
+  capabilities.revokeAuthSession = () => new Promise(resolve => waiting.push(resolve));
+  const logout = () => sessions.revoke({ userId: 'usr_a', sessionHash: old, installationId: 'one' });
+  // Los dos leen la sesión antes de que ninguno la borre.
+  const slow = logout();
+  const fast = logout();
+  assert.equal(waiting.length, 2);
+  waiting[1]();
+  assert.equal(await fast, 1);
+  assert.equal(await sessions.installations.owner('one'), null);
+  const entered = sha256String(await sessions.issue({ userId: 'usr_a', installation }));
+  waiting[0]();
+  assert.equal(await slow, 0, 'no borró ninguna sesión');
+  assert.equal(await sessions.installations.owner('one'), 'usr_a');
+  assert.ok((await sessions.resolve(entered)).installation_linked_at, 'el login nuevo sigue autorizado');
+
+  // Cerrar todas a la vez también cuenta solo las que borra cada llamada.
+  waiting.length = 0;
+  const all = [1, 2].map(() => sessions.revokeAll({ userId: 'usr_a' }));
+  for (const resolve of waiting) resolve();
+  assert.deepEqual((await Promise.all(all)).sort(), [0, 1]);
 });
 
 test('una asociación vencida con la sesión viva da el 401 anterior, sin autorizar', async t => {

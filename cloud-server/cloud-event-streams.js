@@ -44,23 +44,17 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     return session.installation_id === installationId && session.installation_linked_at ? null : NOT_AUTHORIZED;
   }
 
-  // Calls `close` with the reason when this ticket is no longer authorized or the authority cannot confirm it: after a
-  // revocation or a disconnect in this process and, for any other change, every minute. A periodic check still pending
-  // after a minute also closes it.
-  function watchSession(ticket, close, onRevocation = () => {}) {
-    const check = () => refusalOf(ticket).catch(() => SESSION_INVALID).then(reason => { if (reason) close(reason); });
+  // After the stream opens, calls `end` if this ticket is no longer authorized or the authority cannot confirm it. It asks
+  // every minute, and a check still pending after a minute also ends the stream. Returns `check` and `stop`.
+  function watchStream(ticket, end) {
+    const check = () => refusalOf(ticket).catch(() => SESSION_INVALID).then(reason => { if (reason) end(); });
     let checking = false;
     const timer = setInterval(() => {
-      if (checking) return close(SESSION_INVALID);
+      if (checking) return end();
       checking = true;
       void check().finally(() => { checking = false; });
     }, EVENT_SESSION_CHECK_MS);
-    const unwatch = sessions.watchRevocations(userId => {
-      if (userId !== ticket.userId) return;
-      onRevocation();
-      void check();
-    });
-    return () => { clearInterval(timer); unwatch(); };
+    return { check, stop: () => clearInterval(timer) };
   }
 
   // Middleware has already resolved the session. The ticket is bound to its hash.
@@ -82,23 +76,29 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     const ticket = consumeTicket(req.query.ticket, beatgalerUserId);
     if (!ticket) return res.status(401).json({ error: "Event authorization expired. Reconnect." });
 
-    // Start watching before redeeming the ticket, so a revocation during that query also rejects it.
-    const reasons = new Set();
-    let revocations = 0;
-    let close = reason => { reasons.add(reason); };
-    res.once("close", watchSession(ticket, reason => close(reason), () => { revocations += 1; }));
-    try {
-      // An answer that was already pending when a revocation finished may predate it, so ask again.
-      let asked;
-      do {
-        asked = revocations;
-        const reason = await refusalOf(ticket);
-        if (reason) reasons.add(reason);
-      } while (!reasons.size && !res.destroyed && asked !== revocations);
-    } catch { return sendSessionUnavailable(res); }
+    // Subscribe before redeeming. Until the stream opens, a change only makes the pending answer stale. Afterwards, it
+    // checks the stream, unless it is a link that cannot have moved this session.
+    let changes = 0;
+    let stream = null;
+    const unwatch = sessions.watchRevocations((userId, link) => {
+      if (userId !== ticket.userId) return;
+      changes += 1;
+      const unrelated = link && (link.sessionHash !== ticket.sessionHash || link.installationId === ticket.installationId);
+      if (!unrelated) void stream?.check();
+    });
+    res.once("close", () => { unwatch(); stream?.stop(); });
+
+    // Only an answer, or a failure, that started after the last change counts.
+    let seen;
+    let answer;
+    do {
+      seen = changes;
+      answer = await refusalOf(ticket).then(code => ({ code }), () => ({ unavailable: true }));
+    } while (!res.destroyed && seen !== changes);
     if (res.destroyed) return;
-    if (reasons.size) return sendAuthorityFailure(res, { code: reasons.has(SESSION_INVALID) ? SESSION_INVALID : NOT_AUTHORIZED });
-    close = () => res.end();
+    if (answer.unavailable) return sendSessionUnavailable(res);
+    if (answer.code) return sendAuthorityFailure(res, answer);
+    stream = watchStream(ticket, () => res.end());
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");

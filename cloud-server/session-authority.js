@@ -56,6 +56,13 @@ function sendAuthorityFailure(res, error) {
   return true;
 }
 
+// Renews the installation that the containment guard reserved for this OAuth callback. Required after the provider
+// answers and before any change to an account: without a reservation, the flow ends here.
+async function renewRequestInstallation(req) {
+  if (typeof req?.beatgalerRenewInstallation !== 'function') throw failure(UNAVAILABLE);
+  await req.beatgalerRenewInstallation();
+}
+
 // The only session and installation interface for HTTP consumers. The port (PostgreSQL, or JSON until E6) is the authority.
 // The local E5 lists can only reject what the port accepts. Nothing is kept between calls.
 function createSessionAuthority(port) {
@@ -70,16 +77,18 @@ function createSessionAuthority(port) {
     }
   }
 
-  function notifyRevoked(userId) {
-    for (const watcher of [...watchers]) watcher(String(userId));
+  // Without `link`, something was withdrawn and any session of this user may be affected. With `link`, only that session
+  // can lose an installation, and others may recover theirs.
+  function notifyRevoked(userId, link = null) {
+    for (const watcher of [...watchers]) watcher(String(userId), link);
   }
 
-  async function revoke(operation, input, target) {
+  async function notifying(operation, input, { target, link } = {}) {
     try {
       return await call(operation, input, target);
     } finally {
-      // An indeterminate COMMIT may have removed the session or the link, so watchers must ask again.
-      notifyRevoked(input.userId);
+      // An indeterminate COMMIT may have made the change, so watchers must ask again.
+      notifyRevoked(input.userId, link);
     }
   }
 
@@ -89,7 +98,10 @@ function createSessionAuthority(port) {
       ...Object.fromEntries(
         INSTALLATION_OPERATIONS.map(operation => [operation, input => call(operation, input, port.installations)]),
       ),
-      unlink: input => revoke('unlink', input, port.installations),
+      unlink: input => notifying('unlink', input, { target: port.installations }),
+      link: input => notifying('link', input, {
+        target: port.installations, link: { sessionHash: input.sessionHash, installationId: input.installation?.installationId },
+      }),
     }),
     async resolve(sessionHash) {
       const record = await call('resolve', sessionHash);
@@ -97,9 +109,10 @@ function createSessionAuthority(port) {
       const rejected = record && [...rejections].some(rejects => rejects(sessionHash, String(record.user_id)));
       return record && !rejected ? record : null;
     },
-    issue: input => call('issue', input),
-    revoke: input => revoke('revoke', input),
-    revokeAll: input => revoke('revokeAll', input),
+    // Signing in can return an installation to another session of the same user. A signup has no earlier session.
+    issue: input => (input.installation ? notifying('issue', input, { link: {} }) : call('issue', input)),
+    revoke: input => notifying('revoke', input),
+    revokeAll: input => notifying('revokeAll', input),
     list: userId => call('list', userId),
     rejectWhen(rejects) { rejections.add(rejects); },
     notifyRevoked,
@@ -112,5 +125,5 @@ function createSessionAuthority(port) {
 
 module.exports = {
   SESSION_TTL_MS, SESSION_OPERATIONS: OPERATIONS, INSTALLATION_OPERATIONS, createSessionAuthority, installationRefusal,
-  requestSession, sendAuthorityFailure, sendSessionInvalid, sendSessionUnavailable,
+  renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionInvalid, sendSessionUnavailable,
 };

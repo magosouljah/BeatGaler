@@ -61,14 +61,16 @@ function createJsonSessionPort({
     return session;
   }
 
+  // Returns the sessions that this call removed. Another call may have removed some during the wait.
   async function remove(sessions, reason) {
     for (const { session_key_hash: authSessionHash } of sessions) {
       const store = getCapabilityStore();
       if (typeof store?.revokeAuthSession !== 'function') throw failure('DIRECT_CAPABILITY_REVOKE_FAILED');
       await store.revokeAuthSession({ authSessionHash, reason });
     }
-    if (sessions.filter(session => records.delete(session.session_key_hash)).length) save();
-    return sessions.length;
+    const removed = sessions.filter(session => records.delete(session.session_key_hash));
+    if (removed.length) save();
+    return removed;
   }
 
   return Object.freeze({
@@ -93,14 +95,16 @@ function createJsonSessionPort({
       return token;
     },
     async revoke({ userId, sessionHash, installationId }) {
-      const ended = liveRows(userId).filter(session => session.session_key_hash === sessionHash);
-      const revoked = await remove(ended, 'session_revoke_one');
-      const own = revoked ? installations.ofSession(sessionHash, ended[0], userId).installation_id : null;
-      if (revoked && installationId && (own ?? installationId) === installationId) installations.unbind({ installationId, userId });
-      return revoked;
+      const [ended] = await remove(
+        liveRows(userId).filter(session => session.session_key_hash === sessionHash), 'session_revoke_one');
+      if (!ended) return 0;
+      const own = installations.ofSession(sessionHash, ended, userId).installation_id;
+      if (installationId && (own ?? installationId) === installationId) installations.unbind({ installationId, userId });
+      return 1;
     },
     async revokeAll({ userId, exceptHash = null }) {
-      return remove(liveRows(userId).filter(session => session.session_key_hash !== exceptHash), 'session_revoke_all');
+      const others = liveRows(userId).filter(session => session.session_key_hash !== exceptHash);
+      return (await remove(others, 'session_revoke_all')).length;
     },
     async list(userId) {
       return liveRows(userId).sort((a, b) => b.created_at - a.created_at);

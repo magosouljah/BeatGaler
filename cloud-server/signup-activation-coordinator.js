@@ -144,6 +144,8 @@ function createSignupActivationCoordinator({
     const lockKey = `signup-activation:${id}`;
     let activeCommitted = false;
     let reservation = null;
+    // Set only when PostgreSQL confirms the lock, and cleared if this client may still have a transaction open.
+    let locked = false;
     // PostgreSQL frees the lock when this client's connection ends, and another run can start. So this client changes the
     // state and the ledger, and releases the reservation: without its lock, this run changes none of them.
     // beforeEffect runs right before creating the account or the Telegram group.
@@ -153,6 +155,7 @@ function createSignupActivationCoordinator({
     }
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
+      locked = true;
       const stateResult = await client.query('SELECT * FROM pending_signups WHERE id=$1 LIMIT 1', [id]);
       let pending = stateResult.rows[0] || null;
       if (!pending) throw coded('Pending signup was not found.', 'SIGNUP_NOT_FOUND');
@@ -286,7 +289,9 @@ function createSignupActivationCoordinator({
       };
     } catch (error) {
       const code = errorCode(error);
-      if (!activeCommitted) {
+      // A failed claim can leave its transaction open. ROLLBACK also succeeds if there is none.
+      locked &&= (await client.query('ROLLBACK').catch(() => null))?.command === 'ROLLBACK';
+      if (locked && !activeCommitted) {
         if (permanentActivationError(error)) {
           await client.query("UPDATE pending_signups SET status='CANCELLED',updated_at=now() WHERE id=$1 AND status<>'ACTIVE'", [id]).catch(() => {});
         } else {
@@ -297,9 +302,17 @@ function createSignupActivationCoordinator({
     } finally {
       // Also after an uncertain reserve. If this fails, the reservation expires or the same signup resumes with it.
       // Another run has the same token, so only the client that holds the lock can release it.
-      if (reservation) await releaseInstallation((sql, values) => client.query(sql, values), reservation).catch(() => {});
-      try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]); } catch {}
-      client.release();
+      let unlocked = false;
+      if (locked) {
+        if (reservation) await releaseInstallation((sql, values) => client.query(sql, values), reservation).catch(() => {});
+        // The second call frees the username lock if its own unlock failed.
+        const result = await client.query(
+          'SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked, pg_advisory_unlock_all()', [lockKey],
+        ).catch(() => null);
+        unlocked = result?.rows?.[0]?.unlocked === true;
+      }
+      // Otherwise discard the client: closing its connection ends its transaction and frees its locks.
+      client.release(!unlocked);
     }
   }
 

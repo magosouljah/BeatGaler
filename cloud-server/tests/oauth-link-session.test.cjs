@@ -54,7 +54,7 @@ async function main() {
   };
 
   let sequence = 0;
-  let renew; // Lo que deja la contención en la petición al reservar la instalación.
+  let renew = async () => {}; // Lo que deja la contención en la petición al reservar la instalación.
   async function link(provider, body = {}) {
     const state = `state-${++sequence}`;
     application.post('/auth/oauth/start', (_req, res) => res.json({
@@ -117,11 +117,16 @@ async function main() {
       assert.equal(code ? result.code : result.status, code ?? 200, provider);
       assert.equal(prepared.length, code ? count : count + 1, provider);
     }
+    // Sin la renovación en la petición, el flujo termina. Nunca se omite.
+    const count = prepared.length;
     renew = undefined;
+    assert.equal((await link(provider)).code, 'SESSION_AUTHORITY_UNAVAILABLE', provider);
+    assert.equal(prepared.length, count, provider);
     prepared.length = before;
 
-    // Reautenticar recibe la identidad sin pasar por la preparación, que podría vincularla.
+    // Reautenticar recibe la identidad sin pasar por la preparación, que podría vincularla. Tampoco necesita renovar.
     const verified = await link(provider, { purpose: 'reauth' });
+    renew = async () => {};
     assert.equal(verified.status, 200, provider);
     assert.equal(prepared.length, before, provider);
   }
