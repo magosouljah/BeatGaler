@@ -570,12 +570,15 @@ test("an overlapped flight matters neither to other accounts, nor with a vault, 
   box.telegram.searchHold = async () => { throw new Error("Telegram failed"); };
   const reads = holdReads(box);
   const requests = [box.ensure(), box.ensure({}, other), box.ensure({ vault: stored })];
+  requests[1].catch(() => {}); // It is asserted below.
   assert.equal(await requests[2], stored, "it neither reads nor waits");
   assert.equal(reads.length, 2);
   reads[0].resolve();
   await assert.rejects(requests[0], /Telegram failed/);
   box.telegram.searchHold = null;
   reads[1].resolve();
+  for (let i = 0; i < 20; i++) await turn();
+  assert.equal(reads.length, 2, "the end of another account's flight made it read again");
   assert.equal((await succeeds(requests[1])).title, "two [BG:usr_two]");
 
   // F1 is refused and F2 fails while B still waits for its first read. B overlapped both, so it shares the last one.
@@ -602,21 +605,72 @@ test("an overlapped flight matters neither to other accounts, nor with a vault, 
   await assert.rejects(last, error => error === failure);
   assert.equal(chained.events.filter(name => name === "search").length, 2);
 
-  // If there was only a refusal, there is nothing to share: B uses its own check, and `begin` decides again.
+  // If there was only a refusal, there is nothing to share, but B's absence is old: it reads again, and finds a new vault.
   const own = harness();
   const reading = holdReads(own);
   const loser = own.ensure({ beforeCreate: async () => { throw refused; } });
   let checked = 0;
   const winner = own.ensure({ beforeCreate: async () => { checked += 1; } });
   winner.catch(() => {}); // It is asserted below: an early rejection must not stop the test before that.
+  const searches = () => own.events.filter(name => name === "search").length;
   await until(() => reading.length === 2, "no reads");
   reading[0].resolve();
   await assert.rejects(loser, error => error === refused);
+  own.port.vaultRows.set(user.id, stored);
   reading[1].resolve();
-  for (let i = 0; i < 10; i++) await turn();
-  reading[2]?.resolve(); // It may read again first.
-  assert.equal((await succeeds(winner)).telegram_chat_id, "-1009000000001");
-  assert.equal(checked, 1);
+  await until(() => reading.length === 3, "B did not read again after another caller's refusal");
+  reading[2].resolve();
+  assert.equal(await succeeds(winner), stored);
+  assert.deepEqual([searches(), checked, own.telegram.sends], [1, 0, 0]);
+});
+
+test("each refusal that ends during a read makes the request read again, and nothing else does", async () => {
+  const refused = new Error("reservation lost");
+  for (const last of ["assigned", "down", "absent"]) {
+    const box = harness();
+    const reads = holdReads(box);
+    const refuse = async account => {
+      const index = reads.length;
+      const request = box.ensure({ beforeCreate: async () => { throw refused; } }, account);
+      request.catch(() => {});
+      await until(() => reads.length > index, "no read");
+      reads[index].resolve();
+      await assert.rejects(request, error => error === refused);
+    };
+    let checked = 0;
+    const second = box.ensure({ beforeCreate: async () => { checked += 1; } });
+    second.catch(() => {});
+    await until(() => reads.length === 1, "B did not read");
+    let pending = reads[0];
+    for (const round of [1, 2, 3]) {
+      await refuse(user);
+      if (round === 3 && last === "assigned") box.port.vaultRows.set(user.id, stored);
+      if (round === 3 && last === "down") failing(box, "readVault", 1);
+      const index = reads.length;
+      pending.resolve();
+      if (round === 3 && last === "down") break;
+      await until(() => reads.length > index, `${last} ${round}: B did not read again`);
+      pending = reads[index];
+    }
+    const searches = () => box.events.filter(name => name === "search").length;
+    assert.equal(searches(), 3, last);
+    if (last === "down") {
+      await assert.rejects(second, UNAVAILABLE);
+    } else if (last === "assigned") {
+      pending.resolve();
+      assert.equal(await succeeds(second), stored);
+    } else {
+      // The end of another account's flight is not a reason to read again.
+      await refuse({ id: "usr_two", username: "two" });
+      const before = reads.length;
+      pending.resolve();
+      for (let i = 0; i < 20; i++) await turn();
+      assert.equal(reads.length, before, "B read again without a reason");
+      assert.equal((await succeeds(second)).telegram_chat_id, "-1009000000001");
+    }
+    assert.deepEqual([searches(), checked, box.telegram.sends], last === "absent" ? [5, 1, 1] : [3, 0, 0], last);
+    assert.equal(box.telegram.maxClients, 1);
+  }
 });
 
 test("a shared success is never returned without reading the authority again", async () => {

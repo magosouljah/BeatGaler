@@ -54,6 +54,7 @@ function createUserStorageLifecycle({
   const provisioningFlights = new Map();
   // Each request in progress, with the last result to share from a flight that ended meanwhile: `failed` and `error`, or
   // an assigned vault, which is always read again. Another caller's refusal is not one, so it never replaces a result.
+  // `stale` means that any flight, even a refused one, ended since the request began its last read.
   const requests = new Set();
 
   const requiredFunctions = {
@@ -205,8 +206,11 @@ function createUserStorageLifecycle({
     provisioningFlights.set(userId, flight);
     const end = outcome => {
       provisioningFlights.delete(userId);
-      if (flight.refused) return;
-      for (const request of requests) if (request.userId === userId) request.outcome = outcome;
+      for (const request of requests) {
+        if (request.userId !== userId) continue;
+        request.stale = true;
+        if (!flight.refused) request.outcome = outcome;
+      }
     };
     flight.result = Promise.resolve()
       .then(() => launch(user, userId, flight, beforeCreate))
@@ -220,14 +224,17 @@ function createUserStorageLifecycle({
   async function ensureAssigned(user, { vault = null, beforeCreate } = {}) {
     const userId = userKey(user);
     if (vault) return usable(vault);
-    const request = { userId, outcome: null };
+    const request = { userId, outcome: null, stale: false };
     requests.add(request);
     try {
       for (;;) {
+        request.stale = false;
         const current = await vaults.read(userId);
         if (current) return usable(current);
         if (request.outcome?.failed) throw request.outcome.error;
         if (request.outcome) return usable(await currentVault(userId));
+        // This absence can be older than a vault assigned since. Each extra read needs the end of another flight.
+        if (request.stale) continue;
         const joined = provisioningFlights.get(userId);
         const flight = joined ?? startFlight(user, userId, beforeCreate);
         try {

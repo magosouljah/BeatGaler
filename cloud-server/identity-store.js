@@ -114,6 +114,12 @@ function virtualIdentity(fsModule, file) {
   return virtualFiles.get(fsModule)?.get(path.resolve(file))?.();
 }
 
+// Whether `file` is the `.tmp` of accounts that are virtual. Their path was resolved when the layer was installed.
+function isVirtualSave(fsModule, file) {
+  const resolved = path.resolve(String(file));
+  return resolved.endsWith('.tmp') && virtualFiles.get(fsModule)?.has(resolved.slice(0, -'.tmp'.length)) === true;
+}
+
 function createPostgresSessionPort({ pool, flush, vaultCreationOpen }) {
   const transactions = createIdentityTransactions({ pool });
   const sessions = createIdentitySessions({ pool, transactions });
@@ -227,6 +233,6 @@ function createPostgresProviderWriter(cryptoConfig, initialAuth) {
 }
 
 module.exports = {
-  IdentitySnapshot, assertWithoutVaults, createPostgresProviderWriter, createPostgresSessionPort, installVirtualIdentity,
+  IdentitySnapshot, assertWithoutVaults, createPostgresProviderWriter, createPostgresSessionPort, installVirtualIdentity, isVirtualSave,
   virtualIdentity, withoutVaults,
 };

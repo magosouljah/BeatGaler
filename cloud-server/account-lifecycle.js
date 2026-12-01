@@ -10,7 +10,7 @@ const {
   assertIdentityReaderInjected, assertIdentityWriterInjected, assertSessionAuthorityInjected,
 } = require('./identity-reader-guard');
 const { createJsonSessionPort } = require('./identity-sessions-json');
-const { assertWithoutVaults } = require('./identity-store');
+const { assertWithoutVaults, isVirtualSave } = require('./identity-store');
 const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable, sessionVault } = require('./session-authority');
 
 const STATE_VERSION = 1;
@@ -540,8 +540,6 @@ function createAccountLifecycleRuntime({
     };
   }
 
-  const isVirtualAccountsSave = file => postgresAuthority && path.resolve(String(file)) === path.resolve(`${accountsFile}.tmp`);
-
   function scrubCloudFile() {
     if (postgresAuthority) return;
     if (!fs.existsSync(cloudDataFile)) return;
@@ -567,7 +565,7 @@ function createAccountLifecycleRuntime({
           parsed = JSON.parse(data);
           // Check the whole save: the filters drop deleted accounts, and would hide a vault in one of them. Only the save
           // of a PostgreSQL runtime is virtual: any other file keeps its own rules.
-          if ([...state.runtimes].some(runtime => runtime.api.state.isVirtualAccountsSave(file))) assertWithoutVaults(parsed);
+          if (isAccounts && isVirtualSave(fs, file)) assertWithoutVaults(parsed);
           for (const runtime of state.runtimes) {
             parsed = isAccounts ? runtime.api.state.filterAccountsValue(parsed) : runtime.api.state.filterCloudValue(parsed);
           }
@@ -900,7 +898,6 @@ function createAccountLifecycleRuntime({
     }),
     state: Object.freeze({
       postgresAuthority,
-      isVirtualAccountsSave,
       stateSnapshot,
       accountsSnapshot,
       accountsUsersWhere,

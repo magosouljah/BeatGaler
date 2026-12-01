@@ -127,11 +127,15 @@ globalThis.fetch = async (input, init) => {
 
 // Los COMMIT que crean o borran una sesión, los que guardan un proveedor y los de cada comando del vault. La prueba puede
 // perder el acuse, con el COMMIT aplicado o sin enviarlo.
-// `activation` es lo que pide el cliente que tiene el cerrojo de un alta, desde la primera sentencia de su última
-// renovación. Se anota al pedirlo, antes de cualquier espera.
-const activation = [];
+// `activations`: por alta, todo lo que pide el cliente de su cerrojo en el último préstamo: cada sentencia y cada intento de
+// liberarlo. Se anota al pedirlo, antes de cualquier espera. No se borra al liberar ni al reintentar: termina cuando el pool
+// vuelve a prestar ese cliente, y uno descartado no se presta más.
+const activations = {};
 const activationSteps = [
-  [/^COMMIT$/, 'COMMIT'], [/^ROLLBACK$/, 'ROLLBACK'], [/^(?:INSERT INTO|UPDATE) auth_provisioning_ledger/, 'ledger'],
+  [/^BEGIN/, 'BEGIN'], [/^SELECT set_config/, 'timeouts'], [/^COMMIT$/, 'COMMIT'], [/^ROLLBACK$/, 'ROLLBACK'],
+  [/^SELECT 1 FROM account_installations/, 'renew lock'], [/^UPDATE account_installations/, 'renew'],
+  [/^SELECT state,external_ref FROM auth_provisioning_ledger/, 'ledger read'],
+  [/^(?:INSERT INTO|UPDATE) auth_provisioning_ledger/, 'ledger'],
   [/^UPDATE pending_signups/, 'state'], [/^DELETE FROM account_installations/, 'release reservation'], [/pg_advisory_unlock/, 'unlock'],
 ];
 const rejected = code => Object.assign(new DatabaseError('fixture: rejected', 10, 'error'), { severity: 'ERROR', code });
@@ -139,10 +143,13 @@ const { query } = Client.prototype;
 Client.prototype.query = function barrierQuery(input, ...rest) {
   const text = String(typeof input === 'string' ? input : input?.text ?? '');
   const values = input?.values ?? rest[0];
-  if (text.includes('pg_advisory_lock(') && String(values?.[0]).startsWith('signup-activation:')) this.activation = true;
+  const key = String(values?.[0]);
+  if (this.loan && text.includes('pg_advisory_lock(') && key.startsWith('signup-activation:')) {
+    activations[key.slice('signup-activation:'.length)] = this.loan.steps = [];
+  }
   const renews = text.startsWith('SELECT 1 FROM account_installations');
-  if (this.activation && renews) activation.length = 0;
-  else if (this.activation) activation.push(...activationSteps.filter(([pattern]) => pattern.test(text.trim())).map(([, name]) => name));
+  const activating = this.loan?.steps;
+  activating?.push(activationSteps.find(([pattern]) => pattern.test(text.trim()))?.[1] ?? text.replace(/\s+/g, ' ').trim().slice(0, 60));
   if (text.startsWith('BEGIN')) this.watchedChange = null;
   if (text.startsWith('INSERT INTO auth_sessions')) this.watchedChange = 'issue';
   if (text.startsWith('DELETE FROM auth_sessions WHERE user_id = $1')) this.watchedChange = 'logout';
@@ -153,7 +160,7 @@ Client.prototype.query = function barrierQuery(input, ...rest) {
   // La primera sentencia de una renovación, ya dentro de su transacción y antes de bloquear la fila.
   // La prueba puede rechazarla con 40P01, o con otro error cuyo ROLLBACK tampoco llega.
   if (renews) {
-    if (this.activation) this.watchedChange = 'renew';
+    if (activating) this.watchedChange = 'renew';
     return barrier(`renew-lock:${input.values[0]}`).then(answer => {
       this.loseRollback = answer === 'lost-rollback';
       if (this.loseRollback) throw rejected('55P03');
@@ -180,13 +187,20 @@ const pools = new Set();
 const { connect } = Pool.prototype;
 Pool.prototype.connect = function trackedConnect(...args) {
   if (!pools.has(this)) {
-    this.on('release', (error, client) => {
-      if (client.activation) activation.push(error ? 'discarded' : 'released');
-      client.activation = false;
-    });
+    this.on('acquire', client => { client.loan = { steps: null }; });
   }
   pools.add(this);
-  return connect.apply(this, args);
+  const connected = connect.apply(this, args);
+  if (args.length > 0) return connected;
+  // El pool rechaza el segundo `release` sin avisar, así que se anota cada intento, en su préstamo.
+  return connected.then(client => {
+    const { loan, release } = client;
+    client.release = (...input) => {
+      loan.steps?.push(input[0] ? 'discarded' : 'released');
+      return release(...input);
+    };
+    return client;
+  });
 };
 // Lo último que hace quien busca su vault en PostgreSQL antes de decidir si se une a una creación en curso.
 const poolQuery = Pool.prototype.query;
@@ -200,11 +214,11 @@ diagnostics.subscribe('http.server.request.start', ({ response }) => {
   response.once('close', () => { if (!response.writableFinished) abandoned += 1; });
 });
 // `borrowed`: clientes del pool principal que alguien tiene. `abandoned`: respuestas cuya conexión se cerró a mitad.
-// `cancels`: entradas a `cancel`. `activation`: lo que ha pedido el cliente de un alta (arriba).
+// `cancels`: entradas a `cancel`. `activations`: lo que ha pedido el cliente de cada alta (arriba).
 process.on('message', message => {
   if (!message?.stats) return;
   const [pool] = [...pools].filter(({ options }) => options.application_name === 'beatgaler-cloud');
-  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels, activation });
+  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels, activations });
 });
 
 require('./accounts-postgres.worker.cjs');
