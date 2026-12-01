@@ -187,6 +187,24 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
         assert.equal(hashOf(cookie.split('=')[1]), issued[0]);
         assert.equal((await poll(flow.flowId)).status, 400, 'el flujo entregado ya no existe');
 
+        // Dos polls simultáneos: solo uno entrega el resultado y el otro sigue pendiente.
+        const raced = await start();
+        assert.equal((await raced.callback()).status, 200);
+        const reading = Promise.withResolvers();
+        const answer = Promise.withResolvers();
+        pool.before.resolve = () => { reading.resolve(); return answer.promise; };
+        const winner = poll(raced.flowId);
+        await reading.promise;
+        const waiting = await poll(raced.flowId);
+        assert.deepEqual(json(waiting, 200), { ok: true, pending: true });
+        assert.equal(waiting.headers['set-cookie'], undefined);
+        answer.resolve();
+        const won = await winner;
+        delete pool.before.resolve;
+        assert.equal(json(won, 200).user.id, account.id);
+        assert.ok(won.headers['set-cookie'].length);
+        assert.equal((await poll(raced.flowId)).status, 400);
+
         // Sesión revocada entre el callback y el poll: no se entrega.
         const stale = await start();
         assert.equal((await stale.callback()).status, 200);

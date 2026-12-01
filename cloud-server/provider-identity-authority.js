@@ -138,7 +138,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     return { allow: true, existingUserId: existing ? String(existing.id) : null };
   }
 
-  async function prepareX({ identity, linkUserId = null, registrationOpen = false } = {}) {
+  async function prepareX({ identity, linkUserId = null, linkSessionHash = null, registrationOpen = false } = {}) {
     const subject = String(identity?.id || '').trim();
     if (!subject) throw coded('X subject is required.', 'X_SUBJECT_REQUIRED');
     const handle = normalizeXHandle(identity?.username);
@@ -191,6 +191,11 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
         if (linkUserId) {
           const linked = await providerForUser(client, userId, 'x');
           if (!linked) throw coded('BeatGaler account no longer exists.', 'ACCOUNT_NOT_FOUND');
+          // Revoking a session takes the same user lock, so a revoked session can never add a sign-in method (X126).
+          const session = await client.query(`SELECT 1 FROM auth_sessions AS s WHERE s.session_key_hash=$1 AND s.user_id=$2
+            AND s.expires_at > statement_timestamp()
+            AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = s.user_id)`, [linkSessionHash, userId]);
+          if (session.rows.length !== 1) throw coded('The session that started this link is no longer valid.', 'OAUTH_LINK_SESSION_INVALID');
           if (linked.subject && linked.subject !== subject) {
             throw coded('Disconnect the current X account before connecting another.', 'PROVIDER_ALREADY_CONNECTED');
           }

@@ -150,10 +150,11 @@ function oauthAuthorityError(error) {
     ['X_HANDLE_NOT_RECLAIMABLE', 'This username belongs to another BeatGaler account.'],
     ['X_HANDLE_ATOMIC_CLAIM_REQUIRED', 'This X handle is being reconciled. Please try again later.'],
     ['X_HANDLE_INVALID', 'X returned an invalid username.'],
+    ['OAUTH_LINK_SESSION_INVALID', 'The session that started this request is no longer valid. Sign in and try again.'],
     ['X_USERNAME_SPACE_EXHAUSTED', 'A temporary BeatGaler username could not be allocated.'],
   ]);
   const conflictCodes = new Set(['GOOGLE_EMAIL_CONFLICT', 'PROVIDER_ALREADY_CONNECTED', 'X_HANDLE_CASEFOLD_COLLISION', 'X_HANDLE_NOT_RECLAIMABLE', 'X_HANDLE_ATOMIC_CLAIM_REQUIRED']);
-  const deniedCodes = new Set(['PUBLIC_REGISTRATION_CLOSED', 'GOOGLE_EMAIL_NOT_VERIFIED', 'X_HANDLE_INVALID']);
+  const deniedCodes = new Set(['PUBLIC_REGISTRATION_CLOSED', 'GOOGLE_EMAIL_NOT_VERIFIED', 'X_HANDLE_INVALID', 'OAUTH_LINK_SESSION_INVALID']);
   return {
     code,
     message: messages.get(code) || 'Authentication service is temporarily unavailable. Please try again.',
@@ -274,7 +275,8 @@ function installAuthPublicRegistrationHardening(ctx, {
         try {
           const url = new URL(payload.authorization_url);
           const state = String(url.searchParams.get('state') || '');
-          if (state) oauthFlows.set(state, { provider, link: linked, linkUserId, expiresAt: now() + OAUTH_FLOW_TTL_MS });
+          if (state) oauthFlows.set(state, { provider, link: linked, linkUserId, linkSessionHash: linkedInfo?.sessionHash || null,
+            expiresAt: now() + OAUTH_FLOW_TTL_MS });
           if (provider === 'x') {
             const scope = String(url.searchParams.get('scope') || '')
               .split(/\s+/).filter(Boolean).filter(value => value !== 'offline.access');
@@ -299,6 +301,7 @@ function installAuthPublicRegistrationHardening(ctx, {
       state,
       link: Boolean(remembered?.link),
       linkUserId: remembered?.linkUserId ? String(remembered.linkUserId) : null,
+      linkSessionHash: remembered?.linkSessionHash || null,
       registrationOpen: publicRegistrationOpen(env),
     }, next);
   }
@@ -398,6 +401,7 @@ function installAuthPublicRegistrationHardening(ctx, {
             provider: ctx.provider,
             identity,
             linkUserId: ctx.linkUserId || null,
+            linkSessionHash: ctx.linkSessionHash || null,
             registrationOpen: ctx.registrationOpen,
           });
           return response;

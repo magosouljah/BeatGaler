@@ -124,6 +124,23 @@ async function main() {
     assert.equal(res.body.session_transport, 'cookie');
   }
 
+  for (const pathName of ['/auth/session', '/auth/oauth/poll']) {
+    // Una credencial rotada tampoco llega al JSON de la Web: vuelve a su cookie HttpOnly. Desktop la recibe igual.
+    const alias = `${ROTATED_TOKEN_PREFIX}fixture-alias`;
+    const res = makeRes();
+    runtime.decorateResponse(pathName, baseReq({ pathName, web: true }), res, () => {});
+    res.json({ ok: true, token: alias, user: { id: 'usr_1' } });
+    assert.equal(JSON.stringify(res.body).includes(alias), false, pathName);
+    assert.ok(res.getHeader('Set-Cookie').some(value => value.startsWith(cookieHeader(SESSION_COOKIE, alias))), pathName);
+
+    const desktop = makeRes();
+    runtime.decorateResponse(pathName, baseReq({ pathName }), desktop, () => {});
+    desktop.json({ ok: true, token: alias, user: { id: 'usr_1' } });
+    assert.equal(desktop.body.token, alias);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'session-security-state.json'), 'utf8'));
+    assert.equal(Object.hasOwn(saved.session_meta, sha256(alias)), false, 'un alias no es una sesión');
+  }
+
   for (const pathName of ['/auth/signup/verify', '/auth/signup/status']) {
     // X125: la activación devuelve la cuenta en la raíz y dentro de `account`, con el token en ambos sitios.
     const activation = () => {

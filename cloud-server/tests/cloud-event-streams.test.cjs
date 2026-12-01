@@ -56,6 +56,33 @@ test('una revocación durante el canje rechaza el ticket aunque PG respondiera a
   assert.deepEqual([res.statusCode, res.body?.code, res.chunks], [401, 'SESSION_INVALID', []]);
 });
 
+test('una respuesta anterior a la revocación no abre el stream aunque la comprobación posterior siga pendiente', async () => {
+  const { port, sessions, sessionHash, open } = await fixture();
+  const originalResolve = port.resolve;
+  const answer = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  let calls = 0;
+  port.resolve = async hash => {
+    calls += 1;
+    if (calls === 1) {
+      const row = await originalResolve(hash);
+      read.resolve();
+      await answer.promise;
+      return row;
+    }
+    if (calls === 2) return new Promise(() => {}); // La comprobación del aviso de revocación no responde.
+    return originalResolve(hash);
+  };
+  const res = response();
+  const opening = open(res);
+  await read.promise;
+  await sessions.revoke({ userId: 'usr_1', sessionHash });
+  answer.resolve();
+  await opening;
+  assert.deepEqual([res.statusCode, res.body?.code, res.chunks], [401, 'SESSION_INVALID', []]);
+  assert.equal(calls, 3);
+});
+
 test('el stream se abre con la sesión vigente, se cierra al revocarla y deja de observar al desconectarse', async () => {
   const { port, sessions, sessionHash, open } = await fixture();
   const res = await open(response());

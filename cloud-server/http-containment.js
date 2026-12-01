@@ -335,7 +335,8 @@ function createHttpContainment(options = {}) {
     // A 503 (session authority or durability barrier) did not deliver the result, so the client can poll again.
     res.once("finish", () => {
       if (!completed || Number(res.statusCode || 200) >= 500) return;
-      const latest = authzData(); delete latest[key]; saveAuthz(latest);
+      // The response has already left. The guard expires on its own if this cleanup fails.
+      try { const latest = authzData(); delete latest[key]; saveAuthz(latest); } catch {}
     });
     next();
   }
