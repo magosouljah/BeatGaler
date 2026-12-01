@@ -118,7 +118,10 @@ async function useTransaction(pool, budget, timeouts, commandId, work, witness) 
     commandId,
     query(text, values) {
       if (!active || typeof text !== 'string' || !WORK_STATEMENT.test(text)) {
-        return Promise.reject(failure('IDENTITY_TX_ABORTED'));
+        const rejected = Promise.reject(failure('IDENTITY_TX_ABORTED'));
+        // Late work may never await this promise; it still rejects for callers that do.
+        void rejected.catch(() => {});
+        return rejected;
       }
       // Extended protocol accepts one statement, including when the query has no parameters.
       pending++;

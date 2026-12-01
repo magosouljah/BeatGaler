@@ -55,6 +55,31 @@ test('una misma clave ocupa un solo cliente y no frena a las demás', async () =
   assert.equal(pool.state.peak, 2);
 });
 
+test('un unlock que no responde destruye el cliente y deja pasar al siguiente', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const released = [];
+  let connects = 0;
+  const withLock = createExternalWaitLock({
+    options: { statement_timeout: 60_000 },
+    async connect() {
+      const id = connects++;
+      return {
+        query: sql => (id === 0 && sql.includes('unlock')
+          ? new Promise(() => {}) : Promise.resolve({ rows: [{ pg_advisory_unlock: true }] })),
+        release(destroy) { released.push([id, destroy]); },
+      };
+    },
+  }, HASH);
+  const first = withLock('a', async () => 'primero');
+  const second = withLock('a', async () => 'segundo');
+  await settle();
+  assert.deepEqual(released, []);
+  t.mock.timers.tick(2_000);
+  assert.equal(await first, 'primero');
+  assert.equal(await second, 'segundo');
+  assert.deepEqual(released, [[0, true], [1, false]]);
+});
+
 test('un fallo del primero deja pasar al siguiente de la misma clave', async () => {
   const pool = fakePool();
   const withLock = createExternalWaitLock(pool, HASH);
