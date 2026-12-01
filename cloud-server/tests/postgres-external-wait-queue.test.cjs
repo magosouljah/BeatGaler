@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
-const { withExternalWaitLock } = require('../postgres-external-wait');
+const { createExternalWaitLock } = require('../postgres-external-wait');
 
 const HASH = 'hashtext($1)';
 
@@ -35,16 +35,17 @@ async function settle() {
 
 test('una misma clave ocupa un solo cliente y no frena a las demás', async () => {
   const pool = fakePool();
+  const withLock = createExternalWaitLock(pool, HASH);
   const gate = Promise.withResolvers();
   const order = [];
-  const repeated = Array.from({ length: 10 }, (_, i) => withExternalWaitLock(pool, HASH, 'usuario-a', async () => {
+  const repeated = Array.from({ length: 10 }, (_, i) => withLock('usuario-a', async () => {
     if (i === 0) await gate.promise;
     order.push(i);
   }));
   await settle();
   assert.equal(pool.state.borrowed, 1, 'las repeticiones deben esperar sin cliente');
 
-  assert.equal(await withExternalWaitLock(pool, HASH, 'usuario-b', async () => 'ok'), 'ok');
+  assert.equal(await withLock('usuario-b', async () => 'ok'), 'ok');
   assert.deepEqual(order, [], 'el usuario B termina mientras A sigue esperando al proveedor');
 
   gate.resolve();
@@ -56,9 +57,10 @@ test('una misma clave ocupa un solo cliente y no frena a las demás', async () =
 
 test('un fallo del primero deja pasar al siguiente de la misma clave', async () => {
   const pool = fakePool();
+  const withLock = createExternalWaitLock(pool, HASH);
   const failure = new Error('fallo del proveedor');
-  const first = withExternalWaitLock(pool, HASH, 'a', async () => { throw failure; });
-  const second = withExternalWaitLock(pool, HASH, 'a', async () => 'segundo');
+  const first = withLock('a', async () => { throw failure; });
+  const second = withLock('a', async () => 'segundo');
   await assert.rejects(first, error => error === failure);
   assert.equal(await second, 'segundo');
   assert.equal(pool.state.borrowed, 0);
@@ -66,15 +68,16 @@ test('un fallo del primero deja pasar al siguiente de la misma clave', async () 
 
 test('la espera tiene plazo, no ejecuta la acción y quien llega después no adelanta al titular', async () => {
   const pool = fakePool({ statementTimeout: 30 });
+  const withLock = createExternalWaitLock(pool, HASH);
   const gate = Promise.withResolvers();
   const events = [];
-  const holder = withExternalWaitLock(pool, HASH, 'a', async () => { await gate.promise; events.push('titular'); });
+  const holder = withLock('a', async () => { await gate.promise; events.push('titular'); });
   await settle();
   await assert.rejects(
-    withExternalWaitLock(pool, HASH, 'a', async () => { events.push('vencido'); }),
+    withLock('a', async () => { events.push('vencido'); }),
     { code: 'EXTERNAL_WAIT_QUEUE_TIMEOUT' },
   );
-  const late = withExternalWaitLock(pool, HASH, 'a', async () => { events.push('tardio'); });
+  const late = withLock('a', async () => { events.push('tardio'); });
   await settle();
   assert.equal(pool.state.connects, 1, 'el plazo vencido no abre paso a otro cliente mientras el titular sigue');
   gate.resolve();

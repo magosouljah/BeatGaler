@@ -1,6 +1,6 @@
 'use strict';
 
-const { withExternalWaitLock } = require('./postgres-external-wait');
+const { createExternalWaitLock } = require('./postgres-external-wait');
 
 const crypto = require('crypto');
 const { BillingLifecycleError, createBillingLifecycle, resolveOffer, providerIds, currentOrderPeriod, orderProjection } = require('./billing-lifecycle');
@@ -378,10 +378,12 @@ function createBillingReconciliationService({ pool, externalWaitPool, adapter, l
       effectivePlanBefore: accessBefore?.effectivePlanId || 'free', effectivePlanAfter: accessAfter?.effectivePlanId || 'free', entitlementGranted: afterRank > beforeRank };
   }
 
+  const withUserLock = createExternalWaitLock(externalWaitPool, 'hashtextextended($1, 0)');
+
   async function reconcileUser(options = {}) {
     const uid = requiredText(options.userId, 'userId');
     // Same session lock as the inbox, held across discovery and the repair.
-    return withExternalWaitLock(externalWaitPool, 'hashtextextended($1, 0)', 'beatgaler:billing-user:' + uid, async client => {
+    return withUserLock(`beatgaler:billing-user:${uid}`, async client => {
       if (!(await client.query('SELECT 1 FROM users WHERE id=$1', [uid])).rowCount) {
         throw new BillingReconciliationError('BeatGaler user does not exist.', 'BILLING_RECONCILIATION_USER_UNKNOWN');
       }

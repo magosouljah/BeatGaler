@@ -1,6 +1,6 @@
 'use strict';
 
-const { withExternalWaitLock } = require('./postgres-external-wait');
+const { createExternalWaitLock } = require('./postgres-external-wait');
 
 const crypto = require('crypto');
 
@@ -145,9 +145,8 @@ function createPersistentCheckoutService({
     throw new PersistentCheckoutError('providerCallTimeoutMs is invalid.', 'BILLING_CHECKOUT_CONFIG_INVALID');
   }
 
-  function withUserLock(userId, action) {
-    return withExternalWaitLock(externalWaitPool, 'hashtextextended($1, 0)', 'beatgaler:billing-checkout:' + userId, action);
-  }
+  const withLock = createExternalWaitLock(externalWaitPool, 'hashtextextended($1, 0)');
+  const withUserLock = (userId, action) => withLock(`beatgaler:billing-checkout:${userId}`, action);
 
   async function raceProvider(promise) {
     let timer = null;

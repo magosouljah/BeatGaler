@@ -1,6 +1,6 @@
 'use strict';
 
-const { withExternalWaitLock } = require('./postgres-external-wait');
+const { createExternalWaitLock } = require('./postgres-external-wait');
 
 const ASSIGNMENT_LOCK_KEY = 'beatgaler:direct-vault-assignment:v1';
 const MEMBERSHIP_LOCK_PREFIX = 'beatgaler:direct-vault-membership:v1';
@@ -63,7 +63,7 @@ function membershipLockKey(selector) {
 class DirectVaultAssignmentStore {
   constructor(pool, externalWaitPool) {
     this.pool = requiredPool(pool);
-    this.externalWaitPool = requiredPool(externalWaitPool);
+    this.withExternalLock = createExternalWaitLock(requiredPool(externalWaitPool), 'hashtext($1)');
   }
 
   async getAssignment(vault) {
@@ -172,7 +172,7 @@ class DirectVaultAssignmentStore {
     if (typeof callback !== 'function') throw new Error('Membership lock callback is required.');
     const lockKey = membershipLockKey(vault);
     // Keep membership mutations serialized across Cloud processes without an open transaction.
-    return withExternalWaitLock(this.externalWaitPool, 'hashtext($1)', lockKey, () => callback());
+    return this.withExternalLock(lockKey, () => callback());
   }
 
   async setMembershipState(vault, state, expectedTransportBotId = null) {

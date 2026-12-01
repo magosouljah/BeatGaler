@@ -4,13 +4,10 @@
 // para no quitar capacidad a la identidad. Orden único: pool de espera → pool principal.
 
 const DEFAULT_WAIT_MS = 15_000;
-const queues = new WeakMap();
 
-// En un mismo proceso, solo el primero de cada clave ocupa un cliente; el resto espera en memoria, con plazo.
+// Dentro de cada servicio, solo el primero de cada clave ocupa un cliente; el resto espera en memoria, con plazo.
 // El advisory lock de PostgreSQL sigue siendo la exclusión real entre procesos.
-async function enterQueue(pool, key) {
-  let tails = queues.get(pool);
-  if (!tails) queues.set(pool, tails = new Map());
+async function enterQueue(tails, key, waitMs) {
   const previous = tails.get(key);
   const turn = Promise.withResolvers();
   const tail = Promise.all([previous, turn.promise]);
@@ -22,7 +19,7 @@ async function enterQueue(pool, key) {
   const expired = new Promise((_, reject) => {
     timer = setTimeout(() => reject(Object.assign(new Error('External wait queue timed out.'), {
       code: 'EXTERNAL_WAIT_QUEUE_TIMEOUT',
-    })), pool.options?.statement_timeout || DEFAULT_WAIT_MS);
+    })), waitMs);
   });
   try {
     await Promise.race([previous, expired]);
@@ -58,25 +55,28 @@ async function unlockExternalWaitClient(client, discard, sql, key) {
   }
 }
 
-async function withExternalWaitLock(pool, hash, key, action) {
-  const leaveQueue = await enterQueue(pool, key);
-  try {
-    return await withExternalWaitClient(pool, async (client, discard) => {
-      try {
-        await client.query('SELECT pg_advisory_lock(' + hash + ')', [key]);
-      } catch (error) {
-        discard();
-        throw error;
-      }
-      try {
-        return await action(client);
-      } finally {
-        await unlockExternalWaitClient(client, discard, 'SELECT pg_advisory_unlock(' + hash + ')', key);
-      }
-    });
-  } finally {
-    leaveQueue();
-  }
+function createExternalWaitLock(pool, hash) {
+  const tails = new Map();
+  return async function withLock(key, action) {
+    const leaveQueue = await enterQueue(tails, key, pool.options?.statement_timeout || DEFAULT_WAIT_MS);
+    try {
+      return await withExternalWaitClient(pool, async (client, discard) => {
+        try {
+          await client.query('SELECT pg_advisory_lock(' + hash + ')', [key]);
+        } catch (error) {
+          discard();
+          throw error;
+        }
+        try {
+          return await action(client);
+        } finally {
+          await unlockExternalWaitClient(client, discard, 'SELECT pg_advisory_unlock(' + hash + ')', key);
+        }
+      });
+    } finally {
+      leaveQueue();
+    }
+  };
 }
 
-module.exports = { withExternalWaitClient, unlockExternalWaitClient, withExternalWaitLock };
+module.exports = { withExternalWaitClient, unlockExternalWaitClient, createExternalWaitLock };

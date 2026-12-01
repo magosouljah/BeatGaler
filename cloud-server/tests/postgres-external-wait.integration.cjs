@@ -54,7 +54,9 @@ test('aislamiento y serialización de las esperas externas con PostgreSQL efíme
   };
   const pool = createPostgresPool(Pool, env);
   const externalWaitPool = createPostgresPool(Pool, env, { externalWait: true });
-  t.after(() => Promise.all([pool.end(), externalWaitPool.end()]));
+  // Otro pool y otros servicios equivalen a otro proceso: ahí solo serializa el advisory lock de PostgreSQL.
+  const otherProcessWaitPool = createPostgresPool(Pool, env, { externalWait: true });
+  t.after(() => Promise.all([pool.end(), externalWaitPool.end(), otherProcessWaitPool.end()]));
   await applyMigrations(pool);
   await pool.query("INSERT INTO transport_bots(id) VALUES ('Bot20') ON CONFLICT DO NOTHING");
   await pool.query(
@@ -80,7 +82,7 @@ test('aislamiento y serialización de las esperas externas con PostgreSQL efíme
     return { id, email };
   }
 
-  function services(gate) {
+  function services(gate, waitPool = externalWaitPool) {
     const adapter = {
       ...provider,
       getCheckoutOffer: id => ({ id }),
@@ -91,17 +93,17 @@ test('aislamiento y serialización de las esperas externas con PostgreSQL efíme
       async listSubscriptionsForUser({ userId }) { await gate.pause('reconcile:' + userId); return []; },
       async listOrdersForUser() { return []; },
       async verifyWebhook({ rawBody }) { return JSON.parse(rawBody.toString('utf8')); },
-      catalog: { offers: {} },
+      catalog: { providerEnvironment: provider.environment, offers: {} },
       async getSubscription(subject) { await gate.pause('webhook:' + subject.slice('subscription_'.length)); },
       getOrder() { assert.fail('Este fixture no entrega eventos de orden'); },
     };
-    const checkout = createPersistentCheckoutService({ pool, externalWaitPool, adapter,
+    const checkout = createPersistentCheckoutService({ pool, externalWaitPool: waitPool, adapter,
       allowedCallbackOrigins: ['https://app.example.test'] });
-    const reconciliation = createBillingReconciliationService({ pool, externalWaitPool, adapter, lifecycle: {} });
+    const reconciliation = createBillingReconciliationService({ pool, externalWaitPool: waitPool, adapter, lifecycle: {} });
     const lifecycle = createBillingLifecycle({ adapter });
-    const inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter, lockTimeoutMs: 5000, leaseMs: 30000 });
+    const inbox = createDurableWebhookInbox({ pool, externalWaitPool: waitPool, adapter, lockTimeoutMs: 5000, leaseMs: 30000 });
     let workers = 0;
-    const assignmentStore = createDirectVaultAssignmentStore(pool, externalWaitPool);
+    const assignmentStore = createDirectVaultAssignmentStore(pool, waitPool);
     const provisioner = createNativeTransportProvisioner({ pool, assignmentStore,
       transport: { async ensureCatalogBotMembership({ chatId, botId }) {
         await gate.pause('direct:' + chatId);
@@ -206,16 +208,17 @@ test('aislamiento y serialización de las esperas externas con PostgreSQL efíme
   }
 
   for (const kind of ['checkout', 'reconcile', 'direct']) {
-    await t.test('dos operaciones se serializan por la misma clave de ' + kind, async () => {
+    await t.test('dos procesos se serializan por la misma clave de ' + kind, async () => {
       const gate = providerGate(1);
       const work = services(gate);
+      const otherProcess = services(gate, otherProcessWaitPool);
       const user = await seed(kind);
       const jobs = [];
       try {
         jobs.push(work[kind](user));
         // Observe premature exits too, so a failure cannot mask the gate timeout.
         await beforeDeadline(Promise.race([gate.entered, jobs[0]]), 'No entró el primer trabajo');
-        jobs.push(work[kind](user));
+        jobs.push(otherProcess[kind](user));
         const pair = Promise.all(jobs);
         await Promise.race([assertBlockedOnSessionLock(), pair]);
         assert.equal(gate.calls.length, 1);
