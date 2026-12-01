@@ -127,9 +127,14 @@ test('desvincular es idempotente y cuesta una consulta', async () => {
 });
 
 test('reserve clasifica en la misma transacción: reservada, propia, de otro usuario u ocupada', async () => {
-  const free = fixture({ INSERT: HIT });
+  const free = fixture({ INSERT: HIT, UPDATE: HIT });
   assert.equal(await free.installations.reserve({ ...key, userId }), 'reserved');
-  assert.deepEqual(free.verbs(), committed('INSERT'));
+  // El plazo empieza al tener la fila, no antes de una posible espera.
+  assert.deepEqual(free.verbs(), committed('INSERT', 'UPDATE'));
+  assert.deepEqual(free.values('UPDATE'), [installationId, 5 * 60 * 1000, token]);
+  const vanished = fixture({ INSERT: HIT, UPDATE: MISS });
+  await assert.rejects(vanished.installations.reserve(key), exactly('INSTALLATION_RESERVATION_LOST'));
+  assert.deepEqual(vanished.verbs(), reverted('INSERT', 'UPDATE'));
   assert.deepEqual(free.values('INSERT'), [installationId, 5 * 60 * 1000, token]);
 
   for (const [current, expectedUser, outcome] of [
@@ -151,12 +156,13 @@ test('reserve clasifica en la misma transacción: reservada, propia, de otro usu
 test('renew pierde la reserva con cero filas y revierte; release informa si la liberó', async () => {
   const renewed = fixture({ UPDATE: HIT });
   assert.equal(await renewed.installations.renew({ ...key, ttlMs: 1234 }), undefined);
-  assert.deepEqual(renewed.verbs(), committed('UPDATE'));
+  assert.deepEqual(renewed.verbs(), committed('SELECT', 'UPDATE'));
+  assert.deepEqual(renewed.values('SELECT'), [installationId]);
   assert.deepEqual(renewed.values('UPDATE'), [installationId, 1234, token]);
 
   const lost = fixture({ UPDATE: MISS });
   await assert.rejects(lost.installations.renew(key), exactly('INSTALLATION_RESERVATION_LOST'));
-  assert.deepEqual(lost.verbs(), reverted('UPDATE'));
+  assert.deepEqual(lost.verbs(), reverted('SELECT', 'UPDATE'));
   assert.equal(lost.held, 0);
 
   for (const [result, released] of [[HIT, true], [MISS, false]]) {
@@ -172,12 +178,15 @@ const commands = [
   ['UPDATE', installations => installations.renew(key)],
   ['DELETE', installations => installations.release(key)],
 ];
+// Sentencias de cada operación hasta la indicada (`until`) y completas (`steps`).
+const until = { INSERT: ['INSERT'], UPDATE: ['SELECT', 'UPDATE'], DELETE: ['DELETE'] };
+const steps = { ...until, INSERT: ['INSERT', 'UPDATE'] };
 
 test('un COMMIT incierto de la reserva es indeterminado, sin testigo ni repetición', async () => {
   for (const [verb, run] of commands) {
-    const db = fixture({ [verb]: HIT, COMMIT: Object.assign(new Error(installationId), { code: 'ECONNRESET' }) });
+    const db = fixture({ UPDATE: HIT, [verb]: HIT, COMMIT: Object.assign(new Error(installationId), { code: 'ECONNRESET' }) });
     await assert.rejects(run(db.installations), exactly('IDENTITY_COMMIT_INDETERMINATE'));
-    assert.deepEqual(db.verbs(), committed(verb));
+    assert.deepEqual(db.verbs(), committed(...steps[verb]));
     assert.equal(db.held, 0);
   }
 });
@@ -188,18 +197,18 @@ test('un fallo de PG en la reserva tiene código estable; solo se reintenta un r
       ['55P03', 'INSTALLATION_AUTHORITY_UNAVAILABLE'],
       ['54000', 'INSTALLATION_ID_INVALID'], ['22021', 'INSTALLATION_ID_INVALID'],
     ]) {
-      const db = fixture({ [verb]: sqlError(thrown) });
+      const db = fixture({ UPDATE: HIT, [verb]: sqlError(thrown) });
       await assert.rejects(run(db.installations), exactly(code));
-      assert.deepEqual(db.verbs(), reverted(verb));
+      assert.deepEqual(db.verbs(), reverted(...until[verb]));
       assert.equal(db.held, 0);
     }
-    const transient = fixture({ [verb]: [sqlError('40P01'), HIT] });
+    const transient = fixture({ UPDATE: HIT, [verb]: [sqlError('40P01'), HIT] });
     await run(transient.installations);
-    assert.deepEqual(transient.verbs(), [...reverted(verb), ...committed(verb)]);
+    assert.deepEqual(transient.verbs(), [...reverted(...until[verb]), ...committed(...steps[verb])]);
 
-    const exhausted = fixture({ [verb]: sqlError('40001') });
+    const exhausted = fixture({ UPDATE: HIT, [verb]: sqlError('40001') });
     await assert.rejects(run(exhausted.installations), exactly('INSTALLATION_AUTHORITY_UNAVAILABLE'));
-    assert.deepEqual(exhausted.verbs(), [1, 2, 3].flatMap(() => reverted(verb)));
+    assert.deepEqual(exhausted.verbs(), [1, 2, 3].flatMap(() => reverted(...until[verb])));
   }
   // The classification runs on the reservation's transaction, so a transient failure there repeats both.
   const db = fixture({ INSERT: MISS, SELECT: [sqlError('40001'), ownedBy(userId)] });
@@ -253,7 +262,7 @@ test('un ID, token o plazo no válido se rechaza sin consultar PG; el ID no tien
   }
   assert.deepEqual(db.verbs(), []);
 
-  const long = fixture({ INSERT: HIT });
+  const long = fixture({ INSERT: HIT, UPDATE: HIT });
   const longId = 'x'.repeat(10_000);
   assert.equal(await long.installations.reserve({ installationId: longId, token: 'oauth:flow' }), 'reserved');
 });

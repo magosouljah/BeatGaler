@@ -37,6 +37,11 @@ const RESERVE = `INSERT INTO account_installations AS i (installation_id, reserv
   ON CONFLICT (installation_id) DO UPDATE SET user_id = NULL, linked_at = NULL,
     reserved_by = EXCLUDED.reserved_by, reserved_until = ${EXPIRY}
   WHERE (i.user_id IS NULL AND i.reserved_by = $3) OR ${FREE}`;
+// After waiting on a transaction that rolls back, PostgreSQL does not evaluate a condition or a value again. Lock the
+// row first, so the next statement reads the clock after the wait.
+const LOCK = 'SELECT 1 FROM account_installations WHERE installation_id = $1 FOR NO KEY UPDATE';
+const START = `UPDATE account_installations SET reserved_until = ${EXPIRY}
+  WHERE installation_id = $1 AND reserved_by = $3`;
 const RENEW = `UPDATE account_installations SET reserved_until = ${EXPIRY}
   WHERE installation_id = $1 AND reserved_by = $3 AND reserved_until > clock_timestamp()`;
 const RELEASE = `DELETE FROM account_installations
@@ -116,7 +121,10 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     const id = requireId(installationId);
     const values = [id, requireTtl(ttlMs), requireToken(token)];
     return command(async tx => {
-      if ((await tx.query(RESERVE, values)).rowCount === 1) return 'reserved';
+      if ((await tx.query(RESERVE, values)).rowCount === 1) {
+        if ((await tx.query(START, values)).rowCount !== 1) throw failure(RESERVATION_LOST);
+        return 'reserved';
+      }
       const current = await readOwner(tx.query, id);
       if (!current) return 'busy';
       return current === userId ? 'owned' : 'conflict';
@@ -126,6 +134,7 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
   async function renew({ installationId, token, ttlMs = RESERVATION_TTL_MS }) {
     const values = [requireId(installationId), requireTtl(ttlMs), requireToken(token)];
     await command(async tx => {
+      await tx.query(LOCK, [values[0]]);
       if ((await tx.query(RENEW, values)).rowCount !== 1) throw failure(RESERVATION_LOST);
     });
   }

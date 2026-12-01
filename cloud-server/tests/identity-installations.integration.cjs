@@ -410,6 +410,47 @@ test('autoridad de instalaciones entre dos pools de PostgreSQL efímero', { time
     assert.equal(await sessions(other), 0);
   });
 
+  await step('tras esperar a una transacción que se revierte, PostgreSQL usa la hora posterior a la espera', async () => {
+    // Retiene la fila o la clave hasta `during` y después se revierte.
+    async function rolledBack(sql, values, command, during) {
+      const blocker = await a.connect();
+      let pending;
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query(sql, values);
+        pending = settlement(command());
+        await waitForLock(a, b);
+        await during();
+      } finally {
+        await blocker.query('ROLLBACK');
+        blocker.release();
+      }
+      return pending;
+    }
+
+    // La reserva vence durante la espera: no se puede revivir.
+    const expired = installation();
+    const token = signup();
+    assert.equal(await A.reserve({ installationId: expired, token, ttlMs: 1200 }), 'reserved');
+    const renewal = await rolledBack('UPDATE account_installations SET linked_at = NULL WHERE installation_id = $1', [expired],
+      () => B.renew({ installationId: expired, token }), async () => {
+        for (let i = 0; i < 300 && (await row(expired)).live; i++) await sleep(10);
+        assert.equal((await row(expired)).live, false);
+      });
+    assert.equal(renewal.error?.code, LOST.code);
+    assert.deepEqual(await row(expired), reservedBy(token, false));
+
+    // La reserva nueva no nace vencida, aunque la espera supere su plazo.
+    const contested = installation();
+    const reservation = await rolledBack(`INSERT INTO account_installations (installation_id, reserved_by, reserved_until)
+      VALUES ($1, $2, now() + interval '1 hour')`, [contested, oauth()],
+    () => B.reserve({ installationId: contested, token, ttlMs: 900 }), () => sleep(1100));
+    assert.deepEqual(reservation, { value: 'reserved' });
+    const { rows: [{ left }] } = await a.query(`SELECT extract(epoch FROM reserved_until - clock_timestamp())::float8 AS left
+      FROM account_installations WHERE installation_id = $1 AND reserved_by = $2`, [contested, token]);
+    assert.ok(left > 0 && left <= 0.9, `quedan ${left} s`);
+  });
+
   await step('la lápida del dueño lo excluye de la lectura y permite sustituirlo', async () => {
     const userId = await seedUser();
     for (const reserving of [false, true]) {
