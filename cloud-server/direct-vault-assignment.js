@@ -1,5 +1,7 @@
 'use strict';
 
+const { withExternalWaitLock } = require('./postgres-runtime-config');
+
 const ASSIGNMENT_LOCK_KEY = 'beatgaler:direct-vault-assignment:v1';
 const MEMBERSHIP_LOCK_PREFIX = 'beatgaler:direct-vault-membership:v1';
 const MEMBERSHIP_STATES = Object.freeze(['pending', 'ready', 'repair']);
@@ -59,8 +61,9 @@ function membershipLockKey(selector) {
 }
 
 class DirectVaultAssignmentStore {
-  constructor(pool) {
+  constructor(pool, externalWaitPool) {
     this.pool = requiredPool(pool);
+    this.externalWaitPool = requiredPool(externalWaitPool);
   }
 
   async getAssignment(vault) {
@@ -168,22 +171,8 @@ class DirectVaultAssignmentStore {
   async withMembershipLock(vault, callback) {
     if (typeof callback !== 'function') throw new Error('Membership lock callback is required.');
     const lockKey = membershipLockKey(vault);
-    const client = await this.pool.connect();
-    let locked = false;
-    try {
-      // Session-level advisory lock: it remains held across Telegram network
-      // work without keeping an SQL transaction open. Every provisioning or
-      // repair caller for this vault uses the same key and therefore singleflights
-      // membership mutations across Cloud processes.
-      await client.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
-      locked = true;
-      return await callback();
-    } finally {
-      if (locked) {
-        try { await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]); } catch (_) {}
-      }
-      client.release();
-    }
+    // Keep membership mutations serialized across Cloud processes without an open transaction.
+    return withExternalWaitLock(this.externalWaitPool, 'hashtext($1)', lockKey, () => callback());
   }
 
   async setMembershipState(vault, state, expectedTransportBotId = null) {
@@ -221,8 +210,8 @@ class DirectVaultAssignmentStore {
   }
 }
 
-function createDirectVaultAssignmentStore(pool) {
-  return new DirectVaultAssignmentStore(pool);
+function createDirectVaultAssignmentStore(pool, externalWaitPool) {
+  return new DirectVaultAssignmentStore(pool, externalWaitPool);
 }
 
 module.exports = {

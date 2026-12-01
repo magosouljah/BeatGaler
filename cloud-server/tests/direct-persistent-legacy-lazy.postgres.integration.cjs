@@ -9,8 +9,9 @@ const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 async function main() {
   if (!DATABASE_URL) throw new Error('DATABASE_URL is required for legacy lazy PostgreSQL integration.');
   const pool = new Pool({ connectionString: DATABASE_URL, max: 4 });
+  const externalWaitPool = new Pool({ connectionString: DATABASE_URL, max: 3 });
   try {
-    const store = createDirectVaultAssignmentStore(pool);
+    const store = createDirectVaultAssignmentStore(pool, externalWaitPool);
     const bots = [
       { id: 'LegacyLazyBot01' },
       { id: 'LegacyLazyBot02' },
@@ -67,7 +68,7 @@ async function main() {
     for (const userId of ['legacy-lazy-user-a', 'legacy-lazy-user-b']) {
       try { await pool.query('DELETE FROM users WHERE id=$1', [userId]); } catch (_) {}
     }
-    await pool.end();
+    await Promise.all([pool.end(), externalWaitPool.end()]);
   }
 }
 

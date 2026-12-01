@@ -105,7 +105,7 @@ function addVault(pool, id, chatId) {
 
 (async () => {
   const pool = fakePool();
-  const store = createDirectVaultAssignmentStore(pool);
+  const store = createDirectVaultAssignmentStore(pool, pool);
 
   await store.syncTransportBots([
     { id: 'Bot02' },
@@ -125,7 +125,7 @@ function addVault(pool, id, chatId) {
   assert.equal((await store.assignIfMissing({ vaultId: 'vault-c' })).transportBotId, 'Bot01', 'ties must remain deterministic');
   assert.ok(![...pool.vaults.values()].some(row => row.transport_bot_id === 'BotBlocked'));
 
-  const restartedStore = createDirectVaultAssignmentStore(pool);
+  const restartedStore = createDirectVaultAssignmentStore(pool, pool);
   assert.equal((await restartedStore.getAssignment('-1001')).transportBotId, 'Bot01', 'assignment must survive store recreation / Cloud restart');
   assert.equal((await restartedStore.markMembershipReady({ vaultId: 'vault-a' }, 'Bot01')).membershipState, 'ready');
   assert.equal((await restartedStore.markMembershipRepairNeeded({ vaultId: 'vault-a' }, 'Bot01')).membershipState, 'repair');
@@ -141,7 +141,7 @@ function addVault(pool, id, chatId) {
   assert.equal(lockCalls.some(call => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(call.sql.replace(/\s+/g, ' ').trim())), false);
 
   const balancedPool = fakePool();
-  const balancedStore = createDirectVaultAssignmentStore(balancedPool);
+  const balancedStore = createDirectVaultAssignmentStore(balancedPool, balancedPool);
   const eightyBots = Array.from({ length: 80 }, (_, index) => ({ id: `Bot${String(index + 1).padStart(2, '0')}` }));
   await balancedStore.syncTransportBots(eightyBots);
   for (let index = 0; index < 160; index += 1) {

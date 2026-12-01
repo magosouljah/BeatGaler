@@ -69,6 +69,8 @@ async function main() {
 
   const poolA = new Pool({ connectionString: DATABASE_URL, max: 8 });
   const poolB = new Pool({ connectionString: DATABASE_URL, max: 8 });
+  const waitA = new Pool({ connectionString: DATABASE_URL, max: 3 });
+  const waitB = new Pool({ connectionString: DATABASE_URL, max: 3 });
   try {
     await poolA.query('DROP SCHEMA public CASCADE');
     await poolA.query('CREATE SCHEMA public');
@@ -88,8 +90,8 @@ async function main() {
       assert(columnNames.has(name), `missing migrated vault column: ${name}`);
     }
 
-    const storeA = createDirectVaultAssignmentStore(poolA);
-    const storeB = createDirectVaultAssignmentStore(poolB);
+    const storeA = createDirectVaultAssignmentStore(poolA, waitA);
+    const storeB = createDirectVaultAssignmentStore(poolB, waitB);
     const initialBots = bots(80);
     await storeA.syncTransportBots(initialBots);
 
@@ -245,7 +247,7 @@ async function main() {
 
     console.log('PASS persistent Direct vault assignment PostgreSQL integration: migrations, assignment/membership locking, 80/160 balance, restart persistence, lease independence, quarantine, and pool growth');
   } finally {
-    await Promise.allSettled([poolA.end(), poolB.end()]);
+    await Promise.allSettled([poolA.end(), poolB.end(), waitA.end(), waitB.end()]);
   }
 }
 

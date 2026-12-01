@@ -10,7 +10,7 @@ function assignmentError(message, code) {
   return error;
 }
 
-function configure({ pool = null, store = null } = {}) {
+function configure({ pool = null, externalWaitPool, store = null } = {}) {
   if (store) {
     for (const method of [
       'syncTransportBots',
@@ -27,7 +27,7 @@ function configure({ pool = null, store = null } = {}) {
     assignmentStore = store;
     return assignmentStore;
   }
-  assignmentStore = pool ? createDirectVaultAssignmentStore(pool) : null;
+  assignmentStore = pool ? createDirectVaultAssignmentStore(pool, externalWaitPool) : null;
   return assignmentStore;
 }
 

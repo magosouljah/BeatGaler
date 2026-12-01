@@ -22,14 +22,14 @@ function callbackOrigin(env) {
   return url.origin;
 }
 
-function configure({ pool, adapter, env = requiredEnv() }) {
+function configure({ pool, externalWaitPool, adapter, env = requiredEnv() }) {
   service = null;
   callbackUrls = null;
   failureCode = 'BILLING_CHECKOUT_UNAVAILABLE';
   try {
     const origin = callbackOrigin(env);
     const checkout = createPersistentCheckoutService({
-      pool, adapter, allowedCallbackOrigins: [origin],
+      pool, externalWaitPool, adapter, allowedCallbackOrigins: [origin],
     });
     callbackUrls = Object.freeze({
       successUrl: `${origin}/?billing=success`,

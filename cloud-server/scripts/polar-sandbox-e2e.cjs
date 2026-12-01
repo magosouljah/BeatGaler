@@ -14,6 +14,7 @@ const { Client, Pool } = require('pg');
 const { listMigrations, applyMigrations } = require('../postgres-migrations');
 const { readPolarSandboxConfig } = require('../billing-polar-sandbox');
 const { createPolarSandboxLifecycleAdapter } = require('../billing-polar-lifecycle-adapter');
+const { createPostgresPool } = require('../postgres-runtime-config');
 const { createPersistentCheckoutService } = require('../billing-checkout-persistent');
 const { createDurableWebhookInbox } = require('../billing-webhook-durable');
 const { createBillingLifecycle, createBillingProviderActionWorker } = require('../billing-lifecycle');
@@ -274,7 +275,7 @@ async function main() {
     await saveEvidence();
   }
 
-  let pool;
+  let pool, externalWaitPool;
   let server;
   let rl;
   let adapter;
@@ -339,7 +340,7 @@ async function main() {
     const before = await snapshot(pool, lifecycle, user.id);
     assert.equal(before.resolver.effectivePlanId, 'free');
     const requestId = `task11_${label}_${key}`.slice(0, 120);
-    const service = createPersistentCheckoutService({ pool, adapter, allowedCallbackOrigins: [`http://127.0.0.1:${port}`] });
+    const service = createPersistentCheckoutService({ pool, externalWaitPool, adapter, allowedCallbackOrigins: [`http://127.0.0.1:${port}`] });
     const args = {
       user,
       request: { requestId, offerId: 'paid_entry_monthly_v1' },
@@ -401,6 +402,7 @@ async function main() {
   try {
     await createDatabase(adminUrl, dbName);
     pool = new Pool({ connectionString: dbUrl, max: 6 });
+    externalWaitPool = createPostgresPool(Pool, { ...process.env, DATABASE_URL: dbUrl, BEATGALER_POSTGRES_ENABLED: 'true' }, { externalWait: true, ssl: undefined });
     const migrations = listMigrations();
     evidence.migrationsApplied = migrations.map(migration => migration.name);
     await applyMigrations(pool, migrations);
@@ -410,7 +412,7 @@ async function main() {
     await adapter.validateOfferMapping('paid_entry_monthly_v1');
     await adapter.validateOfferMapping('highest_paid_monthly_v1');
     lifecycle = createBillingLifecycle({ adapter });
-    inbox = createDurableWebhookInbox({ pool, adapter, retryBaseMs: 1_000 });
+    inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter, retryBaseMs: 1_000 });
     actionWorker = createBillingProviderActionWorker({ pool, adapter, retryBaseMs: 1_000 });
 
     server = http.createServer(async (req, res) => {
@@ -647,7 +649,7 @@ async function main() {
     });
 
     // Reconciliation: real provider objects + deliberate local drift + ambiguity + outage fault injection.
-    const reconciliation = createBillingReconciliationService({ pool, adapter, lifecycle });
+    const reconciliation = createBillingReconciliationService({ pool, externalWaitPool, adapter, lifecycle });
     const clean = await reconciliation.reconcileUser({ userId: users.recovery.id, reconciliationId: `task11_clean_${key}`, mode: 'task11-e2e' });
     assert.equal(clean.reconciled, true);
     await pool.query("UPDATE billing_subscription_state SET status='inactive',updated_at=now() WHERE user_id=$1", [users.recovery.id]);
@@ -672,7 +674,7 @@ async function main() {
     });
     let outageCode = null;
     try {
-      await createBillingReconciliationService({ pool, adapter: outageAdapter, lifecycle }).reconcileUser({
+      await createBillingReconciliationService({ pool, externalWaitPool, adapter: outageAdapter, lifecycle }).reconcileUser({
         userId: users.recovery.id,
         reconciliationId: `task11_outage_${key}`,
         mode: 'task11-e2e-fault-injection',
@@ -708,7 +710,7 @@ async function main() {
     if (rl) rl.close();
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await processing.catch(() => {});
-    if (pool) await pool.end().catch(() => {});
+    await Promise.allSettled([pool?.end(), externalWaitPool?.end()]);
     if (process.env.BILLING_E2E_KEEP_DATABASE !== '1') {
       await dropDatabase(adminUrl, dbName).catch(error => console.error(`[billing-e2e] cleanup failed: ${safeErrorCode(error, 'BILLING_E2E_CLEANUP_FAILED')}`));
     }

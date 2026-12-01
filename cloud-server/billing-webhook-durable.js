@@ -1,5 +1,7 @@
 'use strict';
 
+const { withExternalWaitClient, unlockExternalWaitClient } = require('./postgres-runtime-config');
+
 const crypto = require('crypto');
 
 const DEFAULT_LEASE_MS = 30_000;
@@ -232,6 +234,7 @@ function publicInboxRow(row) {
 
 function createDurableWebhookInbox({
   pool,
+  externalWaitPool,
   adapter,
   leaseMs = DEFAULT_LEASE_MS,
   lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
@@ -242,6 +245,9 @@ function createDurableWebhookInbox({
 } = {}) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') {
     throw new DurableWebhookError('PostgreSQL pool is required.', 'WEBHOOK_CONFIG_INVALID');
+  }
+  if (typeof externalWaitPool?.connect !== 'function') {
+    throw new DurableWebhookError('External wait pool is required.', 'WEBHOOK_CONFIG_INVALID');
   }
   if (!adapter || typeof adapter.verifyWebhook !== 'function') {
     throw new DurableWebhookError('Webhook provider adapter is required.', 'WEBHOOK_CONFIG_INVALID');
@@ -453,27 +459,25 @@ function createDurableWebhookInbox({
     }
   }
 
-  async function withProcessingLock(event, action) {
+  async function withProcessingLock(client, discard, event, action) {
     const initialUserId = await resolveTrustedUser(pool, event);
     const lockKey = initialUserId
       ? `beatgaler:billing-user:${initialUserId}`
       : `beatgaler:billing-subject:${provider}:${environment}:${event.subjectId}`;
-    const client = await pool.connect();
-    let locked = false;
+    const locked = await tryAcquireLock(client, lockKey).catch(error => {
+      discard();
+      throw error;
+    });
+    if (!locked) {
+      throw new DurableWebhookProcessingError(
+        'Webhook processing lock timed out.',
+        'WEBHOOK_PROCESSING_LOCK_TIMEOUT',
+      );
+    }
     try {
-      locked = await tryAcquireLock(client, lockKey);
-      if (!locked) {
-        throw new DurableWebhookProcessingError(
-          'Webhook processing lock timed out.',
-          'WEBHOOK_PROCESSING_LOCK_TIMEOUT',
-        );
-      }
       return await action(client, initialUserId);
     } finally {
-      if (locked) {
-        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]).catch(() => {});
-      }
-      client.release();
+      await unlockExternalWaitClient(client, discard, 'SELECT pg_advisory_unlock(hashtextextended($1, 0))', lockKey);
     }
   }
 
@@ -522,16 +526,23 @@ function createDurableWebhookInbox({
 
   async function processNext({ workerId, handlers = {} } = {}) {
     const owner = requiredText(workerId, 'workerId', /^[A-Za-z0-9._:-]{1,128}$/);
-    const event = await claimNext(owner);
-    if (!event) return null;
+    // A capacity timeout must leave the inbox and its retry budget untouched.
+    return withExternalWaitClient(externalWaitPool, async (client, discard) => {
+      const event = await claimNext(owner);
+      if (!event) return null;
 
+      return processClaimed(client, discard, event, owner, handlers);
+    });
+  }
+
+  async function processClaimed(client, discard, event, owner, handlers) {
     const handler = handlers[event.eventType];
     if (typeof handler !== 'function' && (!handler || typeof handler.apply !== 'function')) {
       return markIgnored(event.eventId, owner);
     }
 
     try {
-      return await withProcessingLock(event, async lockClient => {
+      return await withProcessingLock(client, discard, event, async lockClient => {
         const resolvedUserId = await resolveTrustedUser(lockClient, event);
         const context = Object.freeze({
           event,
@@ -592,7 +603,7 @@ function createDurableWebhookInbox({
           await lockClient.query('COMMIT');
           return publicInboxRow(completed.rows[0]);
         } catch (error) {
-          await lockClient.query('ROLLBACK').catch(() => {});
+          await lockClient.query('ROLLBACK').catch(discard);
           throw error;
         }
       });

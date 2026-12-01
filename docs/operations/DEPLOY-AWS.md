@@ -20,6 +20,13 @@
   2. Confirmar por lectura en el host (A5) que corre un solo Cloud y que la base no la comparte otro entorno: `systemctl cat beatgaler-cloud beatgaler-catalog-worker`, `pgrep -fa 'cloud-server/server.js'`, `nginx -T` (upstream/`proxy_pass`).
   3. Comportamiento ante failover o reinicio de RDS: el Cloud sale y systemd lo reinicia.
 
+## Presupuesto de conexiones PostgreSQL
+
+- `BEATGALER_POSTGRES_EXTERNAL_WAIT_POOL_MAX` limita las sesiones que esperan a Polar o Telegram (entero 1–100, por defecto 3). La adquisición usa `BEATGALER_POSTGRES_CONNECT_TIMEOUT_MS`.
+- Cloud con autoridad PostgreSQL: `BEATGALER_POSTGRES_POOL_MAX` + espera externa + 1 del cerrojo (14 por defecto). Worker de catálogo: solo el pool principal (10 por defecto). Ambos suman 24 por defecto.
+- Por CLI adicional: conciliación 10 + espera, reparación Direct 3 + espera, sandbox e2e 6 + espera, daily 6 + espera + 1, failed-renewal 8 + espera + 1, daily-repair 10. Sumar también las conexiones administrativas que coincidan.
+- El límite efectivo de RDS y la reserva administrativa siguen **NO VERIFICADOS**.
+
 ## Desplegar
 
 ```bash

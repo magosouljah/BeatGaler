@@ -82,9 +82,9 @@ function adapterHarness(environment = 'sandbox') {
   };
 }
 
-function makeService(pool, adapter, options = {}) {
+function makeService(pool, externalWaitPool, adapter, options = {}) {
   return createDurableWebhookInbox({
-    pool,
+    pool, externalWaitPool,
     adapter,
     leaseMs: options.leaseMs || 2_000,
     lockTimeoutMs: options.lockTimeoutMs || 200,
@@ -144,11 +144,14 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
   const dbName = `beatgaler_webhook_v1_${suffix}`.replace(/[^a-zA-Z0-9_]/g, '_');
   const admin = new Client({ connectionString: ADMIN_URL });
   let pool = null;
+  let externalWaitPool = null;
 
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE ${quoteIdentifier(dbName)}`);
-    pool = new Pool({ connectionString: databaseUrl(ADMIN_URL, dbName), max: 8 });
+    const connectionString = databaseUrl(ADMIN_URL, dbName);
+    pool = new Pool({ connectionString, max: 8 });
+    externalWaitPool = new Pool({ connectionString, max: 3 });
     await applyMigrations(pool, listMigrations());
 
     await pool.query(`
@@ -176,7 +179,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
         provider: 'polar', environment: 'sandbox',
         verifyWebhook: ({ rawBody, headers }) => webhooks.validateEvent(new Uint8Array(rawBody), headers, secret),
       };
-      assert.equal(webhookRuntime.configure({ pool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: secret } }).ready, true);
+      assert.equal(webhookRuntime.configure({ pool, externalWaitPool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: secret } }).ready, true);
       // The production session middleware is installed before the raw route.
       const ctx = createGuardContext();
       installSessionSecurity(ctx, { express, dataDir: __dirname });
@@ -291,7 +294,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
           };
         },
       };
-      const handler = createPolarWebhookRoute({ currentInbox: () => makeService(failingPool, h.adapter) });
+      const handler = createPolarWebhookRoute({ currentInbox: () => makeService(failingPool, failingPool, h.adapter) });
       const response = {
         statusCode: 200,
         status(code) { this.statusCode = code; return this; },
@@ -301,10 +304,10 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       assert.equal(response.statusCode, 503);
       assert.equal(response.body.code, 'WEBHOOK_INBOX_PERSIST_FAILED');
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM billing_webhook_events WHERE event_id='msg_step9_restart'")).rows[0].n, 0);
-      const first = await makeService(pool, h.adapter).receive(input);
+      const first = await makeService(pool, externalWaitPool, h.adapter).receive(input);
       assert.equal(first.duplicate, false);
       // Simulate process loss after COMMIT, before the HTTP response reaches Polar.
-      const restarted = makeService(pool, adapterHarness().adapter);
+      const restarted = makeService(pool, externalWaitPool, adapterHarness().adapter);
       const repeated = await restarted.receive(input);
       assert.equal(repeated.duplicate, true);
       assert.equal((await restarted.getEvent('msg_step9_restart')).state, 'RECEIVED');
@@ -314,7 +317,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('invalid signature fails before durable persistence', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.receive({
           rawBody: rawEvent({ data: { id: 'polar_sub_sig' } }),
@@ -330,7 +333,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('valid raw body is committed as RECEIVED before receive returns', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const raw = Buffer.from('{"type":"subscription.active","timestamp":"2026-09-11T22:30:00.000Z","data":{"id":"polar_sub_receive","customer_id":"polar_customer_1","status":"active","secret":"must-not-persist","card_number":"4242424242424242"}}');
       const result = await service.receive({ rawBody: raw, headers: webhookHeaders('msg_receive_1') });
 
@@ -365,7 +368,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('same webhook-id and exact verified bytes deduplicate without resetting state', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const raw = rawEvent({ data: { id: 'polar_sub_duplicate', customer_id: 'polar_customer_1' } });
       const input = { rawBody: raw, headers: webhookHeaders('msg_duplicate_1') };
       const first = await service.receive(input);
@@ -382,8 +385,8 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
 
     await t.test('same provider delivery ID is isolated between sandbox and production', async () => {
       await resetInbox();
-      const sandbox = makeService(pool, adapterHarness('sandbox').adapter);
-      const production = makeService(pool, adapterHarness('production').adapter);
+      const sandbox = makeService(pool, externalWaitPool, adapterHarness('sandbox').adapter);
+      const production = makeService(pool, externalWaitPool, adapterHarness('production').adapter);
       const raw = rawEvent({ data: { id: 'polar_sub_cross_env', customer_id: 'polar_customer_1' } });
       const input = { rawBody: raw, headers: webhookHeaders('msg_cross_env_1') };
 
@@ -407,7 +410,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('reused webhook-id with altered signed content is an identity collision within one environment', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_collision', customer_id: 'polar_customer_1', status: 'active' } }),
         headers: webhookHeaders('msg_collision_1'),
@@ -431,7 +434,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('missing Standard Webhooks identity never reaches the inbox', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.receive({
           rawBody: rawEvent({ data: { id: 'polar_sub_no_id' } }),
@@ -449,7 +452,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('unsupported verified event is persisted first and then becomes IGNORED', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ type: 'benefit.created', data: { id: 'polar_benefit_1', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_unsupported_1'),
@@ -464,7 +467,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('processing resolves only trusted bindings and commits handler mutation with PROCESSED', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_bound', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_bound_1'),
@@ -492,7 +495,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       await resetInbox();
       await pool.query("DELETE FROM audit_events WHERE id='audit_webhook_retry'");
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter, { retryBaseMs: 5, retryMaxMs: 5 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { retryBaseMs: 5, retryMaxMs: 5 });
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_retry', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_retry_1'),
@@ -546,7 +549,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('PROCESSING lease survives process loss and can be reclaimed only after expiry', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter, { leaseMs: 60_000 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { leaseMs: 60_000 });
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_crash', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_crash_1'),
@@ -572,7 +575,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('new receipts do not wait for an unrelated in-flight processing lease', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter, { leaseMs: 60_000 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { leaseMs: 60_000 });
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_inflight', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_inflight_1'),
@@ -604,7 +607,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       `);
 
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_conflict', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_binding_conflict_1'),
@@ -625,7 +628,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     });
   } finally {
     try {
-      if (pool) await pool.end();
+      await Promise.all([pool?.end(), externalWaitPool?.end()]);
       await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(dbName)}`);
     } finally {
       await admin.end().catch(() => {});

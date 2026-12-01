@@ -13,15 +13,16 @@ async function main() {
   }
 
   const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const externalWaitPool = new Pool({ connectionString: databaseUrl, max: 3 });
   try {
-    const store = createDirectVaultAssignmentStore(pool);
+    const store = createDirectVaultAssignmentStore(pool, externalWaitPool);
     const assignments = [];
     for (const chatId of chatIds) {
       assignments.push(await store.assignIfMissing({ chatId: String(chatId) }));
     }
     process.stdout.write(`${JSON.stringify(assignments)}\n`);
   } finally {
-    await pool.end();
+    await Promise.all([pool.end(), externalWaitPool.end()]);
   }
 }
 

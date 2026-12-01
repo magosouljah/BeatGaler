@@ -7,7 +7,7 @@ const { createBillingSafeLogger, safeErrorCode } = require('./billing-safe-log')
 const DEFAULT_PENDING_MS = 60_000;
 const DEFAULT_COMMERCIAL_MS = 15 * 60_000;
 
-function createReconciliationRuntime({ pool, adapter, authority, pendingMs = DEFAULT_PENDING_MS,
+function createReconciliationRuntime({ pool, externalWaitPool, adapter, authority, pendingMs = DEFAULT_PENDING_MS,
   commercialMs = DEFAULT_COMMERCIAL_MS, pendingLimit = 50, commercialLimit = 100,
   logger = createBillingSafeLogger(), serviceFactory = createBillingReconciliationService,
   onError = () => {}, onBacklog = () => {} } = {}) {
@@ -17,7 +17,7 @@ function createReconciliationRuntime({ pool, adapter, authority, pendingMs = DEF
       ![pendingLimit, commercialLimit].every(limit => Number.isInteger(limit) && limit > 0 && limit <= MAX_SWEEP_LIMIT)) {
     throw Object.assign(new Error('Reconciliation runtime is unavailable.'), { code: 'BILLING_RECONCILIATION_CONFIG_INVALID' });
   }
-  const service = serviceFactory({ pool, adapter, logger });
+  const service = serviceFactory({ pool, externalWaitPool, adapter, logger });
   let running = false;
   let timer = null;
   let active = null;

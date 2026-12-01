@@ -6,7 +6,7 @@ const { createDurableWebhookInbox } = require('./billing-webhook-durable');
 let inbox = null;
 let failureCode = 'WEBHOOK_RUNTIME_NOT_INITIALIZED';
 
-function configure({ pool, adapter, env = requiredEnv() } = {}) {
+function configure({ pool, externalWaitPool, adapter, env = requiredEnv() } = {}) {
   inbox = null;
   failureCode = 'WEBHOOK_RUNTIME_UNAVAILABLE';
   const environment = adapter?.environment;
@@ -21,7 +21,7 @@ function configure({ pool, adapter, env = requiredEnv() } = {}) {
     return status();
   }
   try {
-    inbox = createDurableWebhookInbox({ pool, adapter });
+    inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter });
     failureCode = null;
   } catch {
     failureCode = 'WEBHOOK_RUNTIME_UNAVAILABLE';

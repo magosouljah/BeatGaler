@@ -19,7 +19,7 @@ test('repair script wires assignment store and Telegram transport into the provi
   throw Error('Unexpected SQL '+sql);
  }};
  let storePool=null;
- const p=buildProvisioner(pool,()=>{},{createStore:(x)=>{storePool=x;return store;},getTransport:()=>transport});
+ const p=buildProvisioner(pool,pool,()=>{},{createStore:(x)=>{storePool=x;return store;},getTransport:()=>transport});
  const r=await p.ensureForUser({userId:'u1'});
  assert.equal(r.ready,true);
  assert.equal(storePool,pool);

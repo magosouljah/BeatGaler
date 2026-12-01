@@ -61,6 +61,7 @@ async function start() {
   assertProductionStateDir(getRuntimeEnv());
   const pgConfig = postgresConfig(getRuntimeEnv());
   let pool = null;
+  let externalWaitPool = null;
   let authDeliveryWorker = null;
   let emailChangeNoticeWorker = null;
   let catalogGatewayRuntime = null;
@@ -73,8 +74,9 @@ async function start() {
       env: getRuntimeEnv(),
       onMigrationError: () => operationsRuntime.recordCondition('migration_failure'),
     });
-    pool = started.pool;
-    closePostgres = installPostgresShutdown(pool, process, { beforeClose: async () => {
+    ({ pool, externalWaitPool } = started);
+    if (!externalWaitPool || externalWaitPool === pool) throw new Error("Distinct PostgreSQL external wait pool is required.");
+    closePostgres = installPostgresShutdown(pool, process, { externalWaitPool, beforeClose: async () => {
       stopping = true;
       authDeliveryWorker?.stop?.();
       emailChangeNoticeWorker?.stop?.();
@@ -83,7 +85,7 @@ async function start() {
     } });
   }
   configureRuntimeDependencies({ pool, postgresRequired: pgConfig.enabled });
-  directPersistentAssignments.configure({ pool });
+  directPersistentAssignments.configure({ pool, externalWaitPool });
 
   // Adquirir antes de cargar el snapshot de identidad del nuevo proceso.
   if (pool && controlPlaneAuthorityConfig(getRuntimeEnv()).authority === 'postgres') {
@@ -114,7 +116,7 @@ async function start() {
     writeIdentityInstallations: cutover.writeIdentityInstallations,
   });
   const catalogEnv = getRuntimeEnv();
-  const catalogContext = Object.freeze({ pool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });
+  const catalogContext = Object.freeze({ pool, externalWaitPool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });
   const catalogServices = await assembleServerCatalog({
     ctx: catalogContext, env: catalogEnv, cutover,
     onGatewayConfigured: (runtime) => { catalogGatewayRuntime = runtime; },
@@ -129,7 +131,7 @@ async function start() {
     const billing = await webBillingRuntime.configure({ env: getRuntimeEnv() });
     console.log(`[billing] ${serverEnv.billingProviderEnvironment()} sale=${billing.ready ? 'ready' : 'unavailable'} code=${billing.failureCode || 'OK'}`);
     const checkout = webCheckoutRuntime.configure({
-      pool,
+      pool, externalWaitPool,
       adapter: billing.ready ? webBillingRuntime.provider() : null,
       env: getRuntimeEnv(),
     });
@@ -141,7 +143,7 @@ async function start() {
     });
     console.log(`[billing] web portal=${portal.ready ? 'ready' : 'unavailable'} code=${portal.failureCode || 'OK'}`);
     const webhook = webhookRuntime.configure({
-      pool,
+      pool, externalWaitPool,
       adapter: billing.ready ? webBillingRuntime.provider() : null,
       env: getRuntimeEnv(),
     });
@@ -154,7 +156,7 @@ async function start() {
     });
     console.log(`[billing] lifecycle=${lifecycle.ready ? 'ready' : 'unavailable'} code=${lifecycle.failureCode || 'OK'}`);
     const reconciliation = reconciliationRuntime.configure({
-      pool, authority: cutover.authority,
+      pool, externalWaitPool, authority: cutover.authority,
       adapter: billing.ready ? webBillingRuntime.provider() : null,
       onError: () => operationsRuntime.recordCondition('billing_reconciliation_exception'),
       onBacklog: () => operationsRuntime.recordCondition('queue_backlog'),

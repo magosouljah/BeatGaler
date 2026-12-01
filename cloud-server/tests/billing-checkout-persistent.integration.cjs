@@ -70,9 +70,9 @@ function adapterHarness({
   };
 }
 
-function makeService(pool, adapter, options = {}) {
+function makeService(pool, externalWaitPool, adapter, options = {}) {
   return createPersistentCheckoutService({
-    pool,
+    pool, externalWaitPool,
     adapter,
     allowedCallbackOrigins: ['https://app.beatgaler.test'],
     providerCallTimeoutMs: options.providerCallTimeoutMs || 500,
@@ -105,11 +105,14 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
   const dbName = `beatgaler_checkout_v1_${suffix}`.replace(/[^a-zA-Z0-9_]/g, '_');
   const admin = new Client({ connectionString: ADMIN_URL });
   let pool = null;
+  let externalWaitPool = null;
 
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE ${quoteIdentifier(dbName)}`);
-    pool = new Pool({ connectionString: databaseUrl(ADMIN_URL, dbName), max: 8 });
+    const connectionString = databaseUrl(ADMIN_URL, dbName);
+    pool = new Pool({ connectionString, max: 8 });
+    externalWaitPool = new Pool({ connectionString, max: 3 });
     await applyMigrations(pool, listMigrations());
 
     let userCounter = 0;
@@ -123,7 +126,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('double-click with the same requestId creates one provider checkout', async () => {
       const userId = await newUser('double_click');
       const h = adapterHarness({ createDelayMs: 40 });
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const input = checkoutInput(userId, 'request_same_001');
 
       const [a, b] = await Promise.all([
@@ -150,7 +153,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       const access = createAccessRuntime({ pool });
       const before = await access.resolveUserPlan({ id: userId });
       const h = adapterHarness();
-      const result = await makeService(pool, h.adapter).createSession(
+      const result = await makeService(pool, externalWaitPool, h.adapter).createSession(
         checkoutInput(userId, 'request_highest_001', 'highest_paid_monthly_v1'),
       );
       const after = await access.resolveUserPlan({ id: userId });
@@ -169,7 +172,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       const userA = await newUser('route_a');
       const userB = await newUser('route_b');
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const handlers = createCheckoutHandlers({
         getUser: req => req.authUser || null,
         currentCheckout: () => ({ service, callbackUrls: callbacks }),
@@ -210,7 +213,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('two tabs with different requestIds cannot expose two unresolved checkouts', async () => {
       const userId = await newUser('two_tabs');
       const h = adapterHarness({ createDelayMs: 40 });
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
 
       const first = service.createSession(checkoutInput(userId, 'request_tab_001'));
       await delay(5);
@@ -225,7 +228,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('identical retry returns the durable OPEN result without a provider retry', async () => {
       const userId = await newUser('retry');
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const input = checkoutInput(userId, 'request_retry_001');
 
       const first = await service.createSession(input);
@@ -241,7 +244,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('same requestId with altered offer is rejected', async () => {
       const userId = await newUser('altered');
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
 
       await service.createSession(checkoutInput(userId, 'request_altered_001'));
       await expectCode(
@@ -254,7 +257,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('timeout after provider call begins becomes AMBIGUOUS and blocks a second checkout', async () => {
       const userId = await newUser('timeout');
       const h = adapterHarness({ createDelayMs: 80 });
-      const service = makeService(pool, h.adapter, { providerCallTimeoutMs: 10 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { providerCallTimeoutMs: 10 });
 
       await expectCode(
         service.createSession(checkoutInput(userId, 'request_timeout_001')),
@@ -281,7 +284,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       const error = new Error('product lookup unavailable');
       error.code = 'POLAR_SANDBOX_PRODUCT_GET_FAILED';
       const h = adapterHarness({ createError: error });
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
 
       await expectCode(
         service.createSession(checkoutInput(userId, 'request_precreate_001')),
@@ -297,7 +300,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
         last_error_code: 'POLAR_SANDBOX_PRODUCT_GET_FAILED',
       });
       const retryHarness = adapterHarness();
-      const retry = await makeService(pool, retryHarness.adapter).createSession(
+      const retry = await makeService(pool, externalWaitPool, retryHarness.adapter).createSession(
         checkoutInput(userId, 'request_precreate_002'),
       );
       assert.equal(retry.state, 'OPEN');
@@ -307,13 +310,13 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('restart recovers OPEN from PostgreSQL without calling provider again', async () => {
       const userId = await newUser('restart_open');
       const firstHarness = adapterHarness();
-      const firstService = makeService(pool, firstHarness.adapter);
+      const firstService = makeService(pool, externalWaitPool, firstHarness.adapter);
       const input = checkoutInput(userId, 'request_restart_001');
       const created = await firstService.createSession(input);
       assert.equal(firstHarness.calls.length, 1);
 
       const secondHarness = adapterHarness();
-      const restartedService = makeService(pool, secondHarness.adapter);
+      const restartedService = makeService(pool, externalWaitPool, secondHarness.adapter);
       const recovered = await restartedService.createSession(input);
 
       assert.equal(secondHarness.calls.length, 0);
@@ -335,7 +338,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       `, [userId, requestId, hash]);
 
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.createSession(checkoutInput(userId, requestId)),
         'BILLING_CHECKOUT_AMBIGUOUS',
@@ -361,7 +364,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       `, [`row_${userId}`, userId, `polar_customer_${userId}`, 'different_beatgaler_user']);
 
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.createSession(checkoutInput(userId, 'request_owner_001')),
         'BILLING_CHECKOUT_CUSTOMER_OWNERSHIP_MISMATCH',
@@ -372,7 +375,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('disabled/unknown offer fails before persistence or provider call', async () => {
       const userId = await newUser('offer');
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
 
       await expectCode(
         service.createSession(checkoutInput(userId, 'request_offer_001', 'paid_entry_annual_v1')),
@@ -400,7 +403,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       `, [userId, `polar_sub_${userId}`]);
 
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.createSession(checkoutInput(userId, 'request_subscriber_001', 'highest_paid_monthly_v1')),
         'BILLING_CHECKOUT_SUBSCRIBER_PORTAL_REQUIRED',
@@ -411,7 +414,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('a subscriber cannot reopen an earlier OPEN checkout after activation', async () => {
       const userId = await newUser('activated');
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const input = checkoutInput(userId, 'request_activated_001');
       await service.createSession(input);
       await pool.query(`
@@ -431,7 +434,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     await t.test('callback origin is allowlisted server-side', async () => {
       const userId = await newUser('origin');
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const input = checkoutInput(userId, 'request_origin_001');
       input.successUrl = 'https://attacker.example/success';
 
@@ -443,7 +446,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
     });
   } finally {
     try {
-      if (pool) await pool.end();
+      await Promise.all([pool?.end(), externalWaitPool?.end()]);
       // A completed pool must release this isolated database without killing
       // backends; a leaked connection should fail the test visibly.
       await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(dbName)}`);

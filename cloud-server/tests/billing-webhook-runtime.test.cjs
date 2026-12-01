@@ -9,11 +9,11 @@ const pool = { connect() {}, query() {} };
 const adapter = { provider: 'polar', environment: 'sandbox', verifyWebhook() {} };
 
 test('webhook secret is required independently of checkout catalog readiness', () => {
-  assert.deepEqual(runtime.configure({ pool, adapter, env: {} }), {
+  assert.deepEqual(runtime.configure({ pool, externalWaitPool: pool, adapter, env: {} }), {
     ready: false, failureCode: 'WEBHOOK_SECRET_MISSING',
   });
   assert.equal(runtime.current(), null);
-  assert.deepEqual(runtime.configure({ pool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: 'fixture-only' } }), {
+  assert.deepEqual(runtime.configure({ pool, externalWaitPool: pool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: 'fixture-only' } }), {
     ready: true, failureCode: null,
   });
   assert.equal(runtime.current().provider, 'polar');
@@ -21,7 +21,7 @@ test('webhook secret is required independently of checkout catalog readiness', (
 });
 
 test('webhook endpoint refuses a delivery while the secret is absent', async () => {
-  runtime.configure({ pool, adapter, env: {} });
+  runtime.configure({ pool, externalWaitPool: pool, adapter, env: {} });
   const response = {
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },
@@ -34,7 +34,7 @@ test('webhook endpoint refuses a delivery while the secret is absent', async () 
 
 test('webhook runtime rejects an unvalidated or absent adapter', () => {
   for (const bad of [null, { ...adapter, environment: 'production' }, { ...adapter, verifyWebhook: null }]) {
-    assert.equal(runtime.configure({ pool, adapter: bad, env: { POLAR_SANDBOX_WEBHOOK_SECRET: 'fixture-only' } }).ready, false);
+    assert.equal(runtime.configure({ pool, externalWaitPool: pool, adapter: bad, env: { POLAR_SANDBOX_WEBHOOK_SECRET: 'fixture-only' } }).ready, false);
     assert.equal(runtime.current(), null);
   }
 });

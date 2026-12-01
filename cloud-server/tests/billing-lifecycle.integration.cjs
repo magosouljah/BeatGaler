@@ -228,11 +228,14 @@ test('Billing V1 durable lifecycle projects paid coverage, grace, plan changes a
   const dbName = `beatgaler_lifecycle_v1_${suffix}`.replace(/[^a-zA-Z0-9_]/g, '_');
   const admin = new Client({ connectionString: ADMIN_URL });
   let pool = null;
+  let externalWaitPool = null;
 
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE ${quoteIdentifier(dbName)}`);
-    pool = new Pool({ connectionString: databaseUrl(ADMIN_URL, dbName), max: 8 });
+    const connectionString = databaseUrl(ADMIN_URL, dbName);
+    pool = new Pool({ connectionString, max: 8 });
+    externalWaitPool = new Pool({ connectionString, max: 3 });
     await applyMigrations(pool, listMigrations());
 
     await pool.query(`
@@ -251,7 +254,7 @@ test('Billing V1 durable lifecycle projects paid coverage, grace, plan changes a
 
     const provider = makeProviderHarness();
     const inbox = createDurableWebhookInbox({
-      pool,
+      pool, externalWaitPool,
       adapter: provider.adapter,
       leaseMs: 2_000,
       lockTimeoutMs: 200,
@@ -947,7 +950,7 @@ test('Billing V1 durable lifecycle projects paid coverage, grace, plan changes a
     });
   } finally {
     try {
-      if (pool) await pool.end();
+      await Promise.all([pool?.end(), externalWaitPool?.end()]);
       await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(dbName)}`);
     } finally {
       await admin.end().catch(() => {});

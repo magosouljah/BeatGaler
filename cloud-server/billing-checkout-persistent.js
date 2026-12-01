@@ -1,5 +1,7 @@
 'use strict';
 
+const { withExternalWaitLock } = require('./postgres-runtime-config');
+
 const crypto = require('crypto');
 
 const PROVIDER = 'polar';
@@ -106,6 +108,7 @@ function publicRow(row, { recovered = false } = {}) {
 
 function createPersistentCheckoutService({
   pool,
+  externalWaitPool,
   adapter,
   allowedCallbackOrigins,
   providerCallTimeoutMs = 20_000,
@@ -113,6 +116,9 @@ function createPersistentCheckoutService({
 } = {}) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') {
     throw new PersistentCheckoutError('PostgreSQL pool is required.', 'BILLING_CHECKOUT_CONFIG_INVALID');
+  }
+  if (typeof externalWaitPool?.connect !== 'function') {
+    throw new PersistentCheckoutError('External wait pool is required.', 'BILLING_CHECKOUT_CONFIG_INVALID');
   }
   if (!adapter || typeof adapter.createCheckout !== 'function' || typeof adapter.getCheckoutOffer !== 'function') {
     throw new PersistentCheckoutError('Billing provider adapter is required.', 'BILLING_CHECKOUT_CONFIG_INVALID');
@@ -139,20 +145,8 @@ function createPersistentCheckoutService({
     throw new PersistentCheckoutError('providerCallTimeoutMs is invalid.', 'BILLING_CHECKOUT_CONFIG_INVALID');
   }
 
-  async function withUserLock(userId, action) {
-    const client = await pool.connect();
-    const lockName = `beatgaler:billing-checkout:${userId}`;
-    let locked = false;
-    try {
-      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockName]);
-      locked = true;
-      return await action(client);
-    } finally {
-      if (locked) {
-        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockName]).catch(() => {});
-      }
-      client.release();
-    }
+  function withUserLock(userId, action) {
+    return withExternalWaitLock(externalWaitPool, 'hashtextextended($1, 0)', 'beatgaler:billing-checkout:' + userId, action);
   }
 
   async function raceProvider(promise) {

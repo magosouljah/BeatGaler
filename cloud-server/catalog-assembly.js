@@ -35,7 +35,7 @@ function configurePurge(config, gateway, journalDir) {
 }
 
 async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured }) {
-  const { pool, config: catalogConfig } = ctx;
+  const { pool, externalWaitPool, config: catalogConfig } = ctx;
   const { directEnabled: directFlag, journalDir, reusedBotRiskAccepted, directPrewarmBots: maxBots } = catalogConfig;
   const catalogPlayback = require('./catalog/playback');
   const catalogMedia = require('./catalog/media');
@@ -88,7 +88,7 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
   // La pertenencia al vault se verifica de forma perezosa con MASTER y el bot.
   const transportProvisioner = catalogNativeTransport.buildNativeTransportProvisioner(
     authority?.config.nativeEnabled && directFlag && mediaGateway
-      ? { pool, assignmentStore: require('./direct-vault-assignment').createDirectVaultAssignmentStore(pool), transport: getCatalogTelegramTransport(), log: console.warn }
+      ? { pool, assignmentStore: require('./direct-vault-assignment').createDirectVaultAssignmentStore(pool, externalWaitPool), transport: getCatalogTelegramTransport(), log: console.warn }
       : null);
 
   // E73: precalentamiento en segundo plano, sin bloquear el arranque ni /readyz.

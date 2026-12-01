@@ -15,7 +15,7 @@ async function main() {
   const config = readCatalogConfig(env);
   if (!config.workerEnabled) { console.log(`[catalog-worker] disabled (${WORKER_FLAG} != true)`); return 0; }
   const postgres = postgresConfig(env);
-  const started = await startPostgresControlPlane({ env });
+  const started = await startPostgresControlPlane({ env, enableExternalWait: false });
   const pool = started.pool;
   const ctx = Object.freeze({ pool, config, postgres });
   const catalog = await assembleWorkerCatalog({ ctx, env });

@@ -26,7 +26,7 @@ test('guarda hacia delante: versiones conocidas → ok; una versión desconocida
   }
   const env = { BEATGALER_POSTGRES_ENABLED: 'true', DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' };
   await assert.rejects(startPostgresControlPlane({ env, PoolCtor: FakePool, apply: async () => ({ applied: [], skipped: [] }), onMigrationError: () => { errors++; } }), (e) => e.code === 'CATALOG_SCHEMA_AHEAD');
-  assert.deepEqual([ended, errors], [1, 1]);
+  assert.deepEqual([ended, errors], [2, 1]);
   class KnownPool extends EventEmitter {
     async query() { return { rows: [] }; }
     async end() {}
