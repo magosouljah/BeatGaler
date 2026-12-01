@@ -5,6 +5,8 @@ const { randomBytes } = require('node:crypto');
 const { normalizeEmail } = require('./auth-helpers');
 const { providerIdentityRows } = require('./legacy-import-executor');
 const { encryptionCallbacks, providerProfile } = require('./postgres-control-plane-runtime');
+const { createIdentitySessions } = require('./identity-sessions');
+const { createIdentityTransactions } = require('./identity-transaction');
 
 const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
 
@@ -100,6 +102,31 @@ function installVirtualIdentity(fsModule, file, initialRaw, isShadowed) {
 
 function virtualIdentity(fsModule, file) {
   return virtualFiles.get(fsModule)?.get(path.resolve(file))?.();
+}
+
+function createPostgresSessionPort({ pool, flush }) {
+  const sessions = createIdentitySessions({ pool, transactions: createIdentityTransactions({ pool }) });
+  return Object.freeze({
+    resolve: sessions.resolve,
+    async issue({ userId, credential, isPasswordOverrideCurrent }) {
+      // Legacy user creation must be durable before the session transaction can acquire a client.
+      try {
+        await flush();
+      } catch {
+        const code = 'SESSION_AUTHORITY_UNAVAILABLE';
+        throw Object.assign(new Error(code), { code });
+      }
+      // The override still lives outside PostgreSQL until E5. Check it after the last legacy wait.
+      if (isPasswordOverrideCurrent && isPasswordOverrideCurrent() !== true) {
+        const code = 'SESSION_INVALID';
+        throw Object.assign(new Error(code), { code });
+      }
+      return sessions.issue({ userId, credential });
+    },
+    revoke: sessions.revoke,
+    revokeAll: sessions.revokeAll,
+    list: sessions.list,
+  });
 }
 
 function createAuthSessionIssuer({ authSessions, sessionKey, saveAuthData, writeIdentitySession, ttlMs }) {
@@ -204,5 +231,5 @@ function createPostgresProviderWriter(cryptoConfig, initialAuth) {
 
 module.exports = {
   IdentitySnapshot, installVirtualIdentity, virtualIdentity, createAuthSessionIssuer, createPostgresSessionWriter,
-  createPostgresProviderWriter,
+  createPostgresProviderWriter, createPostgresSessionPort,
 };

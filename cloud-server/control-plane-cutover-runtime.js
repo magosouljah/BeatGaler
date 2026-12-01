@@ -10,7 +10,7 @@ const { resolveSecretEnvelopeKeyring } = require('./secret-envelope-provider');
 const { PostgresControlPlaneRuntime } = require('./postgres-control-plane-runtime');
 const { installMultiprocessAuthSnapshotCompatibility } = require('./postgres-auth-multiprocess-compat');
 const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('./control-plane-json-compat');
-const { createPostgresProviderWriter, createPostgresSessionWriter } = require('./identity-store');
+const { createPostgresProviderWriter, createPostgresSessionPort, createPostgresSessionWriter } = require('./identity-store');
 const { flushIdentityVaults } = require('./identity-vault-writer');
 const { createPostgresInstallationWriter } = require('./identity-installation-writer');
 const { STATE_DIR, statePath } = require('./state-dir');
@@ -54,6 +54,8 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     authority: 'postgres',
     runtime,
     readIdentity,
+    // Prepared for the simultaneous switch of HTTP readers, writers and the legacy delta.
+    identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush() }),
     writeIdentitySession: commitAuth,
     writeIdentityProviders: commitAuth,
     writeIdentityVault: commitAuth,

@@ -1,9 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const test = require('node:test');
 const { sha256String } = require('../auth-helpers');
 const { createIdentitySessions } = require('../identity-sessions');
+const { createPostgresSessionPort } = require('../identity-store');
 
 const userId = 'unit-user';
 const sessionHash = sha256String('old');
@@ -17,6 +19,92 @@ function gate() {
   const wait = new Promise(resolve => { open = resolve; });
   return { open, wait };
 }
+
+test('el puerto espera flush sin cliente, revalida el override y entrega el token tras COMMIT', async () => {
+  const legacy = gate();
+  const committing = gate();
+  const commit = gate();
+  const events = [];
+  let insertedHash;
+  const client = Object.assign(new EventEmitter(), {
+    async query(sql) {
+      const { text = sql, values } = sql;
+      if (text.startsWith('SELECT 1 FROM users')) assert.deepEqual(values, [userId]);
+      if (text.startsWith('INSERT INTO auth_sessions')) [insertedHash] = values;
+      if (text === 'COMMIT') {
+        committing.open();
+        await commit.wait;
+      }
+      return { command: text.split(' ')[0], rowCount: 1 };
+    },
+    release() { events.push('release'); },
+  });
+  const port = createPostgresSessionPort({
+    pool: { async connect() { events.push('connect'); return client; } },
+    flush: () => legacy.wait,
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let delivered;
+  const pending = port.issue({
+    userId,
+    isPasswordOverrideCurrent() { events.push('override'); return true; },
+  }).then(token => { delivered = token; return token; });
+  try {
+    await tick();
+    assert.deepEqual(events, []);
+    legacy.open();
+    await Promise.race([committing.wait, pending.then(() => assert.fail('entregó antes de COMMIT'))]);
+    await tick();
+    assert.deepEqual(events, ['override', 'connect']);
+    assert.equal(delivered, undefined);
+  } finally {
+    legacy.open();
+    commit.open();
+    await pending;
+  }
+  assert.equal(sha256String(delivered), insertedHash);
+  assert.deepEqual(events, ['override', 'connect', 'release']);
+});
+
+test('el puerto nunca pide cliente cuando falla el flush o el override ya no es vigente', async () => {
+  for (const flushFails of [true, false]) {
+    let overrideChecks = 0;
+    let acquisitions = 0;
+    const port = createPostgresSessionPort({
+      pool: { async connect() { acquisitions++; throw new Error('préstamo inesperado'); } },
+      async flush() { if (flushFails) throw new Error('detalle interno de persistencia'); },
+    });
+    const { code } = flushFails ? UNAVAILABLE : INVALID;
+    await assert.rejects(port.issue({
+      userId,
+      isPasswordOverrideCurrent() { overrideChecks++; return false; },
+    }), { code, message: code });
+    assert.equal(acquisitions, 0);
+    assert.equal(overrideChecks, flushFails ? 0 : 1);
+  }
+});
+
+test('el puerto conserva la credencial verificada para el cotejo bajo el bloqueo de usuario', async () => {
+  const credential = { hash: 'verified', salt: 'salt', algorithm: 'scrypt' };
+  let checked;
+  let inserted = false;
+  const client = Object.assign(new EventEmitter(), {
+    async query(sql) {
+      const { text = sql, values } = sql;
+      if (text.startsWith('SELECT 1 FROM users')) {
+        checked = values;
+        return { rowCount: values.length === 1 ? 1 : 0 };
+      }
+      if (text.startsWith('INSERT INTO auth_sessions')) inserted = true;
+      return { command: text.split(' ')[0], rowCount: 1 };
+    },
+    release() {},
+  });
+  const port = createPostgresSessionPort({ pool: { async connect() { return client; } }, flush: async () => {} });
+  await assert.rejects(port.issue({ userId, credential }), INVALID);
+  assert.deepEqual(checked, [userId, credential.hash, credential.salt, credential.algorithm]);
+  assert.equal(inserted, false);
+});
 
 function fixture({ count = 1, missing, confirm = async () => {}, witnessCheck, credential } = {}) {
   const observed = { calls: 0, sessions: count, capabilities: count };
