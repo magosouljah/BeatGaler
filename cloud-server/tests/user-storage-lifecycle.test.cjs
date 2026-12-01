@@ -624,9 +624,9 @@ test("an overlapped flight matters neither to other accounts, nor with a vault, 
   assert.deepEqual([searches(), checked, own.telegram.sends], [1, 0, 0]);
 });
 
-test("each refusal that ends during a read makes the request read again, and nothing else does", async () => {
-  const refused = new Error("reservation lost");
-  for (const last of ["assigned", "down", "absent"]) {
+for (const last of ["assigned", "down", "absent"]) {
+  test(`each refusal that ends during a read makes the request read again, and nothing else does: ${last}`, async () => {
+    const refused = new Error("reservation lost");
     const box = harness();
     const reads = holdReads(box);
     const refuse = async account => {
@@ -639,22 +639,27 @@ test("each refusal that ends during a read makes the request read again, and not
     };
     let checked = 0;
     const second = box.ensure({ beforeCreate: async () => { checked += 1; } });
-    second.catch(() => {});
+    let ended = false;
+    second.then(() => { ended = true; }, () => { ended = true; });
     await until(() => reads.length === 1, "B did not read");
     let pending = reads[0];
+    let asked = 0;
     for (const round of [1, 2, 3]) {
       await refuse(user);
       if (round === 3 && last === "assigned") box.port.vaultRows.set(user.id, stored);
       if (round === 3 && last === "down") failing(box, "readVault", 1);
-      const index = reads.length;
+      asked = reads.length;
       pending.resolve();
       if (round === 3 && last === "down") break;
-      await until(() => reads.length > index, `${last} ${round}: B did not read again`);
-      pending = reads[index];
+      await until(() => reads.length > asked, `${last} ${round}: B did not read again`);
+      pending = reads[asked];
     }
     const searches = () => box.events.filter(name => name === "search").length;
     assert.equal(searches(), 3, last);
     if (last === "down") {
+      // The last read fails: B ends with that error, without asking for another read, which would stay held.
+      await until(() => ended || reads.length > asked, "B did not end after its read failed");
+      assert.equal(reads.length, asked, "B read again after its read failed");
       await assert.rejects(second, UNAVAILABLE);
     } else if (last === "assigned") {
       pending.resolve();
@@ -670,8 +675,8 @@ test("each refusal that ends during a read makes the request read again, and not
     }
     assert.deepEqual([searches(), checked, box.telegram.sends], last === "absent" ? [5, 1, 1] : [3, 0, 0], last);
     assert.equal(box.telegram.maxClients, 1);
-  }
-});
+  });
+}
 
 test("a shared success is never returned without reading the authority again", async () => {
   const moved = { ...stored, telegram_chat_id: "-1007777777777" };
