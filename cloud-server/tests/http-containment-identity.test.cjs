@@ -178,6 +178,17 @@ for (const virtual of [true, false]) {
     // Sesión de la petición: usa el dueño y el vencimiento de su fila.
     await bind({ user: { id: 'usr_a' } });
     assert.deepEqual(bindings()[hash], { installationId: INSTALLATION, tenantId: 'usr_a', boundAt: now, expiresAt: now + 1000 });
+    // Tras una rotación, la respuesta repite el alias presentado: el vínculo sigue en el hash interno, con el plazo de PG.
+    const alias = 'sessr_presented-alias';
+    const rotated = await f.signed({ body: { beatgalerUserId: INSTALLATION } });
+    rotated.beatgalerSessionSecurity = { ...rotated.beatgalerSessionSecurity, presentedToken: alias, rotated: true };
+    const saved = Object.keys(bindings());
+    const aliasResponse = response();
+    f.containment.bindSessionOnSuccess(rotated, aliasResponse, () => {});
+    aliasResponse.json({ token: alias, user: { id: 'usr_a' } });
+    assert.deepEqual(Object.keys(bindings()), saved);
+    assert.equal(bindings()[sha256String(alias)], undefined);
+    assert.equal(bindings()[hash].expiresAt, now + 1000);
     // Sesión nueva: la respuesta contiene su token solo después de confirmarla.
     await bind({ token: 'issued', user: { id: 'usr_a' } });
     assert.equal(bindings()[sha256String('issued')].tenantId, 'usr_a');

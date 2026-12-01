@@ -138,7 +138,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     return { allow: true, existingUserId: existing ? String(existing.id) : null };
   }
 
-  async function prepareX({ identity, linkUserId = null, registrationOpen = false } = {}) {
+  async function prepareX({ identity, linkUserId = null, linkSessionHash = null, registrationOpen = false } = {}) {
     const subject = String(identity?.id || '').trim();
     if (!subject) throw coded('X subject is required.', 'X_SUBJECT_REQUIRED');
     const handle = normalizeXHandle(identity?.username);
@@ -180,6 +180,18 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
         }
       }
 
+      let linked = null;
+      if (linkUserId) {
+        linked = await providerForUser(client, String(linkUserId), 'x');
+        if (!linked) throw coded('BeatGaler account no longer exists.', 'ACCOUNT_NOT_FOUND');
+        // X126: no DELETE of this session can finish before this transaction, even one that does not lock the user.
+        const session = await client.query(`SELECT 1 FROM auth_sessions AS s WHERE s.session_key_hash=$1 AND s.user_id=$2
+          AND s.expires_at > statement_timestamp()
+          AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = s.user_id)
+          FOR KEY SHARE OF s`, [linkSessionHash, String(linkUserId)]);
+        if (session.rows.length !== 1) throw coded('The session that started this link is no longer valid.', 'OAUTH_LINK_SESSION_INVALID');
+      }
+
       // Claim every new subject while the provider lock is held. This also
       // makes A -> temporary and B -> recycled handle one PostgreSQL commit.
       if (!existing) {
@@ -189,8 +201,6 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
         }
         const userId = linkUserId ? String(linkUserId) : `usr_${crypto.randomBytes(12).toString('hex')}`;
         if (linkUserId) {
-          const linked = await providerForUser(client, userId, 'x');
-          if (!linked) throw coded('BeatGaler account no longer exists.', 'ACCOUNT_NOT_FOUND');
           if (linked.subject && linked.subject !== subject) {
             throw coded('Disconnect the current X account before connecting another.', 'PROVIDER_ALREADY_CONNECTED');
           }

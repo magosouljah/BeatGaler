@@ -150,10 +150,11 @@ function oauthAuthorityError(error) {
     ['X_HANDLE_NOT_RECLAIMABLE', 'This username belongs to another BeatGaler account.'],
     ['X_HANDLE_ATOMIC_CLAIM_REQUIRED', 'This X handle is being reconciled. Please try again later.'],
     ['X_HANDLE_INVALID', 'X returned an invalid username.'],
+    ['OAUTH_LINK_SESSION_INVALID', 'The session that started this request is no longer valid. Sign in and try again.'],
     ['X_USERNAME_SPACE_EXHAUSTED', 'A temporary BeatGaler username could not be allocated.'],
   ]);
   const conflictCodes = new Set(['GOOGLE_EMAIL_CONFLICT', 'PROVIDER_ALREADY_CONNECTED', 'X_HANDLE_CASEFOLD_COLLISION', 'X_HANDLE_NOT_RECLAIMABLE', 'X_HANDLE_ATOMIC_CLAIM_REQUIRED']);
-  const deniedCodes = new Set(['PUBLIC_REGISTRATION_CLOSED', 'GOOGLE_EMAIL_NOT_VERIFIED', 'X_HANDLE_INVALID']);
+  const deniedCodes = new Set(['PUBLIC_REGISTRATION_CLOSED', 'GOOGLE_EMAIL_NOT_VERIFIED', 'X_HANDLE_INVALID', 'OAUTH_LINK_SESSION_INVALID']);
   return {
     code,
     message: messages.get(code) || 'Authentication service is temporarily unavailable. Please try again.',
@@ -170,6 +171,7 @@ function installAuthPublicRegistrationHardening(ctx, {
   // Installed before the lifecycle: resolved lazily from the context on each use.
   getAccountLifecycle = () => ctx?.entries?.accountLifecycle?.runtime || null,
   getProviderIdentityAuthority = () => null,
+  sessions = null,
   getAuthPool = () => null,
   now = () => Date.now(),
 } = {}) {
@@ -274,7 +276,10 @@ function installAuthPublicRegistrationHardening(ctx, {
         try {
           const url = new URL(payload.authorization_url);
           const state = String(url.searchParams.get('state') || '');
-          if (state) oauthFlows.set(state, { provider, link: linked, linkUserId, expiresAt: now() + OAUTH_FLOW_TTL_MS });
+          // Reauthentication only verifies an identity that is already linked. It must never prepare or link one.
+          const reauth = String(req?.body?.purpose || '').toLowerCase() === 'reauth';
+          if (state) oauthFlows.set(state, { provider, reauth, link: linked, linkUserId, linkSessionHash: linkedInfo?.sessionHash || null,
+            expiresAt: now() + OAUTH_FLOW_TTL_MS });
           if (provider === 'x') {
             const scope = String(url.searchParams.get('scope') || '')
               .split(/\s+/).filter(Boolean).filter(value => value !== 'offline.access');
@@ -293,12 +298,14 @@ function installAuthPublicRegistrationHardening(ctx, {
     const state = String(req?.query?.state || '');
     const remembered = oauthFlows.get(state) || null;
     if (remembered) oauthFlows.delete(state);
+    if (remembered?.reauth) return next();
     const provider = String(req?.params?.provider || remembered?.provider || '').toLowerCase();
     oauthContext.run({
       provider,
       state,
       link: Boolean(remembered?.link),
       linkUserId: remembered?.linkUserId ? String(remembered.linkUserId) : null,
+      linkSessionHash: remembered?.linkSessionHash || null,
       registrationOpen: publicRegistrationOpen(env),
     }, next);
   }
@@ -394,10 +401,18 @@ function installAuthPublicRegistrationHardening(ctx, {
       try { authority = getProviderIdentityAuthority?.() || null; } catch {}
       if (authority && typeof authority.prepare === 'function') {
         try {
+          // Same authority as the core, including the local lists, before X commits anything.
+          if (ctx.linkUserId && sessions) {
+            const session = await sessions.resolve(ctx.linkSessionHash);
+            if (String(session?.user_id || '') !== ctx.linkUserId) {
+              throw Object.assign(new Error('The initiating session is no longer valid.'), { code: 'OAUTH_LINK_SESSION_INVALID' });
+            }
+          }
           await authority.prepare({
             provider: ctx.provider,
             identity,
             linkUserId: ctx.linkUserId || null,
+            linkSessionHash: ctx.linkSessionHash || null,
             registrationOpen: ctx.registrationOpen,
           });
           return response;

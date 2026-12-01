@@ -30,6 +30,8 @@ function createStagedEmailChange({
   emailNotifier,
   commitLocalEmail,
   flushAuthority = async () => {},
+  // Open event streams check their session again when this change deletes it.
+  notifySessionsRevoked = () => {},
   env = requiredEnv(),
   now = () => Date.now(),
   randomBytes = size => crypto.randomBytes(size),
@@ -298,6 +300,7 @@ function createStagedEmailChange({
       client.release();
     }
 
+    notifySessionsRevoked(String(info.userId));
     // PostgreSQL committed the identity swap. Re-read its authoritative row so
     // a crash here can be repaired by the worker without the original session.
     await reconcileConfirmedUser(String(info.userId));

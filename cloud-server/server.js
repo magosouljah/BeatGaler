@@ -208,6 +208,7 @@ async function start() {
     env: getRuntimeEnv(),
     getAccountLifecycle: () => guardContext.entries.accountLifecycle?.runtime || null,
     getProviderIdentityAuthority: () => providerIdentityAuthority,
+    sessions,
     getAuthPool: () => pool,
   });
   installPendingSignupBoundary(guardContext, {
@@ -246,6 +247,7 @@ async function start() {
       pool,
       runtime: accountLifecycle,
       emailNotifier: accountEmailNotifier,
+      notifySessionsRevoked: userId => sessions.notifyRevoked(userId),
       commitLocalEmail: async (userId, email, authoritativeUser) => {
         const bridge = getAuthBridge();
         if (!bridge?.adoptIdentityUser) {

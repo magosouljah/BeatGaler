@@ -370,11 +370,12 @@ function createSessionSecurityRuntime({
       const returnedToken = success && nextPayload && typeof nextPayload.token === 'string' && nextPayload.token
         ? nextPayload.token
         : '';
-      if (returnedToken && !returnedToken.startsWith(ROTATED_TOKEN_PREFIX)) {
-        const sessionHash = sha256(returnedToken);
-        const userId = String(nextPayload?.user?.id || '');
-        recordSessionMeta(sessionHash, req, userId);
-        saveState();
+      if (returnedToken) {
+        // A rotated alias is not a session hash, so it has no metadata of its own.
+        if (!returnedToken.startsWith(ROTATED_TOKEN_PREFIX)) {
+          recordSessionMeta(sha256(returnedToken), req, String(nextPayload?.user?.id || ''));
+          saveState();
+        }
         if (isWebClient(req)) {
           const csrf = issueBrowserCookies(req, res, returnedToken);
           nextPayload = cookieSessionPayload(nextPayload, csrf);
@@ -533,9 +534,9 @@ function wrapSessionSecurityPost(routePath, handlers) {
   const state = ctx.state.get(app) || {};
   if (!state.sessionSecurityRoutesInstalled) {
     ctx.state.set(app, { ...state, sessionSecurityRoutesInstalled: true });
-    next('/auth/sessions', (req, res) => { void runtime.listSessions(req, res); });
-    next('/auth/sessions/revoke', entry.json({ limit: '16kb' }), (req, res) => { void runtime.revokeOne(req, res); });
-    next('/auth/sessions/revoke-all', (req, res) => { void runtime.revokeAll(req, res); });
+    next('/auth/sessions', (req, res) => runtime.listSessions(req, res));
+    next('/auth/sessions/revoke', entry.json({ limit: '16kb' }), (req, res) => runtime.revokeOne(req, res));
+    next('/auth/sessions/revoke-all', (req, res) => runtime.revokeAll(req, res));
   }
 
   if (RESPONSE_AUTH_ROUTES.has(routePath)) {
