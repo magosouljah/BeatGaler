@@ -160,6 +160,15 @@ test('renew pierde la reserva con cero filas y revierte; release informa si la l
   assert.deepEqual(renewed.values('SELECT'), [installationId]);
   assert.deepEqual(renewed.values('UPDATE'), [installationId, 1234, token]);
 
+  // Si el usuario ya es el dueño, no hay reserva que renovar. Otro dueño, o ninguno, significa que se perdió.
+  for (const [current, expected] of [[ownedBy(userId), undefined], [ownedBy('otro-secreto'), 'lost'], [MISS, 'lost']]) {
+    const db = fixture({ SELECT: [HIT, current], UPDATE: MISS });
+    const renewal = db.installations.renew({ ...key, userId });
+    if (expected) await assert.rejects(renewal, exactly('INSTALLATION_RESERVATION_LOST'));
+    else await assert.doesNotReject(renewal);
+    assert.deepEqual(db.verbs(), (expected ? reverted : committed)('SELECT', 'UPDATE', 'SELECT'));
+  }
+
   // Sin una fila bloqueada no se intenta renovar, aunque otra aparezca justo después.
   const absent = fixture({ SELECT: MISS, UPDATE: HIT });
   await assert.rejects(absent.installations.renew(key), exactly('INSTALLATION_RESERVATION_LOST'));
@@ -239,6 +248,15 @@ test('owner cuesta una consulta; un error de PG nunca equivale a «sin dueño»'
   ]) {
     await assert.rejects(fixture({ SELECT: sqlError(thrown) }).installations.owner(installationId), exactly(code));
   }
+});
+
+test('list cuesta una consulta y un error de PG no equivale a una lista vacía', async () => {
+  const db = fixture({ SELECT: { rows: [{ installation_id: 'a' }, { installation_id: 'b' }] } });
+  assert.deepEqual(await db.installations.list(userId), ['a', 'b']);
+  assert.deepEqual(db.verbs(), ['SELECT']);
+  assert.deepEqual(db.values('SELECT'), [userId]);
+  await assert.rejects(fixture({ SELECT: sqlError('57P01') }).installations.list(userId),
+    exactly('INSTALLATION_AUTHORITY_UNAVAILABLE'));
 });
 
 test('un ID, token o plazo no válido se rechaza sin consultar PG; el ID no tiene límite de longitud', async () => {

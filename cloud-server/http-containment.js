@@ -2,9 +2,9 @@
 
 const { requiredEnv } = require('./runtime-env');
 const { bearerTokenRequiredRequest: bearerToken, accountsDataPath } = require("./auth-helpers");
-const { assertIdentityReaderInjected } = require("./identity-reader-guard");
-const { SESSION_TTL_MS, requestSession } = require("./session-authority");
-const crypto = require("crypto");
+const { assertIdentityReaderInjected, assertSessionAuthorityInjected } = require("./identity-reader-guard");
+const { createJsonSessionPort } = require("./identity-sessions-json");
+const { createSessionAuthority, installationRefusal, requestSession, sendSessionUnavailable } = require("./session-authority");
 const fs = require("fs");
 const path = require("path");
 
@@ -34,10 +34,6 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(tmp, file);
 }
 
-function sessionKey(token) {
-  return crypto.createHash("sha256").update(String(token || "")).digest("hex");
-}
-
 function requestIp(req) {
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
@@ -50,17 +46,17 @@ function createHttpContainment(options = {}) {
   const dataDir = options.dataDir || require("./state-dir").STATE_DIR;
   const env = options.env || requiredEnv();
   const now = options.now || (() => Date.now());
-  const { readIdentity = () => null } = options;
+  const { readIdentity = () => null, sessions = createSessionAuthority(createJsonSessionPort({ dataDir, now })) } = options;
+  const { installations } = sessions;
   const accountsFile = accountsDataPath(dataDir);
   const cloudFile = path.join(dataDir, "cloud-data.json");
+  // With PostgreSQL authority, this file only holds the OAuth guards. Only the JSON adapter uses its session entries.
   const bindingsFile = path.join(dataDir, "authz-session-bindings.json");
   const uploadWindowMs = Math.max(1_000, Number(env.BEATGALER_UPLOAD_RATE_WINDOW_MS || DEFAULT_UPLOAD_WINDOW_MS));
   const uploadRequestsPerWindow = Math.max(1, Number(env.BEATGALER_UPLOAD_RATE_MAX || DEFAULT_UPLOAD_REQUESTS_PER_WINDOW));
   const uploadConcurrency = Math.max(1, Number(env.BEATGALER_UPLOAD_CONCURRENCY || DEFAULT_UPLOAD_CONCURRENCY));
   const rateBuckets = new Map();
   const activeUploads = new Map();
-  const pendingInstallationClaims = new Map();
-  const installationClaimCoordinator = options.installationClaimCoordinator || null;
 
   function accountsData() { return readJson(accountsFile, { users: [] }); }
   // Modo PG virtual: índice del almacén confirmado (copias); modo JSON: lectura actual del archivo.
@@ -75,7 +71,7 @@ function createHttpContainment(options = {}) {
     if (identity) return identity.userByEmail(normalized);
     return (accountsData().users || []).find(user => String(user?.email || "").trim().toLowerCase() === normalized) || null;
   }
-  function cloudData() { return readJson(cloudFile, { linkedAccounts: {}, beatTopics: {} }); }
+  function cloudData() { return readJson(cloudFile, { beatTopics: {} }); }
   function authzData() { return readJson(bindingsFile, {}); }
   function saveAuthz(data) { writeJsonAtomic(bindingsFile, data); }
 
@@ -86,16 +82,24 @@ function createHttpContainment(options = {}) {
     return { key: session.innerHash, session: session.record, user };
   }
 
-  function linkedAccount(installationId) {
-    const link = cloudData().linkedAccounts?.[String(installationId || "")] || null;
-    if (!link) return null;
-    // An owner-approved SQL account reset can leave old installation bindings
-    // in the persistent compatibility snapshot. Those records do not establish
-    // ownership once their BeatGaler account no longer exists. Never let an
-    // orphaned link block new X/Google sign-in or an installation claim.
-    const ownerId = String(link.beatgalerAccountId || "");
-    if (!ownerId || !userById(ownerId)) return null;
-    return link;
+  function sendInstallationFailure(res, error) {
+    const refusal = installationRefusal(error);
+    if (refusal) return sendJson(res, refusal.status, refusal.message);
+    return sendJson(res, 503, "Authorization claim coordination is unavailable. Try again shortly.");
+  }
+
+  // This read only answers early: the command that links the installation decides its owner.
+  // Returns null if it has no owner. Answers and returns undefined if the authority cannot tell.
+  async function readOwner(res, installationId) {
+    if (!installationId) return null;
+    try { return await installations.owner(installationId); }
+    catch (error) { sendInstallationFailure(res, error); return undefined; }
+  }
+
+  // The request's session already says whether its user owns its installation. Only another ID needs a read.
+  async function ownerForSession(res, auth, installationId) {
+    const { installation_id: own, installation_linked_at: linkedAt } = auth.session;
+    return own === installationId && linkedAt ? String(auth.user.id) : readOwner(res, installationId);
   }
 
   function findLoginUser(req) {
@@ -104,118 +108,41 @@ function createHttpContainment(options = {}) {
     return userByEmail(identifier);
   }
 
-  async function reserveInstallationClaim(res, installationId, claimant) {
-    const id = String(installationId || "").trim();
-    if (!id) return true;
-
-    if (installationClaimCoordinator) {
-      let releaseClaim;
-      try {
-        releaseClaim = await installationClaimCoordinator.tryAcquire(id, claimant);
-      } catch {
-        sendJson(res, 503, "Authorization claim coordination is unavailable. Try again shortly.");
-        return false;
-      }
-      if (!releaseClaim) {
-        sendJson(res, 403, "This installation is already being claimed by another authenticated flow. Try again.");
-        return false;
-      }
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        void Promise.resolve(releaseClaim()).catch(() => {});
-      };
-      res.once("finish", release);
-      res.once("close", release);
-      return true;
-    }
-
-    const current = pendingInstallationClaims.get(id);
-    if (current) {
-      sendJson(res, 403, "This installation is already being claimed by another authenticated flow. Try again.");
-      return false;
-    }
-    const marker = { claimant: String(claimant || "unknown"), startedAt: now() };
-    pendingInstallationClaims.set(id, marker);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      if (pendingInstallationClaims.get(id) === marker) pendingInstallationClaims.delete(id);
-    };
-    res.once("finish", release);
-    res.once("close", release);
-    return true;
-  }
-
-  // `session` ({ hash, userId, expiresAt }) is already confirmed by the authority. Its owner must own the installation.
-  function bindSessionInstallation(session, installationId) {
-    const id = String(installationId || "").trim();
-    if (!session?.hash || !session.userId || !id) return false;
-    const cloudAccount = linkedAccount(id);
-    if (!cloudAccount || String(cloudAccount.beatgalerAccountId || "") !== String(session.userId)) return false;
-    const bindings = authzData();
-    bindings[session.hash] = { installationId: id, tenantId: String(session.userId), boundAt: now(), expiresAt: session.expiresAt };
-    saveAuthz(bindings);
-    return true;
-  }
-
-  // The successful response contains either this request's session or a new one from a committed `issue`.
-  function confirmedSession(req, payload) {
-    const own = requestSession(req);
-    // A response can return the credential the client presented. After a rotation it is an alias of the same session.
-    const token = String(own && payload.token === own.presentedToken ? own.innerToken : payload.token || own?.innerToken || "");
-    if (!token) return null;
-    const hash = sessionKey(token);
-    if (own?.innerHash !== hash) return { hash, userId: String(payload.user.id), expiresAt: now() + SESSION_TTL_MS };
-    if (own.userId !== String(payload.user.id)) return null;
-    return { hash, userId: own.userId, expiresAt: new Date(own.record.expires_at).getTime() };
-  }
-
   function authorizeSessionInstallation(req, res, { upload = false } = {}) {
     const auth = req.beatgalerPreAuth || authenticate(req, res);
     if (!auth) { if (upload) cleanupUploadedFile(req); return null; }
-    const binding = authzData()?.[auth.key] || null;
-    const installationId = String(binding?.installationId || auth.session?.installationId || "").trim();
-    const tenantId = String(binding?.tenantId || auth.session?.tenantId || auth.user.id || "").trim();
-    if (binding && Number(binding.expiresAt || 0) > 0 && Number(binding.expiresAt) <= now()) {
-      sendJson(res, 401, "Session expired. Sign in again."); return null;
-    }
-    if (!installationId || !tenantId || tenantId !== String(auth.user.id || "")) {
+    const { installation_id: installationId, installation_linked_at: linkedAt } = auth.session;
+    if (!installationId) {
       if (upload) cleanupUploadedFile(req);
       sendJson(res, 403, "This session is not bound to an authorized BeatGaler installation. Sign in again."); return null;
     }
-    const account = linkedAccount(installationId);
-    if (!account || String(account.beatgalerAccountId || "") !== String(auth.user.id || "")) {
+    if (!linkedAt) {
       if (upload) cleanupUploadedFile(req);
       sendJson(res, 403, "This installation is not authorized for the signed-in account."); return null;
     }
+    const tenantId = String(auth.user.id);
     req.body = req.body || {};
     req.body.beatgalerUserId = installationId;
-    req.beatgalerAuthorizedUserId = String(auth.user.id);
+    req.beatgalerAuthorizedUserId = tenantId;
     req.beatgalerAuthorizedTenantId = tenantId;
     req.beatgalerAuthorizedInstallationId = installationId;
-    return { auth, account, installationId, tenantId };
+    return { auth, installationId, tenantId };
   }
 
   async function guardRegisterInstallation(req, res, next) {
     const installationId = String(req.body?.beatgalerUserId || "").trim();
-    if (installationId && linkedAccount(installationId)) return sendJson(res, 403, "This installation is already owned by another BeatGaler account.");
-    if (!(await reserveInstallationClaim(res, installationId, `register:${String(req.body?.email || "").trim().toLowerCase()}`))) return;
+    const ownerId = await readOwner(res, installationId);
+    if (ownerId === undefined) return;
+    if (ownerId) return sendJson(res, 403, "This installation is already owned by another BeatGaler account.");
     next();
   }
 
   async function guardLoginInstallation(req, res, next) {
     const installationId = String(req.body?.beatgalerUserId || "").trim();
-    const current = linkedAccount(installationId);
-    if (!installationId) return next();
-    const candidate = findLoginUser(req);
-    if (current) {
-      if (candidate && String(current.beatgalerAccountId || "") !== String(candidate.id || "")) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
-      return next();
-    }
-    if (!(await reserveInstallationClaim(res, installationId, candidate?.id || `login:${String(req.body?.email || req.body?.identifier || "").trim().toLowerCase()}`))) return;
+    const ownerId = await readOwner(res, installationId);
+    if (ownerId === undefined) return;
+    const candidate = ownerId && findLoginUser(req);
+    if (candidate && String(candidate.id) !== ownerId) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
     next();
   }
 
@@ -223,18 +150,20 @@ function createHttpContainment(options = {}) {
     const auth = authenticate(req, res);
     if (!auth) return;
     const installationId = String(req.body?.beatgalerUserId || req.headers?.["x-beatgaler-installation-id"] || "").trim();
-    const current = linkedAccount(installationId);
-    if (current && String(current.beatgalerAccountId || "") !== String(auth.user.id || "")) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
-    if (!current && !(await reserveInstallationClaim(res, installationId, auth.user.id))) return;
+    const ownerId = await ownerForSession(res, auth, installationId);
+    if (ownerId === undefined) return;
+    if (ownerId && ownerId !== String(auth.user.id)) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
     next();
   }
 
-  function rememberOAuthGuard(state, flowId, installationId, expectedOwnerId, existingProviderLogin = false) {
+  // `sessionHash` is the session that started the flow, or null.
+  function rememberOAuthGuard(state, flowId, installationId, { expectedOwnerId, existingProviderLogin, sessionHash }) {
     const bindings = authzData();
     const record = {
       installationId: String(installationId),
       expectedOwnerId: expectedOwnerId ? String(expectedOwnerId) : null,
       existingProviderLogin: Boolean(existingProviderLogin),
+      ...(sessionHash && { sessionHash }),
       flowId: String(flowId || ""),
       state: String(state || ""),
       expiresAt: now() + OAUTH_GUARD_TTL_MS,
@@ -244,29 +173,34 @@ function createHttpContainment(options = {}) {
     saveAuthz(bindings);
   }
 
-  function markOAuthFlowBlocked(flowId) {
+  function markOAuthFlow(flowId, outcome) {
     if (!flowId) return;
     const bindings = authzData();
     const key = `oauth-flow:${flowId}`;
-    if (bindings[key]) { bindings[key] = { ...bindings[key], blocked: true }; saveAuthz(bindings); }
+    if (bindings[key]) { bindings[key] = { ...bindings[key], ...outcome }; saveAuthz(bindings); }
   }
 
-  function guardOAuthStart(req, res, next) {
+  async function guardOAuthStart(req, res, next) {
     const installationId = String(req.body?.beatgalerUserId || "").trim();
-    const current = linkedAccount(installationId);
     let expectedOwnerId = null;
     let existingProviderLogin = false;
-    const token = bearerToken(req);
-    if (token) {
+    let sessionHash = null;
+    let ownerId;
+    if (bearerToken(req)) {
       const auth = authenticate(req, res);
       if (!auth) return;
+      sessionHash = auth.key;
       expectedOwnerId = String(auth.user.id);
-      if (current && String(current.beatgalerAccountId || "") !== expectedOwnerId) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
-    } else if (current) {
+      ownerId = await ownerForSession(res, auth, installationId);
+    } else ownerId = await readOwner(res, installationId);
+    if (ownerId === undefined) return;
+    if (expectedOwnerId) {
+      if (ownerId && ownerId !== expectedOwnerId) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
+    } else if (ownerId) {
       // A returning user's previous session may have expired. Let the same
       // provider prove account ownership again, never a different provider.
       const provider = String(req.body?.provider || "").trim().toLowerCase();
-      const owner = userById(String(current.beatgalerAccountId || ""));
+      const owner = userById(ownerId);
       if (!owner || !owner.providers?.[provider]?.id) {
         return sendJson(res, 403, "This installation is already linked. Sign in using its connected provider.");
       }
@@ -278,7 +212,7 @@ function createHttpContainment(options = {}) {
       if (Number(res.statusCode || 200) < 300 && payload?.authorization_url && payload?.flow_id && installationId) {
         try {
           const state = new URL(payload.authorization_url).searchParams.get("state");
-          if (state) rememberOAuthGuard(state, payload.flow_id, installationId, expectedOwnerId, existingProviderLogin);
+          if (state) rememberOAuthGuard(state, payload.flow_id, installationId, { expectedOwnerId, existingProviderLogin, sessionHash });
         } catch {}
       }
       return originalJson(payload);
@@ -286,33 +220,51 @@ function createHttpContainment(options = {}) {
     next();
   }
 
-  async function guardOAuthCallback(req, res, next) {
-    const state = String(req.query?.state || "").trim();
-    const bindings = authzData();
-    const key = `oauth:${state}`;
-    const guard = bindings[key];
-    if (!guard || Number(guard.expiresAt || 0) <= now()) return res.status(400).send("BeatGaler sign-in request expired. Return to BeatGaler and try again.");
-    delete bindings[key]; saveAuthz(bindings);
-    const current = linkedAccount(guard.installationId);
-    if (guard.expectedOwnerId) {
-      if (current && String(current.beatgalerAccountId || "") !== String(guard.expectedOwnerId)) {
-        markOAuthFlowBlocked(guard.flowId);
-        return res.status(403).send("This BeatGaler installation changed ownership during sign-in. Start again.");
+  // The provider callback can create an account, so the flow reserves the installation before contacting the provider.
+  // Only this function releases it, after the handler ends. The client closing the connection releases nothing.
+  function guardOAuthCallback(handler) {
+    return async function oauthCallback(req, res, next) {
+      const state = String(req.query?.state || "").trim();
+      const bindings = authzData();
+      const key = `oauth:${state}`;
+      const guard = bindings[key];
+      if (!guard || Number(guard.expiresAt || 0) <= now()) return res.status(400).send("BeatGaler sign-in request expired. Return to BeatGaler and try again.");
+      delete bindings[key]; saveAuthz(bindings);
+
+      const reservation = { installationId: guard.installationId, token: `oauth:${guard.flowId}` };
+      let release = true; // An uncertain COMMIT may have made the reservation.
+      try {
+        let outcome;
+        try {
+          outcome = await installations.reserve({ ...reservation, userId: guard.expectedOwnerId });
+        } catch (error) {
+          markOAuthFlow(guard.flowId, installationRefusal(error) ? { blocked: true } : { unavailable: true });
+          return sendInstallationFailure(res, error);
+        }
+        release = outcome === "reserved";
+        if (outcome === "conflict") {
+          markOAuthFlow(guard.flowId, { blocked: true });
+          return res.status(403).send(guard.expectedOwnerId
+            ? "This BeatGaler installation changed ownership during sign-in. Start again."
+            : "This BeatGaler installation was claimed during sign-in. Start again.");
+        }
+        if (outcome === "busy") {
+          markOAuthFlow(guard.flowId, { blocked: true });
+          return sendInstallationFailure(res, { code: "INSTALLATION_CLAIM_BUSY" });
+        }
+        // Secure re-login: OAuth provider identity MUST map to the same owner.
+        // The actual identity is not known until the provider callback completes.
+        if (guard.expectedOwnerId && guard.existingProviderLogin) {
+          req.beatgalerOAuthExpectedOwnerId = String(guard.expectedOwnerId);
+        }
+        // If the expected owner has the installation, nothing was reserved and the token can only confirm that link.
+        req.beatgalerInstallationReservation = reservation;
+        return await handler(req, res, next);
+      } finally {
+        // If this fails, the reservation expires on its own.
+        if (release) await installations.release(reservation).catch(() => {});
       }
-    } else if (current) {
-      markOAuthFlowBlocked(guard.flowId);
-      return res.status(403).send("This BeatGaler installation was claimed during sign-in. Start again.");
-    }
-    // Secure re-login: OAuth provider identity MUST map to the same owner.
-    // The actual identity is not known until the provider callback completes.
-    if (guard.expectedOwnerId && guard.existingProviderLogin) {
-      req.beatgalerOAuthExpectedOwnerId = String(guard.expectedOwnerId);
-    }
-    if (!current && !(await reserveInstallationClaim(res, guard.installationId, guard.expectedOwnerId || `oauth:${guard.flowId}`))) {
-      markOAuthFlowBlocked(guard.flowId);
-      return;
-    }
-    next();
+    };
   }
 
   function guardOAuthPoll(req, res, next) {
@@ -321,7 +273,10 @@ function createHttpContainment(options = {}) {
     const bindings = authzData();
     const guard = bindings[key];
     if (!guard || Number(guard.expiresAt || 0) <= now()) return sendJson(res, 400, "OAuth sign-in request expired. Start again.");
-    if (guard.blocked) {
+    if (guard.blocked || guard.unavailable) {
+      // Only the session that started the flow, if any, can consume its result.
+      if (guard.sessionHash && requestSession(req)?.innerHash !== guard.sessionHash) return res.json({ ok: true, pending: true });
+      if (guard.unavailable) return sendSessionUnavailable(res);
       delete bindings[key]; saveAuthz(bindings);
       return sendJson(res, 403, "This BeatGaler installation changed ownership during sign-in. Start again.");
     }
@@ -331,6 +286,11 @@ function createHttpContainment(options = {}) {
     const originalJson = res.json.bind(res);
     res.json = payload => {
       completed = !payload?.pending;
+      // The flow can expire while the core validates the session and links the installation.
+      if (completed && Number(res.statusCode || 200) < 300 && Number(guard.expiresAt) <= now()) {
+        res.status(400);
+        return originalJson({ error: "OAuth sign-in request expired. Start again." });
+      }
       return originalJson(payload);
     };
     // A 503 (session authority or durability barrier) did not deliver the result, so the client can poll again.
@@ -342,17 +302,22 @@ function createHttpContainment(options = {}) {
     next();
   }
 
-  function logoutSession(req, res, next) {
+  async function logoutSession(req, res, next) {
     const auth = authenticate(req, res);
     if (!auth) return;
-    const binding = authzData()?.[auth.key] || null;
     req.body = req.body || {};
-    if (binding?.installationId && String(binding.tenantId || auth.user.id) === String(auth.user.id)) req.body.beatgalerUserId = String(binding.installationId);
-    else {
-      const requestedInstallation = String(req.body.beatgalerUserId || req.headers?.["x-beatgaler-installation-id"] || "").trim();
-      if (requestedInstallation && String(linkedAccount(requestedInstallation)?.beatgalerAccountId || "") === String(auth.user.id)) req.body.beatgalerUserId = requestedInstallation;
-      else delete req.body.beatgalerUserId;
+    let installationId = auth.session.installation_id;
+    if (!installationId) {
+      const requested = String(req.body.beatgalerUserId || req.headers?.["x-beatgaler-installation-id"] || "").trim();
+      try {
+        if (requested && await installations.owner(requested) === String(auth.user.id)) installationId = requested;
+      } catch (error) {
+        // An invalid ID cannot be linked, so it must not prevent the logout.
+        if (!installationRefusal(error)) return sendSessionUnavailable(res);
+      }
     }
+    if (installationId) req.body.beatgalerUserId = installationId;
+    else delete req.body.beatgalerUserId;
     next();
   }
 
@@ -416,20 +381,6 @@ function createHttpContainment(options = {}) {
     next();
   }
 
-  function bindSessionOnSuccess(req, res, next) {
-    const requestedInstallation = String(req.body?.beatgalerUserId || req.headers?.["x-beatgaler-installation-id"] || "").trim();
-    if (!requestedInstallation) return next();
-    const originalJson = res.json.bind(res);
-    res.json = payload => {
-      const status = Number(res.statusCode || 200);
-      if (status >= 200 && status < 300 && payload?.user?.id) {
-        bindSessionInstallation(confirmedSession(req, payload), requestedInstallation);
-      }
-      return originalJson(payload);
-    };
-    next();
-  }
-
   function legacyLibraryUpsert(_req, res) {
     return sendJson(res, 410, "Legacy server-side library index upload is disabled. Use the active Galer Cloud session.");
   }
@@ -437,8 +388,8 @@ function createHttpContainment(options = {}) {
   return {
     preUpload, postUpload, bodyOwner, installationOwner, beatTopicOwner, registrationGate,
     guardRegisterInstallation, guardLoginInstallation, guardSessionRebind, guardOAuthStart, guardOAuthCallback, guardOAuthPoll, logoutSession,
-    bindSessionOnSuccess, legacyLibraryUpsert, authenticate,
-    authorizeInstallation: authorizeSessionInstallation, authorizeSessionInstallation, bindSessionInstallation,
+    legacyLibraryUpsert, authenticate,
+    authorizeInstallation: authorizeSessionInstallation, authorizeSessionInstallation,
     constants: { FILE_UPLOAD_LIMIT_BYTES, uploadWindowMs, uploadRequestsPerWindow, uploadConcurrency },
   };
 }
@@ -446,6 +397,7 @@ function createHttpContainment(options = {}) {
 function installHttpContainment(ctx, options = {}) {
   if (!ctx?.entries || ctx.entries.httpContainment) return;
   assertIdentityReaderInjected("http-containment", options);
+  assertSessionAuthorityInjected("http-containment", options.sessions);
   ctx.entries.httpContainment = {};
   ctx.entries.httpContainment.containment = createHttpContainment(options);
 }
@@ -455,11 +407,11 @@ function wrapHttpContainmentPost(routePath, handlers) {
   const containment = ctx?.entries.httpContainment?.containment;
   if (!containment) return next(routePath, ...handlers);
   if (routePath === "/library/upsert") return next(routePath, containment.legacyLibraryUpsert);
-  if (routePath === "/auth/register") return next(routePath, containment.registrationGate, containment.guardRegisterInstallation, containment.bindSessionOnSuccess, ...handlers);
-  if (routePath === "/auth/login") return next(routePath, containment.guardLoginInstallation, containment.bindSessionOnSuccess, ...handlers);
-  if (routePath === "/auth/session") return next(routePath, containment.guardSessionRebind, containment.bindSessionOnSuccess, ...handlers);
+  if (routePath === "/auth/register") return next(routePath, containment.registrationGate, containment.guardRegisterInstallation, ...handlers);
+  if (routePath === "/auth/login") return next(routePath, containment.guardLoginInstallation, ...handlers);
+  if (routePath === "/auth/session") return next(routePath, containment.guardSessionRebind, ...handlers);
   if (routePath === "/auth/oauth/start") return next(routePath, containment.guardOAuthStart, ...handlers);
-  if (routePath === "/auth/oauth/poll") return next(routePath, containment.guardOAuthPoll, containment.bindSessionOnSuccess, ...handlers);
+  if (routePath === "/auth/oauth/poll") return next(routePath, containment.guardOAuthPoll, ...handlers);
   if (routePath === "/auth/logout") return next(routePath, containment.logoutSession, ...handlers);
   if (UPLOAD_ROUTES.has(routePath) && handlers.length >= 2) return next(routePath, containment.preUpload, handlers[0], containment.postUpload, ...handlers.slice(1));
   if (BODY_OWNER_ROUTES.has(routePath)) return next(routePath, containment.bodyOwner, ...handlers);
@@ -472,7 +424,7 @@ function wrapHttpContainmentGet(routePath, handlers) {
   const { next, ctx } = this;
   const containment = ctx?.entries.httpContainment?.containment;
   if (!containment) return next(routePath, ...handlers);
-  if (routePath === "/auth/oauth/:provider/callback") return next(routePath, containment.guardOAuthCallback, ...handlers);
+  if (routePath === "/auth/oauth/:provider/callback") return next(routePath, ...handlers.slice(0, -1), containment.guardOAuthCallback(handlers.at(-1)));
   if (INSTALLATION_GET_ROUTES.has(routePath)) return next(routePath, containment.installationOwner, ...handlers);
   return next(routePath, ...handlers);
 }

@@ -6,6 +6,8 @@ const test = require('node:test');
 const { sha256String } = require('../auth-helpers');
 const { createIdentitySessions } = require('../identity-sessions');
 const { createPostgresSessionPort } = require('../identity-store');
+const { createSessionAuthority } = require('../session-authority');
+const { createSessionPoolDouble } = require('./helpers/session-fixtures.cjs');
 
 const userId = 'unit-user';
 const sessionHash = sha256String('old');
@@ -55,7 +57,7 @@ test('el puerto espera flush sin cliente, revalida el override y entrega el toke
     legacy.open();
     await Promise.race([committing.wait, pending.then(() => assert.fail('entregó antes de COMMIT'))]);
     await tick();
-    assert.deepEqual(events, ['override', 'connect']);
+    assert.deepEqual(events, ['override', 'connect', 'override']);
     assert.equal(delivered, undefined);
   } finally {
     legacy.open();
@@ -63,7 +65,7 @@ test('el puerto espera flush sin cliente, revalida el override y entrega el toke
     await pending;
   }
   assert.equal(sha256String(delivered), insertedHash);
-  assert.deepEqual(events, ['override', 'connect', 'release', 'override']);
+  assert.deepEqual(events, ['override', 'connect', 'override', 'release', 'override']);
 });
 
 test('un reset que cambia el override durante el COMMIT revoca la sesión recién emitida y no entrega el token', async () => {
@@ -130,6 +132,207 @@ test('el puerto conserva la credencial verificada para el cotejo bajo el bloqueo
   await assert.rejects(port.issue({ userId, credential }), INVALID);
   assert.deepEqual(checked, [userId, credential.hash, credential.salt, credential.algorithm]);
   assert.equal(inserted, false);
+});
+
+// Puerto de PostgreSQL real sobre el doble del pool. El ejecutor, el testigo y los errores son los de producción.
+function installationFixture() {
+  const pool = createSessionPoolDouble();
+  const port = createPostgresSessionPort({ pool, flush: async () => {} });
+  const sql = () => pool.statements.filter(text => !/^(?:BEGIN|SELECT set_config|COMMIT|ROLLBACK)/.test(text))
+    .map(text => /(?:FROM|INTO|UPDATE)\s+(\w+)/.exec(text).slice(1)[0]);
+  return { pool, port, sql };
+}
+const installationId = 'install-unit';
+const installation = { installationId };
+const lost = async () => { throw new Error('se perdió el acuse'); };
+
+test('issue vincula y emite en un solo COMMIT: usuario, instalación y sesión, en ese orden', async () => {
+  const { pool, port, sql } = installationFixture();
+  const token = await port.issue({ userId, installation });
+  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'auth_sessions', 'users']);
+  assert.equal(pool.statements.filter(text => text === 'COMMIT').length, 1);
+  assert.equal(pool.acquired, 1);
+  assert.equal(pool.rows.get(sha256String(token)).installation_id, installationId);
+  assert.equal(pool.installations.get(installationId).user_id, userId);
+
+  // Quien pierde no deja vínculo ni sesión.
+  await assert.rejects(port.issue({ userId: 'other', installation }), { code: 'INSTALLATION_CONFLICT' });
+  pool.installations.set('reserved', { reserved_by: 'signup:1', reserved_until: Date.now() + 60_000 });
+  await assert.rejects(port.issue({ userId, installation: { installationId: 'reserved' } }), { code: 'INSTALLATION_CLAIM_BUSY' });
+  assert.equal(pool.rows.size, 1);
+  assert.equal(pool.installations.get('reserved').user_id, undefined);
+  assert.equal(pool.installations.get(installationId).user_id, userId);
+
+  // Si falla la emisión, tampoco queda el vínculo.
+  pool.before.sessionCommit = lost;
+  await assert.rejects(port.issue({ userId, installation: { installationId: 'failed' } }), INDETERMINATE);
+  assert.equal(pool.installations.has('failed'), false);
+  assert.equal(pool.rows.size, 1);
+  assert.equal(pool.borrowed, 0);
+});
+
+test('si el override cambia antes del COMMIT, la emisión no deja sesión ni vínculo', async () => {
+  const { pool, port } = installationFixture();
+  let checks = 0;
+  await assert.rejects(port.issue({ userId, installation, isPasswordOverrideCurrent: () => ++checks < 2 }), INVALID);
+  assert.equal(pool.rows.size, 0);
+  assert.equal(pool.installations.size, 0);
+  assert.equal(pool.statements.includes('COMMIT'), false);
+});
+
+test('con el acuse perdido, el testigo exige el ID del comando, la sesión vigente y el vínculo', async () => {
+  for (const [undo, confirmed] of [
+    [() => {}, true],
+    [pool => pool.rows.clear(), false],
+    [pool => pool.installations.set(installationId, { user_id: 'other', linked_at: new Date() }), false],
+    [pool => pool.installations.clear(), false],
+    [pool => { [...pool.rows.values()][0].installation_id = null; }, false],
+  ]) {
+    for (const command of ['issue', 'link']) {
+      const { pool, port } = installationFixture();
+      const existing = command === 'link' ? sha256String(await port.issue({ userId })) : null;
+      pool.after.commit = async () => {
+        delete pool.after.commit;
+        undo(pool);
+        await lost();
+      };
+      const run = command === 'issue'
+        ? port.issue({ userId, installation })
+        : port.installations.link({ userId, sessionHash: existing, installation });
+      if (confirmed) await run;
+      else await assert.rejects(run, INDETERMINATE);
+      assert.equal(pool.borrowed, 0);
+    }
+  }
+  // El vínculo del alta no tiene sesión: el testigo exige el dueño.
+  for (const [undo, confirmed] of [[() => {}, true], [pool => pool.installations.clear(), false]]) {
+    const { pool, port } = installationFixture();
+    const reservation = { installationId, token: 'signup:1' };
+    assert.equal(await port.installations.reserve({ ...reservation, userId }), 'reserved');
+    pool.after.commit = async () => {
+      delete pool.after.commit;
+      undo(pool);
+      await lost();
+    };
+    const run = port.installations.linkNewAccount({ userId, installation: reservation });
+    if (confirmed) await run;
+    else await assert.rejects(run, INDETERMINATE);
+  }
+});
+
+test('link revalida la sesión en la misma transacción; una sesión revocada no vincula', async () => {
+  const { pool, port, sql } = installationFixture();
+  const hash = sha256String(await port.issue({ userId }));
+  pool.statements.length = 0;
+  await port.installations.link({ userId, sessionHash: hash, installation });
+  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'auth_sessions', 'users']);
+  assert.equal(pool.rows.get(hash).installation_id, installationId);
+
+  pool.installations.clear();
+  for (const input of [{ userId, sessionHash: 'revoked' }, { userId: 'other', sessionHash: hash }]) {
+    await assert.rejects(port.installations.link({ ...input, installation }), INVALID);
+    assert.equal(pool.installations.size, 0);
+  }
+  // Un dueño distinto tampoco cambia la instalación de la sesión.
+  pool.installations.set('foreign', { user_id: 'other', linked_at: new Date() });
+  await assert.rejects(port.installations.link({ userId, sessionHash: hash, installation: { installationId: 'foreign' } }),
+    { code: 'INSTALLATION_CONFLICT' });
+  assert.equal(pool.rows.get(hash).installation_id, installationId);
+  assert.equal(pool.installations.get('foreign').user_id, 'other');
+});
+
+test('el alta solo vincula con su reserva o con su propio vínculo', async () => {
+  const { pool, port } = installationFixture();
+  const reservation = { installationId, token: 'signup:1' };
+  for (const token of [undefined, null, '']) {
+    await assert.rejects(port.installations.linkNewAccount({ userId, installation: { installationId, token } }),
+      { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+  }
+  await assert.rejects(port.installations.linkNewAccount({ userId, installation: reservation }),
+    { code: 'INSTALLATION_RESERVATION_LOST' });
+  assert.equal(pool.installations.size, 0);
+  await port.installations.reserve(reservation);
+  await port.installations.linkNewAccount({ userId, installation: reservation });
+  await port.installations.linkNewAccount({ userId, installation: reservation });
+  assert.equal(pool.installations.get(installationId).user_id, userId);
+});
+
+test('disconnect revalida la sesión y solo desvincula lo propio', async () => {
+  const { pool, port } = installationFixture();
+  const hash = sha256String(await port.issue({ userId, installation }));
+  await assert.rejects(port.installations.unlink({ userId, sessionHash: 'revoked', installationId }), INVALID);
+  assert.equal(pool.installations.get(installationId).user_id, userId);
+  pool.installations.set('foreign', { user_id: 'other', linked_at: new Date() });
+  assert.equal(await port.installations.unlink({ userId, sessionHash: hash, installationId: 'foreign' }), false);
+  assert.equal(pool.installations.get('foreign').user_id, 'other');
+  assert.equal(await port.installations.unlink({ userId, sessionHash: hash, installationId }), true);
+  assert.equal(pool.installations.has(installationId), false);
+  assert.equal(pool.rows.get(hash).installation_id, installationId, 'la sesión conserva su instalación');
+});
+
+test('logout cierra la sesión, sus capacidades y el vínculo en un COMMIT; si falla o se repite, no desvincula', async () => {
+  const { pool, port, sql } = installationFixture();
+  const sessionHash1 = sha256String(await port.issue({ userId, installation }));
+  pool.before.sessionCommit = lost;
+  await assert.rejects(port.revoke({ userId, sessionHash: sessionHash1, installationId }), INDETERMINATE);
+  delete pool.before.sessionCommit;
+  assert.equal(pool.rows.has(sessionHash1), true);
+  assert.equal(pool.installations.get(installationId).user_id, userId);
+
+  pool.statements.length = 0;
+  assert.equal(await port.revoke({ userId, sessionHash: sessionHash1, installationId }), 1);
+  assert.deepEqual(sql(), ['users', 'users', 'auth_sessions', 'account_installations', 'auth_sessions', 'direct_capabilities', 'users']);
+  assert.equal(pool.statements.filter(text => text === 'COMMIT').length, 1);
+  assert.equal(pool.installations.has(installationId), false);
+
+  // El segundo logout de la misma sesión llega después de volver a entrar.
+  const next = sha256String(await port.issue({ userId, installation }));
+  assert.equal(await port.revoke({ userId, sessionHash: sessionHash1, installationId }), 0);
+  assert.equal(pool.installations.get(installationId)?.user_id, userId);
+  // Otro usuario ya es el dueño: se cierra la sesión y se conserva su vínculo.
+  pool.installations.set(installationId, { user_id: 'other', linked_at: new Date() });
+  assert.equal(await port.revoke({ userId, sessionHash: next, installationId }), 1);
+  assert.equal(pool.installations.get(installationId).user_id, 'other');
+});
+
+test('los comandos de vínculo esperan flush sin cliente; revoke no depende de él', async () => {
+  const pool = createSessionPoolDouble();
+  let fail = false;
+  const port = createPostgresSessionPort({ pool, flush: async () => {
+    assert.equal(pool.borrowed, 0);
+    if (fail) throw new Error('detalle interno de persistencia');
+  } });
+  const hash = sha256String(await port.issue({ userId, installation }));
+  fail = true;
+  const acquired = pool.acquired;
+  const reservation = { installationId: 'new', token: 'signup:1' };
+  for (const run of [
+    () => port.installations.link({ userId, sessionHash: hash, installation }),
+    () => port.installations.unlink({ userId, sessionHash: hash, installationId }),
+    () => port.installations.linkNewAccount({ userId, installation: reservation }),
+  ]) await assert.rejects(run, UNAVAILABLE);
+  assert.equal(pool.acquired, acquired);
+  assert.equal(await port.revoke({ userId, sessionHash: hash, installationId }), 1);
+});
+
+test('la autoridad distingue conflicto, ocupada e ID no válido; todo lo demás es indisponibilidad', async () => {
+  for (const [thrown, code] of [
+    ['INSTALLATION_CONFLICT', 'INSTALLATION_CONFLICT'],
+    ['INSTALLATION_CLAIM_BUSY', 'INSTALLATION_CLAIM_BUSY'],
+    ['INSTALLATION_RESERVATION_LOST', 'INSTALLATION_CLAIM_BUSY'],
+    ['INSTALLATION_ID_INVALID', 'INSTALLATION_ID_INVALID'],
+    ['SESSION_INVALID', 'SESSION_INVALID'],
+    ...['INSTALLATION_AUTHORITY_UNAVAILABLE', 'INSTALLATION_RESERVATION_INVALID', 'IDENTITY_COMMIT_INDETERMINATE',
+      'IDENTITY_TX_TIMEOUT', 'ECONNREFUSED', undefined].map(other => [other, 'SESSION_AUTHORITY_UNAVAILABLE']),
+  ]) {
+    const reject = async () => { throw Object.assign(new Error('detalle interno'), { code: thrown }); };
+    const authority = createSessionAuthority({ issue: reject, installations: { owner: reject, link: reject } });
+    for (const run of [() => authority.issue({}), () => authority.installations.owner('x'), () => authority.installations.link({})]) {
+      await assert.rejects(run, { code, message: code });
+    }
+  }
+  // Un puerto incompleto tampoco significa «sin dueño».
+  await assert.rejects(createSessionAuthority({}).installations.owner('x'), UNAVAILABLE);
 });
 
 function fixture({ count = 1, missing, confirm = async () => {}, witnessCheck, credential } = {}) {

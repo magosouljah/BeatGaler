@@ -14,8 +14,8 @@ const { createPendingSignupService } = require('../pending-signup-service');
 const { digest, createPendingSignupRuntime } = require('../pending-signup-runtime');
 const { createSignupActivationCoordinator, stableUserId } = require('../signup-activation-coordinator');
 const { statusForUser } = require('../email-verification-authority');
-const { createPostgresInstallationClaimCoordinator } = require('../postgres-installation-claim-coordinator');
 const { createPostgresSessionPort } = require('../identity-store');
+const { createSessionAuthority } = require('../session-authority');
 const execFileAsync = promisify(execFile);
 
 function databaseUrl(base, database) {
@@ -115,8 +115,9 @@ async function main() {
             passwordHash: input.passwordHash, passwordSalt: input.passwordSalt,
             storageChatId: input.storageChatId || null, storageChatTitle: input.storageChatTitle || null };
         },
-        async ensureStorage() {
+        async ensureStorage(_userId, { beforeCreate }) {
           assert.ok(local, 'user must be adopted before Telegram');
+          await beforeCreate();
           if (activeFaults.get(signupId) === 'before-vault') {
             activeFaults.delete(signupId);
             throw new Error('injected crash after user before vault');
@@ -129,11 +130,6 @@ async function main() {
             throw new Error('injected crash after Telegram before vault persistence');
           }
         },
-        bindInstallation(_userId, installationId) {
-          assert.ok(local?.storageChatId);
-          counts.binds += 1;
-          local.installationId = installationId;
-        },
         async createSession(userId) {
           assert.equal(activeObserved, true, 'a session must never be created before durable ACTIVE');
           if (activeFaults.get(signupId) === 'after-active') {
@@ -141,7 +137,7 @@ async function main() {
             throw new Error('injected crash after ACTIVE before session');
           }
           assert.equal(userId, local?.id, 'session requires adopted user');
-          const token = await createPostgresSessionPort({ pool, flush: flushAuthority }).issue({ userId });
+          const token = await sessions.issue({ userId });
           counts.sessions += 1;
           return token;
         },
@@ -156,25 +152,24 @@ async function main() {
           await pool.query(`INSERT INTO vaults(id,user_id,telegram_chat_id,title)
             VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING`,
           [`vault_${local.id}`, local.id, local.storageChatId, local.storageChatTitle]);
-          if (!local.installationId && activeFaults.get(signupId) === 'after-vault-flush') {
+          if (activeFaults.get(signupId) === 'after-vault-flush') {
             activeFaults.delete(signupId);
             throw new Error('injected crash after vault persistence before ledger DONE');
           }
         }
-        if (local.installationId) {
-          await pool.query(`INSERT INTO runtime_compat_state(state_key,payload)
-            VALUES('legacy-cloud-data-v1',$1::jsonb)
-            ON CONFLICT(state_key) DO UPDATE SET payload=jsonb_set(runtime_compat_state.payload,
-              ARRAY['linkedAccounts',$2::text],$3::jsonb,true),updated_at=now()`, [
-            JSON.stringify({ linkedAccounts: { [local.installationId]: { beatgalerAccountId: local.id } } }),
-            local.installationId, JSON.stringify({ beatgalerAccountId: local.id }),
-          ]);
+      }
+      const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority }));
+      const installations = { ...sessions.installations,
+        async linkNewAccount(input) {
+          assert.ok(local?.storageChatId);
+          counts.binds += 1;
+          await sessions.installations.linkNewAccount(input);
           if (activeFaults.get(signupId) === 'after-installation') {
             activeFaults.delete(signupId);
             throw new Error('injected crash after installation persistence before ledger DONE');
           }
-        }
-      }
+        },
+      };
       const wrappedService = { ...service,
         async setActivationState(id, status, options) {
           if (status === 'ACTIVE' && activeFaults.get(signupId) === 'before-active') {
@@ -188,10 +183,13 @@ async function main() {
       };
       return createSignupActivationCoordinator({
         pool, service: wrappedService, getBridge: () => bridge, flushAuthority,
-        installationClaimCoordinator: createPostgresInstallationClaimCoordinator(pool),
+        installations,
         staleMs: 60_000,
       });
     }
+
+    const installationRow = async installationId => (await poolA.query(`SELECT user_id, reserved_by,
+      reserved_until > clock_timestamp() AS live FROM account_installations WHERE installation_id=$1`, [installationId])).rows[0] ?? null;
 
     async function assertDurable(signupId, { sessions = 1 } = {}) {
       const id = stableUserId(signupId);
@@ -207,8 +205,7 @@ async function main() {
       const ledger = await poolA.query("SELECT step,state FROM auth_provisioning_ledger WHERE signup_id=$1 AND step IN ('user','vault','installation')", [signupId]);
       assert.deepEqual(ledger.rows.map(row => `${row.step}:${row.state}`).sort(),
         ['installation:DONE', 'user:DONE', 'vault:DONE']);
-      const persistent = await poolA.query("SELECT payload->'linkedAccounts'->$1 AS linked FROM runtime_compat_state WHERE state_key='legacy-cloud-data-v1'", [`install_${signupId}`]);
-      assert.equal(persistent.rows[0]?.linked?.beatgalerAccountId, id);
+      assert.deepEqual(await installationRow(`install_${signupId}`), { user_id: id, reserved_by: null, live: null });
     }
 
     // Exercise the real pending runtime and verification transition without
@@ -252,6 +249,10 @@ async function main() {
       await assert.rejects(first.activate({ signupId, continuationSecret: continuation }), /injected/);
       const afterFailure = await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [signupId]);
       assert.equal(afterFailure.rows[0].status, fault === 'after-active' ? 'ACTIVE' : 'RETRYABLE');
+      // A failed attempt releases its reservation. A link that was already committed stays.
+      const linked = ['after-installation', 'before-active', 'after-active'].includes(fault);
+      assert.deepEqual(await installationRow(`install_${signupId}`),
+        linked ? { user_id: stableUserId(signupId), reserved_by: null, live: null } : null, fault);
       assert.equal((await poolA.query('SELECT count(*)::int AS n FROM auth_sessions WHERE user_id=$1', [stableUserId(signupId)])).rows[0].n, 0);
       const recovered = fault === 'after-telegram'
         ? await (async () => {
@@ -302,6 +303,8 @@ async function main() {
       [killedId])).rows[0].state, 'RUNNING');
     assert.equal((await poolA.query('SELECT count(*)::int AS n FROM vaults WHERE user_id=$1',
       [stableUserId(killedId)])).rows[0].n, 0);
+    // The dead process never released its reservation. The same signup resumes with it, without waiting for it to expire.
+    assert.deepEqual(await installationRow(`install_${killedId}`), { user_id: null, reserved_by: `signup:${killedId}`, live: true });
     await poolA.query("UPDATE pending_signups SET updated_at=now()-interval '2 minutes' WHERE id=$1", [killedId]);
     assert.equal(await service.recoverStaleActivations({ staleMs: 60_000 }), 1);
     const restartedWorker = await execFileAsync(process.execPath, [worker], {
@@ -338,6 +341,22 @@ async function main() {
       [stableUserId(rejectedId)])).rows[0].n, 0, 'conflicting installation must fail before Telegram');
     assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [rejectedId])).rows[0].status,
       'CANCELLED');
+    // Another flow's reservation is retryable: nothing is created while it lasts, and the same signup works afterwards.
+    const busyId = 'psu_install_busy';
+    await seed(busyId);
+    const rival = createSessionAuthority(createPostgresSessionPort({ pool: poolB, flush: async () => {} })).installations;
+    const reservation = { installationId: `install_${busyId}`, token: 'oauth:rival-flow' };
+    assert.equal(await rival.reserve(reservation), 'reserved');
+    await assert.rejects(coordinator(poolA, busyId).activate({ signupId: busyId,
+      continuationSecret: continuation }), error => error?.code === 'INSTALLATION_CLAIM_BUSY');
+    assert.equal((await poolA.query('SELECT count(*)::int AS n FROM users WHERE id=$1', [stableUserId(busyId)])).rows[0].n, 0);
+    assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [busyId])).rows[0].status, 'RETRYABLE');
+    assert.equal((await installationRow(`install_${busyId}`)).reserved_by, reservation.token);
+    assert.equal(await rival.release(reservation), true);
+    assert.equal((await coordinator(poolA, busyId).activate({ signupId: busyId,
+      continuationSecret: continuation })).status, 'ACTIVE');
+    await assertDurable(busyId);
+    assert.deepEqual((await poolA.query('SELECT state_key FROM runtime_compat_state')).rows, []);
     console.log('signup activation PostgreSQL fault injection: PASS');
   } finally {
     Module._load = originalLoad;

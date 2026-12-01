@@ -78,8 +78,8 @@ test('las guardas globales y por ruta respetan el orden efectivo de la tabla en 
   try {
     await withCloud(async (app, send) => {
       const expected = {
-        '/auth/login': ['decorateSessionResponse', 'guardLoginInstallation', 'bindSessionOnSuccess', 'enforceDurableAuthAbuse', 'middleware'],
-        '/auth/register': ['decorateSessionResponse', 'registrationGate', 'guardRegisterInstallation', 'bindSessionOnSuccess', 'enforceDurableAuthAbuse', 'middleware'],
+        '/auth/login': ['decorateSessionResponse', 'guardLoginInstallation', 'enforceDurableAuthAbuse', 'middleware'],
+        '/auth/register': ['decorateSessionResponse', 'registrationGate', 'guardRegisterInstallation', 'enforceDurableAuthAbuse', 'middleware'],
         '/auth/logout': ['decorateSessionResponse', 'logoutSession'],
         // Logout revoca las capacidades en el COMMIT de la sesión. El cambio de clave conserva las guardas heredadas hasta E5.
         '/auth/password/change': ['decorateSessionResponse', 'revokeAuthOnSuccessResponse', 'revokeBeforeMutation', 'enforceDurableAuthAbuse', 'middleware'],

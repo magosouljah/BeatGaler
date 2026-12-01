@@ -29,7 +29,7 @@ async function checkBoot() {
   await once(server, 'listening');
   try {
     assert.ok(bridge, 'server-core must expose the in-process auth bridge');
-    for (const fn of ['userIdByUsername', 'adoptAuthoritativeUser', 'bindInstallation', 'createSession']) {
+    for (const fn of ['userIdByUsername', 'adoptAuthoritativeUser', 'ensureStorage', 'createSession']) {
       assert.equal(typeof bridge[fn], 'function', `bridge.${fn}`);
     }
     assert.equal(bridge.userIdByUsername('nadie#0000'), null);

@@ -1,7 +1,5 @@
 'use strict';
 
-const { createPostgresInstallationWriter } = require('../identity-installation-writer');
-
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -219,10 +217,6 @@ function raw(value) {
     };
     await runtime.saveAuthSnapshot(afterAuth);
 
-    const afterPersistent = JSON.parse(JSON.stringify(initial.persistent));
-    delete afterPersistent.pendingTopicDeletes['installation-cutover:beat-old'];
-    afterPersistent.messageRedirects['installation-cutover:102'] = 103;
-    await createPostgresInstallationWriter(runtime)(initial.persistent, afterPersistent);
     await runtime.flush();
 
     const persistedAuth = await loadAuthSnapshot(pool, cryptoConfig);
@@ -234,8 +228,8 @@ function raw(value) {
     assert.deepEqual(persistedAuth.users[0].planState.grants.map(grant => grant.id), ['grant-cutover']);
     assert.equal(persistedAuth.sessions[sessionA], undefined);
     assert.equal(persistedAuth.sessions[sessionB].userId, 'usr_cutover_1');
-    assert.equal(persistedState.pendingTopicDeletes['installation-cutover:beat-old'], undefined);
-    assert.equal(persistedState.messageRedirects['installation-cutover:102'], 103);
+    // E3: el estado persistente ya no tiene escritor. Guardar cuentas conserva todas sus claves.
+    assert.deepEqual(persistedState, finalPersistent);
 
     const bulkAuth = JSON.parse(JSON.stringify(persistedAuth));
     bulkAuth.sessions = Object.fromEntries(Array.from({ length: 800 }, (_, index) => [

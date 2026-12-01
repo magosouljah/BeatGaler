@@ -9,6 +9,8 @@ const RESERVATION_LOST = 'INSTALLATION_RESERVATION_LOST';
 const UNAVAILABLE = 'INSTALLATION_AUTHORITY_UNAVAILABLE';
 const TX_ERRORS = ['IDENTITY_TX_ABORTED', 'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE'];
 const COMMAND_ERRORS = new Set([...TX_ERRORS, 'IDENTITY_COMMIT_INDETERMINATE', RESERVATION_LOST]);
+// What bindInstallation and unbindInstallation can answer about the installation itself.
+const INSTALLATION_ERRORS = ['INSTALLATION_CONFLICT', 'INSTALLATION_CLAIM_BUSY', RESERVATION_LOST, ID_INVALID];
 // Inside the caller's transaction, its executor still has to recognize the retryable errors.
 const STATEMENT_ERRORS = new Set([...TX_ERRORS, '40P01', '40001']);
 // The key exceeds the index row limit, or contains a character that PostgreSQL text cannot store.
@@ -23,6 +25,8 @@ const FREE = `(i.user_id IS NULL AND i.reserved_until <= clock_timestamp())
 const EXPIRY = "clock_timestamp() + interval '1 millisecond' * $2::double precision";
 
 const OWNER = `SELECT i.user_id FROM account_installations AS i WHERE i.installation_id = $1 AND NOT ${TOMBSTONED}`;
+const LIST = `SELECT i.installation_id FROM account_installations AS i
+  WHERE i.user_id = $1 AND NOT ${TOMBSTONED} ORDER BY i.installation_id`;
 const BIND = `INSERT INTO account_installations AS i (installation_id, user_id, linked_at) VALUES ($1, $2, now())
   ON CONFLICT (installation_id) DO UPDATE SET user_id = EXCLUDED.user_id, linked_at = EXCLUDED.linked_at,
     reserved_by = NULL, reserved_until = NULL
@@ -117,6 +121,11 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     return readOwner((sql, values) => pool.query(sql, values), requireId(installationId));
   }
 
+  async function list(userId) {
+    const { rows } = await statement((sql, values) => pool.query(sql, values), LIST, [userId]);
+    return rows.map(row => row.installation_id);
+  }
+
   // 'reserved', 'owned' (by userId), 'conflict' (another owner, permanent) or 'busy' (another reservation, retryable).
   async function reserve({ installationId, token, userId, ttlMs = RESERVATION_TTL_MS }) {
     const id = requireId(installationId);
@@ -132,12 +141,14 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     });
   }
 
-  async function renew({ installationId, token, ttlMs = RESERVATION_TTL_MS }) {
+  // Throws if the reservation was lost, unless userId already owns the installation and so needs none.
+  async function renew({ installationId, token, userId, ttlMs = RESERVATION_TTL_MS }) {
     const values = [requireId(installationId), requireTtl(ttlMs), requireToken(token)];
     await command(async tx => {
       // Without a locked row, RENEW could wait on one that appeared later and revive it after it expires.
-      if ((await tx.query(LOCK, [values[0]])).rowCount !== 1) throw failure(RESERVATION_LOST);
-      if ((await tx.query(RENEW, values)).rowCount !== 1) throw failure(RESERVATION_LOST);
+      const locked = (await tx.query(LOCK, [values[0]])).rowCount === 1;
+      if (locked && (await tx.query(RENEW, values)).rowCount === 1) return;
+      if (!userId || await readOwner(tx.query, values[0]) !== userId) throw failure(RESERVATION_LOST);
     });
   }
 
@@ -147,7 +158,9 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     return command(async tx => (await tx.query(RELEASE, values)).rowCount === 1);
   }
 
-  return { owner, reserve, renew, release };
+  return { owner, list, reserve, renew, release };
 }
 
-module.exports = { bindInstallation, createIdentityInstallations, unbindInstallation };
+module.exports = {
+  INSTALLATION_ERRORS, RESERVATION_TTL_MS, bindInstallation, createIdentityInstallations, readOwner, unbindInstallation,
+};

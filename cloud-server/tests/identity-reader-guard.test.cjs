@@ -1,8 +1,8 @@
 'use strict';
 
 // M7.5n-n3b (R1), defensa (a): con autoridad `postgres`, instalar http-containment o account-lifecycle sin el puerto
-// `readIdentity` falla al instalar (no cae en silencio a leer el JSON de disco). E2: session-security exige el puerto de
-// sesiones de PostgreSQL y también rechaza el adaptador JSON. En modo json se conserva el comportamiento previo. Proceso propio: la autoridad se lee de process.env y account-lifecycle parchea fs.
+// `readIdentity` falla al instalar (no cae en silencio a leer el JSON de disco). E2/E3: los tres consumidores exigen el
+// puerto de sesiones e instalaciones de PostgreSQL, completo, y rechazan el adaptador JSON. En modo json se conserva el comportamiento previo. Proceso propio: la autoridad se lee de process.env y account-lifecycle parchea fs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,7 +13,7 @@ const { installSessionSecurity } = require('../session-security');
 const { installHttpContainment } = require('../http-containment');
 const { installAccountLifecycle } = require('../account-lifecycle');
 const { createJsonSessionPort } = require('../identity-sessions-json');
-const { SESSION_OPERATIONS, createSessionAuthority } = require('../session-authority');
+const { INSTALLATION_OPERATIONS, SESSION_OPERATIONS, createSessionAuthority } = require('../session-authority');
 const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-identity-reader-guard-'));
@@ -34,21 +34,29 @@ function withAuthority(value, fn) {
   }
 }
 
+const CONSUMERS = [
+  ['session-security', 'sessionSecurity', (ctx, extra) => installSecurity(ctx, extra)],
+  ...READERS.map(([name, entry, install]) => [name, entry, (ctx, extra) => install(ctx, { readIdentity: () => null, ...extra })]),
+];
 const installSecurity = (ctx, extra) => installSessionSecurity(ctx, { express, dataDir: dir, ...extra });
 
-test('session-security: authority=postgres sin puerto de sesiones de PG -> SESSION_AUTHORITY_REQUIRED y nada instalado', () => {
+for (const [consumer, entry, install] of CONSUMERS) test(`${consumer}: authority=postgres sin el puerto completo de PG -> SESSION_AUTHORITY_REQUIRED y nada instalado`, () => {
   const complete = createSessionAuthority(createMemorySessionPort());
-  const incomplete = SESSION_OPERATIONS.map(name => ({ ...complete, [name]: undefined }));
+  const incomplete = [
+    ...SESSION_OPERATIONS.map(name => ({ ...complete, [name]: undefined })),
+    ...INSTALLATION_OPERATIONS.map(name => ({ ...complete, installations: { ...complete.installations, [name]: undefined } })),
+    { ...complete, installations: undefined },
+  ];
   const json = createSessionAuthority(createJsonSessionPort({ dataDir: dir }));
   for (const authority of ['postgres', ' Postgres ']) {
     for (const extra of [{}, { sessions: null }, { sessions: {} }, { sessions: json }, ...incomplete.map(sessions => ({ sessions }))]) {
       const ctx = createGuardContext();
-      withAuthority(authority, () => assert.throws(() => installSecurity(ctx, extra), error => {
+      withAuthority(authority, () => assert.throws(() => install(ctx, extra), error => {
         assert.equal(error.code, 'SESSION_AUTHORITY_REQUIRED');
-        assert.match(error.message, /^session-security requires the PostgreSQL session authority/);
+        assert.ok(error.message.startsWith(`${consumer} requires the PostgreSQL session authority`));
         return true;
       }));
-      assert.equal(ctx.entries.sessionSecurity, undefined, 'session-security no debe quedar instalado');
+      assert.equal(ctx.entries[entry], undefined, `${consumer} no debe quedar instalado`);
     }
   }
 });
@@ -81,7 +89,8 @@ for (const [name, entry, install] of READERS) {
 
   test(`${name}: authority=postgres con readIdentity -> instala y usa el puerto`, () => {
     const ctx = createGuardContext();
-    withAuthority('postgres', () => install(ctx, { readIdentity: () => null }));
+    const sessions = createSessionAuthority(createMemorySessionPort());
+    withAuthority('postgres', () => install(ctx, { readIdentity: () => null, sessions }));
     assert.ok(ctx.entries[entry], `${name} instalado`);
   });
 

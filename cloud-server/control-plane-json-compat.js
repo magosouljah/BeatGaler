@@ -11,15 +11,14 @@ function serialize(value) {
   return JSON.stringify(value, null, 2);
 }
 
-function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth, initialPersistent, saveIdentitySnapshot, saveInstallations }) {
+function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth, initialPersistent, saveIdentitySnapshot }) {
   if (!fsModule) throw new Error('fsModule is required.');
   if (!runtime) throw new Error('PostgreSQL runtime is required.');
 
   const auth = normalize(authPath);
   const persistent = normalize(persistentPath);
   const authTmp = `${auth}.tmp`;
-  const persistentTmp = `${persistent}.tmp`;
-  const tracked = new Set([auth, persistent, authTmp, persistentTmp]);
+  const tracked = new Set([auth, persistent, authTmp]);
   const staged = new Map();
   const current = new Map([
     [auth, serialize(initialAuth)],
@@ -54,11 +53,12 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return encoding ? Buffer.from(value, 'utf8').toString(encoding) : Buffer.from(value, 'utf8');
   };
 
-  // The virtual snapshots hold decrypted secrets. Only their exact `.tmp` is virtual;
+  // The virtual snapshots hold decrypted secrets. Only the exact `.tmp` of the accounts is virtual;
   // any other sibling would be a physical copy, so reject it before writing (X123).
-  function assertNotPhysicalSibling(filePath) {
+  // Nothing writes the persistent state since E3, not even through its `.tmp`.
+  function assertWritable(filePath) {
     const resolved = normalize(filePath);
-    if (!resolved.startsWith(`${auth}.`) && !resolved.startsWith(`${persistent}.`)) return;
+    if (!resolved.startsWith(`${auth}.`) && resolved !== persistent && !resolved.startsWith(`${persistent}.`)) return;
     throw Object.assign(new Error(`Refusing to write a physical control-plane copy: ${path.basename(resolved)}`), {
       code: 'CONTROL_PLANE_PHYSICAL_WRITE_BLOCKED',
     });
@@ -66,8 +66,8 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
 
   fsModule.writeFileSync = function writeFileSync(filePath, data, options) {
     const resolved = trackedPath(filePath);
-    if (!resolved) {
-      assertNotPhysicalSibling(filePath);
+    if (!resolved || resolved === persistent) {
+      assertWritable(filePath);
       return originals.writeFileSync.apply(this, arguments);
     }
     const encoding = typeof options === 'string' ? options : options?.encoding || 'utf8';
@@ -96,18 +96,13 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return saveIdentitySnapshot ? saveIdentitySnapshot(parsed) : runtime.saveAuthSnapshot(parsed);
   }
 
-  function commitInstallations() {
-    const previous = JSON.parse(current.get(persistent));
-    return saveInstallations(previous, promote(persistentTmp, persistent));
-  }
-
   fsModule.renameSync = function renameSync(oldPath, newPath) {
     const from = trackedPath(oldPath);
     const to = trackedPath(newPath);
     if (from === authTmp && to === auth) {
       commitAuth();
-    } else if (from === persistentTmp && to === persistent) {
-      promote(from, to);
+    } else if (from === persistent || to === persistent) {
+      assertWritable(persistent);
     } else return originals.renameSync.apply(this, arguments);
   };
 
@@ -118,7 +113,7 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     fsModule.writeFileSync = originals.writeFileSync;
     fsModule.renameSync = originals.renameSync;
   }
-  return Object.assign(uninstall, { readIdentity: identity.read, commitAuth, commitInstallations });
+  return Object.assign(uninstall, { readIdentity: identity.read, commitAuth });
 }
 
 function installExpressDurabilityBarrier(expressModule, runtime, { logger = console } = {}) {

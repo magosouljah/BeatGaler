@@ -8,8 +8,8 @@ const { Pool } = require('pg');
 const { createPendingSignupRuntime } = require('../pending-signup-runtime');
 const { createPendingSignupService } = require('../pending-signup-service');
 const { createSignupActivationCoordinator } = require('../signup-activation-coordinator');
-const { createPostgresInstallationClaimCoordinator } = require('../postgres-installation-claim-coordinator');
 const { createPostgresSessionPort } = require('../identity-store');
+const { createSessionAuthority } = require('../session-authority');
 
 async function main() {
   const groups = JSON.parse(process.env.TEST_TELEGRAM_GROUPS || '[]');
@@ -57,13 +57,13 @@ async function main() {
         passwordHash: input.passwordHash, passwordSalt: input.passwordSalt,
         storageChatId: input.storageChatId || null, storageChatTitle: input.storageChatTitle || null };
     },
-    async ensureStorage() {
+    async ensureStorage(_userId, { beforeCreate }) {
+      await beforeCreate();
       const created = await createPrivateUserStorageGroup({ username: local.username, accountId: local.id });
       local.storageChatId = String(created.botApiChatId);
       local.storageChatTitle = created.title;
     },
-    bindInstallation(_userId, installationId) { local.installationId = installationId; },
-    createSession: userId => createPostgresSessionPort({ pool, flush: flushAuthority }).issue({ userId }),
+    createSession: userId => sessions.issue({ userId }),
     async publicPayload(_userId, token) { return { token }; },
   };
   async function flushAuthority() {
@@ -71,18 +71,12 @@ async function main() {
     if (local.storageChatId) await pool.query(`INSERT INTO vaults(id,user_id,telegram_chat_id,title)
       VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING`,
     [`vault_${local.id}`, local.id, local.storageChatId, local.storageChatTitle]);
-    if (local.installationId) await pool.query(`INSERT INTO runtime_compat_state(state_key,payload)
-      VALUES('legacy-cloud-data-v1',$1::jsonb)
-      ON CONFLICT(state_key) DO UPDATE SET payload=jsonb_set(runtime_compat_state.payload,
-        ARRAY['linkedAccounts',$2::text],$3::jsonb,true),updated_at=now()`, [
-      JSON.stringify({ linkedAccounts: { [local.installationId]: { beatgalerAccountId: local.id } } }),
-      local.installationId, JSON.stringify({ beatgalerAccountId: local.id }),
-    ]);
   }
+  const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority }));
   try {
     const coordinator = createSignupActivationCoordinator({ pool, service, getBridge: () => bridge,
       flushAuthority,
-      installationClaimCoordinator: createPostgresInstallationClaimCoordinator(pool), staleMs: 60_000 });
+      installations: sessions.installations, staleMs: 60_000 });
     const result = await coordinator.activate({ signupId: process.env.TEST_SIGNUP_ID,
       continuationSecret: 'sc_activation_test' });
     if (result.status !== 'ACTIVE' || createAttempts !== 0) throw new Error('restart did not recover the existing Telegram group');

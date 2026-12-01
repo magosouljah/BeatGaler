@@ -129,9 +129,9 @@ test('E2b: dos Cloud ven al instante emisión, logout y revoke-all; reinicio, l�
     const ticketResponse = await events(a, second);
     assert.equal(ticketResponse.status, 200);
     const { ticket } = await ticketResponse.json();
-    // La instalación se vinculó en A; B emite su propio ticket después de volver a vincularla.
-    await b.post('session', { beatgalerUserId: account.installation }, second);
+    // La instalación se vinculó en A. E3: B emite su propio ticket sin volver a vincularla.
     const streamTicket = (await (await events(b, second)).json()).ticket;
+    await b.post('session', { beatgalerUserId: account.installation }, second);
     const stream = await events(b, null, streamTicket);
     assert.equal(stream.status, 200);
     const third = await signIn(b, account);
@@ -163,7 +163,8 @@ test('E2b: dos Cloud ven al instante emisión, logout y revoke-all; reinicio, l�
 
     const { rows } = await pool.query('SELECT DISTINCT op, sql FROM e2b_session_writes');
     const allowed = [
-      /^INSERT INTO auth_sessions \(session_key_hash, user_id, created_at, expires_at\)\s+VALUES \(\$1, \$2, statement_timestamp\(\)/,
+      /^UPDATE auth_sessions SET installation_id = \$3\s+WHERE user_id = \$1 AND session_key_hash = \$2/,
+      /^INSERT INTO auth_sessions \(session_key_hash, user_id, created_at, expires_at, installation_id\)\s+VALUES \(\$1, \$2, statement_timestamp\(\)/,
       /^DELETE FROM auth_sessions WHERE user_id = \$1 AND session_key_hash = \$2$/,
       /^DELETE FROM auth_sessions\s+WHERE user_id = \$1 AND session_key_hash IS DISTINCT FROM \$2$/,
       // Borrado de cuenta, reset y correo: flujo heredado hasta E5.
@@ -173,6 +174,6 @@ test('E2b: dos Cloud ven al instante emisión, logout y revoke-all; reinicio, l�
       /^DELETE FROM auth_sessions WHERE session_key_hash=\$1$/,
     ];
     for (const { sql } of rows) assert.ok(allowed.some(pattern => pattern.test(sql.trim())), `escritor inesperado de auth_sessions: ${sql}`);
-    assert.deepEqual([...new Set(rows.map(row => row.op))].sort(), ['DELETE', 'INSERT']);
+    assert.deepEqual([...new Set(rows.map(row => row.op))].sort(), ['DELETE', 'INSERT', 'UPDATE']);
   }, { characterizeMultipleClouds: true });
 });

@@ -6,8 +6,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const passwordKdf = require('./password-kdf');
 const { statusForUser, markVerifiedEmail, clearVerifiedEmail } = require('./email-verification-authority');
-const { assertIdentityReaderInjected, assertIdentityWriterInjected } = require('./identity-reader-guard');
-const { requestSession, sendSessionInvalid } = require('./session-authority');
+const {
+  assertIdentityReaderInjected, assertIdentityWriterInjected, assertSessionAuthorityInjected,
+} = require('./identity-reader-guard');
+const { createJsonSessionPort } = require('./identity-sessions-json');
+const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable } = require('./session-authority');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -180,7 +183,7 @@ function createAccountLifecycleRuntime({
   pool = null,
   postgresAuthority = false,
   getCapabilityStore = () => null,
-  sessions = null,
+  sessions = createSessionAuthority(createJsonSessionPort({ dataDir, now, getCapabilityStore })),
   // X111: almacén durable de lápidas (account-tombstones.js). Sin él (modo json/composición) solo vale el estado local.
   tombstones = null,
 } = {}) {
@@ -199,7 +202,7 @@ function createAccountLifecycleRuntime({
   const deliveryConfigured = typeof emailNotifier === 'function';
   const rejectsSession = (sessionHash, userId) => revokedSessionHashes.has(sessionHash) || deletedUserIds.has(userId);
   // D8, OAuth and SSE resolve sessions outside the request resolver and must get the same rejections.
-  sessions?.rejectWhen(rejectsSession);
+  sessions.rejectWhen(rejectsSession);
 
   function stateSnapshot() { return persisted; }
 
@@ -267,11 +270,6 @@ function createAccountLifecycleRuntime({
 
   function accountsRead() {
     return readIdentity() || readAccountsFile();
-  }
-
-  function cloudSnapshot() {
-    const value = readJson(cloudDataFile, {});
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   }
 
   function userById(userId, snapshot = accountsRead()) {
@@ -477,7 +475,7 @@ function createAccountLifecycleRuntime({
     }
     for (const sessionHash of hashes) revokedSessionHashes.add(sessionHash);
     // Streams of this user check again even if saving the local list fails.
-    sessions?.notifyRevoked(String(userId));
+    sessions.notifyRevoked(String(userId));
     saveState();
     scrubAccountsFile();
     return hashes.length;
@@ -719,18 +717,23 @@ function createAccountLifecycleRuntime({
   }
 
   async function exportAccount(req, res) {
+    // Read the installations first, so a failed read does not use up the reauthentication.
+    const session = sessionInfoFromRequest(req);
+    let installationIds;
+    try {
+      installationIds = session ? await sessions.installations.list(session.userId) : [];
+    } catch {
+      return sendSessionUnavailable(res);
+    }
     const result = consumeReauth(req, String(req?.body?.reauthToken || req?.headers?.['x-beatgaler-reauth'] || ''));
     if (!result.ok) return res.status(401).json({ error: 'Recent reauthentication is required.', code: result.code });
     const user = result.info.user;
     const providers = Object.entries(user.providers || {}).map(([provider, value]) => sanitizedProvider(provider, value)).filter(Boolean);
-    const cloud = cloudSnapshot();
-    const linkedInstallations = Object.entries(cloud.linkedAccounts || {})
-      .filter(([, record]) => String(record?.beatgalerAccountId || '') === result.info.userId)
-      .map(([installationId, record]) => ({
-        installation_id: installationId,
-        storage_chat_id: record?.storageChatId ?? null,
-        storage_chat_title: record?.storageChatTitle ?? null,
-      }));
+    const linkedInstallations = installationIds.map(installationId => ({
+      installation_id: installationId,
+      storage_chat_id: user.storageChatId ? Number(user.storageChatId) : null,
+      storage_chat_title: user.storageChatTitle || user.username || null,
+    }));
     const receiptId = `export_${randomBytes(12).toString('hex')}`;
     addNotification(result.info.userId, 'account_exported', { receipt_id: receiptId });
     return res.json({
@@ -923,7 +926,6 @@ function createAccountLifecycleRuntime({
       if (deleteAccount !== undefined) implementations.deleteAccount = deleteAccount;
     },
     _test: {
-      cloudSnapshot,
       userByEmail,
       userByIdentifier,
       publicStatusForUser,
@@ -942,6 +944,7 @@ function createAccountLifecycleRuntime({
 function installAccountLifecycle(ctx, { express, ...options } = {}) {
   if (!ctx?.entries || ctx.entries.accountLifecycle) return ctx?.entries?.accountLifecycle?.runtime || null;
   assertIdentityReaderInjected('account-lifecycle', options);
+  assertSessionAuthorityInjected('account-lifecycle', options.sessions);
   const entry = ctx.entries.accountLifecycle = {};
   const runtime = createAccountLifecycleRuntime(options);
   entry.runtime = runtime;

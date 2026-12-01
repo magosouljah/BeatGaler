@@ -45,14 +45,14 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
   const pool = new Pool({ connectionString: url, ssl: false, max: 2, connectionTimeoutMillis: 5000 });
   const workers = [];
 
-  function launch(name, { retryMs, catalogWorker = false, worker = 'accounts-postgres.worker.cjs', args = [] } = {}) {
+  function launch(name, { retryMs, catalogWorker = false, worker = 'accounts-postgres.worker.cjs', args = [], poolMax = 4 } = {}) {
     const stateDir = path.join(root, name);
     fs.mkdirSync(stateDir, { recursive: true });
     const env = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'TZ']
       .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
     Object.assign(env, {
       NODE_ENV: 'development', DATABASE_URL: url, BEATGALER_TEST_PG_ALLOW: allow, CATALOG_NET_POLICY: 'loopback',
-      BEATGALER_POSTGRES_ENABLED: 'true', BEATGALER_POSTGRES_SSL_MODE: 'disable', BEATGALER_POSTGRES_POOL_MAX: '4',
+      BEATGALER_POSTGRES_ENABLED: 'true', BEATGALER_POSTGRES_SSL_MODE: 'disable', BEATGALER_POSTGRES_POOL_MAX: String(poolMax),
       BEATGALER_SHUTDOWN_GRACE_MS: '1000',
       BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: snapshot,
       BEATGALER_SECRET_ENVELOPE_KEY_B64: Buffer.alloc(32, 7).toString('base64'),

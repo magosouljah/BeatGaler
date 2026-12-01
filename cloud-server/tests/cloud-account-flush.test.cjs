@@ -21,7 +21,6 @@ function fakePersistence(initial) {
   let durable = structuredClone(initial);
   return {
     saveAuthSnapshot(auth) { staged.auth = auth; },
-    savePersistentSnapshot(persistent) { staged.persistent = persistent; },
     async flush() {
       if (poisoned) throw poisoned;
       const gate = nextFlush && nextFlush.skip-- > 0 ? undefined : nextFlush;
@@ -69,12 +68,10 @@ function installFakeCutover(stateDir, { pool, sends, errors, sessionResponses, o
     const express = require('express');
     const authPath = path.join(stateDir, 'accounts-data.json');
     const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
-    const initialPersistent = {};
-    const runtime = fakePersistence({ auth: initialAuth, persistent: initialPersistent });
+    const runtime = fakePersistence({ auth: initialAuth });
     const uninstallJson = bridge.install({
       fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),
-      initialAuth, initialPersistent,
-      saveInstallations: (_previous, persistent) => runtime.savePersistentSnapshot(persistent),
+      initialAuth, initialPersistent: {},
     });
     const originalSend = express.response.send;
     const originalJson = express.response.json;
@@ -99,7 +96,7 @@ function installFakeCutover(stateDir, { pool, sends, errors, sessionResponses, o
     };
     onInstall(runtime);
     return {
-      ...config, readIdentity: uninstallJson.readIdentity, writeIdentityInstallations: uninstallJson.commitInstallations,
+      ...config, readIdentity: uninstallJson.readIdentity,
       identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush() }),
     };
   };
@@ -140,12 +137,11 @@ test('Barrera de persistencia en mutaciones HTTP de cuenta', async t => {
         return response;
       }
 
-      await t.test('Login emite la sesión después de persistir la instalación y responde tras confirmar ambas', async () => {
+      await t.test('Login espera lo heredado sin cliente, confirma juntos el vínculo y la sesión, y después responde', async () => {
         const login = await whileFlushing('login', browser, loginBody, () => {
           assert.equal(pool.rows.size, 0, 'la emisión espera lo heredado');
-          assert.equal(pool.borrowed, 0, 'sin retener un cliente');
-          assert.equal(runtime.durable().persistent.linkedAccounts?.[account.beatgalerUserId], undefined);
-          assert.equal(runtime.staged().persistent.linkedAccounts[account.beatgalerUserId].beatgalerAccountId, account.id);
+          assert.equal(pool.installations.size, 0, 'el vínculo también');
+          assert.equal(pool.acquired, 0, 'sin pedir un cliente');
         });
         assert.equal(login.status, 200);
         assert.deepEqual(login.headers['set-cookie'].map(value => value.split('=', 1)[0]),
@@ -153,15 +149,20 @@ test('Barrera de persistencia en mutaciones HTTP de cuenta', async t => {
         assert.match(login.headers['set-cookie'][1], /^__Host-beatgaler_csrf=[^;]+;/);
         const { hash } = sessionFromCookies(login);
         assert.equal(pool.rows.get(hash).user_id, account.id);
-        assert.equal(runtime.durable().persistent.linkedAccounts[account.beatgalerUserId].beatgalerAccountId, account.id);
+        assert.equal(pool.rows.get(hash).installation_id, account.beatgalerUserId);
+        assert.equal(pool.installations.get(account.beatgalerUserId).user_id, account.id);
+        assert.equal(pool.acquired, 1);
+        assert.equal(pool.statements.filter(sql => sql === 'COMMIT').length, 1);
         noLegacySessions();
       });
 
-      await t.test('Login con el flush previo fallido responde 503 y no emite ninguna sesión', async () => {
+      await t.test('Login con el flush previo fallido responde 503 y no emite ninguna sesión ni vincula', async () => {
         const before = new Map(pool.rows);
-        const login = await whileFlushing('login', browser, loginBody, () => {
+        const links = new Map(pool.installations);
+        const login = await whileFlushing('login', browser, { ...loginBody, beatgalerUserId: 'never-linked' }, () => {
           assert.deepEqual(pool.rows, before);
         }, 'fake login write failed');
+        assert.deepEqual(pool.installations, links);
         assert.equal(login.status, 503);
         assert.equal(JSON.parse(login.data).code, 'SESSION_AUTHORITY_UNAVAILABLE');
         assert.equal(login.headers['set-cookie'], undefined);
@@ -197,13 +198,13 @@ test('Barrera de persistencia en mutaciones HTTP de cuenta', async t => {
         assert.equal(errors.at(-1), 'fake MFA write failed');
       });
 
-      await t.test('Logout con flush fallido responde 503 y la revocación ya está confirmada en PostgreSQL', async () => {
+      await t.test('Logout con flush fallido responde 503; la revocación y la baja del vínculo ya están confirmadas en PostgreSQL', async () => {
         const { hash, headers } = sessionFromCookies(await post('login', browser, loginBody));
         const durableBefore = runtime.durable();
         assert.equal(pool.rows.get(hash).user_id, account.id);
         const logout = await whileFlushing('logout', headers, { beatgalerUserId: account.beatgalerUserId }, () => {
           assert.equal(pool.rows.has(hash), false);
-          assert.equal(runtime.staged().persistent.linkedAccounts[account.beatgalerUserId], undefined);
+          assert.equal(pool.installations.has(account.beatgalerUserId), false);
           assert.deepEqual(runtime.durable(), durableBefore);
         }, 'fake logout write failed');
         assert.equal(logout.status, 503);

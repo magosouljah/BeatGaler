@@ -79,7 +79,8 @@ function createUserStorageLifecycle({
     }
   }
 
-  async function provisionUnassigned(user) {
+  // `beforeCreate` runs right before the Telegram group is created. If it rejects, nothing is created.
+  async function provisionUnassigned(user, { beforeCreate } = {}) {
     if (user.storageChatId) {
       assignedAccount(user);
       return user;
@@ -96,6 +97,7 @@ function createUserStorageLifecycle({
       throw new Error("Master Telegram storage account is not configured. Run: node setup-master-account.js");
     }
 
+    await beforeCreate?.();
     const created = await createPrivateUserStorageGroup({ username: user.username, accountId: user.id });
     user.storageChatId = String(created.botApiChatId);
     user.storageChatTitle = created.title;
@@ -109,7 +111,7 @@ function createUserStorageLifecycle({
     return user;
   }
 
-  async function ensureAssigned(user) {
+  async function ensureAssigned(user, options) {
     // Once the chat is in memory, concurrent callers still wait for its COMMIT.
     const pending = writeIdentityVault && provisioningFlights.get(String(user?.id || "").trim());
     if (pending) return pending;
@@ -127,7 +129,7 @@ function createUserStorageLifecycle({
         assignedAccount(user);
         return user;
       }
-      return provisionUnassigned(user);
+      return provisionUnassigned(user, options);
     });
   }
 

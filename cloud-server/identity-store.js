@@ -4,6 +4,7 @@ const path = require('node:path');
 const { normalizeEmail, sha256String } = require('./auth-helpers');
 const { providerIdentityRows } = require('./legacy-import-executor');
 const { encryptionCallbacks, providerProfile } = require('./postgres-control-plane-runtime');
+const { createIdentityInstallations } = require('./identity-installations');
 const { createIdentitySessions } = require('./identity-sessions');
 const { createIdentityTransactions } = require('./identity-transaction');
 
@@ -93,28 +94,39 @@ function virtualIdentity(fsModule, file) {
 }
 
 function createPostgresSessionPort({ pool, flush }) {
-  const sessions = createIdentitySessions({ pool, transactions: createIdentityTransactions({ pool }) });
+  const transactions = createIdentityTransactions({ pool });
+  const sessions = createIdentitySessions({ pool, transactions });
+  const { owner, list, reserve, renew, release } = createIdentityInstallations({ pool, transactions });
+  // Legacy user creation must be durable before the command can acquire a client.
+  async function flushed() {
+    try {
+      await flush();
+    } catch {
+      const code = 'SESSION_AUTHORITY_UNAVAILABLE';
+      throw Object.assign(new Error(code), { code });
+    }
+  }
+  const afterFlush = command => async input => {
+    await flushed();
+    return command(input);
+  };
   return Object.freeze({
     resolve: sessions.resolve,
-    async issue({ userId, credential, isPasswordOverrideCurrent }) {
-      // Legacy user creation must be durable before the session transaction can acquire a client.
-      try {
-        await flush();
-      } catch {
-        const code = 'SESSION_AUTHORITY_UNAVAILABLE';
-        throw Object.assign(new Error(code), { code });
-      }
+    async issue({ userId, credential, installation, isPasswordOverrideCurrent }) {
+      await flushed();
       const assertPasswordCurrent = () => {
         if (!isPasswordOverrideCurrent || isPasswordOverrideCurrent() === true) return;
         const code = 'SESSION_INVALID';
         throw Object.assign(new Error(code), { code });
       };
-      // The override still lives outside PostgreSQL until E5. Check it after the last legacy wait.
+      // The override still lives outside PostgreSQL until E5. Check it after the last legacy wait, and again before the
+      // COMMIT: a change so far leaves neither the session nor the link.
       assertPasswordCurrent();
-      const token = await sessions.issue({ userId, credential });
+      const token = await sessions.issue({ userId, credential, installation, beforeCommit: assertPasswordCurrent });
       try {
         // A reset sets the override before it deletes sessions. If that DELETE ran before this COMMIT, the override
         // has already changed here. If the override changes later, the DELETE will remove this session.
+        // The link stays until E5, because it may be older than this sign-in.
         assertPasswordCurrent();
       } catch (error) {
         await sessions.revoke({ userId, sessionHash: sha256String(token) });
@@ -125,6 +137,12 @@ function createPostgresSessionPort({ pool, flush }) {
     revoke: sessions.revoke,
     revokeAll: sessions.revokeAll,
     list: sessions.list,
+    installations: Object.freeze({
+      owner, list, reserve, renew, release,
+      link: afterFlush(sessions.link),
+      linkNewAccount: afterFlush(sessions.linkNewAccount),
+      unlink: afterFlush(sessions.unlink),
+    }),
   });
 }
 

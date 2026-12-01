@@ -7,6 +7,7 @@ const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
+const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 const { decryptSecretFromStorage, encryptSecretForStorage } = require('../secret-envelope');
 
 const key = Buffer.alloc(32, 7);
@@ -68,7 +69,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
         body: { email: account.email, password: account.password, beatgalerUserId: account.beatgalerUserId },
       });
       assert.equal(login.status, 200, login.data);
-      assert.deepEqual(durable.get('x'), Array(6).fill(null), 'the legacy X token and expiry were erased at COMMIT');
+      assert.equal(durable.get('x')[0], legacyX.ciphertext, 'a PostgreSQL sign-in writes no accounts');
       const headers = { ...browser, authorization: 'Bearer ' + JSON.parse(login.data).token };
       const googlePath = await startOAuth(send, 'google', headers);
       const response = send('GET', googlePath, { headers: browser });
@@ -86,6 +87,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
       }
       const callback = await response;
       assert.equal(callback.status, 200, callback.data);
+      assert.deepEqual(durable.get('x'), Array(6).fill(null), 'the legacy X token and expiry were erased at that COMMIT');
       const [access, accessNonce, refresh, refreshNonce, version, expires] = durable.get('google');
       assert.equal(version, keyVersion);
       assert.ok(expires instanceof Date && expires.getTime() > Date.now());
@@ -145,7 +147,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
             return originalSend.call(this, body);
           };
           return {
-            ...config, readIdentity: uninstall.readIdentity,
+            ...config, readIdentity: uninstall.readIdentity, identitySessions: createMemorySessionPort(),
             writeIdentityProviders: uninstall.commitAuth,
           };
         };

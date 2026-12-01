@@ -1,4 +1,4 @@
-// Puente de identidad de server-core (§7, M7.5n-n2). Las 11 primitivas que usan
+// Puente de identidad de server-core (§7, M7.5n-n2). Las 10 primitivas que usan
 // signup-activation-coordinator, provider-identity-authority y el cambio de correo
 // de server.js. No guarda estado propio: opera sobre los Map de usuarios y las
 // funciones que server-core le entrega explícitamente en `core`.
@@ -6,7 +6,7 @@
 const REQUIRED_MAPS = ['beatGalerUsers', 'beatGalerUsersById'];
 const REQUIRED_FUNCTIONS = [
   'normalizeBeatGalerUsername', 'normalizeEmail', 'findUserByEmail', 'generateBeatGalerHandle', 'ensurePlanState',
-  'saveAuthData', 'ensureUserStorage', 'bindInstallationToBeatGalerUser', 'createAuthSession', 'accountPublicPayload',
+  'saveAuthData', 'ensureUserStorage', 'createAuthSession', 'accountPublicPayload',
 ];
 
 function validBeatGalerUsername(username) {
@@ -24,7 +24,7 @@ function createIdentityBridge(core = {}) {
   const {
     beatGalerUsers, beatGalerUsersById, normalizeBeatGalerUsername, normalizeEmail, findUserByEmail, generateBeatGalerHandle,
     ensurePlanState, saveAuthData, saveProviderIdentity = saveAuthData, ensureUserStorage,
-    bindInstallationToBeatGalerUser, createAuthSession, accountPublicPayload,
+    createAuthSession, accountPublicPayload,
   } = core;
 
   return Object.freeze({
@@ -253,18 +253,11 @@ function createIdentityBridge(core = {}) {
       };
     },
 
-    async ensureStorage(userId) {
+    async ensureStorage(userId, options) {
       const user = beatGalerUsersById.get(String(userId || '')) || null;
       if (!user) throw Object.assign(new Error('Activation user is not loaded in this process.'), { code: 'AUTH_BRIDGE_USER_NOT_LOADED' });
-      await ensureUserStorage(user);
+      await ensureUserStorage(user, options);
       return this.userState(user.id);
-    },
-
-    async bindInstallation(userId, installationId) {
-      const user = beatGalerUsersById.get(String(userId || '')) || null;
-      if (!user) throw Object.assign(new Error('Activation user is not loaded in this process.'), { code: 'AUTH_BRIDGE_USER_NOT_LOADED' });
-      await bindInstallationToBeatGalerUser(user, String(installationId || ''));
-      return true;
     },
 
     createSession(userId) {

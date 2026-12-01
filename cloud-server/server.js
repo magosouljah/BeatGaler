@@ -46,7 +46,6 @@ const webPortalRuntime = require("./billing-web-portal-runtime");
 const webhookRuntime = require("./billing-webhook-runtime");
 const lifecycleRuntime = require("./billing-lifecycle-runtime");
 const reconciliationRuntime = require("./billing-reconciliation-runtime");
-const { createPostgresInstallationClaimCoordinator } = require("./postgres-installation-claim-coordinator");
 const { installRuntimeOperability, configureRuntimeDependencies } = require("./runtime-operability");
 const { operationsRuntime } = require('./operations-runtime');
 const directPersistentAssignments = require("./direct-persistent-assignment-runtime");
@@ -121,7 +120,6 @@ async function start() {
     sessions,
     writeIdentityProviders: cutover.writeIdentityProviders,
     writeIdentityVault: cutover.writeIdentityVault,
-    writeIdentityInstallations: cutover.writeIdentityInstallations,
   });
   const catalogEnv = getRuntimeEnv();
   const catalogContext = Object.freeze({ pool, externalWaitPool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });
@@ -174,9 +172,8 @@ async function start() {
       operationsRuntime.recordCondition('provider_failure');
     }
   }
-  const installationClaimCoordinator = pool ? createPostgresInstallationClaimCoordinator(pool) : null;
-  if (serverEnv.isProduction() && !installationClaimCoordinator) {
-    throw new Error("Production authorization requires PostgreSQL cross-process installation claim coordination.");
+  if (serverEnv.isProduction() && (!pool || sessions.json)) {
+    throw new Error("Production authorization requires PostgreSQL to decide the owner of each installation.");
   }
   let authBridge = null;
   const getAuthBridge = () => authBridge;
@@ -278,7 +275,7 @@ async function start() {
   // Configure the remaining entries before server-core mounts the guard table.
   installSessionSecurity(guardContext, { express, dataDir: STATE_DIR, sessions });
   installLifecycleRequestGuard(guardContext, accountLifecycle);
-  installHttpContainment(guardContext, { dataDir: STATE_DIR, readIdentity: cutover.readIdentity, installationClaimCoordinator, env: getRuntimeEnv() });
+  installHttpContainment(guardContext, { dataDir: STATE_DIR, readIdentity: cutover.readIdentity, sessions, env: getRuntimeEnv() });
   directCapabilities = installDirectCapabilityBoundary(guardContext, { pool, env: getRuntimeEnv() });
   installSensitiveAuthCapabilityRevocation(guardContext, { store: directCapabilities?.store });
   // PostgreSQL is mandatory in production. These shared buckets therefore
@@ -287,7 +284,7 @@ async function start() {
   installDurableAuthAbuseControls(guardContext, { pool, runtime: accountLifecycle, env: getRuntimeEnv() });
   installAuthAbuseControls(guardContext, { express, env: getRuntimeEnv() });
   installProductiveTempAuthBoundary(guardContext);
-  console.log(`[control-plane] authority=${cutover.authority} claim-coordinator=${installationClaimCoordinator ? "postgres" : "process-local-dev"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
+  console.log(`[control-plane] authority=${cutover.authority} installations=${sessions.json ? "json-dev" : "postgres"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
 
   singleCloudGuard?.assertHeld();
   if (singleCloudGuard && stopping) return;
@@ -303,7 +300,7 @@ async function start() {
       service: pendingSignupService,
       getBridge: getAuthBridge,
       flushAuthority: () => cutover.runtime.flush(),
-      installationClaimCoordinator,
+      installations: sessions.installations,
       staleMs: serverEnv.signupActivationStaleMs(),
     });
   }

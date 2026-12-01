@@ -3,6 +3,7 @@
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const { accountsDataPath, sha256String } = require('./auth-helpers');
+const { createJsonInstallations } = require('./identity-installations-json');
 const { SESSION_TTL_MS } = require('./session-authority');
 
 function failure(code) {
@@ -18,6 +19,7 @@ function createJsonSessionPort({
 } = {}) {
   const file = accountsDataPath(dataDir);
   const records = new Map();
+  const installations = createJsonInstallations({ dataDir, now });
   let save = () => {};
 
   // Reads always use the file, so they also see the lifecycle filters and external changes.
@@ -53,6 +55,12 @@ function createJsonSessionPort({
       .filter(session => session?.user_id === String(userId));
   }
 
+  function requireLive(userId, sessionHash) {
+    const session = liveRows(userId).find(row => row.session_key_hash === sessionHash);
+    if (!session) throw failure('SESSION_INVALID');
+    return session;
+  }
+
   async function remove(sessions, reason) {
     for (const { session_key_hash: authSessionHash } of sessions) {
       const store = getCapabilityStore();
@@ -68,17 +76,26 @@ function createJsonSessionPort({
       const { users, sessions } = read();
       const session = Object.hasOwn(sessions, sessionHash) ? row(sessionHash, sessions[sessionHash]) : null;
       const user = session && users.find(entry => String(entry?.id || '') === session.user_id);
-      return user ? { ...session, username: user.username, username_source: user.usernameSource, email: user.email } : null;
+      return user ? {
+        ...session, username: user.username, username_source: user.usernameSource, email: user.email,
+        ...installations.ofSession(sessionHash, session, session.user_id),
+      } : null;
     },
-    async issue({ userId, isPasswordOverrideCurrent }) {
+    async issue({ userId, installation, isPasswordOverrideCurrent }) {
       if (isPasswordOverrideCurrent && isPasswordOverrideCurrent() !== true) throw failure('SESSION_INVALID');
+      if (installation) installations.bind({ ...installation, userId });
       const token = randomBytes(32).toString('base64url');
-      records.set(sha256String(token), { userId, createdAt: now(), expiresAt: now() + SESSION_TTL_MS });
+      const sessionHash = sha256String(token);
+      const expiresAt = now() + SESSION_TTL_MS;
+      records.set(sessionHash, { userId, createdAt: now(), expiresAt });
       save();
+      if (installation) installations.associate(sessionHash, { ...installation, userId, expiresAt });
       return token;
     },
-    async revoke({ userId, sessionHash }) {
-      return remove(liveRows(userId).filter(session => session.session_key_hash === sessionHash), 'session_revoke_one');
+    async revoke({ userId, sessionHash, installationId }) {
+      const revoked = await remove(liveRows(userId).filter(session => session.session_key_hash === sessionHash), 'session_revoke_one');
+      if (revoked && installationId) installations.unbind({ installationId, userId });
+      return revoked;
     },
     async revokeAll({ userId, exceptHash = null }) {
       return remove(liveRows(userId).filter(session => session.session_key_hash !== exceptHash), 'session_revoke_all');
@@ -86,7 +103,28 @@ function createJsonSessionPort({
     async list(userId) {
       return liveRows(userId).sort((a, b) => b.created_at - a.created_at);
     },
+    installations: Object.freeze({
+      owner: installations.owner,
+      list: installations.list,
+      reserve: installations.reserve,
+      renew: installations.renew,
+      release: installations.release,
+      async link({ userId, sessionHash, installation }) {
+        const session = requireLive(userId, sessionHash);
+        installations.bind({ ...installation, userId });
+        installations.associate(sessionHash, { ...installation, userId, expiresAt: session.expires_at.getTime() });
+      },
+      async linkNewAccount({ userId, installation }) {
+        installations.bind({ ...installation, token: installation.token ?? '', userId });
+      },
+      async unlink({ userId, sessionHash, installationId }) {
+        requireLive(userId, sessionHash);
+        return installations.unbind({ installationId, userId });
+      },
+    }),
     json: Object.freeze({
+      clearInstallationStorage: installations.clearStorage,
+      rebindInstallationStorage: installations.rebindStorage,
       load(sessions) {
         for (const [hash, record] of Object.entries(sessions || {})) {
           if (Number(record?.expiresAt || 0) > now()) records.set(hash, record);

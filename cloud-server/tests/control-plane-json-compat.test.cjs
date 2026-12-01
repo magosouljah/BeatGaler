@@ -26,7 +26,7 @@ const uninstall = installLegacyJsonCompatibility({
   authPath,
   persistentPath,
   initialAuth: { users: [{ id: 'u1' }], sessions: {} },
-  initialPersistent: { linkedAccounts: {}, uploadedFiles: {}, beatTopics: {}, pendingTopicDeletes: {}, messageRedirects: {} },
+  initialPersistent: { uploadedFiles: {}, beatTopics: { kept: 1 }, pendingTopicDeletes: {}, messageRedirects: {} },
 });
 
 assert.equal(fsModule.existsSync(authPath), true);
@@ -34,7 +34,7 @@ assert.equal(JSON.parse(fsModule.readFileSync(authPath, 'utf8')).users[0].id, 'u
 
 const nextAuth = { users: [{ id: 'u1', email: 'new@example.com' }], sessions: { abc: { userId: 'u1' } } };
 fsModule.writeFileSync(`${authPath}.tmp`, JSON.stringify(nextAuth), 'utf8');
-assert.throws(() => fsModule.writeFileSync(`${persistentPath}.tmp`, '{broken', 'utf8'), /JSON/);
+assert.throws(() => fsModule.writeFileSync(`${authPath}.tmp`, '{broken', 'utf8'), /JSON/);
 fsModule.renameSync(`${authPath}.tmp`, authPath);
 assert.deepEqual(saved.auth, [nextAuth]);
 assert.deepEqual(JSON.parse(fsModule.readFileSync(authPath, 'utf8')), nextAuth);
@@ -53,12 +53,19 @@ console.log('PASS control-plane JSON compatibility: PostgreSQL-backed virtual st
 (async () => {
   const compat = installLegacyJsonCompatibility({ fsModule, runtime, authPath, persistentPath, initialAuth: {}, initialPersistent: {} });
   try {
-    const snapshot = { linkedAccounts: { install_test: { beatgalerAccountId: 'u1' } } };
-    fsModule.writeFileSync(`${persistentPath}.tmp`, JSON.stringify(snapshot), 'utf8');
-    fsModule.renameSync(`${persistentPath}.tmp`, persistentPath);
+    // E3: cualquier intento de guardar el estado persistente falla antes de cambiarlo, en memoria, en disco y en PG.
+    const before = fsModule.readFileSync(persistentPath, 'utf8');
+    const touched = passthrough.length;
+    const blocked = { code: 'CONTROL_PLANE_PHYSICAL_WRITE_BLOCKED' };
+    for (const target of [persistentPath, `${persistentPath}.tmp`, `${persistentPath}.tmp-1-ab`]) {
+      assert.throws(() => fsModule.writeFileSync(target, '{"linkedAccounts":{}}', 'utf8'), blocked);
+    }
+    assert.throws(() => fsModule.renameSync('/other/cloud-data.json', persistentPath), blocked);
+    assert.throws(() => fsModule.renameSync(persistentPath, '/other/cloud-data.json'), blocked);
     await runtime.flush();
-    assert.deepEqual(saved.sql, [], 'el rename del delta no emite SQL de instalaciones');
-    assert.deepEqual(JSON.parse(fsModule.readFileSync(persistentPath, 'utf8')), snapshot);
+    assert.deepEqual(saved.sql, []);
+    assert.equal(passthrough.length, touched);
+    assert.equal(fsModule.readFileSync(persistentPath, 'utf8'), before);
   } finally {
     compat();
   }

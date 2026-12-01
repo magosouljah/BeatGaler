@@ -62,9 +62,9 @@ function accountPayload(body, account, extra = '', userKeys = lifecycleUserKeys)
   assert.deepEqual(Object.keys(body.user.providers).sort(), ['google', 'x']);
 }
 
-async function installation(pool, installationId) {
-  const { rows } = await pool.query("SELECT payload->'linkedAccounts'->$1 AS account FROM runtime_compat_state WHERE state_key='legacy-cloud-data-v1'", [installationId]);
-  return rows[0]?.account ?? null;
+async function installationOwner(pool, installationId) {
+  const { rows } = await pool.query('SELECT user_id FROM account_installations WHERE installation_id=$1', [installationId]);
+  return rows[0]?.user_id ?? null;
 }
 
 async function userRow(pool, id) {
@@ -127,7 +127,7 @@ test('M7.5n-n0 · login, restauración, contraseña, MFA, correo heredado y logo
     assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
     const { rows: [span] } = await pool.query('SELECT extract(epoch FROM expires_at - created_at)::int AS seconds FROM auth_sessions WHERE session_key_hash=$1', [sha256(session.token)]);
     assert.equal(span.seconds, 2592000);
-    assert.equal((await installation(pool, account.installation)).beatgalerAccountId, account.id);
+    assert.equal(await installationOwner(pool, account.installation), account.id);
 
     const rejectUsername = await cloud.request('login', { body: { ...loginBody(account), email: undefined, identifier: loginJson.user.username }, headers: browser });
     assert.deepEqual(json(rejectUsername, 401), { error: 'Invalid email or password.', code: 'EMAIL_LOGIN_REQUIRED' });
@@ -193,7 +193,7 @@ test('M7.5n-n0 · login, restauración, contraseña, MFA, correo heredado y logo
     const logout = await post('logout', { beatgalerUserId: account.installation }, accountSession.headers);
     assert.deepEqual(json(logout, 200, clearCookies), { ok: true });
     assert.deepEqual(await sessionHashes(pool, account), []);
-    assert.equal(await installation(pool, account.installation), null);
+    assert.equal(await installationOwner(pool, account.installation), null);
   });
 });
 
@@ -238,7 +238,7 @@ test('M7.5n-n0 · alta pendiente con el puente, MASTER y correo dobles', async (
     assert.equal(durable.password_hash, await hashPassword(password, durable.password_salt));
     assert.deepEqual((await pool.query('SELECT telegram_chat_id,title FROM vaults WHERE user_id=$1', [id])).rows,
       [{ telegram_chat_id: '-1000000121', title: 'Vault [BG:' + id + ']' }]);
-    assert.equal((await installation(pool, installationId)).beatgalerAccountId, id);
+    assert.equal(await installationOwner(pool, installationId), id);
     assert.deepEqual(await sessionHashes(pool, { id }), [sha256(activated.token)]);
     assert.equal(activated.user.storage_ready, true);
     keys(activated, 'ok signup_pending signup_id status expires_at challenge_expires_at resend_count verified active user_id username ' +
@@ -352,7 +352,7 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
         keyVersion: googleProvider.secret_key_version }, 'provider:google:' + googleUser.id + ':' + token), 'fake-' + token + '-google');
     }
     assert.equal((await sessionHashes(pool, googleUser)).length, 1);
-    assert.equal((await installation(pool, 'install_golden_google')).beatgalerAccountId, googleUser.id);
+    assert.equal(await installationOwner(pool, 'install_golden_google'), googleUser.id);
     const polled = await a.request('oauth/poll', { body: { flowId: google.flowId, beatgalerUserId: 'install_golden_google_poll' }, headers: browser });
     const polledJson = json(polled, 200, null);
     accountPayload(polledJson, googleUser, 'csrf_token session_transport linked', coreUserKeys);
@@ -360,13 +360,13 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
     assert.equal(polledJson.linked, false);
     assert.deepEqual(await sessionHashes(pool, googleUser), [sha256(cookieSession(polled, polledJson).token)]);
     // Hecho actual: oauth/poll no vincula la instalación que envía; solo la del inicio del flujo.
-    assert.equal(await installation(pool, 'install_golden_google_poll'), null);
+    assert.equal(await installationOwner(pool, 'install_golden_google_poll'), null);
 
     const returningGoogle = await startOAuth(b, 'google', 'install_golden_google_b');
     await callback(b, 'google', returningGoogle, 'google');
     const returned = json(await b.request('oauth/poll', { body: { flowId: returningGoogle.flowId } }), 200);
     accountPayload(returned, googleUser, 'token linked', coreUserKeys);
-    assert.equal((await installation(pool, 'install_golden_google_b')).beatgalerAccountId, googleUser.id);
+    assert.equal(await installationOwner(pool, 'install_golden_google_b'), googleUser.id);
     assert.equal((await sessionHashes(pool, googleUser)).length, 2);
 
     const xFirst = await startOAuth(a, 'x', 'install_golden_x_first');
@@ -479,6 +479,7 @@ test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno he
         error: 'Session validation is temporarily unavailable.', code: 'SESSION_AUTHORITY_UNAVAILABLE',
       });
       assert.deepEqual(await sessionHashes(pool, account), []);
+      assert.equal(await installationOwner(pool, account.installation), null, 'el vínculo comparte el COMMIT de la sesión');
     } finally {
       await pool.query('ALTER TABLE auth_sessions DROP CONSTRAINT golden_auth_session_failure');
     }
@@ -564,12 +565,14 @@ test('M7.5n-n0 · borrado de cuenta: lápida durable en PostgreSQL; tras reinici
     assert.equal(deleted.receipt.recoverable_tombstone, false);
     assert.equal(deleted.receipt.provider_cleanup, 'local_credentials_removed');
     assert.deepEqual(await sessionHashes(pool, account), []);
-    // Hecho actual: ni la fila de users ni la vault se borran en PG; la instalación sigue vinculada en el blob.
+    // Hecho actual: ni la fila de users ni la vault se borran en PG; la fila del vínculo tampoco (E5).
     assert.deepEqual(await userRow(pool, account.id), before);
     assert.deepEqual((await pool.query('SELECT id FROM vaults WHERE user_id=$1', [account.id])).rows, [{ id: 'vault_golden-tomb' }]);
-    assert.equal((await installation(pool, account.installation)).beatgalerAccountId, account.id);
+    assert.equal(await installationOwner(pool, account.installation), account.id);
     assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), { error: 'Invalid email or password.' });
-    json(await cloud.request('login', { body: loginBody(other) }), 200);
+    // E3: el vínculo de una cuenta borrada no cuenta como dueño.
+    json(await cloud.request('login', { body: { ...loginBody(other), beatgalerUserId: account.installation } }), 200);
+    assert.equal(await installationOwner(pool, account.installation), other.id);
     assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), { error: 'Invalid email or password.' });
     assert.deepEqual(await userRow(pool, account.id), before);
     await cloud.stop();

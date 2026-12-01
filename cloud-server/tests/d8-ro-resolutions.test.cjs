@@ -357,7 +357,8 @@ async function main() {
   assert.equal(deleteRes.body.receipt.purge_at, deleteRes.body.receipt.deleted_at);
   assert.deepEqual(runtime.api.state.stateSnapshot().tombstones, {});
   assert.equal(runtime.api.state.accountsSnapshot().users.some(user => user.id === userId), false);
-  assert.equal(Object.keys(runtime._test.cloudSnapshot().linkedAccounts || {}).includes('install_a'), false);
+  const cloudAfter = JSON.parse(fs.readFileSync(path.join(dir, 'cloud-data.json'), 'utf8'));
+  assert.equal(Object.keys(cloudAfter.linkedAccounts || {}).includes('install_a'), false);
   assert.ok(capabilityRevokes.length >= 2);
 
   const persistedState = JSON.parse(fs.readFileSync(path.join(dir, 'account-lifecycle-state.json'), 'utf8'));

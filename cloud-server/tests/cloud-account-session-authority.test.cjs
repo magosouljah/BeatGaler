@@ -306,7 +306,8 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
           .map(sql => sql.replace(/\s+/g, ' ').trim()));
         assert.deepEqual([...writes].sort(), [
           'DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2',
-          "INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at) VALUES ($1, $2, statement_timestamp(), statement_timestamp() + interval '1 millisecond' * $3::double precision)",
+          "INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at, installation_id) VALUES ($1, $2, statement_timestamp(), statement_timestamp() + interval '1 millisecond' * $3::double precision, $4)",
+          'UPDATE auth_sessions SET installation_id = $3 WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()',
         ]);
       });
     }, {

@@ -8,7 +8,7 @@ const { randomBytes } = require('node:crypto');
 const test = require('node:test');
 const { emailHash } = require('../email-verification-authority');
 const { hashPassword } = require('../password-kdf');
-const { loadPersistentSnapshot, replacePersistentSnapshot } = require('../postgres-control-plane-runtime');
+const { COMPAT_STATE_KEY, replacePersistentSnapshot } = require('../postgres-control-plane-runtime');
 const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
 const invalidCredentials = 'Invalid email or password.';
@@ -18,8 +18,16 @@ test('X108: dos Cloud guardan instalaciones distintas de la misma cuenta sin per
     const account = await seedAccount(pool, 'cross-installations', 9);
     const installationA = `${account.installation}_a`;
     const installationB = `${account.installation}_b`;
-    const beatTopics = { 'legacy-installation:beat': { topicId: 42 } };
-    await replacePersistentSnapshot(pool, { beatTopics });
+    // E3: PostgreSQL decide las instalaciones. Nadie usa ni cambia el estado heredado, aunque tenga un vínculo antiguo.
+    const legacy = {
+      beatTopics: { 'legacy-installation:beat': { topicId: 42 } },
+      linkedAccounts: { [installationA]: { beatgalerAccountId: 'usr_legacy_owner' } },
+    };
+    await replacePersistentSnapshot(pool, legacy);
+    const stored = async () => (await pool.query('SELECT payload, updated_at FROM runtime_compat_state WHERE state_key = $1', [COMPAT_STATE_KEY])).rows;
+    const links = async () => (await pool.query(`SELECT installation_id, user_id, linked_at FROM account_installations
+      WHERE user_id = $1 ORDER BY installation_id`, [account.id])).rows;
+    const before = await stored();
     const a = await start('a');
     const b = await start('b');
 
@@ -27,21 +35,18 @@ test('X108: dos Cloud guardan instalaciones distintas de la misma cuenta sin per
       signIn(a, { ...account, installation: installationA }),
       signIn(b, { ...account, installation: installationB }),
     ]);
-    const added = await loadPersistentSnapshot(pool);
-    assert.deepEqual(Object.keys(added.linkedAccounts).sort(), [installationA, installationB],
-      'ambas altas simultáneas sobreviven');
-    assert.equal(added.linkedAccounts[installationA].beatgalerAccountId, account.id);
-    assert.equal(added.linkedAccounts[installationB].beatgalerAccountId, account.id);
+    const added = await links();
+    assert.deepEqual(added.map(link => link.installation_id), [installationA, installationB], 'ambos vínculos simultáneos sobreviven');
 
     await Promise.all([
       a.post('logout', { beatgalerUserId: installationA }, tokenA),
       b.post('session', { beatgalerUserId: installationB }, tokenB),
     ]);
-    const updated = await loadPersistentSnapshot(pool);
-    assert.deepEqual(Object.keys(updated.linkedAccounts), [installationB]);
-    assert.equal(updated.linkedAccounts[installationB].beatgalerAccountId, account.id);
-    assert.ok(updated.linkedAccounts[installationB].connectedAt > added.linkedAccounts[installationB].connectedAt);
-    assert.deepEqual(updated.beatTopics, beatTopics);
+    const updated = await links();
+    assert.deepEqual(updated.map(link => link.installation_id), [installationB]);
+    assert.ok(updated[0].linked_at > added[1].linked_at);
+    assert.deepEqual(await stored(), before);
+    assert.deepEqual(before[0].payload, legacy);
   }, { characterizeMultipleClouds: true });
 });
 

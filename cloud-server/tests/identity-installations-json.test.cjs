@@ -1,0 +1,168 @@
+'use strict';
+
+// Modo JSON (desarrollo y pruebas, hasta E6): la misma interfaz que el puerto de PostgreSQL y los mismos bytes en disco.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { accountsDataPath, sha256String } = require('../auth-helpers');
+const { createJsonSessionPort } = require('../identity-sessions-json');
+const { INSTALLATION_OPERATIONS, SESSION_TTL_MS, createSessionAuthority } = require('../session-authority');
+
+const START = 1_800_000_000_000;
+const CONFLICT = { code: 'INSTALLATION_CONFLICT' };
+const BUSY = { code: 'INSTALLATION_CLAIM_BUSY' };
+const INVALID = { code: 'SESSION_INVALID' };
+
+const users = [
+  { id: 'usr_a', username: 'alpha#0001', storageChatId: '-1001234567890', storageChatTitle: 'Vault A', storageCreatedAt: 7 },
+  { id: 'usr_b', username: 'beta#0002', storageChatId: '-1009876543210', storageChatTitle: null, storageCreatedAt: null },
+];
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-installations-json-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const clock = { now: START };
+  const port = createJsonSessionPort({
+    dataDir: dir, now: () => clock.now, getCapabilityStore: () => ({ async revokeAuthSession() {} }),
+  });
+  const accountsFile = accountsDataPath(dir);
+  // server-core guarda juntos usuarios y sesiones.
+  const saveAccounts = (list = users) => fs.writeFileSync(accountsFile, JSON.stringify({ users: list, sessions: port.json.records() }));
+  saveAccounts();
+  port.json.onChange(saveAccounts);
+  const sessions = createSessionAuthority(port);
+  const raw = name => fs.readFileSync(path.join(dir, name), 'utf8');
+  return { dir, clock, sessions, port, saveAccounts, state: () => raw('cloud-data.json'), bindings: () => raw('authz-session-bindings.json') };
+}
+
+// Forma, orden y formato que escribía server-core.
+function link(user, connectedAt) {
+  const chat = Number(user.storageChatId);
+  return {
+    beatgalerAccountId: user.id, beatgalerUsername: user.username, telegramUserId: chat, telegramUsername: user.username,
+    connectedAt, storageChatId: chat, storageChatTitle: user.storageChatTitle || user.username,
+    storageLinkedAt: user.storageCreatedAt || connectedAt,
+  };
+}
+const bytes = (linkedAccounts, rest = {}) => JSON.stringify({
+  linkedAccounts, uploadedFiles: {}, beatTopics: {}, pendingTopicDeletes: {}, messageRedirects: {}, ...rest,
+}, null, 2);
+
+test('vincular, reanudar, salir y desconectar escriben los mismos bytes y conservan las demás claves', async t => {
+  const { dir, clock, sessions, state, bindings } = fixture(t);
+  const rest = {
+    uploadedFiles: { f: { beatgalerUserId: 'x' } }, beatTopics: { 'x:1': { messageThreadId: 1 } },
+    pendingTopicDeletes: { 'x:2': { beatId: '2' } }, messageRedirects: { 'x:3': 4 },
+  };
+  const old = { beatgalerAccountId: 'deleted-account', legacyField: true };
+  fs.writeFileSync(path.join(dir, 'cloud-data.json'), JSON.stringify({ ...rest, linkedAccounts: { old }, unknown: 1 }));
+  const guard = { 'oauth:state': { flowId: 'flow' } };
+  fs.writeFileSync(path.join(dir, 'authz-session-bindings.json'), JSON.stringify(guard));
+
+  const token = await sessions.issue({ userId: 'usr_a', installation: { installationId: 'one' } });
+  const hash = sha256String(token);
+  assert.equal(state(), bytes({ old, one: link(users[0], START) }, rest));
+  const association = { installationId: 'one', tenantId: 'usr_a', boundAt: START, expiresAt: START + SESSION_TTL_MS };
+  assert.equal(bindings(), JSON.stringify({ ...guard, [hash]: association }, null, 2));
+  let session = await sessions.resolve(hash);
+  assert.deepEqual([session.installation_id, session.installation_linked_at.getTime()], ['one', START]);
+
+  clock.now += 5000;
+  await sessions.installations.link({ userId: 'usr_a', sessionHash: hash, installation: { installationId: 'one' } });
+  const tokenB = await sessions.issue({ userId: 'usr_b', installation: { installationId: 'two' } });
+  assert.equal(state(), bytes({ old, one: link(users[0], START + 5000), two: link(users[1], START + 5000) }, rest));
+  assert.equal(bindings(), JSON.stringify({
+    ...guard, [hash]: { ...association, boundAt: START + 5000 },
+    [sha256String(tokenB)]: { installationId: 'two', tenantId: 'usr_b', boundAt: START + 5000, expiresAt: START + 5000 + SESSION_TTL_MS },
+  }, null, 2));
+
+  // Desconectar conserva la asociación de la sesión. Salir solo quita lo propio y deja intacto el archivo de guardas.
+  assert.equal(await sessions.installations.unlink({ userId: 'usr_a', sessionHash: hash, installationId: 'one' }), true);
+  assert.equal(await sessions.installations.unlink({ userId: 'usr_a', sessionHash: hash, installationId: 'two' }), false);
+  session = await sessions.resolve(hash);
+  assert.deepEqual([session.installation_id, session.installation_linked_at], ['one', null]);
+  const before = bindings();
+  assert.equal(await sessions.revoke({ userId: 'usr_a', sessionHash: hash, installationId: 'two' }), 1);
+  assert.equal(state(), bytes({ old, two: link(users[1], START + 5000) }, rest));
+  assert.equal(await sessions.revoke({ userId: 'usr_b', sessionHash: sha256String(tokenB), installationId: 'two' }), 1);
+  assert.equal(await sessions.revoke({ userId: 'usr_b', sessionHash: sha256String(tokenB), installationId: 'old' }), 0);
+  assert.equal(state(), bytes({ old }, rest));
+  assert.equal(bindings(), before);
+});
+
+test('clear y rebind siguen cambiando solo las copias de esa cuenta', async t => {
+  const { sessions, port, state } = fixture(t);
+  port.json.clearInstallationStorage({ id: 'usr_a' });
+  assert.throws(state, { code: 'ENOENT' }, 'sin vínculos no escribe');
+  await sessions.issue({ userId: 'usr_a', installation: { installationId: 'one' } });
+  await sessions.issue({ userId: 'usr_b', installation: { installationId: 'two' } });
+  const [a, b] = users.map(user => link(user, START));
+  port.json.clearInstallationStorage(users[0]);
+  assert.equal(state(), bytes({ one: { ...a, telegramUserId: null, storageChatId: null, storageChatTitle: null }, two: b }));
+  port.json.rebindInstallationStorage({ ...users[0], username: 'renamed', storageChatId: '-1005', storageChatTitle: 'New' });
+  assert.equal(state(), bytes({
+    one: { ...a, beatgalerUsername: 'renamed', telegramUserId: -1005, storageChatId: -1005, storageChatTitle: 'New' }, two: b,
+  }));
+});
+
+test('un solo dueño: el conflicto no deja sesión ni cambia el vínculo; una cuenta borrada no es dueña', async t => {
+  const { sessions, port, saveAccounts, state } = fixture(t);
+  const { installations } = sessions;
+  const token = await sessions.issue({ userId: 'usr_a', installation: { installationId: 'one' } });
+  const hash = sha256String(token);
+  const saved = state();
+  await assert.rejects(sessions.issue({ userId: 'usr_b', installation: { installationId: 'one' } }), CONFLICT);
+  assert.deepEqual(Object.keys(port.json.records()), [hash]);
+  const other = sha256String(await sessions.issue({ userId: 'usr_b' }));
+  await assert.rejects(installations.link({ userId: 'usr_b', sessionHash: other, installation: { installationId: 'one' } }), CONFLICT);
+  for (const input of [{ userId: 'usr_a', sessionHash: 'revoked' }, { userId: 'usr_b', sessionHash: hash }]) {
+    await assert.rejects(installations.link({ ...input, installation: { installationId: 'free' } }), INVALID);
+    await assert.rejects(installations.unlink({ ...input, installationId: 'one' }), INVALID);
+  }
+  assert.equal(state(), saved);
+  assert.equal(await installations.owner('one'), 'usr_a');
+  assert.deepEqual(await installations.list('usr_a'), ['one']);
+  assert.deepEqual(await installations.list('usr_b'), []);
+
+  saveAccounts(users.slice(1));
+  assert.equal(await installations.owner('one'), null);
+  await installations.link({ userId: 'usr_b', sessionHash: other, installation: { installationId: 'one' } });
+  assert.equal(await installations.owner('one'), 'usr_b');
+});
+
+test('las reservas tienen token y plazo, y todas las operaciones del puerto existen', async t => {
+  const { clock, sessions, port, state } = fixture(t);
+  assert.deepEqual(Object.keys(port.installations).sort(), [...INSTALLATION_OPERATIONS].sort());
+  const { installations } = sessions;
+  const mine = { installationId: 'one', token: 'signup:1', ttlMs: 1000 };
+  const rival = { installationId: 'one', token: 'oauth:2', ttlMs: 1000 };
+  const session = sha256String(await sessions.issue({ userId: 'usr_b' }));
+  assert.equal(await installations.reserve(mine), 'reserved');
+  assert.equal(await installations.reserve(mine), 'reserved', 'el mismo token es reentrante');
+  assert.equal(await installations.reserve(rival), 'busy');
+  await assert.rejects(installations.renew(rival), BUSY);
+  assert.equal(await installations.release(rival), false);
+  await assert.rejects(installations.link({ userId: 'usr_b', sessionHash: session, installation: { installationId: 'one' } }), BUSY);
+  for (const token of [undefined, null, '', rival.token]) {
+    await assert.rejects(installations.linkNewAccount({ userId: 'usr_a', installation: { installationId: 'one', token } }), BUSY);
+  }
+  clock.now += 900;
+  await installations.renew(mine);
+  clock.now += 900;
+  assert.equal(await installations.reserve(rival), 'busy', 'la renovación alarga el plazo');
+  clock.now += 100;
+  await assert.rejects(installations.renew(mine), BUSY);
+  assert.equal(await installations.reserve(rival), 'reserved');
+  assert.equal(await installations.release(mine), false, 'un token antiguo no libera la reserva nueva');
+  await assert.rejects(installations.linkNewAccount({ userId: 'usr_a', installation: mine }), BUSY);
+  assert.throws(state, { code: 'ENOENT' });
+
+  await installations.linkNewAccount({ userId: 'usr_b', installation: rival });
+  assert.equal(await installations.reserve({ ...mine, userId: 'usr_b' }), 'owned');
+  assert.equal(await installations.reserve({ ...mine, userId: null }), 'conflict');
+  await installations.renew({ ...mine, userId: 'usr_b' });
+  await assert.rejects(installations.renew({ ...mine, userId: 'usr_a' }), BUSY);
+  assert.equal(await installations.release(rival), false, 'el vínculo consume la reserva');
+});

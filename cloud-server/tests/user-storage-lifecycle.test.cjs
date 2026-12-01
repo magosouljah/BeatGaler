@@ -68,6 +68,19 @@ function harness(overrides = {}) {
   }
 
   {
+    // The check runs right before the external effect. If it fails, nothing is created and a later call can try again.
+    const { calls, lifecycle } = harness();
+    const user = { id: "guarded", username: "guarded", storageChatId: null };
+    const lost = new Error("reservation lost");
+    await assert.rejects(lifecycle.ensureAssigned(user, { beforeCreate: async () => { throw lost; } }), error => error === lost);
+    assert.deepEqual(calls, []);
+    assert.equal(user.storageChatId, null);
+    await lifecycle.ensureAssigned(user, { beforeCreate: async () => { calls.push(["check"]); } });
+    assert.deepEqual(calls.slice(0, 2), [["check"], ["create", "guarded", "guarded"]]);
+    await lifecycle.ensureAssigned(user, { beforeCreate: async () => assert.fail("no group to create") });
+  }
+
+  {
     let release;
     const gate = new Promise(resolve => { release = resolve; });
     let creates = 0;

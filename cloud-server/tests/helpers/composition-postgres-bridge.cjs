@@ -27,13 +27,12 @@ function preparePostgresBridgeForJsonCloud() {
 
 // Compone el server.js real con el puerto de sesiones de PostgreSQL sobre `pool` (doble) y la cola, el veneno y el espejo
 // heredados. Con `barrier`, también la barrera HTTP. Debe llamarse en `prepare` y devuelve cómo restaurarlo todo.
-function prepareSessionCutover(stateDir, { pool, barrier = false, onRuntime = () => {} }) {
+function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersistent = {}, beforeProviderWrite = () => {}, onRuntime = () => {} }) {
   const fs = require('node:fs');
   const path = require('node:path');
   const express = require('express');
   const cutover = require('../../control-plane-cutover-runtime');
   const { installExpressDurabilityBarrier } = require('../../control-plane-json-compat');
-  const { createPostgresInstallationWriter } = require('../../identity-installation-writer');
   const { createPostgresSessionPort } = require('../../identity-store');
   const { installMultiprocessAuthSnapshotCompatibility } = require('../../postgres-auth-multiprocess-compat');
   const { PostgresControlPlaneRuntime } = require('../../postgres-control-plane-runtime');
@@ -50,14 +49,12 @@ function prepareSessionCutover(stateDir, { pool, barrier = false, onRuntime = ()
     await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
     uninstall = bridge.install({
       fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),
-      initialAuth, initialPersistent: {},
-      saveInstallations: createPostgresInstallationWriter(runtime),
+      initialAuth, initialPersistent,
     });
     if (barrier) uninstallBarrier = installExpressDurabilityBarrier(express, runtime, { logger: { error() {} } });
     onRuntime(runtime);
     return {
-      ...config, readIdentity: uninstall.readIdentity, writeIdentityProviders: uninstall.commitAuth,
-      writeIdentityInstallations: uninstall.commitInstallations,
+      ...config, readIdentity: uninstall.readIdentity, writeIdentityProviders() { beforeProviderWrite(); return uninstall.commitAuth(); },
       identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush() }),
     };
   };

@@ -2,6 +2,7 @@
 
 const { randomBytes } = require('node:crypto');
 const { sha256String } = require('./auth-helpers');
+const { INSTALLATION_ERRORS, bindInstallation, readOwner, unbindInstallation } = require('./identity-installations');
 const { requireRowCount, userWitness } = require('./identity-transaction');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -9,12 +10,14 @@ const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
 const COMMAND_ERRORS = new Set([
   INVALID, 'IDENTITY_COMMIT_INDETERMINATE', 'IDENTITY_TX_ABORTED',
-  'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE',
+  'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE', ...INSTALLATION_ERRORS,
 ]);
 
+// `i` matches only while the session's user owns the session's installation.
 const LIVE_SESSION = `
   FROM auth_sessions AS s
   JOIN users AS u ON u.id = s.user_id
+  LEFT JOIN account_installations AS i ON i.installation_id = s.installation_id AND i.user_id = s.user_id
   WHERE s.expires_at > statement_timestamp()
     AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = u.id)`;
 
@@ -32,8 +35,11 @@ function createIdentitySessions({ pool, transactions }) {
     }
   }
 
+  // `installation_id` is the session's installation, or null if it has none. `installation_linked_at` is null unless the
+  // session's user owns that installation.
   function resolve(sessionHash) {
-    return read(`SELECT s.user_id, s.expires_at, u.username, u.username_source, u.email
+    return read(`SELECT s.user_id, s.expires_at, u.username, u.username_source, u.email,
+        s.installation_id, i.linked_at AS installation_linked_at
       ${LIVE_SESSION} AND s.session_key_hash = $1`, [sessionHash]).then(rows => rows[0] ?? null);
   }
 
@@ -42,18 +48,21 @@ function createIdentitySessions({ pool, transactions }) {
       ${LIVE_SESSION} AND s.user_id = $1 ORDER BY s.created_at DESC`, [userId]);
   }
 
-  async function command(userId, { newHash, credential, missingUser }, work) {
+  async function isLive(tx, userId, sessionHash, installationId = null) {
+    const { rowCount } = await tx.query(`SELECT 1 ${LIVE_SESSION} AND s.session_key_hash = $1 AND s.user_id = $2
+      AND ($3::text IS NULL OR (s.installation_id = $3 AND i.user_id = s.user_id))`,
+    [sessionHash, userId, installationId]);
+    return rowCount === 1;
+  }
+
+  // After an uncertain COMMIT, the witness transaction must also `confirm` what the command promises to its caller.
+  async function command(userId, { credential, missingUser, confirm }, work) {
     const witness = userWitness(userId);
     const readCommandId = witness.read;
-    if (newHash) {
+    if (confirm) {
       witness.read = async tx => {
         const id = await readCommandId(tx);
-        if (id === tx.commandId) {
-          const { rowCount } = await tx.query(`SELECT 1 ${LIVE_SESSION}
-            AND s.session_key_hash = $1 AND s.user_id = $2`, [newHash, userId]);
-          if (rowCount === 1) return id;
-        }
-        return null;
+        return id === tx.commandId && await confirm(tx) ? id : null;
       };
     }
     try {
@@ -85,17 +94,55 @@ function createIdentitySessions({ pool, transactions }) {
     throw failure(INVALID);
   }
 
-  // A caller that verified a password supplies its KDF snapshot as { hash, salt, algorithm }.
-  async function issue({ userId, credential }) {
-    // Same format as createAuthSessionIssuer in identity-store.js.
+  // A caller that verified a password supplies its KDF snapshot as { hash, salt, algorithm }. With `installation`
+  // ({ installationId, token }), the link and the session share one COMMIT. `beforeCommit` can still abort both.
+  async function issue({ userId, credential, installation, beforeCommit }) {
     const token = randomBytes(32).toString('base64url');
     const newHash = sha256String(token);
-    await command(userId, { newHash, credential, missingUser: invalidSession }, async tx => {
-      requireRowCount(await tx.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at)
-        VALUES ($1, $2, statement_timestamp(), statement_timestamp() + interval '1 millisecond' * $3::double precision)`,
-      [newHash, userId, SESSION_TTL_MS]), 1);
+    const installationId = installation ? installation.installationId : null;
+    const confirm = tx => isLive(tx, userId, newHash, installationId);
+    await command(userId, { credential, missingUser: invalidSession, confirm }, async tx => {
+      if (installation) await bindInstallation(tx.query, { ...installation, userId });
+      requireRowCount(await tx.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at, installation_id)
+        VALUES ($1, $2, statement_timestamp(), statement_timestamp() + interval '1 millisecond' * $3::double precision, $4)`,
+      [newHash, userId, SESSION_TTL_MS, installationId]), 1);
+      beforeCommit?.();
     });
     return token;
+  }
+
+  // Links the installation to the user of a session that is still live, and makes it that session's installation.
+  function link({ userId, sessionHash, installation }) {
+    const confirm = tx => isLive(tx, userId, sessionHash, installation.installationId);
+    return command(userId, { missingUser: invalidSession, confirm }, async tx => {
+      await bindInstallation(tx.query, { ...installation, userId });
+      // This locks the session row, so even a DELETE that does not lock the user cannot finish before this COMMIT.
+      const { rowCount } = await tx.query(`UPDATE auth_sessions SET installation_id = $3
+        WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()`,
+      [userId, sessionHash, installation.installationId]);
+      if (rowCount !== 1) invalidSession();
+    });
+  }
+
+  // A signup has no session yet, so only its reservation, or the link it already made, authorizes this one.
+  function linkNewAccount({ userId, installation }) {
+    const { installationId } = installation;
+    const confirm = async tx => await readOwner(tx.query, installationId) === userId;
+    return command(userId, { missingUser: invalidSession, confirm },
+      // Without a token, bindInstallation would take a free installation.
+      tx => bindInstallation(tx.query, { installationId, token: installation.token ?? '', userId }));
+  }
+
+  // Returns false when this user no longer owned the installation.
+  function unlink({ userId, sessionHash, installationId }) {
+    return command(userId, { missingUser: invalidSession }, async tx => {
+      const unlinked = await unbindInstallation(tx.query, { installationId, userId });
+      const { rowCount } = await tx.query(`SELECT 1 FROM auth_sessions
+        WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp() FOR KEY SHARE`,
+      [userId, sessionHash]);
+      if (rowCount !== 1) invalidSession();
+      return unlinked;
+    });
   }
 
   function revokeCapabilities(tx, userId, hash, reason, predicate) {
@@ -104,9 +151,15 @@ function createIdentitySessions({ pool, transactions }) {
       WHERE user_id = $1 AND status IN ('ACTIVE', 'AUTHORIZED') AND ${predicate}`, [userId, hash, reason]);
   }
 
-  // Revocation returns the number of sessions deleted (zero on repetition).
-  function revoke({ userId, sessionHash }) {
+  // Revocation returns the number of sessions deleted (zero on repetition). Only a logout sends `installationId`.
+  function revoke({ userId, sessionHash, installationId }) {
     return command(userId, { missingUser: () => 0 }, async tx => {
+      if (installationId) {
+        // Only the request that ends the session unlinks. A repeated logout must not undo a later sign-in.
+        const { rowCount } = await tx.query('SELECT 1 FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2',
+          [userId, sessionHash]);
+        if (rowCount === 1) await unbindInstallation(tx.query, { installationId, userId });
+      }
       const { rowCount } = await tx.query('DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2',
         [userId, sessionHash]);
       await revokeCapabilities(tx, userId, sessionHash, 'session_revoke_one', 'auth_session_hash = $2');
@@ -127,7 +180,8 @@ function createIdentitySessions({ pool, transactions }) {
   async function rotate({ userId, sessionHash, credential, write }) {
     const token = randomBytes(32).toString('base64url');
     const newHash = sha256String(token);
-    await command(userId, { newHash, credential, missingUser: invalidSession }, async tx => {
+    const confirm = tx => isLive(tx, userId, newHash);
+    await command(userId, { credential, missingUser: invalidSession, confirm }, async tx => {
       const { rowCount } = await tx.query(`UPDATE auth_sessions SET session_key_hash = $3
         WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()`,
       [userId, sessionHash, newHash]);
@@ -138,7 +192,7 @@ function createIdentitySessions({ pool, transactions }) {
     return token;
   }
 
-  return { resolve, issue, revoke, revokeAll, rotate, list };
+  return { resolve, issue, revoke, revokeAll, rotate, list, link, linkNewAccount, unlink };
 }
 
 module.exports = { createIdentitySessions };

@@ -8,11 +8,11 @@ const { createIdentityBridge } = require('../server-core-identity-bridge');
 const MAPS = ['beatGalerUsers', 'beatGalerUsersById'];
 const FUNCTIONS = [
   'normalizeBeatGalerUsername', 'normalizeEmail', 'findUserByEmail', 'generateBeatGalerHandle', 'ensurePlanState',
-  'saveAuthData', 'ensureUserStorage', 'bindInstallationToBeatGalerUser', 'createAuthSession', 'accountPublicPayload',
+  'saveAuthData', 'ensureUserStorage', 'createAuthSession', 'accountPublicPayload',
 ];
 const BRIDGE_API = [
   'userIdByUsername', 'adoptIdentityUser', 'setUsernameByUserId', 'disconnectProviderByUserId', 'adoptOrCreatePasswordUser',
-  'adoptAuthoritativeUser', 'userState', 'ensureStorage', 'bindInstallation', 'createSession', 'publicPayload',
+  'adoptAuthoritativeUser', 'userState', 'ensureStorage', 'createSession', 'publicPayload',
 ];
 
 function completeCore() {
@@ -23,7 +23,7 @@ function completeCore() {
   return core;
 }
 
-test('con core completo devuelve las 11 funciones del puente', () => {
+test('con core completo devuelve las 10 funciones del puente', () => {
   const bridge = createIdentityBridge(completeCore());
   assert.deepEqual(Object.keys(bridge).sort(), [...BRIDGE_API].sort());
   for (const name of BRIDGE_API) assert.equal(typeof bridge[name], 'function', name);
@@ -48,6 +48,17 @@ for (const name of MAPS) {
 
 test('sin argumentos falla con AUTH_BRIDGE_CORE_INCOMPLETE', () => {
   assert.throws(() => createIdentityBridge(), error => error.code === 'AUTH_BRIDGE_CORE_INCOMPLETE');
+});
+
+test('ensureStorage entrega al núcleo la comprobación previa a crear el grupo', async () => {
+  const core = completeCore();
+  const user = { id: 'u1', username: 'abc', storageChatId: '7' };
+  core.beatGalerUsersById.set('u1', user);
+  const calls = [];
+  core.ensureUserStorage = async (...args) => { calls.push(args); };
+  const options = { beforeCreate() {} };
+  await createIdentityBridge(core).ensureStorage('u1', options);
+  assert.deepEqual(calls, [[user, options]]);
 });
 
 test('el puente opera sobre los Map entregados (referencias vivas)', () => {

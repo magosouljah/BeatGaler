@@ -87,7 +87,6 @@ async function withState(authority, exercise, { startupTombstone = false } = {})
         runtime: {
           saveAuthSnapshot(value) { virtualSaves.push(value); },
         },
-        saveInstallations(_previous, value) { virtualSaves.push(value); },
       });
     }
 
@@ -255,10 +254,13 @@ test('postgres bridge fails closed when a caller omits the authority option', ()
       for (const suffix of ['.tmp-1-ab', '.ro-d8-1-ab', '.bak']) {
         assert.throws(() => fs.writeFileSync(`${target}${suffix}`, secret), rejected);
       }
-      fs.writeFileSync(`${target}.tmp`, '{"fixture":true}');
-      fs.renameSync(`${target}.tmp`, target);
-      assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { fixture: true });
     }
+    fs.writeFileSync(`${authPath}.tmp`, '{"fixture":true}');
+    fs.renameSync(`${authPath}.tmp`, authPath);
+    assert.deepEqual(JSON.parse(fs.readFileSync(authPath, 'utf8')), { fixture: true });
+    // E3: las cuentas conservan su escritura virtual; el estado persistente ya no tiene ninguna.
+    for (const target of [persistentPath, `${persistentPath}.tmp`]) assert.throws(() => fs.writeFileSync(target, '{}'), rejected);
+    assert.deepEqual(JSON.parse(fs.readFileSync(persistentPath, 'utf8')), { linkedAccounts: { kept: { apiHash: secret } } });
     assert.deepEqual(savedAuth, [{ fixture: true }]);
     assert.deepEqual(writes, [], 'nothing may reach the original filesystem');
     assert.deepEqual(fs.readdirSync(dir), []);

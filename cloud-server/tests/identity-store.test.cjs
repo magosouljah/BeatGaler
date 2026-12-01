@@ -71,8 +71,7 @@ test('el índice virtual solo se reconstruye al confirmar el archivo de identida
   next.users.push({ id: 'usr_after', email: 'after@example.test', duplicate: true });
   assert.equal((await info()).user.id, 'usr_before');
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(next));
-  fs.writeFileSync(`${persistent}.tmp`, '{}');
-  fs.renameSync(`${persistent}.tmp`, persistent);
+  assert.throws(() => fs.writeFileSync(`${persistent}.tmp`, '{}'), { code: 'CONTROL_PLANE_PHYSICAL_WRITE_BLOCKED' });
   assert.equal((await info()).user.id, 'usr_before');
   assert.equal(virtualIdentity(fs, file), initial);
 

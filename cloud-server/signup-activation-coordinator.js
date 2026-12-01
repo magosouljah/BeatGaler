@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
-const { COMPAT_STATE_KEY } = require('./postgres-control-plane-runtime');
+const { RESERVATION_TTL_MS } = require('./identity-installations');
 
 function coded(message, code, extras = {}) {
   return Object.assign(new Error(message), { code, ...extras });
@@ -53,6 +53,7 @@ function permanentActivationError(error) {
     'AUTH_BRIDGE_USER_ID_CONFLICT',
     'EMAIL_CONFLICT_DURING_ACTIVATION',
     'INSTALLATION_CONFLICT',
+    'INSTALLATION_ID_INVALID',
   ]).has(String(error?.code || ''));
 }
 
@@ -122,7 +123,7 @@ function createSignupActivationCoordinator({
   service,
   getBridge,
   flushAuthority,
-  installationClaimCoordinator = null,
+  installations,
   now = () => Date.now(),
   staleMs = 5 * 60_000,
 } = {}) {
@@ -130,6 +131,8 @@ function createSignupActivationCoordinator({
   if (!service || typeof service.claimActivation !== 'function') throw new Error('Signup activation requires pending signup service.');
   if (typeof getBridge !== 'function') throw new Error('Signup activation requires a server-core bridge resolver.');
   if (typeof flushAuthority !== 'function') throw new Error('Signup activation requires control-plane flush authority.');
+  if (typeof installations?.reserve !== 'function') throw new Error('Signup activation requires the installation authority.');
+  const activationStaleMs = Math.max(60_000, Number(staleMs));
 
   async function activateAccount({ signupId, continuationSecret } = {}) {
     const id = String(signupId || '').trim();
@@ -140,7 +143,7 @@ function createSignupActivationCoordinator({
     const client = await pool.connect();
     const lockKey = `signup-activation:${id}`;
     let activeCommitted = false;
-    let releaseInstallationClaim = null;
+    let reservation = null;
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
       const stateResult = await client.query('SELECT * FROM pending_signups WHERE id=$1 LIMIT 1', [id]);
@@ -165,28 +168,25 @@ function createSignupActivationCoordinator({
         };
       }
 
-      if (pending.installation_id) {
-        if (typeof installationClaimCoordinator?.tryAcquire !== 'function') {
-          throw coded('Installation claim coordination is unavailable.', 'INSTALLATION_CLAIM_UNAVAILABLE');
-        }
-        releaseInstallationClaim = await installationClaimCoordinator.tryAcquire(String(pending.installation_id));
-        if (!releaseInstallationClaim) throw coded('Installation claim is busy.', 'INSTALLATION_CLAIM_BUSY');
-        const binding = await client.query(`
-          SELECT payload->'linkedAccounts'->$2::text AS binding
-          FROM runtime_compat_state WHERE state_key=$1
-        `, [COMPAT_STATE_KEY, String(pending.installation_id)]);
-        const owner = binding.rows[0]?.binding?.beatgalerAccountId;
-        if (binding.rows[0]?.binding && String(owner || '') !== stableUserId(id)) {
-          throw coded('Installation belongs to another account.', 'INSTALLATION_CONFLICT');
-        }
-      }
-
       if (['ACTIVATING','PROVISIONING'].includes(String(pending.status))) {
         const updatedAt = pending.updated_at ? new Date(pending.updated_at).getTime() : 0;
-        if (updatedAt && now() - updatedAt < Math.max(60_000, Number(staleMs))) {
+        if (updatedAt && now() - updatedAt < activationStaleMs) {
           return { status: String(pending.status), signup_pending: true };
         }
         await client.query("UPDATE pending_signups SET status='RETRYABLE',updated_at=now() WHERE id=$1", [id]);
+      }
+
+      // Reserve before creating the account. Two runs of one signup share this token and cannot be told apart, so the
+      // activation lock must outlive the release. A resumed signup may already own the installation.
+      const installationId = String(pending.installation_id || '').trim();
+      if (installationId) {
+        reservation = {
+          installationId, token: `signup:${id}`, userId: stableUserId(id),
+          ttlMs: Math.min(RESERVATION_TTL_MS, activationStaleMs),
+        };
+        const outcome = await installations.reserve(reservation);
+        if (outcome === 'conflict') throw coded('Installation belongs to another account.', 'INSTALLATION_CONFLICT');
+        if (outcome === 'busy') throw coded('Installation claim is busy.', 'INSTALLATION_CLAIM_BUSY');
       }
 
       const claimed = await service.claimActivation({ signupId: id, continuationSecret: continuation });
@@ -243,7 +243,7 @@ function createSignupActivationCoordinator({
         const authoritative = await loadAuthoritativeUser(client, userId);
         if (!authoritative) throw coded('Activation user disappeared before storage provisioning.', 'AUTH_USER_DURABILITY_FAILED');
         bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
-        await bridge.ensureStorage(userId);
+        await bridge.ensureStorage(userId, { beforeCreate: async () => { if (reservation) await installations.renew(reservation); } });
         await flushAuthority();
         const durable = await loadAuthoritativeUser(client, userId);
         if (!durable?.telegram_chat_id) throw coded('Vault was not durable after control-plane flush.', 'AUTH_VAULT_DURABILITY_FAILED');
@@ -255,26 +255,13 @@ function createSignupActivationCoordinator({
       if (!durableVault?.telegram_chat_id) throw coded('Vault is missing after its ledger step.', 'AUTH_VAULT_DURABILITY_FAILED');
       bridge.adoptAuthoritativeUser(authoritativeBridgeInput(durableVault));
 
-      if (pending.installation_id) {
+      if (reservation) {
         await runLedgerStep(client, id, 'installation', async () => {
-          const authoritative = await loadAuthoritativeUser(client, userId);
-          bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
-          await bridge.bindInstallation(userId, String(pending.installation_id));
-          await flushAuthority();
-          const binding = await client.query(`
-            SELECT payload->'linkedAccounts'->$2::text AS binding
-            FROM runtime_compat_state WHERE state_key=$1
-          `, [COMPAT_STATE_KEY, String(pending.installation_id)]);
-          if (String(binding.rows[0]?.binding?.beatgalerAccountId || '') !== userId) {
-            throw coded('Installation claim was not durable.', 'INSTALLATION_DURABILITY_FAILED');
-          }
-          return { user_id: userId, installation_id: String(pending.installation_id) };
+          await installations.linkNewAccount({ userId, installation: { installationId, token: reservation.token } });
+          return { user_id: userId, installation_id: installationId };
         });
-        const durableBinding = await client.query(`
-          SELECT payload->'linkedAccounts'->$2::text AS binding
-          FROM runtime_compat_state WHERE state_key=$1
-        `, [COMPAT_STATE_KEY, String(pending.installation_id)]);
-        if (String(durableBinding.rows[0]?.binding?.beatgalerAccountId || '') !== userId) {
+        // A DONE ledger row skips its work after restart, so check that the link still exists.
+        if (await installations.owner(installationId) !== userId) {
           throw coded('Installation claim is missing after its ledger step.', 'INSTALLATION_DURABILITY_FAILED');
         }
       }
@@ -299,15 +286,16 @@ function createSignupActivationCoordinator({
       }
       throw error;
     } finally {
-      if (releaseInstallationClaim) await releaseInstallationClaim().catch(() => {});
+      // Also after an uncertain reserve. If this fails, the reservation expires or the same signup resumes with it.
+      if (reservation) await installations.release(reservation).catch(() => {});
       try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]); } catch {}
       client.release();
     }
   }
 
-  // Session issuance is deliberately after the durable ACTIVE transition and after releasing the activation and
-  // installation clients, because `issue` waits for legacy writes and acquires its own client. If only session
-  // delivery fails, the account stays ACTIVE and the user can retry verification or sign in with email and password.
+  // Session issuance is deliberately after the durable ACTIVE transition and after releasing the activation client,
+  // because `issue` waits for legacy writes and acquires its own client. If only session delivery fails, the account stays
+  // ACTIVE and the user can retry verification or sign in with email and password.
   async function activate(input) {
     const result = await activateAccount(input);
     if (result.signup_pending !== false) return result; // This attempt did not activate the account.

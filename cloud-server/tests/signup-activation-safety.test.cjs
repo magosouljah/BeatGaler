@@ -236,7 +236,6 @@ async function main() {
         localUser.vault_title = 'faultuser [BG:test]';
         localUser.vault_created_at = new Date();
       },
-      bindInstallation() { throw new Error('no installation expected'); },
       createSession() {
         assert.equal(client.borrowed, 0, 'session issuance must not hold the activation client');
         throw Object.assign(new Error('session delivery fault'), { code: 'FAULT_AFTER_ACTIVE' });
@@ -247,11 +246,12 @@ async function main() {
       if (!localUser) return;
       durableUser = { ...localUser };
     }
+    const deps = { pool, service, getBridge: () => bridge, flushAuthority };
+    assert.throws(() => createSignupActivationCoordinator(deps), /installation authority/);
+    const unused = async () => assert.fail('a signup without an installation must not use the authority');
     const coordinator = createSignupActivationCoordinator({
-      pool,
-      service,
-      getBridge: () => bridge,
-      flushAuthority,
+      ...deps,
+      installations: { owner: unused, reserve: unused, renew: unused, release: unused, linkNewAccount: unused },
       now: () => Date.parse('2026-10-21T00:10:00.000Z'),
     });
 

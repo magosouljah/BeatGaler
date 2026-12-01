@@ -279,7 +279,7 @@ test('server.js entrega los dos pools distintos a sus consumidores y los cierra'
   const configure = name => options => { configured.set(name, options); return { ready: true }; };
   const mocks = {
     dotenv: { config() {} },
-    './runtime-env': { getRuntimeEnv: () => ({ ...env, BEATGALER_POSTGRES_POOL_MAX: '2' }), serverEnv: { billingProviderEnvironment: () => 'sandbox' } },
+    './runtime-env': { getRuntimeEnv: () => ({ ...env, BEATGALER_POSTGRES_POOL_MAX: '2' }), serverEnv: { billingProviderEnvironment: () => 'sandbox', isProduction() { throw stop; } } },
     './state-dir': { assertProductionStateDir() {} },
     './account-route-guards': { createGuardContext: () => ({}) },
     './runtime-operability': { installRuntimeOperability() {}, configureRuntimeDependencies: configure('operability') },
@@ -302,7 +302,6 @@ test('server.js entrega los dos pools distintos a sus consumidores y los cierra'
     './billing-webhook-runtime': { configure: configure('webhook'), current() {} },
     './billing-lifecycle-runtime': { configure() { return { ready: true }; }, async stop() {} },
     './billing-reconciliation-runtime': { configure: configure('reconciliation'), async stop() {} },
-    './postgres-installation-claim-coordinator': { createPostgresInstallationClaimCoordinator() { throw stop; } },
   };
   const original = Module._load;
   const passthrough = new Set(['./postgres-bootstrap', './postgres-runtime-config']);

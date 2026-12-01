@@ -7,6 +7,7 @@ const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
+const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 
 test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () => {
   const masterStarted = Promise.withResolvers();
@@ -109,7 +110,10 @@ test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () =
             if (this.req.path === '/auth/login') responsesStarted += 1;
             return originalSend.call(this, body);
           };
-          return { ...config, readIdentity: uninstall.readIdentity, writeIdentityVault: uninstall.commitAuth };
+          return {
+            ...config, readIdentity: uninstall.readIdentity, writeIdentityVault: uninstall.commitAuth,
+            identitySessions: createMemorySessionPort(),
+          };
         };
       },
       restoreState(stateDir) {

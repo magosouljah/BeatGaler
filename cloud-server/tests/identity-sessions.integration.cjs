@@ -112,6 +112,24 @@ function loseCommitAck(pool, afterApplied = async () => {}) {
   return harness;
 }
 
+// El COMMIT nunca llega a PostgreSQL. El ejecutor debe destruir el cliente, que revierte.
+function dropCommit(pool) {
+  let lost = false;
+  return { get lost() { return lost; }, async connect() {
+    const client = await pool.connect();
+    return {
+      on: client.on.bind(client),
+      removeListener: client.removeListener.bind(client),
+      release: client.release.bind(client),
+      async query(sql) {
+        if (sql !== 'COMMIT' || lost) return client.query(sql);
+        lost = true;
+        throw Object.assign(new Error('COMMIT no enviado'), { code: 'ECONNRESET' });
+      },
+    };
+  } };
+}
+
 async function seedUser(pool, credential) {
   const id = `sessions_${randomUUID()}`;
   await pool.query(`INSERT INTO users (id, username, email, password_hash, password_salt, password_hash_algorithm, username_source)
@@ -156,7 +174,7 @@ test('autoridad de sesiones entre dos pools de PostgreSQL efímero', { timeout: 
     const hash = sha256String(await A.issue({ userId }));
     const resolved = await B.resolve(hash);
     assert.deepEqual(resolved, { user_id: userId, username: userId, username_source: 'beatgaler', email: `${userId}@example.test`,
-      expires_at: resolved.expires_at });
+      expires_at: resolved.expires_at, installation_id: null, installation_linked_at: null });
     const [{ created_at, expires_at }] = await B.list(userId);
     assert.equal(expires_at - created_at, 30 * 24 * 60 * 60 * 1000);
     assert.deepEqual(expires_at, resolved.expires_at);
@@ -339,6 +357,169 @@ test('autoridad de sesiones entre dos pools de PostgreSQL efímero', { timeout: 
       if (mode === 'confirmed') assert.ok(await B.resolve(sha256String(await result)));
       else await assert.rejects(result, INDETERMINATE);
       assert.ok(lost.lost);
+    }
+  });
+
+  const newInstallation = () => ({ installationId: `install_${randomUUID()}` });
+  const ownerOf = async ({ installationId }) => (await a.query(
+    'SELECT user_id FROM account_installations WHERE installation_id=$1', [installationId])).rows[0]?.user_id ?? null;
+
+  await t.test('E3: la consulta de la sesión distingue sin instalación, instalación propia y sin dueño autorizado', async () => {
+    const userId = await seedUser(a);
+    const rival = await seedUser(a);
+    const installation = newInstallation();
+    const fields = async hash => {
+      const { installation_id: id, installation_linked_at: linkedAt } = await B.resolve(hash);
+      return [id, linkedAt instanceof Date];
+    };
+    const unbound = sha256String(await A.issue({ userId }));
+    const bound = sha256String(await A.issue({ userId, installation }));
+    assert.deepEqual(await fields(unbound), [null, false]);
+    assert.deepEqual(await fields(bound), [installation.installationId, true]);
+    assert.equal(await A.unlink({ userId, sessionHash: bound, ...installation }), true);
+    assert.deepEqual(await fields(bound), [installation.installationId, false]);
+    const other = sha256String(await A.issue({ userId: rival, installation }));
+    assert.deepEqual(await fields(bound), [installation.installationId, false], 'el dueño es otro');
+    assert.deepEqual(await fields(other), [installation.installationId, true]);
+    await a.query(`INSERT INTO account_installations (installation_id, reserved_by, reserved_until)
+      VALUES ($1, 'signup:unit', now() + interval '1 minute')`, [`${installation.installationId}_reserved`]);
+    await a.query('UPDATE auth_sessions SET installation_id=$2 WHERE session_key_hash=$1', [bound, `${installation.installationId}_reserved`]);
+    assert.deepEqual(await fields(bound), [`${installation.installationId}_reserved`, false], 'una reserva no es un vínculo');
+  });
+
+  await t.test('E3: login y vínculo son atómicos: conflicto, reserva ajena, fallo o clave cambiada no dejan nada', async () => {
+    const userId = await seedUser(a);
+    const rival = await seedUser(a);
+    const taken = newInstallation();
+    await A.issue({ userId: rival, installation: taken });
+    const reserved = newInstallation();
+    await a.query(`INSERT INTO account_installations (installation_id, reserved_by, reserved_until)
+      VALUES ($1, 'oauth:unit', now() + interval '1 minute')`, [reserved.installationId]);
+    const free = newInstallation();
+    const failing = authority(a, async () => { throw new Error('fallo antes de COMMIT'); });
+    for (const [run, code] of [
+      [() => B.issue({ userId, installation: taken }), 'INSTALLATION_CONFLICT'],
+      [() => B.issue({ userId, installation: reserved }), 'INSTALLATION_CLAIM_BUSY'],
+      [() => B.issue({ userId, installation: { ...free, token: 'oauth:other' } }), 'INSTALLATION_RESERVATION_LOST'],
+      [() => failing.issue({ userId, installation: free }), 'IDENTITY_TX_ABORTED'],
+      [() => B.issue({ userId, installation: free, credential: { hash: 'x', salt: 'x', algorithm: 'x' } }), INVALID.code],
+      [() => B.issue({ userId, installation: free, beforeCommit() { throw Object.assign(new Error('x'), INVALID); } }), INVALID.code],
+    ]) await assert.rejects(run(), { code });
+    assert.deepEqual(await A.list(userId), []);
+    assert.equal(await ownerOf(taken), rival);
+    assert.equal((await a.query('SELECT reserved_by FROM account_installations WHERE installation_id=$1', [reserved.installationId])).rows[0].reserved_by, 'oauth:unit');
+    assert.equal((await a.query('SELECT 1 FROM account_installations WHERE installation_id=$1', [free.installationId])).rowCount, 0);
+  });
+
+  await t.test('E3: dos usuarios a la vez: gana el primer COMMIT y el otro no deja vínculo ni sesión', async () => {
+    for (const abort of [false, true]) {
+      const [first, second] = [await seedUser(a), await seedUser(a)];
+      const installation = newInstallation();
+      const ready = gate();
+      const release = gate();
+      const held = authority(a, async () => {
+        ready.open();
+        await release.wait;
+        if (abort) throw new Error('el primero revierte');
+      });
+      const [x, y] = await race(() => held.issue({ userId: first, installation }), () => B.issue({ userId: second, installation }),
+        a, b, ready.wait, release.open);
+      assert.equal(x.error?.code, abort ? 'IDENTITY_TX_ABORTED' : undefined);
+      assert.equal(y.error?.code, abort ? undefined : 'INSTALLATION_CONFLICT');
+      assert.equal(await ownerOf(installation), abort ? second : first);
+      assert.equal((await A.list(first)).length, abort ? 0 : 1);
+      assert.equal((await A.list(second)).length, abort ? 1 : 0);
+    }
+  });
+
+  await t.test('E3: link y unlink revalidan la sesión, también frente a un borrado que no bloquea al usuario', async () => {
+    const deleteSession = hash => b.query('DELETE FROM auth_sessions WHERE session_key_hash=$1', [hash]);
+    for (const command of ['link', 'unlink']) {
+      const userId = await seedUser(a);
+      const installation = newInstallation();
+      const run = (sessions, sessionHash) => (command === 'link'
+        ? sessions.link({ userId, sessionHash, installation })
+        : sessions.unlink({ userId, sessionHash, ...installation }));
+      const prepare = async () => {
+        const hash = sha256String(await A.issue({ userId, ...(command === 'unlink' && { installation }) }));
+        if (command === 'link') await a.query('DELETE FROM account_installations WHERE installation_id=$1', [installation.installationId]);
+        return hash;
+      };
+      // El comando va primero: el borrado espera a su COMMIT.
+      let hash = await prepare();
+      const held = pauseCommit(a);
+      const [changed, deleted] = await race(() => run(held.sessions, hash), () => deleteSession(hash), a, b, held.ready, held.release);
+      assert.ifError(changed.error);
+      assert.equal(deleted.value?.rowCount, 1);
+      assert.equal(await ownerOf(installation), command === 'link' ? userId : null);
+
+      // El borrado va primero: el comando espera la fila, ya no la encuentra y revierte el vínculo.
+      hash = await prepare();
+      const before = await ownerOf(installation);
+      const client = await a.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM auth_sessions WHERE session_key_hash=$1', [hash]);
+        const late = settlement(run(B, hash));
+        await waitForLock(a, b);
+        await client.query('COMMIT');
+        assert.equal((await late).error?.code, INVALID.code);
+      } finally {
+        client.release();
+      }
+      assert.equal(await ownerOf(installation), before);
+      assert.equal(before, command === 'link' ? null : userId);
+    }
+  });
+
+  await t.test('E3: logout quita la sesión y solo su vínculo; repetido, no toca el de una entrada posterior', async () => {
+    const userId = await seedUser(a);
+    const rival = await seedUser(a);
+    const installation = newInstallation();
+    const first = sha256String(await A.issue({ userId, installation }));
+    const cap = await capability(a, userId, first);
+    const failing = authority(a, async () => { throw new Error('fallo antes de COMMIT'); });
+    await assert.rejects(failing.revoke({ userId, sessionHash: first, ...installation }), { code: 'IDENTITY_TX_ABORTED' });
+    assert.ok(await B.resolve(first));
+    assert.equal(await ownerOf(installation), userId);
+    assert.equal((await cap()).status, 'ACTIVE');
+    assert.equal(await B.revoke({ userId, sessionHash: first, ...installation }), 1);
+    assert.equal(await ownerOf(installation), null);
+    await assertRevoked(cap, 'session_revoke_one');
+
+    const second = sha256String(await A.issue({ userId, installation }));
+    assert.equal(await B.revoke({ userId, sessionHash: first, ...installation }), 0);
+    assert.equal(await ownerOf(installation), userId);
+    await A.unlink({ userId, sessionHash: second, ...installation });
+    await A.issue({ userId: rival, installation });
+    assert.equal(await B.revoke({ userId, sessionHash: second, ...installation }), 1);
+    assert.equal(await ownerOf(installation), rival);
+  });
+
+  await t.test('E3: con el acuse perdido, el testigo exige también el vínculo; un COMMIT no aplicado no deja nada', async () => {
+    const unlinkRow = ({ installationId }) => b.query('DELETE FROM account_installations WHERE installation_id=$1', [installationId]);
+    for (const command of ['issue', 'link', 'linkNewAccount']) {
+      for (const mode of ['confirmed', 'unlinked', 'new-command', 'not-applied']) {
+        const userId = await seedUser(a);
+        const installation = newInstallation();
+        const sessionHash = sha256String(await A.issue({ userId }));
+        if (command === 'linkNewAccount') {
+          installation.token = `signup:${randomUUID()}`;
+          await a.query(`INSERT INTO account_installations (installation_id, reserved_by, reserved_until)
+            VALUES ($1, $2, now() + interval '1 minute')`, [installation.installationId, installation.token]);
+        }
+        const lost = mode === 'not-applied' ? dropCommit(a) : loseCommitAck(a, async () => {
+          if (mode === 'unlinked') await unlinkRow(installation);
+          if (mode === 'new-command') await B.revokeAll({ userId, exceptHash: sessionHash });
+        });
+        const sessions = createIdentitySessions({ pool: a, transactions: createIdentityTransactions({ pool: lost }) });
+        const run = sessions[command]({ userId, sessionHash, installation });
+        if (mode === 'confirmed') await run;
+        else await assert.rejects(run, INDETERMINATE, `${command}/${mode}`);
+        assert.ok(lost.lost);
+        assert.equal(await ownerOf(installation), ['confirmed', 'new-command'].includes(mode) ? userId : null, `${command}/${mode}`);
+        if (mode === 'not-applied') assert.equal((await A.list(userId)).length, 1);
+      }
     }
   });
 });

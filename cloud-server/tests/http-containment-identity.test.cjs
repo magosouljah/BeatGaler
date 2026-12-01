@@ -10,8 +10,8 @@ const { createHttpContainment } = require('../http-containment');
 const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
 const { IdentitySnapshot, virtualIdentity } = require('../identity-store');
 const { createAccountLifecycleRuntime } = require('../account-lifecycle');
-const { SESSION_TTL_MS } = require('../session-authority');
-const { resolveRequest } = require('./helpers/session-fixtures.cjs');
+const { createMemorySessionPort, resolveRequest } = require('./helpers/session-fixtures.cjs');
+const { createSessionAuthority } = require('../session-authority');
 
 const now = 1_800_000_000_000;
 const token = 'containment-token';
@@ -25,7 +25,7 @@ function store(userId, email, { expiresAt = now + 1000, extraUsers = [] } = {}) 
   };
 }
 
-function fixture(t, { virtual, initial = store('usr_a', 'A@Example.test'), readIdentity } = {}) {
+function fixture(t, { virtual, initial = store('usr_a', 'A@Example.test'), readIdentity, sessions } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-containment-id-'));
   const file = accountsDataPath(dir);
   const persistent = path.join(dir, 'cloud-data.json');
@@ -41,7 +41,7 @@ function fixture(t, { virtual, initial = store('usr_a', 'A@Example.test'), readI
     fs.writeFileSync(file, JSON.stringify(initial));
     fs.writeFileSync(persistent, JSON.stringify(cloud));
   }
-  const containment = createHttpContainment({ dataDir: dir, env: {}, now: () => now, readIdentity: readIdentity ?? uninstall?.readIdentity });
+  const containment = createHttpContainment({ dataDir: dir, env: {}, now: () => now, readIdentity: readIdentity ?? uninstall?.readIdentity, ...(sessions && { sessions }) });
   // Devuelve la función que publica el cambio (en virtual, el rename confirma).
   const commit = value => {
     if (virtual) {
@@ -65,8 +65,6 @@ function response() {
   res.once = () => {};
   return res;
 }
-
-const confirmed = { hash, userId: 'usr_a', expiresAt: now + 500 };
 
 for (const virtual of [true, false]) {
   const mode = virtual ? 'virtual' : 'json';
@@ -113,7 +111,7 @@ for (const virtual of [true, false]) {
     const extra = [{ id: 'usr_c', email: 'c@example.test', providers: { x: { id: 'px' } } }];
     const f = fixture(t, { virtual, initial: store('usr_a', 'A@Example.test', { extraUsers: extra }) });
     const good = f.containment.authorizeSessionInstallation(await f.signed(), response());
-    assert.equal(good.account.beatgalerAccountId, 'usr_a');
+    assert.deepEqual([good.installationId, good.tenantId], [INSTALLATION, 'usr_a']);
 
     // findLoginUser: el correo se normaliza; otro dueño de la instalación => 403.
     let res = response(); let nexted = false;
@@ -126,10 +124,10 @@ for (const virtual of [true, false]) {
 
     // guardOAuthStart sin token: el dueño debe tener el proveedor vinculado.
     res = response(); nexted = false;
-    f.containment.guardOAuthStart({ headers: {}, body: { beatgalerUserId: INSTALLATION, provider: 'x' } }, res, () => { nexted = true; });
+    await f.containment.guardOAuthStart({ headers: {}, body: { beatgalerUserId: INSTALLATION, provider: 'x' } }, res, () => { nexted = true; });
     assert.equal(nexted, true);
     res = response(); nexted = false;
-    f.containment.guardOAuthStart({ headers: {}, body: { beatgalerUserId: INSTALLATION, provider: 'google' } }, res, () => { nexted = true; });
+    await f.containment.guardOAuthStart({ headers: {}, body: { beatgalerUserId: INSTALLATION, provider: 'google' } }, res, () => { nexted = true; });
     assert.equal(res.statusCode, 403);
     assert.equal(nexted, false);
 
@@ -147,53 +145,6 @@ for (const virtual of [true, false]) {
     assert.equal(nexted, true);
   });
 
-  test(`bindSessionInstallation rechaza una sesión de otro usuario y no escribe bindings (${mode})`, async t => {
-    const extra = [{ id: 'usr_a', email: 'a@example.test', providers: {} }];
-    const f = fixture(t, { virtual, initial: store('usr_c', 'c@example.test', { extraUsers: extra }) });
-    assert.equal(f.containment.bindSessionInstallation({ ...confirmed, userId: 'usr_c' }, INSTALLATION), false);
-    // La sesión es de usr_c y la respuesta de usr_a (dueño de la instalación): no se vincula.
-    const req = await f.signed({ body: { beatgalerUserId: INSTALLATION } });
-    const res = response();
-    f.containment.bindSessionOnSuccess(req, res, () => {});
-    res.json({ token, user: { id: 'usr_a' } });
-    assert.equal(fs.existsSync(path.join(f.dir, 'authz-session-bindings.json')), false);
-  });
-
-  test(`bindSessionInstallation exige sesión del propietario esperado (${mode})`, async t => {
-    const f = fixture(t, { virtual });
-    assert.equal(f.containment.bindSessionInstallation(confirmed, INSTALLATION), true);
-    assert.equal(f.containment.bindSessionInstallation({ ...confirmed, userId: 'usr_b' }, INSTALLATION), false);
-    assert.equal(f.containment.bindSessionInstallation(null, INSTALLATION), false);
-
-    const bindings = () => JSON.parse(fs.readFileSync(path.join(f.dir, 'authz-session-bindings.json'), 'utf8'));
-    const bind = async payload => {
-      const res = response();
-      f.containment.bindSessionOnSuccess(await f.signed({ body: { beatgalerUserId: INSTALLATION } }), res, () => {});
-      res.json(payload);
-    };
-    // La sesión es de usr_a y la respuesta de otra cuenta: no cambia el vínculo.
-    const before = bindings();
-    await bind({ user: { id: 'usr_b' } });
-    assert.deepEqual(bindings(), before);
-    // Sesión de la petición: usa el dueño y el vencimiento de su fila.
-    await bind({ user: { id: 'usr_a' } });
-    assert.deepEqual(bindings()[hash], { installationId: INSTALLATION, tenantId: 'usr_a', boundAt: now, expiresAt: now + 1000 });
-    // Tras una rotación, la respuesta repite el alias presentado: el vínculo sigue en el hash interno, con el plazo de PG.
-    const alias = 'sessr_presented-alias';
-    const rotated = await f.signed({ body: { beatgalerUserId: INSTALLATION } });
-    rotated.beatgalerSessionSecurity = { ...rotated.beatgalerSessionSecurity, presentedToken: alias, rotated: true };
-    const saved = Object.keys(bindings());
-    const aliasResponse = response();
-    f.containment.bindSessionOnSuccess(rotated, aliasResponse, () => {});
-    aliasResponse.json({ token: alias, user: { id: 'usr_a' } });
-    assert.deepEqual(Object.keys(bindings()), saved);
-    assert.equal(bindings()[sha256String(alias)], undefined);
-    assert.equal(bindings()[hash].expiresAt, now + 1000);
-    // Sesión nueva: la respuesta contiene su token solo después de confirmarla.
-    await bind({ token: 'issued', user: { id: 'usr_a' } });
-    assert.equal(bindings()[sha256String('issued')].tenantId, 'usr_a');
-    assert.equal(bindings()[sha256String('issued')].expiresAt, now + SESSION_TTL_MS);
-  });
 }
 
 test('authenticate entrega copias aisladas del índice virtual', async t => {
@@ -225,7 +176,11 @@ test('los lectores de cuentas usan el puerto inyectado aunque fs contenga otra i
     copy: () => snapshot.copy(),
     copyUsersWhere: keep => snapshot.copyUsersWhere(keep),
   });
-  const { dir, containment } = fixture(t, { virtual: true, initial, readIdentity });
+  // El dueño sale del puerto de instalaciones, no de `fs`.
+  const port = createMemorySessionPort();
+  port.owners.set(INSTALLATION, 'usr_a');
+  const sessions = createSessionAuthority(port);
+  const { dir, containment } = fixture(t, { virtual: true, initial, readIdentity, sessions });
   const options = { dataDir: dir, env: {}, now: () => now, readIdentity };
 
   // La sesión ya está resuelta (como con PG) y `fs` solo contiene una sesión vencida. La cuenta sale del puerto inyectado.
