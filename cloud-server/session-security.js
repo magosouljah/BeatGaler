@@ -400,6 +400,16 @@ function createSessionSecurityRuntime({
     return nextPayload;
   }
 
+  // The browser session travels only in the HttpOnly cookie. Signup activation also nests the account payload (X125).
+  function cookieSessionPayload(payload, csrf) {
+    const { token: _token, ...body } = payload;
+    if (body.account && typeof body.account === 'object') {
+      const { token: _accountToken, ...account } = body.account;
+      body.account = account;
+    }
+    return { ...body, csrf_token: csrf, session_transport: 'cookie' };
+  }
+
   function decorateResponse(routePath, req, res, next) {
     const originalJson = res.json.bind(res);
     res.json = payload => {
@@ -419,13 +429,11 @@ function createSessionSecurityRuntime({
         saveState();
         if (isWebClient(req)) {
           const csrf = issueBrowserCookies(req, res, returnedToken);
-          nextPayload = { ...nextPayload, csrf_token: csrf, session_transport: 'cookie' };
-          delete nextPayload.token;
+          nextPayload = cookieSessionPayload(nextPayload, csrf);
         }
       } else if (success && routePath === '/auth/session' && isWebClient(req) && req.beatgalerSessionSecurity?.ok) {
         const csrf = issueBrowserCookies(req, res, req.beatgalerSessionSecurity.presentedToken);
-        nextPayload = { ...nextPayload, csrf_token: csrf, session_transport: 'cookie' };
-        delete nextPayload.token;
+        nextPayload = cookieSessionPayload(nextPayload, csrf);
       }
 
       if (success && CLEAR_SESSION_ROUTES.has(routePath) && req.beatgalerSessionSecurity?.ok) {

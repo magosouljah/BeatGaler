@@ -119,6 +119,27 @@ async function main() {
     assert.equal(res.body.session_transport, 'cookie');
   }
 
+  for (const pathName of ['/auth/signup/verify', '/auth/signup/status']) {
+    // X125: la activación devuelve la cuenta en la raíz y dentro de `account`, con el token en ambos sitios.
+    const activation = () => {
+      const account = { ok: true, token: tokenOne, user: { id: 'usr_1' }, plan: { id: 'free' } };
+      return { ok: true, signup_pending: false, status: 'ACTIVE', account, ...account };
+    };
+    const payload = activation();
+    const res = makeRes();
+    runtime.decorateResponse(pathName, baseReq({ pathName, web: true }), res, () => {});
+    res.json(payload);
+    assert.equal(JSON.stringify(res.body).includes(tokenOne), false, `X125: ${pathName} entrega el token a JavaScript`);
+    assert.deepEqual(res.body.account, { ok: true, user: { id: 'usr_1' }, plan: { id: 'free' } });
+    assert.ok(res.getHeader('Set-Cookie').some(value => value.startsWith(`${SESSION_COOKIE}=`)));
+    assert.deepEqual(payload, activation(), 'no se modifica el objeto del llamador');
+
+    const desktop = makeRes();
+    runtime.decorateResponse(pathName, baseReq({ pathName }), desktop, () => {});
+    desktop.json(activation());
+    assert.deepEqual(desktop.body, activation());
+  }
+
   {
     const emailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-email-confirm-cookie-'));
     writeAccounts(emailDir, { [hashOne]: { userId: 'usr_1', createdAt: now - 10_000, expiresAt: now + 100_000 } });
