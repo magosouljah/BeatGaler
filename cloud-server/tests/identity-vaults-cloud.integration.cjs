@@ -41,6 +41,22 @@ async function seedWithGoogle(pool, name) {
   return account;
 }
 
+// Los procesos que tienen (`granted`) o esperan el cerrojo de esa alta.
+const activationLock = async (pool, signup, granted) => (await pool.query(`SELECT l.pid
+  FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS key) AS k
+  WHERE l.locktype = 'advisory' AND l.granted = $2 AND l.objsubid = 1
+    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND l.classid::bigint = ((k.key >> 32) & 4294967295) AND l.objid::bigint = (k.key & 4294967295)`,
+[`signup-activation:${signup.credentials.signup_id}`, granted])).rows;
+// PostgreSQL libera el cerrojo cuando termina la conexión que lo tiene. Además, el alta parece abandonada.
+async function loseActivationLock(pool, signup) {
+  const [{ pid }] = await activationLock(pool, signup, true);
+  assert.deepEqual((await pool.query('SELECT pg_terminate_backend($1) AS ended', [pid])).rows, [{ ended: true }]);
+  await looksAbandoned(pool, signup);
+}
+const looksAbandoned = (pool, signup) => pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1",
+  [signup.credentials.signup_id]);
+
 // Una petición que crea el vault de `account`. `refused` comprueba su respuesta si queda pendiente.
 const entry = {
   login: (cloud, account) => login(cloud, account),
@@ -249,9 +265,11 @@ test('P2 con el pool lleno: vence el plazo, MASTER se cierra, begin confirma des
   await withClouds(async ({ pool, barriers, cloud }) => {
     const account = await seed(pool, 'deadline');
     const busy = [await seedAccount(pool, 'deadline-busy-1', number++), await seedAccount(pool, 'deadline-busy-2', number++)];
-    const a = await cloud('deadline', { poolMax: 2, env: { FIXTURE_CALLBACK_MS: '200' } });
+    const a = await cloud('deadline-a', { poolMax: 2, env: { FIXTURE_CALLBACK_MS: '200' } });
+    const b = await cloud('deadline-b');
     const searched = barriers.hold(`searched:${account.id}`);
     const sealed = barriers.hold(`sealed:${account.id}`);
+    const ended = barriers.hold(`master-ended:${account.id}`);
     const request = login(a, account);
     await searched.reach(request);
     // Dos logins retienen los dos clientes en su COMMIT. `begin` tiene que esperar a uno.
@@ -265,20 +283,29 @@ test('P2 con el pool lleno: vence el plazo, MASTER se cierra, begin confirma des
     await sealed.reach(request);
     assert.ok((await a.stats()).waiting >= 1, 'begin sigue esperando un cliente');
     assert.deepEqual(await state(pool, account), NOTHING);
-    // MASTER termina y quedan clientes libres. `begin` llega a su COMMIT, y la cancelación aún no ha pedido un cliente.
+    // MASTER ha terminado y el login ya ha podido reaccionar. Mientras `begin` siga en curso, nadie entra en `cancel`,
+    // tanto si espera un cliente como si está en su COMMIT.
+    const early = 'cancel empezó antes de que terminara begin';
     sealed.release();
+    await ended.reach(request);
+    assert.equal((await a.stats()).cancels, 0, early);
+    ended.release();
     committing.release();
     for (const response of await Promise.all(others)) json(response);
     await beginning.reach(request);
-    await until(async () => (await a.stats()).borrowed === 1, 'hay otro cliente además del de begin');
+    json(await login(b, busy[0])); // El otro proceso y las demás cuentas siguen funcionando.
+    assert.equal((await a.stats()).cancels, 0, early);
     beginning.release();
     await cancelling.reach(request);
+    assert.equal((await a.stats()).cancels, 1);
     assert.equal((await state(pool, account)).attempts, 1, 'begin confirmó antes');
     cancelling.release();
     assert.equal((await request).status, 503);
     assert.deepEqual(await state(pool, account), NOTHING);
     assert.equal(barriers.sentTo(account), 0);
     await noneBorrowed(a);
+    json(await login(b, account));
+    assert.equal(barriers.sentTo(account), 1);
   });
 });
 
@@ -360,14 +387,7 @@ test('dos altas de la misma cuenta: la que pierde su cerrojo en el envío no per
     const sending = barriers.hold(`telegram:${signup.userId}`);
     const first = signup.verify();
     await sending.reach(first);
-    const key = `signup-activation:${signup.credentials.signup_id}`;
-    const { rows } = await pool.query(`SELECT pg_terminate_backend(l.pid) AS ended
-      FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS key) AS k
-      WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
-        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        AND l.classid::bigint = ((k.key >> 32) & 4294967295) AND l.objid::bigint = (k.key & 4294967295)`, [key]);
-    assert.deepEqual(rows, [{ ended: true }]);
-    await pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1", [signup.credentials.signup_id]);
+    await loseActivationLock(pool, signup);
     const status = () => b.call('POST', '/auth/signup/status', { body: signup.credentials });
     // B tiene el cerrojo, pero ni él ni el ledger autorizan otro grupo. No espera a nada que tenga A.
     assertPending('signup', await settles(barriers, account, status()));
@@ -381,6 +401,70 @@ test('dos altas de la misma cuenta: la que pierde su cerrojo en el envío no per
     assert.deepEqual(await state(pool, account), { chat, attempts: 1, evidence: chat, sessions: 1 });
     assert.equal(barriers.sentTo(account), 1);
     assert.equal(await owner(pool, 'vault-signup'), signup.userId);
+    await noneBorrowed(a);
+    await noneBorrowed(b);
+  });
+});
+
+test('un alta que pierde su cerrojo durante la autorización no prolonga la reserva ni crea; la otra termina', { timeout: 180_000 }, async () => {
+  await withClouds(async ({ pool, barriers, cloud }) => {
+    const [a, b] = [await cloud('authorize-a'), await cloud('authorize-b')];
+    const signup = await startSignup(a, 'authorize-signup', 'authorize-signup');
+    const account = { id: signup.userId };
+    const searched = barriers.hold(`searched:${account.id}`);
+    const first = signup.verify();
+    await searched.reach(first);
+    // A está renovando: su transacción ha empezado, pero aún no ha bloqueado la reserva.
+    const renewing = barriers.hold('renew-lock:authorize-signup');
+    searched.release();
+    await renewing.reach(first);
+    await loseActivationLock(pool, signup);
+    // B obtiene el cerrojo, vuelve a reservar con el mismo token y se detiene antes de buscar.
+    const searching = barriers.hold(`search:${account.id}`);
+    const second = b.call('POST', '/auth/signup/status', { body: signup.credentials });
+    await searching.reach(second);
+    const reservation = async () => (await pool.query(`SELECT reserved_by, reserved_until::text AS until
+      FROM account_installations WHERE installation_id = 'authorize-signup'`)).rows;
+    const before = await reservation();
+    assert.equal(before[0]?.reserved_by, signup.token);
+    renewing.release();
+    assert.ok((await first).status >= 500);
+    assert.deepEqual(await reservation(), before, 'A no prolonga la reserva de B');
+    assert.equal(await signup.state(pool), 'PROVISIONING', 'A no cambia el estado de B');
+    assert.deepEqual([await state(pool, account), barriers.sentTo(account)], [NOTHING, 0]);
+    searching.release();
+    assert.equal(json(await second).status, 'ACTIVE');
+    assert.equal(barriers.sentTo(account), 1);
+    assert.equal(await owner(pool, 'authorize-signup'), signup.userId);
+    await noneBorrowed(a);
+    await noneBorrowed(b);
+  });
+});
+
+test('si vence el plazo con la renovación en curso, el alta conserva su cerrojo hasta que termina', { timeout: 180_000 }, async () => {
+  await withClouds(async ({ pool, barriers, cloud }) => {
+    const a = await cloud('abandoned-a', { env: { FIXTURE_CALLBACK_MS: '200' } });
+    const b = await cloud('abandoned-b');
+    const signup = await startSignup(a, 'abandoned-signup', 'abandoned-signup');
+    const account = { id: signup.userId };
+    const searched = barriers.hold(`searched:${account.id}`);
+    const ended = barriers.hold(`master-ended:${account.id}`);
+    const first = signup.verify();
+    await searched.reach(first);
+    const renewing = barriers.hold('renew-lock:abandoned-signup');
+    searched.release();
+    await renewing.reach(first);
+    await ended.reach(first);
+    await looksAbandoned(pool, signup);
+    const second = b.call('POST', '/auth/signup/status', { body: signup.credentials });
+    await until(async () => (await activationLock(pool, signup, false)).length === 1,
+      'el alta soltó su cerrojo con la renovación en curso', 300);
+    ended.release();
+    renewing.release();
+    assert.equal((await first).status, 503);
+    assert.equal(json(await second).status, 'ACTIVE');
+    assert.equal(barriers.sentTo(account), 1);
+    assert.equal(await owner(pool, 'abandoned-signup'), signup.userId);
     await noneBorrowed(a);
     await noneBorrowed(b);
   });

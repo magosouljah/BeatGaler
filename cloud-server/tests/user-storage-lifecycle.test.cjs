@@ -396,6 +396,41 @@ test("P2: a check that outlives the deadline never reaches begin, and only fails
   assert.deepEqual([rejected.inputs("begin").length, rejected.telegram.sends], [0, 0]);
 });
 
+test("P2: the check receives the signal, never starts after it aborts, and sees the abort after a wait", async () => {
+  const box = harness({ callbackMs: 20 });
+  const wait = Promise.withResolvers();
+  const seen = [];
+  await assert.rejects(box.ensure({ beforeCreate: async ({ signal }) => {
+    seen.push(signal.aborted);
+    await wait.promise;
+    seen.push(signal.aborted);
+    signal.throwIfAborted();
+    seen.push("started");
+  } }), { code: "MASTER_DEADLINE_EXCEEDED" });
+  wait.resolve();
+  for (let i = 0; i < 5; i++) await turn();
+  assert.deepEqual(seen, [false, true]);
+
+  // Even a check that throws at once leaves no rejection unhandled if the signal aborts later.
+  const unhandled = [];
+  const record = error => unhandled.push(error);
+  process.on("unhandledRejection", record);
+  const abort = new AbortController();
+  const sync = harness({ createPrivateUserStorageGroup: ({ beforeSend }) => beforeSend({ signal: abort.signal }) });
+  await assert.rejects(sync.ensure({ beforeCreate() { throw new Error("at once"); } }), /at once/);
+  abort.abort(new Error("late abort"));
+  for (let i = 0; i < 5; i++) await turn();
+  process.removeListener("unhandledRejection", record);
+  assert.deepEqual(unhandled, []);
+
+  let started = false;
+  const late = harness({ createPrivateUserStorageGroup: async ({ beforeSend }) => {
+    await beforeSend({ signal: AbortSignal.abort(new Error("already aborted")) });
+  } });
+  await assert.rejects(late.ensure({ beforeCreate: async () => { started = true; } }), /already aborted/);
+  assert.equal(started, false);
+});
+
 test("P2: begin outlives the deadline: MASTER is sealed, begin settles, and only then is it cancelled", { timeout: 10_000 }, async () => {
   for (const outcome of ["create", "lost", "refused", "assigned", "deleted"]) {
     const box = harness({ callbackMs: 20 });
@@ -457,6 +492,113 @@ test("a caller's own refusal is not shared: each waiter reads the authority and 
   await lost;
   assert.equal(await login, stored);
   assert.equal(elsewhere.events.filter(name => name === "search").length, 1);
+});
+
+// Delivers each read of the authority when the test decides. The query itself already ran.
+function holdReads(box) {
+  const held = [];
+  box.port.after.readVault = () => {
+    const delivery = Promise.withResolvers();
+    held.push(delivery);
+    return delivery.promise;
+  };
+  return held;
+}
+
+test("a request that overlapped a flight shares it, even if its read arrives after the flight ended", async () => {
+  const failure = new Error("Telegram failed");
+  for (const [when, fails] of [["before", true], ["during", true], ["after", true], ["after", false]]) {
+    const box = harness();
+    const searching = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    box.telegram.searchHold = async () => { entered.resolve(); await searching.promise; if (fails) throw failure; };
+    const reads = holdReads(box);
+    // `B` reads before A starts its flight, while it searches, or while it searches and gets its answer after the end.
+    const first = box.ensure();
+    const early = when === "before" ? box.ensure() : null;
+    await until(() => reads.length === (early ? 2 : 1), "no reads");
+    reads[0].resolve();
+    await entered.promise;
+    const second = early ?? box.ensure();
+    second.catch(() => {});
+    first.catch(() => {});
+    await until(() => reads.length === 2, "B did not read");
+    if (when === "during") {
+      reads[1].resolve();
+      for (let i = 0; i < 5; i++) await turn();
+    }
+    searching.resolve();
+    const [outcome] = await Promise.allSettled([first]);
+    // B's answer is still «no vault», read before the flight ended.
+    reads[1].resolve();
+    for (let i = 0; i < 20; i++) await turn();
+    assert.equal(box.events.filter(name => name === "search").length, 1, `${when}: the overlapping search was repeated`);
+    assert.equal(reads.length, 2, `${when}: a shared result needs no other read`);
+    const [shared] = await Promise.allSettled([second]);
+    assert.deepEqual([shared.status, shared.reason ?? shared.value], [outcome.status, outcome.reason ?? outcome.value], when);
+    assert.equal(outcome.status, fails ? "rejected" : "fulfilled");
+    // A request that starts after the end can try again.
+    delete box.port.after.readVault;
+    if (fails) {
+      box.telegram.searchHold = null;
+      assert.equal((await succeeds(box.ensure())).telegram_chat_id, "-1009000000001");
+    }
+    assert.equal(box.telegram.maxClients, 1);
+  }
+});
+
+test("an overlapped flight matters neither to other accounts, nor with a vault, nor if it was only refused", async () => {
+  const other = { id: "usr_two", username: "two" };
+  const box = harness();
+  box.telegram.searchHold = async () => { throw new Error("Telegram failed"); };
+  const reads = holdReads(box);
+  const requests = [box.ensure(), box.ensure({}, other), box.ensure({ vault: stored })];
+  assert.equal(await requests[2], stored, "it neither reads nor waits");
+  assert.equal(reads.length, 2);
+  reads[0].resolve();
+  await assert.rejects(requests[0], /Telegram failed/);
+  box.telegram.searchHold = null;
+  reads[1].resolve();
+  assert.equal((await succeeds(requests[1])).title, "two [BG:usr_two]");
+
+  // F1 is refused and F2 fails while B still waits for its first read. B overlapped both, so it shares the last one.
+  const chained = harness();
+  const refused = new Error("reservation lost");
+  const gate = Promise.withResolvers();
+  const held = holdReads(chained);
+  const first = chained.ensure({ beforeCreate: async () => { await gate.promise; throw refused; } });
+  const last = chained.ensure();
+  last.catch(() => {});
+  await until(() => held.length === 2, "no reads");
+  held[0].resolve();
+  await until(() => chained.events.includes("search"), "no search");
+  gate.resolve();
+  await assert.rejects(first, error => error === refused);
+  const failure = new Error("Telegram failed");
+  chained.telegram.searchHold = async () => { throw failure; };
+  const middle = chained.ensure();
+  middle.catch(() => {});
+  await until(() => held.length === 3, "no third read");
+  held[2].resolve();
+  await assert.rejects(middle, error => error === failure);
+  held[1].resolve();
+  await assert.rejects(last, error => error === failure);
+  assert.equal(chained.events.filter(name => name === "search").length, 2);
+
+  // If the last one was only refused, B reads again and uses its own check.
+  const own = harness();
+  const reading = holdReads(own);
+  const loser = own.ensure({ beforeCreate: async () => { throw refused; } });
+  let checked = 0;
+  const winner = own.ensure({ beforeCreate: async () => { checked += 1; } });
+  await until(() => reading.length === 2, "no reads");
+  reading[0].resolve();
+  await assert.rejects(loser, error => error === refused);
+  reading[1].resolve();
+  await until(() => reading.length === 3, "B did not read again");
+  reading[2].resolve();
+  assert.equal((await succeeds(winner)).telegram_chat_id, "-1009000000001");
+  assert.equal(checked, 1);
 });
 
 test("any refusal value reaches its caller unchanged, and is not shared", async () => {

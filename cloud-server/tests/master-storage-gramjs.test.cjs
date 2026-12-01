@@ -237,6 +237,54 @@ function recordSuccess(socket, frame, _sent, record) {
   complete(socket, frame);
 }
 
+// What Telegram documents for a created channel: its creation message, with the channel in `chats`.
+function creationUpdates(createdId, channels) {
+  const peerId = new Api.PeerChannel({ channelId: helpers.returnBigInt(createdId) });
+  return new Api.Updates({
+    updates: [
+      new Api.UpdateChannel({ channelId: helpers.returnBigInt(createdId) }),
+      new Api.UpdateNewChannelMessage({
+        message: new Api.MessageService({ id: 1, peerId, date: 0, action: new Api.MessageActionChannelCreate({ title }) }),
+        pts: 1, ptsCount: 1,
+      }),
+    ],
+    chats: channels, users: [], date: 0, seq: 0,
+  });
+}
+
+for (const [label, createdId, channels, accepted] of [
+  ['its only channel', 123, () => [channelFixture()], true],
+  ['another channel first', 123, () => [channelFixture(124), channelFixture()], false],
+  ['another channel last', 123, () => [channelFixture(), channelFixture(124)], false],
+  ['only another channel', 124, () => [channelFixture(124)], false],
+  ['the creation of another channel', 124, () => [channelFixture()], false],
+  ['a channel that is not a forum', 123, () => [Object.assign(channelFixture(), { forum: false })], false],
+]) {
+  test(`real GramJS decodes a creation response with ${label}: ${accepted ? 'created' : 'uncertain'}`, async t => {
+    const topics = [];
+    const { sent } = await fixture(t, (socket, frame, _sent, record) => {
+      record();
+      socket.reply(frame, creationUpdates(createdId, channels()));
+    }, {
+      onTopic(socket, frame) {
+        topics.push(frame.id);
+        socket.reply(frame, new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 }));
+      },
+    });
+    if (accepted) {
+      let created;
+      await assert.doesNotReject(async () => { created = await create({ ...account, timeouts }); });
+      assert.deepEqual(created, success);
+    } else {
+      await assert.rejects(create({ ...account, timeouts }), {
+        message: 'Telegram did not identify the created group.', creationOutcome: 'uncertain',
+      });
+    }
+    assert.deepEqual(topics, accepted ? [editId, pinId] : []);
+    assert.equal(sent.length, 1);
+  });
+}
+
 function rpcError(errorCode, errorMessage) {
   return new Api.RpcError({ errorCode, errorMessage });
 }
@@ -495,7 +543,8 @@ for (const omission of ['none', 'missing entity', 'missing message', 'duplicate 
     const warn = t.mock.method(console, 'warn', () => {});
     const { sent, dialogRequests } = await fixture(t, recordSuccess, {
       dialogs: request => {
-        if (request.limit === 1) return dialogPage(batch.slice(0, 1), omission === 'changing count' ? 100 : 101);
+        // The scan of a creation must not depend on a count request.
+        if (request.limit === 1) return rpcError(500, 'COUNT_UNAVAILABLE');
         if (!request.excludePinned) return dialogPage(batch.slice(0, 100), 101);
         return dialogPage([tail]);
       },
@@ -510,8 +559,8 @@ for (const omission of ['none', 'missing entity', 'missing message', 'duplicate 
     }
     assert.deepEqual(warn.mock.calls.map(call => call.arguments), ['none', 'missing message'].includes(omission) ? []
       : [['[storage] Telegram dialog count does not match the dialogs received.']]);
-    assert.deepEqual(dialogRequests.map(frame => frame.request.limit), [1, 100, 100]);
-    assert.equal(dialogRequests[2].request.offsetId, 1);
+    assert.deepEqual(dialogRequests.map(frame => frame.request.limit), [100, 100]);
+    assert.equal(dialogRequests[1].request.offsetId, 1);
     assert.equal(sent.length, omission === 'missing message' ? 0 : 1);
   });
 }

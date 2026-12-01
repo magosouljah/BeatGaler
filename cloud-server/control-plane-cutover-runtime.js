@@ -58,6 +58,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     runtime,
     readIdentity,
     identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush(), vaultCreationOpen }),
+    vaultCreationOpen,
     writeIdentityProviders: commitAuth,
     snapshotSha256: config.expectedSnapshotSha256,
     secretKeyVersion: cryptoConfig.activeKeyVersion,

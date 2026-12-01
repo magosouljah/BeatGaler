@@ -46,9 +46,18 @@ const callbackMs = process.env.FIXTURE_CALLBACK_MS ? Number(process.env.FIXTURE_
 const failWith = (answer, creationOutcome) => {
   if (answer !== 'go') throw Object.assign(new Error('fixture: Telegram failed'), { creationOutcome });
 };
+// Entradas a `cancel`, contadas antes de que pida un cliente. Se cambia antes de que nadie importe el módulo.
+let cancels = 0;
+const vaultModule = require('../../identity-vaults');
+const { createIdentityVaults } = vaultModule;
+vaultModule.createIdentityVaults = options => {
+  const api = createIdentityVaults(options);
+  return { ...api, cancel(input) { cancels += 1; return api.cancel(input); } };
+};
+
 const storage = require('../../master-storage');
 storage.masterStorageReady = () => true;
-storage.createPrivateUserStorageGroup = createMasterDouble({
+const createGroup = createMasterDouble({
   callbackMs,
   async search(accountId) {
     failWith(await barrier(`search:${accountId}`), 'not_sent');
@@ -67,6 +76,14 @@ storage.createPrivateUserStorageGroup = createMasterDouble({
     return { botApiChatId, title: `Vault [BG:${accountId}]` };
   },
 });
+// `master-ended` sale cuando quien llamó a MASTER ya ha podido reaccionar a su resultado.
+storage.createPrivateUserStorageGroup = async input => {
+  try {
+    return await createGroup(input);
+  } finally {
+    setImmediate(() => { barrier(`master-ended:${input.accountId}`).catch(() => {}); });
+  }
+};
 
 const kdf = require('../../password-kdf');
 const { verifyPasswordCredential } = kdf;
@@ -120,6 +137,10 @@ Client.prototype.query = function barrierQuery(input, ...rest) {
   if (text.startsWith('INSERT INTO vault_creations')) this.watchedChange = 'begin';
   if (text.startsWith('INSERT INTO vaults')) this.watchedChange = 'assign';
   if (text.startsWith('DELETE FROM vault_creations')) this.watchedChange = 'cancel';
+  // La primera sentencia de una renovación, ya dentro de su transacción y antes de bloquear la fila.
+  if (text.startsWith('SELECT 1 FROM account_installations')) {
+    return barrier(`renew-lock:${input.values[0]}`).then(() => query.call(this, input, ...rest));
+  }
   if (text !== 'COMMIT' || !this.watchedChange) return query.call(this, input, ...rest);
   const name = `commit:${this.watchedChange}`;
   this.watchedChange = null;
@@ -151,10 +172,11 @@ diagnostics.subscribe('http.server.request.start', ({ response }) => {
   response.once('close', () => { if (!response.writableFinished) abandoned += 1; });
 });
 // `borrowed`: clientes del pool principal que alguien tiene. `abandoned`: respuestas cuya conexión se cerró a mitad.
+// `cancels`: entradas a `cancel`.
 process.on('message', message => {
   if (!message?.stats) return;
   const [pool] = [...pools].filter(({ options }) => options.application_name === 'beatgaler-cloud');
-  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned });
+  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels });
 });
 
 require('./accounts-postgres.worker.cjs');

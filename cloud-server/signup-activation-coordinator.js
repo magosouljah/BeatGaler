@@ -2,7 +2,8 @@
 
 const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
-const { RESERVATION_TTL_MS, releaseInstallation } = require('./identity-installations');
+const { RESERVATION_TTL_MS, createIdentityInstallations, releaseInstallation } = require('./identity-installations');
+const { createSessionAuthority } = require('./session-authority');
 
 function coded(message, code, extras = {}) {
   return Object.assign(new Error(message), { code, ...extras });
@@ -70,16 +71,29 @@ function authoritativeBridgeInput(row) {
   };
 }
 
+// Like `vaults.read`, it returns no vault for a deleted account.
 async function loadAuthoritativeUser(client, userId) {
   const result = await client.query(`
     SELECT u.id,u.username,u.username_source,u.email,u.password_hash,u.password_salt,u.created_at,
            v.telegram_chat_id,v.title AS vault_title,v.created_at AS vault_created_at
     FROM users u
     LEFT JOIN vaults v ON v.user_id=u.id
+      AND NOT EXISTS (SELECT 1 FROM account_tombstones t WHERE t.user_id=v.user_id)
     WHERE u.id=$1
     LIMIT 1
   `, [String(userId)]);
   return result.rows[0] || null;
+}
+
+// Renews with this client's connection, in its own short transaction, and with the same errors as the authority.
+function renewWith(client) {
+  const pool = { connect: async () => ({
+    query: statement => client.query(statement),
+    on: (...args) => client.on(...args),
+    removeListener: (...args) => client.removeListener(...args),
+    release() {}, // The activation keeps its client and rolls it back after any failure.
+  }) };
+  return createSessionAuthority({ installations: createIdentityInstallations({ pool }) }).installations.renew;
 }
 
 // The same shape as `vaults.read`, so the activation reads its vault with the client it already holds.
@@ -149,11 +163,19 @@ function createSignupActivationCoordinator({
     // Set only when PostgreSQL confirms the lock, and cleared if this client may still have a transaction open.
     let locked = false;
     // PostgreSQL frees the lock when this client's connection ends, and another run can start. So this client changes the
-    // state and the ledger, and releases the reservation: without its lock, this run changes none of them.
-    // beforeEffect runs right before creating the account or the Telegram group.
-    async function beforeEffect() {
+    // state and the ledger, and renews and releases the reservation: without its lock, this run changes none of them.
+    const renew = renewWith(client);
+    let renewal = null;
+    // beforeEffect runs right before creating the account or the Telegram group. Every run of a signup uses the same
+    // token, so a late renewal could extend the next run's reservation. Nothing starts once the signal aborts. A renewal
+    // that already started ends with the connection that holds the lock, and this run waits for it before unlocking.
+    async function beforeEffect({ signal } = {}) {
+      signal?.throwIfAborted();
       await client.query('SELECT 1');
-      if (reservation) await installations.renew(reservation);
+      signal?.throwIfAborted();
+      if (!reservation) return;
+      renewal = renew(reservation);
+      await renewal;
     }
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
@@ -259,7 +281,13 @@ function createSignupActivationCoordinator({
         bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
         // The ledger only records progress: the vault authority decides whether to create a group. This client has no open
         // transaction, so the authority never waits for a row that this activation locks, and nothing else needs its lock.
-        await bridge.ensureStorage(userId, { vault: authoritativeVault(authoritative), beforeCreate: beforeEffect });
+        try {
+          await bridge.ensureStorage(userId, { vault: authoritativeVault(authoritative), beforeCreate: beforeEffect });
+        } finally {
+          // The storage can abandon a renewal. Its transaction has its own deadline, and no other statement of this client
+          // can run inside it, not even the one that records this failure.
+          await renewal?.catch(() => {});
+        }
         await flushAuthority();
         const durable = await loadAuthoritativeUser(client, userId);
         if (!durable?.telegram_chat_id) throw coded('Vault was not durable after its assignment.', 'AUTH_VAULT_DURABILITY_FAILED');

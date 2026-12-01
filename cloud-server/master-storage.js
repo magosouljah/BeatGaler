@@ -65,7 +65,7 @@ function storageGroupResult(entity) {
 // This search only finds a group. An empty result never authorizes creating one: only the caller's `beforeSend` does.
 async function findStorageChannelByAccountId(client, accountId) {
   const marker = storageAccountMarker(accountId);
-  const { dialogs, complete } = await readStorageDialogs(client);
+  const { dialogs, total } = await readStorageDialogs(client);
   const matches = dialogs
     .map(item => item?.entity)
     .filter(entity => String(entity?.title || "").trim().endsWith(marker));
@@ -75,33 +75,51 @@ async function findStorageChannelByAccountId(client, accountId) {
     throw error;
   }
   const channel = matches[0];
-  if (channel && (!channel.id || channel.className !== "Channel" ||
-      channel.megagroup !== true || channel.forum !== true || channel.creator !== true)) {
+  if (channel && !isStorageChannel(channel)) {
     const error = new Error("Telegram storage reconciliation found an ambiguous group.");
     error.code = "STORAGE_RECONCILIATION_AMBIGUOUS";
     throw error;
   }
   if (dialogs.length >= DIALOG_LIMIT) throw incompleteStorageDialogsError();
-  // The count proves neither that a dialog is missing nor that all of them are here.
-  if (!complete) console.warn("[storage] Telegram dialog count does not match the dialogs received.");
+  // The total proves neither that a dialog is missing nor that all of them are here.
+  if (total !== undefined && total !== dialogs.length) console.warn("[storage] Telegram dialog count does not match the dialogs received.");
   return channel || null;
 }
 
+function isStorageChannel(entity) {
+  return Boolean(entity?.id) && entity.className === "Channel" &&
+    entity.megagroup === true && entity.forum === true && entity.creator === true;
+}
+
+// Telegram sends every chat that the updates mention, in any order. Only a response that identifies a single channel, with
+// the same conditions as an adopted one, is evidence of this creation. The creation message must agree if it is there.
+function createdStorageChannel(response, accountId) {
+  const channels = (response?.chats || []).filter(chat => /^Channel/.test(chat?.className));
+  const [channel] = channels;
+  const createdIds = (response?.updates || [])
+    .filter(update => update?.message?.action?.className === "MessageActionChannelCreate")
+    .map(update => String(update.message.peerId?.channelId));
+  if (channels.length !== 1 || !isStorageChannel(channel) || !storageGroupMatchesAccount(channel, accountId) ||
+      createdIds.some(id => id !== String(channel.id))) {
+    throw new Error("Telegram did not identify the created group.");
+  }
+  return channel;
+}
+
 async function readStorageDialogs(client) {
-  // GramJS uses a non-positive limit for a count-only request. Its iterator can
-  // skip entries, and the last page may overwrite the iterator total.
-  const { total } = await client.getDialogs({ limit: -1 });
   const iterator = client.iterDialogs({ limit: DIALOG_LIMIT });
   const dialogs = [];
-  let scanCount = 0;
+  let total;
+  // GramJS can skip entries, and its last page may overwrite the total.
+  const observe = () => {
+    if (Number.isSafeInteger(iterator.total)) total = Math.max(total ?? 0, iterator.total);
+  };
   for await (const dialog of iterator) {
-    scanCount = Math.max(scanCount, iterator.total);
+    observe();
     dialogs.push(dialog);
   }
-  return {
-    dialogs,
-    complete: storageDialogScanIsComplete(total, Math.max(scanCount, iterator.total), dialogs.length),
-  };
+  observe();
+  return { dialogs, total };
 }
 
 function storageDialogScanIsComplete(count, scanCount, length) {
@@ -244,8 +262,7 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
         }
         throw error;
       }
-      const channel = created?.chats?.find(chat => chat?.className === "Channel" && chat.id);
-      if (!channel) throw new Error("Telegram created the group but returned no channel entity.");
+      const channel = createdStorageChannel(created, accountId);
       result = { ...storageGroupResult(channel), title };
 
       try {

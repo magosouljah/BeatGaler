@@ -26,17 +26,17 @@ const rpc = (code, message) => () => {
 
 function fixture(t, { flush = async () => {}, timeouts, limit = 450, vaultCreationOpen = true } = {}) {
   const events = [];
-  const telegram = { dialogs: [], count: null, sends: 0, create: null, writes: true };
+  const telegram = { dialogs: [], total: null, sends: 0, create: null, writes: true };
   const pool = createSessionPoolDouble();
   class Client {
     constructor(_session, _id, _hash, { networkSocket }) { this.socket = new networkSocket(); }
     setLogLevel() {}
     async connect() { assert.equal(pool.borrowed, 0, 'MASTER never starts with a client'); }
-    async getDialogs() { return Object.assign([], { total: telegram.count ?? telegram.dialogs.length }); }
+    async getDialogs() { throw new Error('count unavailable'); }
     iterDialogs() {
       events.push('search');
       const { dialogs } = telegram;
-      return { total: dialogs.length, async *[Symbol.asyncIterator]() { yield* dialogs.map(entity => ({ entity })); } };
+      return { total: telegram.total ?? dialogs.length, async *[Symbol.asyncIterator]() { yield* dialogs.map(entity => ({ entity })); } };
     }
     async invoke(request) {
       if (!(request instanceof Api.channels.CreateChannel)) return {};
@@ -95,6 +95,8 @@ for (const [name, prepare, cancelled] of [
   ['500', box => { box.telegram.create = rpc(500, 'INTERNAL'); }, false],
   ['lost response', box => { box.telegram.create = () => { throw new Error('ECONNRESET'); }; }, false],
   ['response without a channel', box => { box.telegram.create = () => ({ chats: [] }); }, false],
+  ['a response with another channel first', box => { box.telegram.create = () => ({ chats: [{ ...group, id: 5, title: 'Other' }, group] }); }, false],
+  ['a response with another channel last', box => { box.telegram.create = () => ({ chats: [group, { ...group, id: 5, title: 'Other' }] }); }, false],
   ['deadline', box => { box.telegram.create = () => new Promise(() => {}); }, false],
   ['local failure without any write', box => {
     box.telegram.writes = false;
@@ -107,6 +109,8 @@ for (const [name, prepare, cancelled] of [
     await assert.rejects(box.ensure());
     const first = box.pool.attempts.get(user.id);
     assert.equal(first === undefined, cancelled);
+    if (!cancelled) assert.equal(first.created_chat_id, null, 'no chat is evidence of an uncertain send');
+    assert.equal(box.pool.vaults.size, 0);
     box.telegram.create = null;
     box.telegram.writes = true;
     if (cancelled) {
@@ -135,12 +139,12 @@ test('an incomplete, ambiguous or duplicate search neither creates nor adopts; a
     await assert.rejects(box.ensure());
     assert.deepEqual([box.pool.vaults.size, box.pool.attempts.size, box.telegram.sends], [0, 0, 0]);
   }
-  box.telegram.count = 7;
+  box.telegram.total = 7;
   box.telegram.dialogs = [];
   assert.equal((await box.ensure()).telegram_chat_id, chatId);
   assert.equal(box.telegram.sends, 1);
   // With an attempt, not even a search with a matching count authorizes a new group.
-  box.telegram.count = null;
+  box.telegram.total = null;
   box.telegram.dialogs = [];
   box.pool.vaults.clear();
   await assert.rejects(box.ensure(), pendingText);

@@ -16,7 +16,8 @@ const found = { channelId: '123', botApiChatId: -100123, title };
 
 function fixture(t, options = {}) {
   const calls = [];
-  const { dialogs = [], count = dialogs.length, scanCount = count } = options;
+  const { dialogs = [] } = options;
+  const total = 'total' in options ? options.total : dialogs.length;
   class Client {
     constructor(_session, _id, _hash, clientOptions) {
       options.configure?.(clientOptions);
@@ -26,14 +27,16 @@ function fixture(t, options = {}) {
     async connect() { calls.push('connect'); await options.connect?.(); }
     async checkAuthorization() { return true; }
     async getDialogs({ limit }) {
-      calls.push(limit === -1 ? 'count' : 'search');
+      calls.push('search');
+      // Creating and adopting do not depend on a count request.
+      if (limit === -1) throw new Error('count unavailable');
       await options.search?.();
-      return Object.assign(dialogs.map(entity => ({ entity })), { total: limit === -1 ? count : scanCount });
+      return Object.assign(dialogs.map(entity => ({ entity })), { total });
     }
     iterDialogs({ limit }) {
       const self = this;
       return {
-        total: scanCount,
+        total,
         async *[Symbol.asyncIterator]() { yield* await self.getDialogs({ limit }); },
       };
     }
@@ -70,7 +73,7 @@ function fixture(t, options = {}) {
 
 test('manager removal keeps its usual client and dialog lookup', async t => {
   const calls = fixture(t, {
-    dialogs: [group], count: 2,
+    dialogs: [group], total: 2,
     configure(options) {
       assert.equal(options.connectionRetries, 5);
       assert.equal(options.autoReconnect, true);
@@ -83,8 +86,12 @@ test('manager removal keeps its usual client and dialog lookup', async t => {
 
 test('adopts a matching MASTER forum and skips creation and the callback', async t => {
   const calls = fixture(t, { dialogs: [group] });
-  assert.deepEqual(await create({ ...account, beforeSend: () => assert.fail('unexpected callback') }), found);
-  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+  let adopted;
+  await assert.doesNotReject(async () => {
+    adopted = await create({ ...account, beforeSend: () => assert.fail('unexpected callback') });
+  });
+  assert.deepEqual(adopted, found);
+  assert.deepEqual(calls, ['connect', 'search', 'close']);
 });
 
 for (const fields of [
@@ -96,7 +103,7 @@ for (const fields of [
     await assert.rejects(create(account), {
       code: 'STORAGE_RECONCILIATION_AMBIGUOUS', creationOutcome: 'not_sent',
     });
-    assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+    assert.deepEqual(calls, ['connect', 'search', 'close']);
   });
 }
 
@@ -106,7 +113,7 @@ test('counts two matching groups as duplicates even if one is ambiguous', async 
     code: 'DUPLICATE_STORAGE_GROUPS', creationOutcome: 'not_sent',
     message: 'Multiple Telegram storage groups exist for BeatGaler account usr_safety.',
   });
-  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+  assert.deepEqual(calls, ['connect', 'search', 'close']);
 });
 
 for (const [label, search] of [
@@ -118,26 +125,25 @@ for (const [label, search] of [
     await assert.rejects(create(account), {
       code: 'STORAGE_RECONCILIATION_INCOMPLETE', creationOutcome: 'not_sent',
     });
-    assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+    assert.deepEqual(calls, ['connect', 'search', 'close']);
   });
 }
 
-// The count proves nothing. It only warns, and `beforeSend` decides whether to create.
-for (const [label, search] of [
-  ['omitted dialogs', { count: 2 }], ['a higher count during the search', { scanCount: 2 }],
-  ['a lower count', { count: 0, scanCount: 0 }], ['an unknown count', { count: NaN }],
+// The total proves nothing. It only warns, and `beforeSend` decides whether to create.
+for (const [label, total, warns] of [
+  ['omitted dialogs', 2, true], ['a lower total', 0, true], ['an unknown total', undefined, false], ['an invalid total', NaN, false],
 ]) {
   for (const adopts of [true, false]) {
-    test(`${adopts ? 'adopts one match' : 'asks before creating'} with ${label}, with a warning without data`, async t => {
+    test(`${adopts ? 'adopts one match' : 'asks before creating'} with ${label}, ${warns ? 'with a warning without data' : 'without a warning'}`, async t => {
       const warn = t.mock.method(console, 'warn', () => {});
-      const calls = fixture(t, { dialogs: adopts ? [group] : [{ title: 'other' }], ...search });
+      const calls = fixture(t, { dialogs: adopts ? [group] : [{ title: 'other' }], total });
       const refused = new Error('not authorized');
       const beforeSend = async () => { calls.push('callback'); throw refused; };
       if (adopts) assert.deepEqual(await create({ ...account, beforeSend }), found);
       else await assert.rejects(create({ ...account, beforeSend }), error => error === refused);
-      assert.deepEqual(calls, ['connect', 'count', 'search', ...(adopts ? [] : ['callback']), 'close']);
+      assert.deepEqual(calls, ['connect', 'search', ...(adopts ? [] : ['callback']), 'close']);
       assert.deepEqual(warn.mock.calls.map(call => call.arguments),
-        [['[storage] Telegram dialog count does not match the dialogs received.']]);
+        warns ? [['[storage] Telegram dialog count does not match the dialogs received.']] : []);
     });
   }
 }
@@ -170,13 +176,13 @@ test('waits for the callback after the search and before submitting a new vault'
   });
   try {
     await Promise.race([entered.promise, pending]);
-    assert.deepEqual(calls, ['connect', 'count', 'search', 'callback']);
+    assert.deepEqual(calls, ['connect', 'search', 'callback']);
   } finally {
     pause.resolve();
   }
   assert.deepEqual(await pending, found);
   assert.deepEqual(calls, [
-    'connect', 'count', 'search', 'callback', 'channels.CreateChannel',
+    'connect', 'search', 'callback', 'channels.CreateChannel',
     'channels.EditForumTopic', 'channels.UpdatePinnedForumTopic', 'close',
   ]);
 });
@@ -188,7 +194,7 @@ test('passes callback rejection by identity when closing also fails', async t =>
     ...account,
     async beforeSend() { calls.push('callback'); throw callerError; },
   }), error => error === callerError);
-  assert.deepEqual(calls, ['connect', 'count', 'search', 'callback', 'close']);
+  assert.deepEqual(calls, ['connect', 'search', 'callback', 'close']);
 });
 
 for (const [code, message] of [
@@ -205,7 +211,7 @@ for (const [code, message] of [
     });
     const outcome = [400, 403, 420].includes(code) ? 'definitive_rejection' : 'uncertain';
     await assert.rejects(create(account), error => error === failure && error.creationOutcome === outcome);
-    assert.deepEqual(calls, ['connect', 'count', 'search', 'channels.CreateChannel', 'close']);
+    assert.deepEqual(calls, ['connect', 'search', 'channels.CreateChannel', 'close']);
   });
 }
 
@@ -213,18 +219,44 @@ test('an RPC error during search occurs before CreateChannel', async t => {
   const failure = new errors.RPCError('SEARCH_REJECTED', undefined, 400);
   const calls = fixture(t, { search() { throw failure; } });
   await assert.rejects(create(account), error => error === failure && error.creationOutcome === 'not_sent');
-  assert.deepEqual(calls, ['connect', 'count', 'close']);
+  assert.deepEqual(calls, ['connect', 'search', 'close']);
 });
 
-for (const chats of [[], [{ id: 123, className: 'Chat' }]]) {
-  test(`classifies a creation response without a channel as uncertain (${chats.length} other chats)`, async t => {
-    fixture(t, { create: () => ({ chats }) });
+const other = { ...group, id: 124, title: 'Other' };
+const creation = channelId => ({ message: { action: { className: 'MessageActionChannelCreate' }, peerId: { channelId } } });
+for (const [label, response] of [
+  ['no chats', { chats: [] }], ['nothing', undefined], ['only a basic group', { chats: [{ id: 123, className: 'Chat' }] }],
+  ['another channel first', { chats: [other, group] }], ['another channel last', { chats: [group, other] }],
+  ['a forbidden channel', { chats: [group, { id: 124, className: 'ChannelForbidden' }] }],
+  ['two channels with the marker', { chats: [group, { ...other, title }] }],
+  ['only another channel', { chats: [other] }], ['a channel without ID', { chats: [{ ...group, id: undefined }] }],
+  ['another creator', { chats: [{ ...group, creator: false }] }], ['no megagroup', { chats: [{ ...group, megagroup: false }] }],
+  ['no forum', { chats: [{ ...group, forum: undefined }] }],
+  ['the creation of another channel', { chats: [group], updates: [creation(124)] }],
+  ['two creations', { chats: [group], updates: [creation(123), creation(124)] }],
+  ['a creation without a channel', { chats: [group], updates: [creation(undefined)] }],
+]) {
+  test(`a creation response with ${label} does not identify the group: uncertain, and no topic edits`, async t => {
+    const calls = fixture(t, { create: () => response });
     await assert.rejects(create(account), {
-      message: 'Telegram created the group but returned no channel entity.',
-      creationOutcome: 'uncertain',
+      message: 'Telegram did not identify the created group.', creationOutcome: 'uncertain',
     });
+    assert.deepEqual(calls.slice(-2), ['channels.CreateChannel', 'close']);
   });
 }
+
+test('accepts the only channel with or without its creation message, and beside a basic group', async t => {
+  for (const response of [
+    { chats: [group], updates: [creation(123), { className: 'UpdateChannel', channelId: 999 }] }, { chats: [group] },
+    { chats: [{ id: 5, className: 'Chat' }, group], updates: [] },
+  ]) {
+    fixture(t, { create: () => response });
+    let created;
+    await assert.doesNotReject(async () => { created = await create(account); });
+    assert.deepEqual(created, found);
+    t.mock.restoreAll();
+  }
+});
 
 test('preserves the existing best-effort topic edits on Telegram rejection', async t => {
   const warn = t.mock.method(console, 'warn', () => {});
@@ -306,7 +338,7 @@ test('a callback that resolves after its deadline never submits the group', asyn
   }), { code: 'MASTER_DEADLINE_EXCEEDED', creationOutcome: 'not_sent' });
   delayed.resolve();
   await nextTurn();
-  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+  assert.deepEqual(calls, ['connect', 'search', 'close']);
 });
 
 test('the callback signal aborts with the deadline error, before MASTER closes, and not otherwise', async t => {
@@ -329,7 +361,7 @@ test('the callback signal aborts with the deadline error, before MASTER closes, 
     assert.deepEqual([error.code, error.creationOutcome], ['MASTER_DEADLINE_EXCEEDED', 'not_sent']);
     return true;
   });
-  assert.deepEqual(calls, ['connect', 'count', 'search', 'abort', 'close']);
+  assert.deepEqual(calls, ['connect', 'search', 'abort', 'close']);
 
   assert.deepEqual(await create({ ...account, beforeSend: async input => { signal = input.signal; } }), found);
   assert.equal(signal.aborted, false);
@@ -348,5 +380,5 @@ test('late callback rejection during close preserves the classified deadline err
   await assert.rejects(create({
     ...account, beforeSend: () => delayed.promise, timeouts: { callback: 10 },
   }), { code: 'MASTER_DEADLINE_EXCEEDED', creationOutcome: 'not_sent' });
-  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+  assert.deepEqual(calls, ['connect', 'search', 'close']);
 });

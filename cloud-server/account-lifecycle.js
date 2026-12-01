@@ -10,6 +10,7 @@ const {
   assertIdentityReaderInjected, assertIdentityWriterInjected, assertSessionAuthorityInjected,
 } = require('./identity-reader-guard');
 const { createJsonSessionPort } = require('./identity-sessions-json');
+const { assertWithoutVaults } = require('./identity-store');
 const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable, sessionVault } = require('./session-authority');
 
 const STATE_VERSION = 1;
@@ -562,6 +563,8 @@ function createAccountLifecycleRuntime({
         let parsed;
         try {
           parsed = JSON.parse(data);
+          // Check the whole save: the filters drop deleted accounts, and would hide a vault in one of them.
+          if (isAccounts && [...state.runtimes].some(runtime => runtime.api.state.postgresAuthority)) assertWithoutVaults(parsed);
           for (const runtime of state.runtimes) {
             parsed = isAccounts ? runtime.api.state.filterAccountsValue(parsed) : runtime.api.state.filterCloudValue(parsed);
           }
@@ -572,6 +575,7 @@ function createAccountLifecycleRuntime({
           if (registration && state.original === registration.wrapper && isCanonicalJsonTree(parsed)) handoff = registration;
           else nextData = JSON.stringify(parsed, null, 2);
         } catch (cause) {
+          if (cause?.code === 'LEGACY_VAULT_WRITE_BLOCKED') throw cause;
           const error = new Error('Account lifecycle persistence filter failed; write aborted.');
           error.code = 'ACCOUNT_LIFECYCLE_FILTER_FAILED';
           error.cause = cause;
@@ -892,6 +896,7 @@ function createAccountLifecycleRuntime({
       confirmEmailVerification,
     }),
     state: Object.freeze({
+      postgresAuthority,
       stateSnapshot,
       accountsSnapshot,
       accountsUsersWhere,

@@ -21,12 +21,14 @@ const NOTHING_CREATED = new Set(["not_sent", "definitive_rejection"]);
 // idle_in_transaction_session_timeout.
 const COMMAND_RETRY = Object.freeze({ windowMs: 10_000, delayMs: 500 });
 
-// Runs `check` until it settles or the signal aborts. Nothing may follow an aborted check, even if it finishes later.
+// Runs `check` until it settles or the signal aborts. Nothing here follows an aborted check, even if it finishes later.
+// `check` receives the signal: after each wait, it must not start anything else once the signal aborts.
 async function beforeAbort(signal, check) {
+  signal.throwIfAborted();
   const aborted = new Promise((_, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
-  await Promise.race([aborted, Promise.resolve().then(check)]);
+  await Promise.race([aborted, (async () => check({ signal }))()]);
   signal.throwIfAborted();
 }
 
@@ -50,6 +52,8 @@ function createUserStorageLifecycle({
   // means that this flight's own `beforeCreate` failed, so it sent nothing. That only concerns its caller. The
   // rejection can be any value, so it cannot carry this itself.
   const provisioningFlights = new Map();
+  // Each request in progress, with the last flight of its user that ran at the same time. It can already have ended.
+  const requests = new Set();
 
   const requiredFunctions = {
     validateStoredChatId,
@@ -198,6 +202,7 @@ function createUserStorageLifecycle({
   function startFlight(user, userId, beforeCreate) {
     const flight = { refused: false };
     provisioningFlights.set(userId, flight);
+    for (const request of requests) if (request.userId === userId) request.flight = flight;
     flight.result = Promise.resolve()
       .then(() => launch(user, userId, flight, beforeCreate))
       .finally(() => provisioningFlights.delete(userId));
@@ -205,20 +210,31 @@ function createUserStorageLifecycle({
   }
 
   // Returns the vault that the authority confirmed. `vault` is the one that it returned for this same request, if any.
+  // Requests that overlap a flight never repeat it, even if it ends while one of them is still reading the authority.
   async function ensureAssigned(user, { vault = null, beforeCreate } = {}) {
     const userId = userKey(user);
-    for (;;) {
-      const current = vault ?? await vaults.read(userId);
-      if (current) return usable(current);
-      const joined = provisioningFlights.get(userId);
-      const flight = joined ?? startFlight(user, userId, beforeCreate);
-      try {
-        return await flight.result;
-      } catch (error) {
-        // Callers share every result, except another caller's own refusal. That flight has ended and sent nothing, so
-        // each of them reads the authority again, and one starts the next flight with its own check.
-        if (!joined || !flight.refused) throw error;
+    if (vault) return usable(vault);
+    const request = { userId, flight: provisioningFlights.get(userId) };
+    requests.add(request);
+    try {
+      for (;;) {
+        const current = await vaults.read(userId);
+        if (current) return usable(current);
+        // Every new flight replaces this one, so without it there is no flight in progress.
+        const joined = request.flight;
+        const flight = joined ?? startFlight(user, userId, beforeCreate);
+        try {
+          return await flight.result;
+        } catch (error) {
+          // Callers share every result, except another caller's own refusal. That flight sent nothing, so each of them
+          // reads the authority again, and one starts the next flight with its own check. Each turn needs another
+          // request whose own check failed and which has therefore ended.
+          if (!joined || !flight.refused) throw error;
+          if (request.flight === flight) request.flight = undefined;
+        }
       }
+    } finally {
+      requests.delete(request);
     }
   }
 

@@ -283,7 +283,7 @@ async function start() {
   installDurableAuthAbuseControls(guardContext, { pool, runtime: accountLifecycle, env: getRuntimeEnv() });
   installAuthAbuseControls(guardContext, { express, env: getRuntimeEnv() });
   installProductiveTempAuthBoundary(guardContext);
-  console.log(`[control-plane] authority=${cutover.authority} installations=${sessions.json ? "json-dev" : "postgres"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
+  console.log(`[control-plane] authority=${cutover.authority} installations=${sessions.json ? "json-dev" : "postgres"} vault-creation=${sessions.json ? "json-dev" : cutover.vaultCreationOpen ? "open" : "closed"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
 
   singleCloudGuard?.assertHeld();
   if (singleCloudGuard && stopping) return;

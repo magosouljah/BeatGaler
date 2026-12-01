@@ -148,6 +148,13 @@ test('PostgreSQL decide el vault de cada cuenta en el Cloud compuesto', async t 
         assert.deepEqual(await exported(),
           { installation_id: installationId, storage_chat_id: null, storage_chat_title: account.username });
         assert.equal(sentTo(account), 0, 'leer nunca crea');
+        // Sin vault, /auth/session lo vuelve a leer antes de buscar. Aquí adopta: suma esa lectura y las 8 sentencias de `assign`.
+        telegram.groups.set(account.id, { botApiChatId: Number(original.telegram_chat_id), title: original.title });
+        const reads = () => pool.statements.filter(sql => / FROM vaults AS v WHERE/.test(sql)).length;
+        const readsBefore = reads();
+        json(await cost('session sin vault', () => post('/auth/session', { beatgalerUserId: installationId }, headers)));
+        assert.deepEqual([reads() - readsBefore, costs['session sin vault'] - costs.session], [1, 9]);
+        telegram.groups.delete(account.id);
         pool.vaults.set(account.id, original);
       });
 
@@ -292,6 +299,23 @@ test('PostgreSQL decide el vault de cada cuenta en el Cloud compuesto', async t 
         assert.deepEqual(pool.statements.filter(sql => /vaults/.test(sql) && /DO UPDATE|^UPDATE vaults|^DELETE FROM vaults/.test(sql)), []);
         assert.deepEqual(pool.statements.filter(sql => /control_plane_flush_quarantine/.test(sql)), []);
         assert.equal(pool.borrowed, 0);
+
+        // El filtro quita una cuenta borrada y ocultaría su vault: se comprueba el guardado completo antes de filtrar.
+        const { first } = people;
+        const [lifecycle] = [...fs[Symbol.for('beatgaler.accountLifecyclePersistenceFilter')].runtimes]
+          .filter(candidate => candidate.api.state.postgresAuthority);
+        lifecycle.api.state.deletedUserIds.add(first.id);
+        json(await post('/auth/mfa/setup', {}, headers)); // Otro guardado: la copia virtual ya no contiene la cuenta borrada.
+        await runtime.flush();
+        const filtered = accounts();
+        const saved = pool.statements.length;
+        const users = [...JSON.parse(filtered).users.map(user => (user.id === people.stale.id
+          ? { ...user, email: 'changed@example.test' } : user)), { id: first.id, username: first.name, storageChatId: '-1001' }];
+        assert.equal(JSON.parse(filtered).users.some(user => user.id === first.id), false);
+        assert.throws(() => fs.writeFileSync(`${file}.tmp`, JSON.stringify({ users })), { code: 'LEGACY_VAULT_WRITE_BLOCKED' });
+        assert.throws(() => fs.renameSync(`${file}.tmp`, file), /temp state is missing/);
+        await runtime.flush();
+        assert.deepEqual([accounts(), pool.statements.length], [filtered, saved]);
       });
     }, {
       requestTimeoutMs: 20_000,

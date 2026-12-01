@@ -3,10 +3,14 @@
 // E3b: la activación reserva la instalación antes de crear la cuenta, la renueva justo antes de Telegram y conserva su
 // cerrojo hasta después de liberarla. Los bloqueos y las caídas reales se prueban con PostgreSQL.
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const test = require('node:test');
+const { setImmediate: turn } = require('node:timers/promises');
 const { createSessionAuthority } = require('../session-authority');
 const { createPendingSignupRuntime } = require('../pending-signup-runtime');
 const { createSignupActivationCoordinator, stableUserId } = require('../signup-activation-coordinator');
+const { createUserStorageLifecycle } = require('../user-storage-lifecycle');
+const { createMasterDouble } = require('./helpers/master-double.cjs');
 const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 
 const NOW = Date.parse('2026-12-01T10:00:00.000Z');
@@ -31,6 +35,20 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
       events.push('unlock');
       return { rows: [{ unlocked: state.unlocked ?? true }] };
     }
+    if (/^(?:BEGIN|COMMIT)/.test(text)) return { rows: [], command: text.split(' ')[0] };
+    // La renovación usa el cliente del cerrojo, con el SQL real.
+    if (text.startsWith('SELECT 1 FROM account_installations')) {
+      await port.before.renew();
+      return { rows: [], rowCount: port.reserved.has(params[0]) ? 1 : 0 };
+    }
+    if (text.startsWith('UPDATE account_installations SET reserved_until')) {
+      const [installation, ttlMs, owner] = params;
+      state.renewed = { installationId: installation, token: owner, ttlMs };
+      return { rows: [], rowCount: port.reserved.get(installation) === owner ? 1 : 0 };
+    }
+    if (text.startsWith('SELECT i.user_id FROM account_installations')) {
+      return { rows: port.owners.has(params[0]) ? [{ user_id: port.owners.get(params[0]) }] : [] };
+    }
     if (text === 'ROLLBACK') return { rows: [], command: state.rollback ?? 'ROLLBACK' };
     if (text.startsWith('SELECT * FROM pending_signups')) return { rows: [{ ...pending }] };
     if (text.startsWith("UPDATE pending_signups SET status='CANCELLED'")) pending.status = 'CANCELLED';
@@ -46,6 +64,8 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
       ledger.set(key, { state: 'DONE', external_ref: JSON.parse(params[2]) });
     }
     if (text.startsWith('SELECT u.id,u.username')) {
+      // Solo la forma del SQL: la carrera con la lápida se prueba con PostgreSQL.
+      if (state.deleted && /JOIN vaults v .* NOT EXISTS \(SELECT 1 FROM account_tombstones t WHERE t\.user_id=v\.user_id\)/.test(text)) state.vault = null;
       return { rows: state.user ? [{ ...state.user, telegram_chat_id: state.vault, vault_title: 'Vault', vault_created_at: new Date(NOW) }] : [] };
     }
     if (text.startsWith('SELECT email FROM users')) return { rows: [{ email: pending.email_normalized }], rowCount: 1 };
@@ -60,6 +80,7 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
     adoptAuthoritativeUser() {},
     async ensureStorage(id, { vault, beforeCreate }) {
       assert.equal(id, userId);
+      if (state.storage) return state.storage({ vault, beforeCreate });
       assert.equal(state.openTransaction, false, 'el alta no bloquea ninguna fila mientras decide la autoridad');
       state.givenVault = vault;
       events.push('storage');
@@ -76,8 +97,10 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
   const coordinator = createSignupActivationCoordinator({
     pool: { query, async connect() {
       let activation = false;
-      const client = {
-        async query(sql, params) {
+      const client = Object.assign(new EventEmitter(), {
+        async query(input, values) {
+          const sql = input.text ?? input;
+          const params = input.values ?? values;
           if (String(params?.[0]).startsWith('signup-activation')) activation = true;
           if (activation) state.lockClient = client;
           if (activation && state.lockLost) throw new Error('fixture: the lock connection is gone');
@@ -87,7 +110,7 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
           return query(sql, params);
         },
         release(discard) { if (activation) events.push(discard ? 'client discarded' : 'client released'); },
-      };
+      });
       return client;
     } },
     service: {
@@ -121,13 +144,14 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
 }
 
 test('reserva, crea, renueva, vincula y libera, en ese orden y dentro de su cerrojo; emite después', async () => {
-  const { events, port, activate } = fixture({ installationId: ' install-1 ' });
+  const { events, port, state, activate } = fixture({ installationId: ' install-1 ' });
   assert.equal((await activate()).status, 'ACTIVE');
   assert.deepEqual(events, ['lock', 'reserve', 'claim', 'renew', 'user', 'storage', 'renew', 'telegram', 'linkNewAccount', 'release',
     'unlock', 'client released', 'session']);
   const reservation = { installationId: 'install-1', token, userId, ttlMs: 5 * 60_000 };
   assert.deepEqual(port.calls.find(([name]) => name === 'reserve')[1], reservation);
-  assert.deepEqual(port.calls.find(([name]) => name === 'renew')[1], reservation);
+  assert.deepEqual(state.renewed, { installationId: 'install-1', token, ttlMs: 5 * 60_000 });
+  assert.equal(port.count('renew'), 0, 'nunca renueva con otro cliente');
   assert.deepEqual(port.calls.find(([name]) => name === 'linkNewAccount')[1],
     { userId, installation: { installationId: 'install-1', token } });
   assert.equal(port.owners.get('install-1'), userId);
@@ -163,9 +187,77 @@ test('el ledger solo indica el progreso: el vault se lee de PostgreSQL antes de 
   const lost = fixture({ user, ledger: new Map([['vault', { state: 'DONE', external_ref: { telegram_chat_id: '-1007' } }]]) });
   await assert.rejects(lost.activate(), { code: 'AUTH_VAULT_DURABILITY_FAILED' });
   assert.equal(lost.events.includes('storage'), false);
-  for (const { pending, events } of [unsaved, lost]) {
+  // Otro proceso borra la cuenta después de `assign`.
+  const gone = fixture();
+  gone.state.onTelegram = () => { gone.state.deleted = true; };
+  await assert.rejects(gone.activate(), { code: 'AUTH_VAULT_DURABILITY_FAILED' });
+  assert.notEqual(gone.ledger.get('vault')?.state, 'DONE');
+  for (const { pending, events } of [unsaved, lost, gone]) {
     assert.equal(pending.status, 'RETRYABLE');
     assert.deepEqual([events.includes('session'), events.at(-1)], [false, 'client released']);
+  }
+});
+
+// El ciclo de vida real, con un MASTER que deja de esperar la autorización enseguida.
+function storageWithDeadline(state) {
+  const vaults = createMemorySessionPort();
+  let sends = 0;
+  const sealed = Promise.withResolvers();
+  const lifecycle = createUserStorageLifecycle({
+    validateStoredChatId: Number, masterStorageReady: () => true, storageGroupLimit: 450,
+    verifyPrivateUserStorageGroup() {}, ensurePrivateUserStorageBotAbsent() {}, ensureEmptyIndexForStorage() {},
+    vaults: createSessionAuthority(vaults).vaults, logger: {},
+    createPrivateUserStorageGroup: createMasterDouble({
+      callbackMs: 20, sealed: async () => sealed.resolve(), send: async () => { sends += 1; return { botApiChatId: -1001 }; },
+    }),
+  });
+  state.storage = options => lifecycle.ensureAssigned({ id: userId, username: 'signup' }, options);
+  return { sealed: sealed.promise, begins: () => vaults.count('begin'), sends: () => sends };
+}
+
+test('P2: si vence el plazo durante SELECT 1, el alta termina y su respuesta tardía no inicia la renovación', { timeout: 10_000 }, async () => {
+  const { events, port, pending, state, activate } = fixture();
+  const storage = storageWithDeadline(state);
+  const answer = Promise.withResolvers();
+  let checks = 0;
+  state.beforeQuery = async sql => { if (sql === 'SELECT 1' && ++checks === 2) await answer.promise; };
+  await assert.rejects(activate(), { code: 'MASTER_DEADLINE_EXCEEDED' });
+  assert.equal(checks, 2);
+  assert.deepEqual(events.slice(-3), ['release', 'unlock', 'client released']);
+  // La siguiente ejecución de la misma alta usa el mismo token.
+  port.reserved.set('install-1', token);
+  const before = events.length;
+  answer.resolve();
+  for (let i = 0; i < 20; i++) await turn();
+  assert.deepEqual(events.slice(before), [], 'la renovación abandonada no empieza');
+  assert.deepEqual([pending.status, storage.begins(), storage.sends()], ['RETRYABLE', 0, 0]);
+});
+
+test('P2: si vence el plazo con la renovación empezada, el alta la espera antes de ROLLBACK, release y unlock', { timeout: 10_000 }, async () => {
+  for (const fails of [false, true]) {
+    const { events, port, state, activate } = fixture();
+    const storage = storageWithDeadline(state);
+    const answer = Promise.withResolvers();
+    const sent = [];
+    let renewals = 0;
+    port.before.renew = async () => {
+      events.push('renew');
+      if (++renewals !== 2) return;
+      await answer.promise;
+      if (fails) throw new Error('fixture: renewal failed');
+    };
+    state.beforeQuery = async sql => { if (renewals === 2) sent.push(sql); };
+    let settled = false;
+    const run = activate().finally(() => { settled = true; });
+    run.catch(() => {});
+    await storage.sealed;
+    for (let i = 0; i < 20; i++) await turn();
+    assert.deepEqual([settled, events.at(-1), sent], [false, 'renew', []], 'nada se mezcla con la renovación');
+    answer.resolve();
+    await assert.rejects(run, { code: 'MASTER_DEADLINE_EXCEEDED' });
+    assert.deepEqual(events.slice(-3), ['release', 'unlock', 'client released']);
+    assert.equal(port.reserved.size, 0);
+    assert.deepEqual([storage.begins(), storage.sends()], [0, 0]);
   }
 });
 

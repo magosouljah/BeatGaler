@@ -57,10 +57,11 @@ test('solo BEATGALER_VAULT_CREATION=open permite crear; cerrada, se avisa sin da
   for (const value of [undefined, '', 'true', '1', 'OPEN', ' open', 'closed', 'open']) {
     const { mock } = t.mock.method(console, 'warn', () => {});
     const pool = createPool();
-    const { identitySessions: { vaults } } = await start(pool, value === undefined ? {} : { BEATGALER_VAULT_CREATION: value });
+    const { vaultCreationOpen, identitySessions: { vaults } } = await start(pool, value === undefined ? {} : { BEATGALER_VAULT_CREATION: value });
     const warnings = mock.calls.map(call => call.arguments);
     mock.restore();
     const open = value === 'open';
+    assert.equal(vaultCreationOpen, open, 'el arranque registra el mismo estado que aplica begin');
     assert.deepEqual(warnings, open ? [] : [['[storage] vault creation is closed: existing vaults and groups still work.']]);
     const input = { userId: user.id, attemptId: '12345678-abcd-4abc-8abc-123456789abc', limit: 450 };
     assert.equal((await vaults.begin(input)).status, open ? 'create' : 'closed', String(value));
