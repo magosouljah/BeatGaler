@@ -629,12 +629,16 @@ for (const last of ["assigned", "down", "absent"]) {
     const refused = new Error("reservation lost");
     const box = harness();
     const reads = holdReads(box);
+    // Every call to the authority, also the ones that fail before their delivery can be held.
+    const queries = () => box.events.filter(name => name === "readVault").length;
     const refuse = async account => {
       const index = reads.length;
       const request = box.ensure({ beforeCreate: async () => { throw refused; } }, account);
-      request.catch(() => {});
+      let over = false;
+      request.then(() => { over = true; }, () => { over = true; });
       await until(() => reads.length > index, "no read");
       reads[index].resolve();
+      await until(() => over, "a refused request did not end");
       await assert.rejects(request, error => error === refused);
     };
     let checked = 0;
@@ -644,11 +648,13 @@ for (const last of ["assigned", "down", "absent"]) {
     await until(() => reads.length === 1, "B did not read");
     let pending = reads[0];
     let asked = 0;
+    let queried = 0;
     for (const round of [1, 2, 3]) {
       await refuse(user);
       if (round === 3 && last === "assigned") box.port.vaultRows.set(user.id, stored);
       if (round === 3 && last === "down") failing(box, "readVault", 1);
       asked = reads.length;
+      queried = queries();
       pending.resolve();
       if (round === 3 && last === "down") break;
       await until(() => reads.length > asked, `${last} ${round}: B did not read again`);
@@ -656,23 +662,19 @@ for (const last of ["assigned", "down", "absent"]) {
     }
     const searches = () => box.events.filter(name => name === "search").length;
     assert.equal(searches(), 3, last);
-    if (last === "down") {
-      // The last read fails: B ends with that error, without asking for another read, which would stay held.
-      await until(() => ended || reads.length > asked, "B did not end after its read failed");
-      assert.equal(reads.length, asked, "B read again after its read failed");
-      await assert.rejects(second, UNAVAILABLE);
-    } else if (last === "assigned") {
+    // The end of another account's flight is not a reason to read again.
+    if (last === "absent") await refuse({ id: "usr_two", username: "two" });
+    if (last !== "down") {
+      queried = queries();
       pending.resolve();
-      assert.equal(await succeeds(second), stored);
-    } else {
-      // The end of another account's flight is not a reason to read again.
-      await refuse({ id: "usr_two", username: "two" });
-      const before = reads.length;
-      pending.resolve();
-      for (let i = 0; i < 20; i++) await turn();
-      assert.equal(reads.length, before, "B read again without a reason");
-      assert.equal((await succeeds(second)).telegram_chat_id, "-1009000000001");
     }
+    // B ends after exactly one more read, which fails, or after none. An extra one stays held, so it must not be awaited.
+    const expected = last === "down" ? 1 : 0;
+    await until(() => ended || queries() - queried > expected, "B did not end");
+    assert.equal(queries() - queried, expected, "B made an unexpected number of final reads");
+    if (last === "down") await assert.rejects(second, UNAVAILABLE);
+    else if (last === "assigned") assert.equal(await succeeds(second), stored);
+    else assert.equal((await succeeds(second)).telegram_chat_id, "-1009000000001");
     assert.deepEqual([searches(), checked, box.telegram.sends], last === "absent" ? [5, 1, 1] : [3, 0, 0], last);
     assert.equal(box.telegram.maxClients, 1);
   });
