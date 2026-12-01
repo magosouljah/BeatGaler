@@ -35,11 +35,18 @@ async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
     await client.connect();
     while (!lost && performance.now() < deadline) {
       attempts += 1;
-      const { rows } = await client.query({
-        text: 'SELECT pg_try_advisory_lock($1::bigint) AS locked',
-        values: [LOCK_KEY],
-        query_timeout: Math.max(1, Math.ceil(deadline - performance.now())),
-      });
+      let rows;
+      try {
+        ({ rows } = await client.query({
+          text: 'SELECT pg_try_advisory_lock($1::bigint) AS locked',
+          values: [LOCK_KEY],
+          query_timeout: Math.max(1, Math.ceil(deadline - performance.now())),
+        }));
+      } catch (error) {
+        // The last attempt may have only milliseconds left. Every earlier attempt already found the lock busy.
+        if (attempts > 1 && !lost && error.message === 'Query read timeout') break;
+        throw error;
+      }
       if (rows[0].locked && !lost && performance.now() <= deadline) {
         held = true;
         // Mantener el lock hasta la salida real, también mientras se drenan HTTP y workers.
