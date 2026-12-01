@@ -30,6 +30,8 @@ function createUserStorageLifecycle({
   logger = console,
 } = {}) {
   const provisioningFlights = new Map();
+  // Errors from `beforeCreate`. They only concern the caller that passed it, and no group was requested.
+  const refusedBeforeCreate = new WeakSet();
 
   const requiredFunctions = {
     validateStoredChatId,
@@ -97,7 +99,12 @@ function createUserStorageLifecycle({
       throw new Error("Master Telegram storage account is not configured. Run: node setup-master-account.js");
     }
 
-    await beforeCreate?.();
+    try {
+      await beforeCreate?.();
+    } catch (error) {
+      refusedBeforeCreate.add(error);
+      throw error;
+    }
     const created = await createPrivateUserStorageGroup({ username: user.username, accountId: user.id });
     user.storageChatId = String(created.botApiChatId);
     user.storageChatTitle = created.title;
@@ -113,8 +120,15 @@ function createUserStorageLifecycle({
 
   async function ensureAssigned(user, options) {
     // Once the chat is in memory, concurrent callers still wait for its COMMIT.
-    const pending = writeIdentityVault && provisioningFlights.get(String(user?.id || "").trim());
-    if (pending) return pending;
+    const pending = provisioningFlights.get(String(user?.id || "").trim());
+    if (pending && (writeIdentityVault || !user.storageChatId)) {
+      // Callers share every result, except another caller's own refusal. That flight has already ended, so one of them
+      // starts the next one with its own check. A failure during or after the creation is never repeated here.
+      return pending.catch(error => {
+        if (!refusedBeforeCreate.has(error)) throw error;
+        return ensureAssigned(user, options);
+      });
+    }
     if (user?.storageChatId) {
       // Login/session restore trusts the durable assignment. This validation is
       // deliberately local: no MASTER client, dialogs scan or manager cleanup.

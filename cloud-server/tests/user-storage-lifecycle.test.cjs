@@ -68,6 +68,39 @@ function harness(overrides = {}) {
   }
 
   {
+    // A caller's own refusal is not shared: each waiter runs its own check, and only one group is created.
+    for (const durable of [false, true]) {
+      const { calls, lifecycle } = harness({
+        saveAuthData: () => { calls.push(["save"]); },
+        ...(durable && { writeIdentityVault: async () => {} }),
+      });
+      const user = { id: "shared", username: "shared", storageChatId: null };
+      const refused = new Error("reservation lost");
+      const gate = Promise.withResolvers();
+      const checks = [];
+      const check = (name, error) => ({ beforeCreate: async () => { checks.push(name); if (error) throw error; } });
+      const first = lifecycle.ensureAssigned(user, { beforeCreate: async () => { checks.push("first"); await gate.promise; throw refused; } });
+      const second = lifecycle.ensureAssigned(user, check("second", refused));
+      const third = lifecycle.ensureAssigned(user, check("third"));
+      const login = lifecycle.ensureAssigned(user);
+      gate.resolve();
+      const results = await Promise.allSettled([first, second, third, login]);
+      assert.deepEqual(results.map(result => result.reason ?? result.value), [refused, refused, user, user]);
+      assert.deepEqual(checks, ["first", "second", "third"]);
+      assert.equal(calls.filter(([name]) => name === "create").length, 1);
+    }
+
+    // A failure during the creation is shared, and nobody repeats it.
+    let creates = 0;
+    const telegram = new Error("Telegram failed");
+    const { lifecycle } = harness({ createPrivateUserStorageGroup: async () => { creates += 1; throw telegram; } });
+    const user = { id: "failed", username: "failed", storageChatId: null };
+    const waiters = [1, 2, 3].map(() => lifecycle.ensureAssigned(user, { beforeCreate: async () => {} }));
+    for (const result of await Promise.allSettled(waiters)) assert.equal(result.reason, telegram);
+    assert.equal(creates, 1);
+  }
+
+  {
     // The check runs right before the external effect. If it fails, nothing is created and a later call can try again.
     const { calls, lifecycle } = harness();
     const user = { id: "guarded", username: "guarded", storageChatId: null };

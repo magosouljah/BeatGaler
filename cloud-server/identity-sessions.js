@@ -2,14 +2,17 @@
 
 const { randomBytes } = require('node:crypto');
 const { sha256String } = require('./auth-helpers');
-const { INSTALLATION_ERRORS, bindInstallation, readOwner, unbindInstallation } = require('./identity-installations');
+const {
+  INSTALLATION_ERRORS, bindInstallation, lockInstallation, readOwner, unbindInstallation,
+} = require('./identity-installations');
 const { requireRowCount, userWitness } = require('./identity-transaction');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
+const NOT_AUTHORIZED = 'INSTALLATION_NOT_AUTHORIZED';
 const COMMAND_ERRORS = new Set([
-  INVALID, 'IDENTITY_COMMIT_INDETERMINATE', 'IDENTITY_TX_ABORTED',
+  INVALID, NOT_AUTHORIZED, 'IDENTITY_COMMIT_INDETERMINATE', 'IDENTITY_TX_ABORTED',
   'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE', ...INSTALLATION_ERRORS,
 ]);
 
@@ -133,14 +136,17 @@ function createIdentitySessions({ pool, transactions }) {
       tx => bindInstallation(tx.query, { installationId, token: installation.token ?? '', userId }));
   }
 
-  // Returns false when this user no longer owned the installation.
+  // Returns false when this user no longer owned the installation. The locks keep the order of every command: user,
+  // installation, session. So the session is checked after the DELETE, and any refusal rolls it back.
   function unlink({ userId, sessionHash, installationId }) {
     return command(userId, { missingUser: invalidSession }, async tx => {
       const unlinked = await unbindInstallation(tx.query, { installationId, userId });
-      const { rowCount } = await tx.query(`SELECT 1 FROM auth_sessions
-        WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp() FOR KEY SHARE`,
+      const { rows } = await tx.query(`SELECT installation_id FROM auth_sessions
+        WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp() FOR NO KEY UPDATE`,
       [userId, sessionHash]);
-      if (rowCount !== 1) invalidSession();
+      if (rows.length !== 1) invalidSession();
+      // The session moved to another installation after the request was authorized.
+      if (rows[0].installation_id !== installationId) throw failure(NOT_AUTHORIZED);
       return unlinked;
     });
   }
@@ -154,14 +160,15 @@ function createIdentitySessions({ pool, transactions }) {
   // Revocation returns the number of sessions deleted (zero on repetition). Only a logout sends `installationId`.
   function revoke({ userId, sessionHash, installationId }) {
     return command(userId, { missingUser: () => 0 }, async tx => {
-      if (installationId) {
-        // Only the request that ends the session unlinks. A repeated logout must not undo a later sign-in.
-        const { rowCount } = await tx.query('SELECT 1 FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2',
-          [userId, sessionHash]);
-        if (rowCount === 1) await unbindInstallation(tx.query, { installationId, userId });
+      // Lock order: user, installation, session.
+      if (installationId) await lockInstallation(tx.query, installationId);
+      const { rowCount, rows } = await tx.query(`DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2
+        RETURNING installation_id`, [userId, sessionHash]);
+      // Only the command that ends the session unlinks, and only that session's installation. A session without one uses
+      // the requested ID. A repeated logout, or a session that moved, must not undo another sign-in.
+      if (installationId && rowCount === 1 && (rows[0].installation_id ?? installationId) === installationId) {
+        await unbindInstallation(tx.query, { installationId, userId });
       }
-      const { rowCount } = await tx.query('DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2',
-        [userId, sessionHash]);
       await revokeCapabilities(tx, userId, sessionHash, 'session_revoke_one', 'auth_session_hash = $2');
       return rowCount;
     });

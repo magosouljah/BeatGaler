@@ -10,6 +10,9 @@ const INSTALLATION_REFUSALS = new Map([
   ['INSTALLATION_CLAIM_BUSY', {
     status: 403, message: 'This installation is already being claimed by another authenticated flow. Try again.',
   }],
+  ['INSTALLATION_NOT_AUTHORIZED', {
+    status: 403, message: 'This installation is not authorized for the signed-in account.',
+  }],
   ['INSTALLATION_ID_INVALID', { status: 400, message: 'installationId is invalid.' }],
 ]);
 
@@ -71,20 +74,23 @@ function createSessionAuthority(port) {
     for (const watcher of [...watchers]) watcher(String(userId));
   }
 
-  async function revoke(operation, input) {
+  async function revoke(operation, input, target) {
     try {
-      return await call(operation, input);
+      return await call(operation, input, target);
     } finally {
-      // An indeterminate COMMIT may have removed the session, so watchers must ask again.
+      // An indeterminate COMMIT may have removed the session or the link, so watchers must ask again.
       notifyRevoked(input.userId);
     }
   }
 
   return Object.freeze({
     json: port.json,
-    installations: Object.freeze(Object.fromEntries(
-      INSTALLATION_OPERATIONS.map(operation => [operation, input => call(operation, input, port.installations)]),
-    )),
+    installations: Object.freeze({
+      ...Object.fromEntries(
+        INSTALLATION_OPERATIONS.map(operation => [operation, input => call(operation, input, port.installations)]),
+      ),
+      unlink: input => revoke('unlink', input, port.installations),
+    }),
     async resolve(sessionHash) {
       const record = await call('resolve', sessionHash);
       // Read the lists after the authority answers: a local revocation may finish meanwhile.

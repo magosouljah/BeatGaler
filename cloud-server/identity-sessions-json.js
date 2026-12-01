@@ -93,8 +93,10 @@ function createJsonSessionPort({
       return token;
     },
     async revoke({ userId, sessionHash, installationId }) {
-      const revoked = await remove(liveRows(userId).filter(session => session.session_key_hash === sessionHash), 'session_revoke_one');
-      if (revoked && installationId) installations.unbind({ installationId, userId });
+      const ended = liveRows(userId).filter(session => session.session_key_hash === sessionHash);
+      const revoked = await remove(ended, 'session_revoke_one');
+      const own = revoked ? installations.ofSession(sessionHash, ended[0], userId).installation_id : null;
+      if (revoked && installationId && (own ?? installationId) === installationId) installations.unbind({ installationId, userId });
       return revoked;
     },
     async revokeAll({ userId, exceptHash = null }) {
@@ -118,7 +120,10 @@ function createJsonSessionPort({
         installations.bind({ ...installation, token: installation.token ?? '', userId });
       },
       async unlink({ userId, sessionHash, installationId }) {
-        requireLive(userId, sessionHash);
+        const session = requireLive(userId, sessionHash);
+        if (installations.ofSession(sessionHash, session, userId).installation_id !== installationId) {
+          throw failure('INSTALLATION_NOT_AUTHORIZED');
+        }
         return installations.unbind({ installationId, userId });
       },
     }),

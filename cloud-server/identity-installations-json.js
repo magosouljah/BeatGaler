@@ -11,6 +11,11 @@ function failure(code) {
   return Object.assign(new Error(code), { code });
 }
 
+// Own keys only, so that an ID such as `__proto__` is stored and read like any other.
+function ownKeys(value) {
+  return Object.assign(Object.create(null), value);
+}
+
 function readObject(file) {
   let parsed;
   try {
@@ -18,7 +23,7 @@ function readObject(file) {
   } catch {
     parsed = null;
   }
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  return ownKeys(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
 }
 
 // Write to the path that the lifecycle persistence filter expects (`<file>.tmp` for cloud-data.json), then rename.
@@ -38,7 +43,7 @@ function createJsonInstallations({ dataDir, now }) {
 
   function readState() {
     const parsed = readObject(stateFile);
-    return Object.fromEntries(STATE_FIELDS.map(field => [field, { ...parsed[field] }]));
+    return Object.fromEntries(STATE_FIELDS.map(field => [field, ownKeys(parsed[field])]));
   }
 
   function findUser(userId) {
@@ -48,7 +53,7 @@ function createJsonInstallations({ dataDir, now }) {
 
   // A link whose account no longer exists does not establish ownership.
   function currentLink(installationId, { linkedAccounts } = readState()) {
-    const link = Object.hasOwn(linkedAccounts, installationId) ? linkedAccounts[installationId] : null;
+    const link = linkedAccounts[installationId];
     const ownerId = String(link?.beatgalerAccountId || '');
     return ownerId && findUser(ownerId) ? { ...link, ownerId } : null;
   }
@@ -126,14 +131,17 @@ function createJsonInstallations({ dataDir, now }) {
       bindings[sessionHash] = { installationId, tenantId: userId, boundAt: now(), expiresAt };
       writeObject(bindingsFile, '.tmp-authz', bindings);
     },
-    // The same two fields that the PostgreSQL port adds to a session. Old session records can also name an installation.
+    // The same two fields that the PostgreSQL port adds to a session, and whether its association expired before it did.
+    // Old session records can also name an installation.
     ofSession(sessionHash, record, userId) {
-      const bindings = readObject(bindingsFile);
-      const binding = Object.hasOwn(bindings, sessionHash) ? bindings[sessionHash] : null;
+      const binding = readObject(bindingsFile)[sessionHash];
+      const expiresAt = Number(binding?.expiresAt || 0);
+      const expired = expiresAt > 0 && expiresAt <= now();
       const tenantId = String(binding?.tenantId || record.tenantId || userId);
       const installationId = tenantId === userId ? String(binding?.installationId || record.installationId || '').trim() : '';
-      const link = installationId ? currentLink(installationId) : null;
+      const link = installationId && !expired ? currentLink(installationId) : null;
       return {
+        ...(expired && { installation_expired: true }),
         installation_id: installationId || null,
         installation_linked_at: link?.ownerId === userId ? new Date(Number(link.connectedAt) || 0) : null,
       };

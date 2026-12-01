@@ -946,7 +946,8 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     if (provider === "google" && !user.email && identity.email) user.email = normalizeEmail(identity.email);
     if (provider === "x" && identity.username) setUserUsername(user, identity.username, "x");
     await saveAuthData(cloudBoot.writeIdentityProviders);
-    // The containment guard reserved the installation and releases it when this handler ends.
+    // The containment guard reserved the installation and releases it when this handler ends. The fetch patch renewed it
+    // before the first change to an account. Renew it again right before the Telegram group is created.
     const installation = req.beatgalerInstallationReservation;
     await ensureUserStorage(user, { beforeCreate: () => sessions.installations.renew({ ...installation, userId: user.id }) });
     // OAuth activation does not automatically issue promotional access.
@@ -992,6 +993,8 @@ app.post("/auth/oauth/poll", async (req, res) => {
   // This is not the request's own session, so it is not a 401 that clears the browser cookies.
   if (String(session?.user_id || "") !== user.id) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
   if (res.destroyed) return;
+  // This is the only decision about the deadline. After the link, the result is delivered even if the flow expires.
+  if (req.beatgalerOAuthExpiresAt <= Date.now()) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
   if (installationId) {
     try {
       await sessions.installations.link({ userId: user.id, sessionHash: result.sessionHash, installation: { installationId } });

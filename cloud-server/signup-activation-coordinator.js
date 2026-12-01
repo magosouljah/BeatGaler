@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
-const { RESERVATION_TTL_MS } = require('./identity-installations');
+const { RESERVATION_TTL_MS, releaseInstallation } = require('./identity-installations');
 
 function coded(message, code, extras = {}) {
   return Object.assign(new Error(message), { code, ...extras });
@@ -144,6 +144,13 @@ function createSignupActivationCoordinator({
     const lockKey = `signup-activation:${id}`;
     let activeCommitted = false;
     let reservation = null;
+    // PostgreSQL frees the lock when this client's connection ends, and another run can start. So this client changes the
+    // state and the ledger, and releases the reservation: without its lock, this run changes none of them.
+    // beforeEffect runs right before creating the account or the Telegram group.
+    async function beforeEffect() {
+      await client.query('SELECT 1');
+      if (reservation) await installations.renew(reservation);
+    }
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
       const stateResult = await client.query('SELECT * FROM pending_signups WHERE id=$1 LIMIT 1', [id]);
@@ -189,13 +196,13 @@ function createSignupActivationCoordinator({
         if (outcome === 'busy') throw coded('Installation claim is busy.', 'INSTALLATION_CLAIM_BUSY');
       }
 
-      const claimed = await service.claimActivation({ signupId: id, continuationSecret: continuation });
+      const claimed = await service.claimActivation({ signupId: id, continuationSecret: continuation, db: client });
       if (!claimed?.claimed && String(claimed?.row?.status || '') === 'ACTIVE') {
         activeCommitted = true;
         return { status: 'ACTIVE', user_id: String(claimed.row.activated_user_id || stableUserId(id)), session_required: true };
       }
       pending = claimed.row;
-      await service.setActivationState(id, 'PROVISIONING');
+      await service.setActivationState(id, 'PROVISIONING', { db: client });
 
       const bridge = getBridge();
       if (!bridge) throw coded('Server-core activation bridge is unavailable.', 'AUTH_BRIDGE_UNAVAILABLE');
@@ -209,6 +216,8 @@ function createSignupActivationCoordinator({
             throw coded('Email was claimed by another account before activation completed.', 'EMAIL_CONFLICT_DURING_ACTIVATION');
           }
           await withCasefoldUsernameClaim(client, pending.username_base, userId, async username => {
+            // The waits since `reserve` are bounded, but together they can exceed a short reservation (60 s).
+            await beforeEffect();
             bridge.adoptOrCreatePasswordUser({
               id: userId,
               username,
@@ -243,7 +252,7 @@ function createSignupActivationCoordinator({
         const authoritative = await loadAuthoritativeUser(client, userId);
         if (!authoritative) throw coded('Activation user disappeared before storage provisioning.', 'AUTH_USER_DURABILITY_FAILED');
         bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
-        await bridge.ensureStorage(userId, { beforeCreate: async () => { if (reservation) await installations.renew(reservation); } });
+        await bridge.ensureStorage(userId, { beforeCreate: beforeEffect });
         await flushAuthority();
         const durable = await loadAuthoritativeUser(client, userId);
         if (!durable?.telegram_chat_id) throw coded('Vault was not durable after control-plane flush.', 'AUTH_VAULT_DURABILITY_FAILED');
@@ -266,7 +275,7 @@ function createSignupActivationCoordinator({
         }
       }
 
-      await service.setActivationState(id, 'ACTIVE', { userId });
+      await service.setActivationState(id, 'ACTIVE', { userId, db: client });
       activeCommitted = true;
       return {
         status: 'ACTIVE',
@@ -279,15 +288,16 @@ function createSignupActivationCoordinator({
       const code = errorCode(error);
       if (!activeCommitted) {
         if (permanentActivationError(error)) {
-          await pool.query("UPDATE pending_signups SET status='CANCELLED',updated_at=now() WHERE id=$1 AND status<>'ACTIVE'", [id]).catch(() => {});
+          await client.query("UPDATE pending_signups SET status='CANCELLED',updated_at=now() WHERE id=$1 AND status<>'ACTIVE'", [id]).catch(() => {});
         } else {
-          await service.setActivationState(id, 'RETRYABLE', { errorCode: code }).catch(() => {});
+          await service.setActivationState(id, 'RETRYABLE', { errorCode: code, db: client }).catch(() => {});
         }
       }
       throw error;
     } finally {
       // Also after an uncertain reserve. If this fails, the reservation expires or the same signup resumes with it.
-      if (reservation) await installations.release(reservation).catch(() => {});
+      // Another run has the same token, so only the client that holds the lock can release it.
+      if (reservation) await releaseInstallation((sql, values) => client.query(sql, values), reservation).catch(() => {});
       try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]); } catch {}
       client.release();
     }

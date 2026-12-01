@@ -101,9 +101,20 @@ async function bindInstallation(query, { installationId, userId, token = null })
   throw failure(token === null ? 'INSTALLATION_CLAIM_BUSY' : RESERVATION_LOST);
 }
 
+// Same transaction contract. Keeps the installation locked before its session, so a command can decide about the link
+// after it changes the session.
+async function lockInstallation(query, installationId) {
+  await statement(query, LOCK, [requireId(installationId)]);
+}
+
 // Same transaction contract. Returns false when the installation is not linked to this user.
 async function unbindInstallation(query, { installationId, userId }) {
   return (await statement(query, UNBIND, [requireId(installationId), userId])).rowCount === 1;
+}
+
+// Returns false when this token no longer holds the reservation.
+async function releaseInstallation(query, { installationId, token }) {
+  return (await query(RELEASE, [requireId(installationId), requireToken(token)])).rowCount === 1;
 }
 
 function createIdentityInstallations({ pool, transactions = createIdentityTransactions({ pool }) }) {
@@ -141,7 +152,8 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     });
   }
 
-  // Throws if the reservation was lost, unless userId already owns the installation and so needs none.
+  // Throws if the reservation was lost, unless userId already owns the installation and so needs none. That owner needs
+  // no row lock: it would end with this COMMIT, before the caller's external effect. The final link checks again.
   async function renew({ installationId, token, userId, ttlMs = RESERVATION_TTL_MS }) {
     const values = [requireId(installationId), requireTtl(ttlMs), requireToken(token)];
     await command(async tx => {
@@ -152,15 +164,16 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     });
   }
 
-  // Returns false when this token no longer holds the reservation.
-  async function release({ installationId, token }) {
-    const values = [requireId(installationId), requireToken(token)];
-    return command(async tx => (await tx.query(RELEASE, values)).rowCount === 1);
+  async function release(reservation) {
+    requireId(reservation.installationId);
+    requireToken(reservation.token);
+    return command(tx => releaseInstallation(tx.query, reservation));
   }
 
   return { owner, list, reserve, renew, release };
 }
 
 module.exports = {
-  INSTALLATION_ERRORS, RESERVATION_TTL_MS, bindInstallation, createIdentityInstallations, readOwner, unbindInstallation,
+  INSTALLATION_ERRORS, RESERVATION_TTL_MS, bindInstallation, createIdentityInstallations, lockInstallation, readOwner,
+  releaseInstallation, unbindInstallation,
 };

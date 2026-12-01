@@ -307,6 +307,8 @@ function installAuthPublicRegistrationHardening(ctx, {
       linkUserId: remembered?.linkUserId ? String(remembered.linkUserId) : null,
       linkSessionHash: remembered?.linkSessionHash || null,
       registrationOpen: publicRegistrationOpen(env),
+      // The containment guard sets it later, when it reserves the installation.
+      renewInstallation: () => req.beatgalerRenewInstallation?.(),
     }, next);
   }
 
@@ -396,6 +398,10 @@ function installAuthPublicRegistrationHardening(ctx, {
             name: body?.data?.name || null,
           };
       if (!identity.id) return response;
+
+      // Nothing has changed yet: `prepare` (which commits X) and the core both run after this. A lost reservation rejects
+      // here, and the core answers it as a refused installation.
+      await ctx.renewInstallation();
 
       let authority = null;
       try { authority = getProviderIdentityAuthority?.() || null; } catch {}

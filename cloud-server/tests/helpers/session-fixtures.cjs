@@ -84,7 +84,10 @@ function createMemorySessionPort({ userExists = () => true } = {}) {
       row.installation_id = input.installation.installationId;
     }),
     linkNewAccount: input => run('linkNewAccount', input, () => bind(input.installation, input.userId)),
-    unlink: input => run('unlink', input, () => { requireLive(input); return unbind(input); }),
+    unlink: input => run('unlink', input, () => {
+      if (requireLive(input).installation_id !== input.installationId) throw failure('INSTALLATION_NOT_AUTHORIZED');
+      return unbind(input);
+    }),
   };
   return {
     rows, owners, reserved, calls, before, installations,
@@ -108,8 +111,9 @@ function createMemorySessionPort({ userExists = () => true } = {}) {
       return token;
     }),
     revoke: input => run('revoke', input, () => {
-      if (rows.get(input.sessionHash)?.user_id !== input.userId) return 0;
-      unbind(input);
+      const row = rows.get(input.sessionHash);
+      if (row?.user_id !== input.userId) return 0;
+      if ((row.installation_id ?? input.installationId) === input.installationId) unbind(input);
       return Number(rows.delete(input.sessionHash));
     }),
     revokeAll: input => run('revokeAll', input, () => [...rows.values()]
@@ -121,7 +125,7 @@ function createMemorySessionPort({ userExists = () => true } = {}) {
 
 // Doble de `pg.Pool` para el SQL de identity-sessions, identity-installations y del delta heredado. `rows` contiene las
 // sesiones confirmadas e `installations`, los vínculos y reservas confirmados. No simula bloqueos: las carreras se prueban
-// con PostgreSQL. `before.resolve`, `before.owner`, `before.reserve`, `before.renew` y `before.sessionCommit` se
+// con PostgreSQL. `before.resolve`, `before.owner`, `before.userLock`, `before.reserve`, `before.renew` y `before.sessionCommit` se
 // esperan antes de la lectura, la reserva, la renovación o un COMMIT que cambia sesiones. `after.commit` se ejecuta con
 // un COMMIT ya aplicado: si rechaza, se pierde el acuse y decide el testigo. `acquired` cuenta los clientes pedidos y
 // `borrowed`, los que siguen prestados.
@@ -199,6 +203,7 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
         statements.push(text);
         if (text.startsWith('INSERT INTO account_installations AS i (installation_id, reserved_until')) await before.reserve?.(values[0]);
         if (text.startsWith('SELECT 1 FROM account_installations')) await before.renew?.(values[0]);
+        if (text.startsWith('SELECT id FROM users')) await before.userLock?.(values[0]);
         const applied = applyInstallation(text, values, staged);
         if (applied) return { command, ...applied };
         if (text.startsWith('INSERT INTO auth_sessions')) {
@@ -222,15 +227,17 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
           const linked = !installationId
             || (row?.installation_id === installationId && installations.get(installationId)?.user_id === userId);
           return { command, rows: [], rowCount: live(row) && row.user_id === userId && linked ? 1 : 0 };
-        } else if (/^SELECT 1 FROM auth_sessions\s+WHERE user_id/.test(text)) {
-          return { command, rows: [], rowCount: rows.get(values[1])?.user_id === values[0] ? 1 : 0 };
+        } else if (text.startsWith('SELECT installation_id FROM auth_sessions')) {
+          const row = rows.get(values[1]);
+          const own = row?.user_id === values[0] ? [{ installation_id: row.installation_id ?? null }] : [];
+          return { command, rows: own, rowCount: own.length };
         } else if (text.startsWith('DELETE FROM auth_sessions')) {
           const [userId, hash] = values;
           const all = text.includes('IS DISTINCT FROM');
           const matches = () => [...rows.values()].filter(row => row.user_id === userId
             && (all ? row.session_key_hash !== hash : row.session_key_hash === hash));
           changes.push(() => { for (const row of matches()) rows.delete(row.session_key_hash); });
-          return { command, rows: [], rowCount: matches().length };
+          return { command, rows: matches().map(row => ({ installation_id: row.installation_id ?? null })), rowCount: matches().length };
         } else if (command === 'COMMIT') {
           if (changes.length) await before.sessionCommit?.();
           for (const change of changes) change();

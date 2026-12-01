@@ -160,6 +160,13 @@ async function main() {
       }
       const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority }));
       const installations = { ...sessions.installations,
+        // The coordinator renews right before it creates the account and the Telegram group.
+        async renew(input) {
+          const current = await installationRow(input.installationId);
+          assert.ok(current?.user_id === input.userId || (current?.reserved_by === input.token && current.live),
+            'an activation must hold its reservation before it creates anything');
+          return sessions.installations.renew(input);
+        },
         async linkNewAccount(input) {
           assert.ok(local?.storageChatId);
           counts.binds += 1;
@@ -307,11 +314,14 @@ async function main() {
     assert.deepEqual(await installationRow(`install_${killedId}`), { user_id: null, reserved_by: `signup:${killedId}`, live: true });
     await poolA.query("UPDATE pending_signups SET updated_at=now()-interval '2 minutes' WHERE id=$1", [killedId]);
     assert.equal(await service.recoverStaleActivations({ staleMs: 60_000 }), 1);
-    const restartedWorker = await execFileAsync(process.execPath, [worker], {
-      env: { ...process.env, DATABASE_URL: url, TEST_SIGNUP_ID: killedId,
-        TEST_TELEGRAM_GROUPS: JSON.stringify([...groups.values()]) },
-      timeout: 20_000,
-    });
+    let restartedWorker;
+    await assert.doesNotReject(async () => {
+      restartedWorker = await execFileAsync(process.execPath, [worker], {
+        env: { ...process.env, DATABASE_URL: url, TEST_SIGNUP_ID: killedId,
+          TEST_TELEGRAM_GROUPS: JSON.stringify([...groups.values()]) },
+        timeout: 20_000,
+      });
+    }, 'the same signup must resume with its own live reservation');
     assert.equal(JSON.parse(restartedWorker.stdout).createAttempts, 0);
     await assertDurable(killedId);
 

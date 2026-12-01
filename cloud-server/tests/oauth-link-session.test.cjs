@@ -54,6 +54,7 @@ async function main() {
   };
 
   let sequence = 0;
+  let renew; // Lo que deja la contención en la petición al reservar la instalación.
   async function link(provider, body = {}) {
     const state = `state-${++sequence}`;
     application.post('/auth/oauth/start', (_req, res) => res.json({
@@ -64,7 +65,10 @@ async function main() {
     const initiating = session;
     session = null;
     const url = provider === 'x' ? 'https://api.x.com/2/users/me' : 'https://openidconnect.googleapis.com/v1/userinfo';
-    application.get('/auth/oauth/:provider/callback', (_req, res) => { void globalThis.fetch(url).then(result => res.send(result)); });
+    application.get('/auth/oauth/:provider/callback', (req, res) => {
+      req.beatgalerRenewInstallation = renew;
+      void globalThis.fetch(url).then(result => res.send(result), error => res.send(error));
+    });
     const result = await new Promise(resolve => run(routes.get('/auth/oauth/:provider/callback'),
       { params: { provider }, query: { state }, headers: {} }, response(resolve)));
     session = initiating;
@@ -98,6 +102,23 @@ async function main() {
       assert.equal(resolved.at(-1), 'initiating-session-hash');
     }
     resolve = async () => ({ user_id: 'usr_link' });
+
+    // E3: la reserva se renueva antes de preparar nada. Si se perdió o PG no responde, el núcleo recibe ese error.
+    for (const code of [null, 'INSTALLATION_CLAIM_BUSY', 'SESSION_AUTHORITY_UNAVAILABLE']) {
+      const count = prepared.length;
+      let renewed = 0;
+      renew = async () => {
+        assert.equal(prepared.length, count, 'se renueva antes de preparar');
+        renewed += 1;
+        if (code) throw Object.assign(new Error(code), { code });
+      };
+      const result = await link(provider);
+      assert.equal(renewed, 1, provider);
+      assert.equal(code ? result.code : result.status, code ?? 200, provider);
+      assert.equal(prepared.length, code ? count : count + 1, provider);
+    }
+    renew = undefined;
+    prepared.length = before;
 
     // Reautenticar recibe la identidad sin pasar por la preparación, que podría vincularla.
     const verified = await link(provider, { purpose: 'reauth' });

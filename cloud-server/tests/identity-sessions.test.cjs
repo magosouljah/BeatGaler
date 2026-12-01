@@ -257,17 +257,25 @@ test('el alta solo vincula con su reserva o con su propio vínculo', async () =>
   assert.equal(pool.installations.get(installationId).user_id, userId);
 });
 
-test('disconnect revalida la sesión y solo desvincula lo propio', async () => {
-  const { pool, port } = installationFixture();
+test('disconnect exige que la sesión siga viva y en esa instalación, y solo desvincula lo propio', async () => {
+  const { pool, port, sql } = installationFixture();
   const hash = sha256String(await port.issue({ userId, installation }));
   await assert.rejects(port.installations.unlink({ userId, sessionHash: 'revoked', installationId }), INVALID);
   assert.equal(pool.installations.get(installationId).user_id, userId);
-  pool.installations.set('foreign', { user_id: 'other', linked_at: new Date() });
-  assert.equal(await port.installations.unlink({ userId, sessionHash: hash, installationId: 'foreign' }), false);
-  assert.equal(pool.installations.get('foreign').user_id, 'other');
-  assert.equal(await port.installations.unlink({ userId, sessionHash: hash, installationId }), true);
-  assert.equal(pool.installations.has(installationId), false);
-  assert.equal(pool.rows.get(hash).installation_id, installationId, 'la sesión conserva su instalación');
+
+  // Otra petición movió la sesión. Otra sesión de la cuenta puede seguir en la instalación anterior.
+  await port.installations.link({ userId, sessionHash: hash, installation: { installationId: 'moved' } });
+  pool.statements.length = 0;
+  await assert.rejects(port.installations.unlink({ userId, sessionHash: hash, installationId }), { code: 'INSTALLATION_NOT_AUTHORIZED' });
+  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'auth_sessions'], 'usuario, instalación y sesión');
+  assert.deepEqual([installationId, 'moved'].map(id => pool.installations.get(id)?.user_id), [userId, userId]);
+  assert.equal(await port.installations.unlink({ userId, sessionHash: hash, installationId: 'moved' }), true);
+  assert.equal(pool.installations.has('moved'), false);
+  assert.equal(pool.rows.get(hash).installation_id, 'moved', 'la sesión conserva su instalación');
+
+  pool.installations.set('moved', { user_id: 'other', linked_at: new Date() });
+  assert.equal(await port.installations.unlink({ userId, sessionHash: hash, installationId: 'moved' }), false);
+  assert.equal(pool.installations.get('moved')?.user_id, 'other');
 });
 
 test('logout cierra la sesión, sus capacidades y el vínculo en un COMMIT; si falla o se repite, no desvincula', async () => {
@@ -281,7 +289,7 @@ test('logout cierra la sesión, sus capacidades y el vínculo en un COMMIT; si f
 
   pool.statements.length = 0;
   assert.equal(await port.revoke({ userId, sessionHash: sessionHash1, installationId }), 1);
-  assert.deepEqual(sql(), ['users', 'users', 'auth_sessions', 'account_installations', 'auth_sessions', 'direct_capabilities', 'users']);
+  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'auth_sessions', 'account_installations', 'direct_capabilities', 'users']);
   assert.equal(pool.statements.filter(text => text === 'COMMIT').length, 1);
   assert.equal(pool.installations.has(installationId), false);
 
@@ -293,6 +301,17 @@ test('logout cierra la sesión, sus capacidades y el vínculo en un COMMIT; si f
   pool.installations.set(installationId, { user_id: 'other', linked_at: new Date() });
   assert.equal(await port.revoke({ userId, sessionHash: next, installationId }), 1);
   assert.equal(pool.installations.get(installationId).user_id, 'other');
+
+  // La sesión se movió después de leerla: se cierra igual y conserva ambos vínculos.
+  const moved = sha256String(await port.issue({ userId, installation: { installationId: 'before' } }));
+  await port.installations.link({ userId, sessionHash: moved, installation: { installationId: 'after' } });
+  assert.equal(await port.revoke({ userId, sessionHash: moved, installationId: 'before' }), 1);
+  assert.equal(pool.rows.has(moved), false);
+  assert.deepEqual(['before', 'after'].map(id => pool.installations.get(id)?.user_id), [userId, userId]);
+  // Una sesión sin instalación (tras un alta) usa la que pide.
+  const unbound = sha256String(await port.issue({ userId }));
+  assert.equal(await port.revoke({ userId, sessionHash: unbound, installationId: 'after' }), 1);
+  assert.equal(pool.installations.has('after'), false);
 });
 
 test('los comandos de vínculo esperan flush sin cliente; revoke no depende de él', async () => {
@@ -321,6 +340,7 @@ test('la autoridad distingue conflicto, ocupada e ID no válido; todo lo demás 
     ['INSTALLATION_CLAIM_BUSY', 'INSTALLATION_CLAIM_BUSY'],
     ['INSTALLATION_RESERVATION_LOST', 'INSTALLATION_CLAIM_BUSY'],
     ['INSTALLATION_ID_INVALID', 'INSTALLATION_ID_INVALID'],
+    ['INSTALLATION_NOT_AUTHORIZED', 'INSTALLATION_NOT_AUTHORIZED'],
     ['SESSION_INVALID', 'SESSION_INVALID'],
     ...['INSTALLATION_AUTHORITY_UNAVAILABLE', 'INSTALLATION_RESERVATION_INVALID', 'IDENTITY_COMMIT_INDETERMINATE',
       'IDENTITY_TX_TIMEOUT', 'ECONNREFUSED', undefined].map(other => [other, 'SESSION_AUTHORITY_UNAVAILABLE']),

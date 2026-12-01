@@ -496,6 +496,47 @@ test('autoridad de sesiones entre dos pools de PostgreSQL efímero', { timeout: 
     assert.equal(await ownerOf(installation), rival);
   });
 
+  await t.test('E3: disconnect y logout no quitan la instalación que la sesión dejó, aunque esperen a ese cambio', async () => {
+    for (const command of ['unlink', 'revoke']) {
+      const userId = await seedUser(a);
+      const [before, after] = [newInstallation(), newInstallation()];
+      const sessionHash = sha256String(await A.issue({ userId, installation: before }));
+      const sharing = sha256String(await A.issue({ userId, installation: before }));
+      // /auth/session mueve la sesión y mantiene su transacción abierta. El comando ya leyó la instalación anterior.
+      const held = pauseCommit(a);
+      const [moved, ended] = await race(() => held.sessions.link({ userId, sessionHash, installation: after }),
+        () => B[command]({ userId, sessionHash, ...before }), a, b, held.ready, held.release);
+      assert.ifError(moved.error);
+      assert.equal(ended.error?.code, command === 'unlink' ? 'INSTALLATION_NOT_AUTHORIZED' : undefined);
+      assert.equal(ended.value, command === 'revoke' ? 1 : undefined);
+      assert.equal(Boolean(await A.resolve(sessionHash)), command === 'unlink');
+      assert.deepEqual([await ownerOf(before), await ownerOf(after)], [userId, userId]);
+      assert.ok((await B.resolve(sharing)).installation_linked_at, 'otra sesión sigue autorizada');
+    }
+  });
+
+  await t.test('E3: si otro borrado elimina la sesión durante el logout, no se quita su vínculo', async () => {
+    const userId = await seedUser(a);
+    const installation = newInstallation();
+    const sessionHash = sha256String(await A.issue({ userId, installation }));
+    const client = await a.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM auth_sessions WHERE session_key_hash=$1', [sessionHash]);
+      const logout = settlement(B.revoke({ userId, sessionHash, ...installation }));
+      await waitForLock(a, b);
+      await client.query('COMMIT');
+      assert.deepEqual(await logout, { value: 0 });
+    } finally {
+      client.release();
+    }
+    assert.equal(await ownerOf(installation), userId);
+    // Una sesión sin instalación (tras un alta) sí usa la que pide.
+    const unbound = sha256String(await A.issue({ userId }));
+    assert.equal(await B.revoke({ userId, sessionHash: unbound, ...installation }), 1);
+    assert.equal(await ownerOf(installation), null);
+  });
+
   await t.test('E3: con el acuse perdido, el testigo exige también el vínculo; un COMMIT no aplicado no deja nada', async () => {
     const unlinkRow = ({ installationId }) => b.query('DELETE FROM account_installations WHERE installation_id=$1', [installationId]);
     for (const command of ['issue', 'link', 'linkNewAccount']) {

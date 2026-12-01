@@ -346,8 +346,10 @@ function createPendingSignupRuntime({
     return pendingPublic(row);
   }
 
-  async function claimActivation({ signupId, continuationSecret } = {}) {
-    const client = await pool.connect();
+  // `db` in both functions is the client that holds the activation lock. Without that lock, an activation cannot change
+  // the state.
+  async function claimActivation({ signupId, continuationSecret, db = null } = {}) {
+    const client = db || await pool.connect();
     try {
       await client.query('BEGIN');
       const result = await client.query('SELECT * FROM pending_signups WHERE id=$1 FOR UPDATE', [String(signupId || '')]);
@@ -366,18 +368,18 @@ function createPendingSignupRuntime({
     } catch (error) {
       try { await client.query('ROLLBACK'); } catch {}
       throw error;
-    } finally { client.release(); }
+    } finally { if (!db) client.release(); }
   }
 
-  async function setActivationState(signupId, status, { userId = null, errorCode = null } = {}) {
+  async function setActivationState(signupId, status, { userId = null, errorCode = null, db = pool } = {}) {
     const allowed = new Set(['PROVISIONING','ACTIVE','RETRYABLE']);
     if (!allowed.has(String(status))) throw new Error('Invalid activation state.');
-    const result = await pool.query(`UPDATE pending_signups SET status=$2,
+    const result = await db.query(`UPDATE pending_signups SET status=$2,
       activated_user_id=CASE WHEN $2='ACTIVE' THEN COALESCE($3,activated_user_id) ELSE activated_user_id END,
       updated_at=now() WHERE id=$1 RETURNING *`, [String(signupId), String(status), userId ? String(userId) : null]);
     if (!result.rows.length) throw Object.assign(new Error('Pending signup not found.'), { code: 'SIGNUP_NOT_FOUND' });
     if (errorCode && status === 'RETRYABLE') {
-      await pool.query(`INSERT INTO auth_provisioning_ledger(signup_id,step,state,idempotency_key,last_error_code,updated_at)
+      await db.query(`INSERT INTO auth_provisioning_ledger(signup_id,step,state,idempotency_key,last_error_code,updated_at)
         VALUES($1,'activation','RETRYABLE',$2,$3,now())
         ON CONFLICT(signup_id,step) DO UPDATE SET state='RETRYABLE',last_error_code=EXCLUDED.last_error_code,updated_at=now()`,
       [String(signupId), `signup:${signupId}:activation`, String(errorCode).slice(0, 120)]);
