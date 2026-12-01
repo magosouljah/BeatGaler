@@ -154,13 +154,17 @@ test('reserve clasifica en la misma transacción: reservada, propia, de otro usu
 });
 
 test('renew pierde la reserva con cero filas y revierte; release informa si la liberó', async () => {
-  const renewed = fixture({ UPDATE: HIT });
+  const renewed = fixture({ SELECT: HIT, UPDATE: HIT });
   assert.equal(await renewed.installations.renew({ ...key, ttlMs: 1234 }), undefined);
   assert.deepEqual(renewed.verbs(), committed('SELECT', 'UPDATE'));
   assert.deepEqual(renewed.values('SELECT'), [installationId]);
   assert.deepEqual(renewed.values('UPDATE'), [installationId, 1234, token]);
 
-  const lost = fixture({ UPDATE: MISS });
+  // Sin una fila bloqueada no se intenta renovar, aunque otra aparezca justo después.
+  const absent = fixture({ SELECT: MISS, UPDATE: HIT });
+  await assert.rejects(absent.installations.renew(key), exactly('INSTALLATION_RESERVATION_LOST'));
+  assert.deepEqual(absent.verbs(), reverted('SELECT'));
+  const lost = fixture({ SELECT: HIT, UPDATE: MISS });
   await assert.rejects(lost.installations.renew(key), exactly('INSTALLATION_RESERVATION_LOST'));
   assert.deepEqual(lost.verbs(), reverted('SELECT', 'UPDATE'));
   assert.equal(lost.held, 0);
@@ -184,7 +188,7 @@ const steps = { ...until, INSERT: ['INSERT', 'UPDATE'] };
 
 test('un COMMIT incierto de la reserva es indeterminado, sin testigo ni repetición', async () => {
   for (const [verb, run] of commands) {
-    const db = fixture({ UPDATE: HIT, [verb]: HIT, COMMIT: Object.assign(new Error(installationId), { code: 'ECONNRESET' }) });
+    const db = fixture({ SELECT: HIT, UPDATE: HIT, [verb]: HIT, COMMIT: Object.assign(new Error(installationId), { code: 'ECONNRESET' }) });
     await assert.rejects(run(db.installations), exactly('IDENTITY_COMMIT_INDETERMINATE'));
     assert.deepEqual(db.verbs(), committed(...steps[verb]));
     assert.equal(db.held, 0);
@@ -197,16 +201,16 @@ test('un fallo de PG en la reserva tiene código estable; solo se reintenta un r
       ['55P03', 'INSTALLATION_AUTHORITY_UNAVAILABLE'],
       ['54000', 'INSTALLATION_ID_INVALID'], ['22021', 'INSTALLATION_ID_INVALID'],
     ]) {
-      const db = fixture({ UPDATE: HIT, [verb]: sqlError(thrown) });
+      const db = fixture({ SELECT: HIT, UPDATE: HIT, [verb]: sqlError(thrown) });
       await assert.rejects(run(db.installations), exactly(code));
       assert.deepEqual(db.verbs(), reverted(...until[verb]));
       assert.equal(db.held, 0);
     }
-    const transient = fixture({ UPDATE: HIT, [verb]: [sqlError('40P01'), HIT] });
+    const transient = fixture({ SELECT: HIT, UPDATE: HIT, [verb]: [sqlError('40P01'), HIT] });
     await run(transient.installations);
     assert.deepEqual(transient.verbs(), [...reverted(...until[verb]), ...committed(...steps[verb])]);
 
-    const exhausted = fixture({ UPDATE: HIT, [verb]: sqlError('40001') });
+    const exhausted = fixture({ SELECT: HIT, UPDATE: HIT, [verb]: sqlError('40001') });
     await assert.rejects(run(exhausted.installations), exactly('INSTALLATION_AUTHORITY_UNAVAILABLE'));
     assert.deepEqual(exhausted.verbs(), [1, 2, 3].flatMap(() => reverted(...until[verb])));
   }

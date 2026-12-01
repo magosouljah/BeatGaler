@@ -440,6 +440,23 @@ test('autoridad de instalaciones entre dos pools de PostgreSQL efímero', { time
     assert.equal(renewal.error?.code, LOST.code);
     assert.deepEqual(await row(expired), reservedBy(token, false));
 
+    // Si la reserva ajena vence durante la espera, la instalación ya está libre al decidir.
+    const heir = await seedUser();
+    for (const [claim, expected] of [
+      [id => B.reserve({ installationId: id, token: oauth() }), 'reserved'],
+      [id => login(b, heir, id), undefined],
+    ]) {
+      const id = installation();
+      assert.equal(await A.reserve({ installationId: id, token, ttlMs: 1200 }), 'reserved');
+      const claimed = await rolledBack('UPDATE account_installations SET linked_at = NULL WHERE installation_id = $1', [id],
+        () => claim(id), async () => {
+          for (let i = 0; i < 300 && (await row(id)).live; i++) await sleep(10);
+          assert.equal((await row(id)).live, false);
+        });
+      assert.deepEqual(claimed, { value: expected });
+      assert.notEqual((await row(id)).reserved_by, token);
+    }
+
     // La reserva nueva no nace vencida, aunque la espera supere su plazo.
     const contested = installation();
     const reservation = await rolledBack(`INSERT INTO account_installations (installation_id, reserved_by, reserved_until)

@@ -17,7 +17,8 @@ const REJECTED_KEY = new Set(['54000', '22021']);
 // A tombstone is never removed, so missing a recent one can only cause a safe refusal. A missing user proves
 // nothing: after waiting on a conflict, this subquery still reads the snapshot taken before the wait.
 const TOMBSTONED = 'EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = i.user_id)';
-const FREE = `(i.user_id IS NULL AND i.reserved_until <= statement_timestamp())
+// ON CONFLICT checks this after locking the row, so the clock also covers any wait.
+const FREE = `(i.user_id IS NULL AND i.reserved_until <= clock_timestamp())
     OR ${TOMBSTONED}`;
 const EXPIRY = "clock_timestamp() + interval '1 millisecond' * $2::double precision";
 
@@ -134,7 +135,8 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
   async function renew({ installationId, token, ttlMs = RESERVATION_TTL_MS }) {
     const values = [requireId(installationId), requireTtl(ttlMs), requireToken(token)];
     await command(async tx => {
-      await tx.query(LOCK, [values[0]]);
+      // Without a locked row, RENEW could wait on one that appeared later and revive it after it expires.
+      if ((await tx.query(LOCK, [values[0]])).rowCount !== 1) throw failure(RESERVATION_LOST);
       if ((await tx.query(RENEW, values)).rowCount !== 1) throw failure(RESERVATION_LOST);
     });
   }
