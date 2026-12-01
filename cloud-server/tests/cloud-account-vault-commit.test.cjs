@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
+const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
 
 test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () => {
   const masterStarted = Promise.withResolvers();
@@ -73,14 +74,15 @@ test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () =
       prepare(stateDir) {
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
         const { createPostgresSessionWriter } = require('../identity-store');
         const { flushIdentityVaults } = require('../identity-vault-writer');
         const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
         const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
         const master = require('../master-storage');
+        const bridge = preparePostgresBridgeForJsonCloud();
         let uninstall;
         restore = () => {
+          bridge.restore();
           cutover.prepareControlPlaneCutover = prepareCutover;
           uninstall?.();
         };
@@ -99,7 +101,7 @@ test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () =
           const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
           const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key: Buffer.alloc(32, 7), keyVersion: 1 } });
           await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth, flushVaults: flushIdentityVaults });
-          uninstall = installLegacyJsonCompatibility({
+          uninstall = bridge.install({
             fsModule: fs, runtime, authPath, initialAuth, initialPersistent: {},
             persistentPath: path.join(stateDir, 'cloud-data.json'),
             saveIdentitySnapshot: createPostgresSessionWriter(runtime, initialAuth),

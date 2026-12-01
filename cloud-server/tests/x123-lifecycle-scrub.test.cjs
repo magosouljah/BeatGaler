@@ -6,23 +6,20 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const vm = require('node:vm');
-const { createAccountLifecycleRuntime, installAccountLifecycle } = require('../account-lifecycle');
-const { createGuardContext } = require('../account-route-guards');
-const { createPostgresAccountTombstones } = require('../account-tombstones');
+const accountLifecycle = require('../account-lifecycle');
 const { ACCOUNTS_FILE_NAME } = require('../auth-helpers');
 const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
 const { d8LifecycleEnv, installImmediateAccountDeletion } = require('../d8-ro-resolutions');
-const passwordKdf = require('../password-kdf');
 const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
+const { withCloud } = require('./helpers/composition-cloud.cjs');
 
 const sessionToken = 'x123-invented-session-token';
 const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
 const newPassword = 'x123-invented-new-password';
-const lifecycleFilter = Symbol.for('beatgaler.accountLifecyclePersistenceFilter');
 const jsonBytes = value => `${JSON.stringify(value, null, 2)}\n`;
+const sessionHeaders = { authorization: `Bearer ${sessionToken}` };
 
-async function withState(authority, exercise, { startupTombstone = false, compose = false } = {}) {
+async function withState(authority, exercise, { startupTombstone = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x123-scrub-'));
   const authPath = path.join(dir, ACCOUNTS_FILE_NAME);
   const persistentPath = path.join(dir, 'cloud-data.json');
@@ -91,18 +88,17 @@ async function withState(authority, exercise, { startupTombstone = false, compos
     const getCapabilityStore = () => ({
       async revokeAuthSession(input) { revocations.push(input); },
     });
-    const runtime = compose
-      ? composeLifecycle(authority, dir, pool, getCapabilityStore, uninstall?.readIdentity)
-      : createAccountLifecycleRuntime({
-        dataDir: dir, env: d8LifecycleEnv({}), pool, getCapabilityStore,
-        readIdentity: uninstall?.readIdentity,
-        ...(authority === 'postgres' ? { postgresAuthority: true } : {}),
-      });
+    const deliveries = [];
+    const runtime = accountLifecycle.createAccountLifecycleRuntime({
+      dataDir: dir, env: d8LifecycleEnv({}), pool, getCapabilityStore,
+      readIdentity: uninstall?.readIdentity,
+      emailNotifier: async message => { deliveries.push(message); },
+      ...(authority === 'postgres' ? { postgresAuthority: true } : {}),
+    });
 
     assert.equal(runtime.api.state.accountsSnapshot().users[1].mfaSecret, survivor.mfaSecret);
-    assert.equal(runtime._test.cloudSnapshot().linkedAccounts.keptInstall.apiHash, cloud.linkedAccounts.keptInstall.apiHash);
     await exercise({
-      runtime, auth, cloud, subject, survivor, pool, revocations, secrets,
+      runtime, auth, cloud, subject, survivor, pool, revocations, secrets, deliveries,
       readAccounts: () => original.readFileSync(authPath, 'utf8'),
       readCloud: () => original.readFileSync(persistentPath, 'utf8'),
     });
@@ -128,33 +124,8 @@ async function withState(authority, exercise, { startupTombstone = false, compos
     uninstall?.();
     fs.writeFileSync = original.writeFileSync;
     fs.renameSync = original.renameSync;
-    if (compose) {
-      delete fs[lifecycleFilter];
-      passwordKdf.setPasswordAuthorityResolver(null);
-    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
-}
-
-function composeLifecycle(authority, dir, pool, getCapabilityStore, readIdentity) {
-  // Execute only the production composition statement with isolated inputs.
-  // Loading server.js itself would start the Cloud process.
-  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-  const statement = server.match(/^  const accountLifecycle = installAccountLifecycle\(guardContext, \{[\s\S]*?^  \}\);/m);
-  assert.ok(statement, 'server.js must compose the account lifecycle');
-  return vm.runInNewContext(`${statement[0]}\naccountLifecycle;`, {
-    installAccountLifecycle,
-    guardContext: createGuardContext(),
-    express: {},
-    createPostgresAccountTombstones,
-    STATE_DIR: dir,
-    d8LifecycleEnv,
-    getRuntimeEnv: () => ({}),
-    accountEmailNotifier: null,
-    cutover: { authority, readIdentity },
-    pool,
-    directCapabilities: { store: getCapabilityStore() },
-  });
 }
 
 function response() {
@@ -185,11 +156,19 @@ for (const authority of ['postgres', 'json']) {
   test(`${authority}: D8 account deletion`, () => withState(authority, async fixture => {
     const { runtime, subject, revocations, secrets } = fixture;
     installImmediateAccountDeletion(runtime);
+    const exportToken = runtime.api.session.issueReauth(subject.id, sessionHash, 'password');
+    secrets.push(exportToken);
+    const exported = response();
+    await runtime.api.data.exportAccount({ headers: sessionHeaders, body: { reauthToken: exportToken } }, exported);
+    assert.equal(exported.statusCode, 200);
+    assert.deepEqual(exported.body.export.linked_installations, [
+      { installation_id: 'deletedInstall', storage_chat_id: null, storage_chat_title: null },
+    ]);
     const reauthToken = runtime.api.session.issueReauth(subject.id, sessionHash, 'password');
     secrets.push(reauthToken);
     const res = response();
     await runtime.api.data.deleteAccount({
-      headers: { authorization: `Bearer ${sessionToken}` },
+      headers: sessionHeaders,
       body: { reauthToken },
     }, res);
     assert.equal(res.statusCode, 200);
@@ -200,8 +179,14 @@ for (const authority of ['postgres', 'json']) {
   }));
 
   test(`${authority}: password reset`, () => withState(authority, async fixture => {
-    const { runtime, subject, survivor, revocations, readAccounts, secrets } = fixture;
-    const token = runtime._test.issueTestToken({ kind: 'password_reset', user: subject });
+    const { runtime, subject, survivor, revocations, readAccounts, secrets, deliveries } = fixture;
+    const request = response();
+    await runtime.api.password.requestPasswordReset({ body: { email: subject.email } }, request);
+    assert.equal(request.statusCode, 202);
+    assert.equal(deliveries.length, 1);
+    const [{ kind, to, token }] = deliveries;
+    assert.equal(kind, 'password_reset');
+    assert.equal(to, subject.email);
     secrets.push(token);
     const res = response();
     await runtime.api.password.completePasswordReset({ body: { token, newPassword } }, res);
@@ -217,16 +202,15 @@ for (const authority of ['postgres', 'json']) {
 
   test(`${authority}: revokeUserSessions for email change`, () => withState(authority, async fixture => {
     const { runtime, subject, auth, pool, revocations, readAccounts } = fixture;
+    const req = { headers: sessionHeaders };
+    assert.equal(runtime.api.session.sessionInfoFromRequest(req)?.userId, subject.id);
     assert.equal(await runtime.api.session.revokeUserSessions(subject.id, 'email_change'), 1);
     assert.deepEqual(revocations, [{ authSessionHash: sessionHash, reason: 'email_change' }]);
-    assert.ok(runtime._test.revokedSessionHashes.has(sessionHash));
+    assert.ok(runtime.api.state.stateSnapshot().revoked_session_hashes.includes(sessionHash));
+    assert.equal(runtime.api.session.sessionInfoFromRequest(req), null);
     assert.ok(pool.statements.some(({ text }) => text === 'DELETE FROM auth_sessions WHERE user_id=$1'));
     if (authority === 'json') assert.equal(readAccounts(), jsonBytes({ ...auth, sessions: {} }));
   }));
-  test(`server.js composes ${authority} authority for the D8 startup scrub`, () => withState(authority, fixture => {
-    installImmediateAccountDeletion(fixture.runtime);
-    if (authority === 'json') assertFilteredDeletion(fixture);
-  }, { startupTombstone: true, compose: true }));
 }
 
 test('postgres bridge fails closed when a caller omits the authority option', () => {
@@ -249,7 +233,7 @@ test('postgres bridge fails closed when a caller omits the authority option', ()
       initialPersistent: { linkedAccounts: { kept: { apiHash: secret } } },
       runtime: { saveAuthSnapshot(value) { savedAuth.push(value); } },
     });
-    const runtime = createAccountLifecycleRuntime({ dataDir: dir, env: {} });
+    const runtime = accountLifecycle.createAccountLifecycleRuntime({ dataDir: dir, env: {} });
     const rejected = { code: 'CONTROL_PLANE_PHYSICAL_WRITE_BLOCKED' };
     assert.throws(() => runtime.api.state.scrubAccountsFile(), rejected);
     assert.throws(() => runtime.api.state.scrubCloudFile(), rejected);
@@ -271,5 +255,25 @@ test('postgres bridge fails closed when a caller omits the authority option', ()
     uninstall?.();
     fs.writeFileSync = originalWrite;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('server.js passes postgresAuthority=false when JSON is the authority', async () => {
+  const original = accountLifecycle.installAccountLifecycle;
+  const observed = [];
+  try {
+    await withCloud(() => {
+      assert.deepEqual(observed, [false]);
+    }, {
+      inMemory: true,
+      prepare() {
+        accountLifecycle.installAccountLifecycle = (ctx, options) => {
+          observed.push(options.postgresAuthority);
+          return original(ctx, options);
+        };
+      },
+    });
+  } finally {
+    accountLifecycle.installAccountLifecycle = original;
   }
 });

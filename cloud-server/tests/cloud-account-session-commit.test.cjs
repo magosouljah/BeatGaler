@@ -7,6 +7,7 @@ const path = require('node:path');
 const { setImmediate } = require('node:timers/promises');
 const test = require('node:test');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
+const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
 
 test('Login waits for the session COMMIT and the next request can read the session', async () => {
   const commitStarted = Promise.withResolvers();
@@ -64,12 +65,13 @@ test('Login waits for the session COMMIT and the next request can read the sessi
       prepare(stateDir) {
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
         const { createPostgresSessionWriter } = require('../identity-store');
         const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
         const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
+        const bridge = preparePostgresBridgeForJsonCloud();
         let uninstall;
         restore = () => {
+          bridge.restore();
           cutover.prepareControlPlaneCutover = prepareCutover;
           uninstall?.();
         };
@@ -79,7 +81,7 @@ test('Login waits for the session COMMIT and the next request can read the sessi
           const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
           const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key: Buffer.alloc(32, 7), keyVersion: 1 } });
           await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
-          uninstall = installLegacyJsonCompatibility({
+          uninstall = bridge.install({
             fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),
             initialAuth, initialPersistent: {},
             saveIdentitySnapshot: createPostgresSessionWriter(runtime, initialAuth),

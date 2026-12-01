@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
+const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
 const { decryptSecretFromStorage, encryptSecretForStorage } = require('../secret-envelope');
 
 const key = Buffer.alloc(32, 7);
@@ -116,12 +117,13 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
         };
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
         const { createPostgresProviderWriter, createPostgresSessionWriter } = require('../identity-store');
         const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
         const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
+        const bridge = preparePostgresBridgeForJsonCloud();
         let uninstall;
         restore = () => {
+          bridge.restore();
           cutover.prepareControlPlaneCutover = prepareCutover;
           uninstall?.();
         };
@@ -131,7 +133,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
           const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
           const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key, keyVersion } });
           await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
-          uninstall = installLegacyJsonCompatibility({
+          uninstall = bridge.install({
             fsModule: fs, runtime, authPath, initialAuth, initialPersistent: {},
             persistentPath: path.join(stateDir, 'cloud-data.json'),
             saveIdentitySnapshot: createPostgresSessionWriter(

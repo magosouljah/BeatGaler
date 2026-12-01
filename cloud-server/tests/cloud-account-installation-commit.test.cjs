@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
+const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
 const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
 const { createPostgresInstallationWriter } = require('../identity-installation-writer');
 
@@ -75,9 +76,10 @@ test('POST /auth/session espera el COMMIT de la instalación antes de responder'
       prepare(stateDir) {
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
+        const bridge = preparePostgresBridgeForJsonCloud();
         let uninstall;
         restore = () => {
+          bridge.restore();
           cutover.prepareControlPlaneCutover = prepareCutover;
           uninstall?.();
         };
@@ -87,7 +89,7 @@ test('POST /auth/session espera el COMMIT de la instalación antes de responder'
           const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
           const runtime = new PostgresControlPlaneRuntime({ pool });
           runtime.saveAuthSnapshot = async () => {};
-          uninstall = installLegacyJsonCompatibility({
+          uninstall = bridge.install({
             fsModule: fs, runtime, authPath, initialAuth, initialPersistent: {},
             persistentPath: path.join(stateDir, 'cloud-data.json'),
             saveInstallations: createPostgresInstallationWriter(runtime),

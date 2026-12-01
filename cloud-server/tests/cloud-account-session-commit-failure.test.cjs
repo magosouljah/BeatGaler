@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
+const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
 
 // M7.5n-n4a-r (R3): si el COMMIT de la sesión falla, ningún camino entrega el token. El manejador ya no lo recibe
 // (se observa su respuesta antes de la barrera) y la respuesta final es la de X80: 503 sin cookies.
@@ -46,13 +47,15 @@ test('Login whose session COMMIT fails never builds a response with the token no
       prepare(stateDir) {
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('../control-plane-json-compat');
+        const { installExpressDurabilityBarrier } = require('../control-plane-json-compat');
         const { createPostgresSessionWriter } = require('../identity-store');
         const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
         const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
+        const bridge = preparePostgresBridgeForJsonCloud();
         let uninstall;
         let uninstallBarrier;
         restore = () => {
+          bridge.restore();
           cutover.prepareControlPlaneCutover = prepareCutover;
           uninstallBarrier?.();
           uninstall?.();
@@ -63,7 +66,7 @@ test('Login whose session COMMIT fails never builds a response with the token no
           const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
           const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key: Buffer.alloc(32, 7), keyVersion: 1 } });
           await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
-          uninstall = installLegacyJsonCompatibility({
+          uninstall = bridge.install({
             fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),
             initialAuth, initialPersistent: {},
             saveIdentitySnapshot: createPostgresSessionWriter(runtime, initialAuth),

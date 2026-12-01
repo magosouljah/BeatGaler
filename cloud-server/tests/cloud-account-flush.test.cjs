@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
+const { preparePostgresBridgeForJsonCloud } = require('./helpers/composition-postgres-bridge.cjs');
 
 const loginBody = { email: account.email, password: account.password, beatgalerUserId: account.beatgalerUserId };
 const browser = { 'x-beatgaler-client': 'web', origin: 'http://127.0.0.1', host: '127.0.0.1' };
@@ -57,7 +58,8 @@ function sessionFromCookies(response) {
 function installFakeCutover(stateDir, { sends, errors, sessionResponses, onInstall }) {
   const cutover = require('../control-plane-cutover-runtime');
   const prepareCutover = cutover.prepareControlPlaneCutover;
-  const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('../control-plane-json-compat');
+  const { installExpressDurabilityBarrier } = require('../control-plane-json-compat');
+  const bridge = preparePostgresBridgeForJsonCloud();
   let restorePersistence;
   cutover.prepareControlPlaneCutover = async options => {
     const config = await prepareCutover(options);
@@ -66,7 +68,7 @@ function installFakeCutover(stateDir, { sends, errors, sessionResponses, onInsta
     const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
     const initialPersistent = {};
     const runtime = fakePersistence({ auth: initialAuth, persistent: initialPersistent });
-    const uninstallJson = installLegacyJsonCompatibility({
+    const uninstallJson = bridge.install({
       fsModule: fs, runtime, authPath, persistentPath: path.join(stateDir, 'cloud-data.json'),
       initialAuth, initialPersistent,
       saveInstallations: (_previous, persistent) => runtime.savePersistentSnapshot(persistent),
@@ -96,6 +98,7 @@ function installFakeCutover(stateDir, { sends, errors, sessionResponses, onInsta
     return { ...config, readIdentity: uninstallJson.readIdentity, writeIdentityInstallations: uninstallJson.commitInstallations };
   };
   return () => {
+    bridge.restore();
     restorePersistence?.();
     cutover.prepareControlPlaneCutover = prepareCutover;
   };

@@ -124,6 +124,7 @@ installAuthPublicRegistrationHardening(ctx, {
 const life = installAccountLifecycle(ctx, {
   express,
   readIdentity,
+  postgresAuthority: true,
   dataDir: dir, env: {}, now: () => NOW,
   getCapabilityStore: () => ({ async revokeAuthSession() {} }),
 });

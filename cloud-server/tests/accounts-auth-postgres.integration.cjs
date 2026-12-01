@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
 const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
@@ -49,6 +50,8 @@ test('M7.1e: cambio escalonado de email con reenvío, rotación del código y re
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'pg-email', 2);
     const cloud = await start('email');
+    assert.deepEqual(fs.readdirSync(cloud.stateDir).filter(name => /^(accounts-data|cloud-data)/.test(name)), [],
+      'El arranque de D8 bajo autoridad PostgreSQL no debe dejar archivos JSON del plano de control.');
     const token = await signIn(cloud, account);
     const email = 'pg-email-updated@example.test';
     const { reauth_token: proof } = await cloud.post('reauth', { password }, token);
