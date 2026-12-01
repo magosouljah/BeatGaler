@@ -6,6 +6,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { deterministicId } = require('../legacy-import-executor');
 const { password, seedAccount, sessionHashes, settledDeliveries, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
@@ -56,7 +57,9 @@ async function assertBehavesDeleted(cloud, { pool, allMail }, account, label) {
     body: { email: account.email, username_base: 'again', password, beatgalerUserId: 'install_tomb_again_' + label },
   }), 202);
   assert.equal(registered.status, 'CHECK_EMAIL');
-  // El reset envía su correo antes de responder. El del alta lo puede enviar después cualquier proceso.
+  // El correo del alta puede salir de cualquier proceso: se espera a su cola. El del reset no usa cola, así que esta espera
+  // fija deja ver un envío tardío, aunque no demuestra que nunca haya otro.
+  await delay(300);
   await settledDeliveries(pool);
   assert.deepEqual(allMail().filter(mail => mail.to === account.email), [], label + ' ni reset ni alta envían correo');
   assert.deepEqual((await pool.query('SELECT id FROM pending_signups WHERE email_normalized=$1', [account.email])).rows, [], label + ' alta');
