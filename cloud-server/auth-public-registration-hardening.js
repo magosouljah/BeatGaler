@@ -171,6 +171,7 @@ function installAuthPublicRegistrationHardening(ctx, {
   // Installed before the lifecycle: resolved lazily from the context on each use.
   getAccountLifecycle = () => ctx?.entries?.accountLifecycle?.runtime || null,
   getProviderIdentityAuthority = () => null,
+  sessions = null,
   getAuthPool = () => null,
   now = () => Date.now(),
 } = {}) {
@@ -275,7 +276,9 @@ function installAuthPublicRegistrationHardening(ctx, {
         try {
           const url = new URL(payload.authorization_url);
           const state = String(url.searchParams.get('state') || '');
-          if (state) oauthFlows.set(state, { provider, link: linked, linkUserId, linkSessionHash: linkedInfo?.sessionHash || null,
+          // Reauthentication only verifies an identity that is already linked. It must never prepare or link one.
+          const reauth = String(req?.body?.purpose || '').toLowerCase() === 'reauth';
+          if (state) oauthFlows.set(state, { provider, reauth, link: linked, linkUserId, linkSessionHash: linkedInfo?.sessionHash || null,
             expiresAt: now() + OAUTH_FLOW_TTL_MS });
           if (provider === 'x') {
             const scope = String(url.searchParams.get('scope') || '')
@@ -295,6 +298,7 @@ function installAuthPublicRegistrationHardening(ctx, {
     const state = String(req?.query?.state || '');
     const remembered = oauthFlows.get(state) || null;
     if (remembered) oauthFlows.delete(state);
+    if (remembered?.reauth) return next();
     const provider = String(req?.params?.provider || remembered?.provider || '').toLowerCase();
     oauthContext.run({
       provider,
@@ -397,6 +401,13 @@ function installAuthPublicRegistrationHardening(ctx, {
       try { authority = getProviderIdentityAuthority?.() || null; } catch {}
       if (authority && typeof authority.prepare === 'function') {
         try {
+          // Same authority as the core, including the local lists, before X commits anything.
+          if (ctx.linkUserId && sessions) {
+            const session = await sessions.resolve(ctx.linkSessionHash);
+            if (String(session?.user_id || '') !== ctx.linkUserId) {
+              throw Object.assign(new Error('The initiating session is no longer valid.'), { code: 'OAUTH_LINK_SESSION_INVALID' });
+            }
+          }
           await authority.prepare({
             provider: ctx.provider,
             identity,

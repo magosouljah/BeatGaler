@@ -298,7 +298,9 @@ test('E2/X126 · una sesión revocada no vincula Google ni X; solo la sesión in
       assert.equal(refused.status, 400, refused.text);
       assert.deepEqual(await linked(), [], provider);
       assert.deepEqual(await userRow(pool, account.id), before, provider);
-      json(await cloud.request('oauth/poll', { body: { flowId: flow.flowId } }), 400);
+      // El fallo tampoco se entrega a otra petición; la sesión iniciadora ya no vale.
+      assert.deepEqual(json(await cloud.request('oauth/poll', { body: { flowId: flow.flowId } }), 200), { ok: true, pending: true });
+      assert.equal(json(await cloud.request('oauth/poll', { body: { flowId: flow.flowId }, headers: auth }), 401).code, 'SESSION_INVALID');
     }
 
     // Control: con la sesión viva se vincula, y solo esa sesión recibe el resultado, con su propia credencial.
@@ -309,8 +311,23 @@ test('E2/X126 · una sesión revocada no vincula Google ni X; solo la sesión in
     const other = await signInToken();
     for (const headers of [{}, bearer(other)]) {
       const denied = await cloud.request('oauth/poll', { body: { flowId: flow.flowId }, headers });
-      assert.deepEqual(json(denied, 400), { error: 'OAuth sign-in request expired. Start again.' });
+      assert.deepEqual(json(denied, 200), { ok: true, pending: true });
     }
+    // Esas peticiones no consumen el resultado ni su guarda: la sesión iniciadora lo recibe una vez.
+    const delivered = json(await cloud.request('oauth/poll', { body: { flowId: flow.flowId }, headers: bearer(token) }), 200);
+    assert.deepEqual([delivered.linked, delivered.token, delivered.user.id], [true, token, account.id]);
+    json(await cloud.request('oauth/poll', { body: { flowId: flow.flowId }, headers: bearer(token) }), 400);
+
+    // Reautenticar con X solo verifica: si X se desconectó mientras tanto, no lo vuelve a vincular ni cambia la cuenta.
+    const started = json(await cloud.request('oauth/start', { headers: bearer(token),
+      body: { provider: 'x', purpose: 'reauth', beatgalerUserId: account.installation } }), 200);
+    await pool.query("DELETE FROM provider_identities WHERE user_id=$1 AND provider='x'", [account.id]);
+    const unlinked = await userRow(pool, account.id);
+    await cloud.request('oauth/x/callback?' + new URLSearchParams({
+      state: new URL(started.authorization_url).searchParams.get('state'), code: 'link',
+    }), { method: 'GET' });
+    assert.deepEqual(await linked(), []);
+    assert.deepEqual(await userRow(pool, account.id), unlinked);
   });
 });
 

@@ -164,7 +164,8 @@ function createHttpContainment(options = {}) {
   // The successful response contains either this request's session or a new one from a committed `issue`.
   function confirmedSession(req, payload) {
     const own = requestSession(req);
-    const token = String(payload.token || own?.innerToken || "");
+    // A response can return the credential the client presented. After a rotation it is an alias of the same session.
+    const token = String(own && payload.token === own.presentedToken ? own.innerToken : payload.token || own?.innerToken || "");
     if (!token) return null;
     const hash = sessionKey(token);
     if (own?.innerHash !== hash) return { hash, userId: String(payload.user.id), expiresAt: now() + SESSION_TTL_MS };

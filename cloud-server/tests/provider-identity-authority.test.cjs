@@ -216,6 +216,13 @@ function fakeDatabase() {
       assert.ok(texts.findIndex(text => text.endsWith('WHERE id=$1 FOR UPDATE')) < texts.findIndex(text => text.startsWith('SELECT 1 FROM auth_sessions')));
       assert.equal(withBridge.providers.has('x:x-new'), false);
     }
+    // Tampoco se modifica una cuenta que ya tiene ese X vinculado.
+    const relinked = fakeDatabase();
+    await assert.rejects(createProviderIdentityAuthority({ pool: relinked.pool, getBridge: () => ({
+      setUsernameByUserId() {}, adoptIdentityUser() { assert.fail('no debe adoptar la identidad'); },
+    }) }).prepareX({ identity: { id: 'x-b', username: 'newhandle' }, linkUserId: 'usr_b', linkSessionHash: 'revoked-session' }),
+    { code: 'OAUTH_LINK_SESSION_INVALID' });
+    assert.equal(relinked.queries.some(([text]) => /^(COMMIT|INSERT|UPDATE)/.test(text)), false);
     const result = await authority.prepareX({ identity: { id: 'x-new', username: 'pepito' }, linkUserId: 'usr_b',
       linkSessionHash: 'live-session', registrationOpen: false });
     assert.equal(result.created, true);

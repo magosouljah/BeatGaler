@@ -1063,11 +1063,11 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     await bindInstallationToBeatGalerUser(user, flow.beatgalerUserId);
     const token = flow.linkUserId ? null : await sessions.issue({ userId: user.id });
     const sessionHash = token ? sessionKey(token) : flow.linkSessionHash;
-    completedOAuthFlows.set(flow.flowId, { ok: true, userId: user.id, token, sessionHash, expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
+    completedOAuthFlows.set(flow.flowId, { ok: true, userId: user.id, token, sessionHash, linkSessionHash: flow.linkSessionHash, expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
     res.status(200).send(`<html><body style="background:#0b0b0b;color:#ddd;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>Connected to BeatGaler</h2><p style="color:#777">You can close this window and return to the app.</p></div></body></html>`);
   } catch (error) {
     const unavailable = error?.code === "SESSION_AUTHORITY_UNAVAILABLE";
-    completedOAuthFlows.set(flow.flowId, { ok: false, unavailable, error: error?.message || String(error), expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
+    completedOAuthFlows.set(flow.flowId, { ok: false, unavailable, linkSessionHash: flow.linkSessionHash, error: error?.message || String(error), expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
     res.status(unavailable ? 503 : 400).send(`<html><body style="background:#0b0b0b;color:#ddd;font-family:system-ui;padding:40px"><h2>BeatGaler sign-in failed</h2><p>${String(error?.message || error).replace(/[<>]/g, "")}</p></body></html>`);
   }
 });
@@ -1078,12 +1078,11 @@ app.post("/auth/oauth/poll", async (req, res) => {
   const beatgalerUserId = String(req.body?.beatgalerUserId || "");
   const result = completedOAuthFlows.get(flowId);
   const own = requestSession(req);
-  // Only the session that started a link can read its result. Any other request leaves the result untouched.
-  if (result?.ok && !result.token && own?.innerHash !== result.sessionHash) {
-    return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
-  }
-  // Only one poll at a time can deliver a result. The others keep waiting.
-  if (!result || result.delivering) return res.json({ ok: true, pending: true });
+  if (res.destroyed) return;
+  // Only the session that started a link can read its result, even a failed one. Only one poll at a time can deliver a
+  // result. Any other request stays pending, so it consumes neither the result nor its guard.
+  const foreign = result?.linkSessionHash && own?.innerHash !== result.linkSessionHash;
+  if (!result || foreign || result.delivering) return res.json({ ok: true, pending: true });
   result.delivering = true;
   const release = () => { result.delivering = false; };
   // Keep the result until a final response leaves. After a 503 or a lost connection the client can poll again.
