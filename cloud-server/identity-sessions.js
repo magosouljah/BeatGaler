@@ -5,16 +5,13 @@ const { sha256String } = require('./auth-helpers');
 const {
   INSTALLATION_ERRORS, bindInstallation, lockInstallation, readOwner, unbindInstallation,
 } = require('./identity-installations');
-const { requireRowCount, userWitness } = require('./identity-transaction');
+const { requireRowCount } = require('./identity-transaction');
+const { createUserCommand, failure } = require('./identity-command');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
 const NOT_AUTHORIZED = 'INSTALLATION_NOT_AUTHORIZED';
-const COMMAND_ERRORS = new Set([
-  INVALID, NOT_AUTHORIZED, 'IDENTITY_COMMIT_INDETERMINATE', 'IDENTITY_TX_ABORTED',
-  'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE', ...INSTALLATION_ERRORS,
-]);
 
 // `i` matches only while the session's user owns the session's installation.
 const LIVE_SESSION = `
@@ -24,12 +21,9 @@ const LIVE_SESSION = `
   WHERE s.expires_at > statement_timestamp()
     AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = u.id)`;
 
-function failure(code) {
-  // PostgreSQL details can contain session hashes and credential values.
-  return Object.assign(new Error(code), { code });
-}
-
 function createIdentitySessions({ pool, transactions }) {
+  const command = createUserCommand(transactions, UNAVAILABLE, [INVALID, NOT_AUTHORIZED, ...INSTALLATION_ERRORS]);
+
   async function read(sql, values) {
     try {
       return (await pool.query(sql, values)).rows;
@@ -56,41 +50,6 @@ function createIdentitySessions({ pool, transactions }) {
       AND ($3::text IS NULL OR (s.installation_id = $3 AND i.user_id = s.user_id))`,
     [sessionHash, userId, installationId]);
     return rowCount === 1;
-  }
-
-  // After an uncertain COMMIT, the witness transaction must also `confirm` what the command promises to its caller.
-  async function command(userId, { credential, missingUser, confirm }, work) {
-    const witness = userWitness(userId);
-    const readCommandId = witness.read;
-    if (confirm) {
-      witness.read = async tx => {
-        const id = await readCommandId(tx);
-        return id === tx.commandId && await confirm(tx) ? id : null;
-      };
-    }
-    try {
-      return await transactions.run(async tx => {
-        if (!await witness.lock(tx)) return missingUser();
-        // READ COMMITTED needs a fresh statement after a wait on the user lock.
-        const values = [userId];
-        let condition = '';
-        if (credential !== undefined) {
-          values.push(credential?.hash, credential?.salt, credential?.algorithm);
-          condition = 'AND u.password_hash = $2 AND u.password_salt = $3 AND u.password_hash_algorithm = $4';
-        }
-        const { rowCount } = await tx.query(`SELECT 1 FROM users AS u WHERE u.id = $1
-          AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = u.id)
-          ${condition}`, values);
-        if (rowCount !== 1) return missingUser();
-
-        const result = await work(tx);
-        requireRowCount(await tx.query('UPDATE users SET identity_command_id = $2 WHERE id = $1',
-          [userId, tx.commandId]), 1);
-        return result;
-      }, { witness });
-    } catch (error) {
-      throw failure(COMMAND_ERRORS.has(error?.code) ? error.code : UNAVAILABLE);
-    }
   }
 
   function invalidSession() {
