@@ -29,6 +29,7 @@ async function withMasterDeadline(stage, timeouts, task) {
 function createMasterTransport(Socket) {
   let socket;
   let sealed = false;
+  let writes = 0;
 
   return {
     networkSocket: class MasterSocket extends Socket {
@@ -41,9 +42,12 @@ function createMasterTransport(Socket) {
 
       write(data) {
         if (sealed) throw new Error("Telegram MASTER connection is closed.");
+        writes += 1;
         return super.write(data);
       }
     },
+    writeCount: () => writes,
+    sealedWithoutWritesSince: count => sealed && writes === count,
     async close(client) {
       // Seal before starting any asynchronous cleanup, including an in-progress connect.
       sealed = true;

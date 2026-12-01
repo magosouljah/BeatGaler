@@ -10,12 +10,14 @@ const { AuthKey } = require('telegram/crypto/AuthKey');
 const { FullPacketCodec } = require('telegram/network/connection/TCPFull');
 const { MessageContainer, RPCResult, TLMessage } = require('telegram/tl/core');
 const { createPrivateUserStorageGroup: create, verifyPrivateUserStorageGroup: verify } = require('../master-storage');
+const { isDefinitiveMissingStorageError } = require('../user-storage-lifecycle');
 const { attempts } = require('./helpers/catalog-net-guard.cjs');
 
 const createId = Api.channels.CreateChannel.CONSTRUCTOR_ID;
 const editId = Api.channels.EditForumTopic.CONSTRUCTOR_ID;
 const pinId = Api.channels.UpdatePinnedForumTopic.CONSTRUCTOR_ID;
 const ackId = Api.MsgsAck.CONSTRUCTOR_ID;
+const pingId = Api.Ping.CONSTRUCTOR_ID;
 const dialogsId = Api.messages.GetDialogs.CONSTRUCTOR_ID;
 const account = { username: 'test-user', accountId: 'usr_gramjs' };
 const title = 'test-user [BG:usr_gramjs]';
@@ -45,7 +47,9 @@ function replyState(socket, frame) {
   socket.reply(frame, new Api.updates.State({ pts: 0, qts: 0, date: 0, seq: 0, unreadCount: 0 }));
 }
 
-async function fixture(t, onCreate, { bare = false, onTopic, onState = replyState, dialogs, beforeWrite } = {}) {
+async function fixture(t, onCreate, {
+  bare = false, onTopic, onState = replyState, dialogs, beforeWrite, onConnect, onClose, onDestroy, onWrite, onLookup,
+} = {}) {
   const authKey = new AuthKey();
   await authKey.setKey(Buffer.alloc(256, 0x33));
   const session = new StringSession();
@@ -60,6 +64,7 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
   const instrumented = new WeakSet();
   const codec = new FullPacketCodec();
   const sent = [];
+  const writes = [];
   const received = [];
   const dialogRequests = [];
   const entered = Promise.withResolvers();
@@ -76,6 +81,7 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
 
     async connect() {
       opened.push(this);
+      onConnect?.();
       // Observe outbound payloads before encryption, then count only actual writes.
       // Substitute server-side TL messages at the inverse boundary for replies.
       const state = client._sender._state;
@@ -86,8 +92,8 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
       state.encryptMessageData = async plain => {
         const cipher = await encrypt(plain);
         const frames = readFrames(plain);
-        if (beforeWrite && frames.some(frame => frame.id === createId)) await beforeWrite();
         outgoing.set(cipher.toString('hex'), frames);
+        if (beforeWrite && frames.some(frame => frame.id === createId)) await beforeWrite(() => codec.encodePacket(cipher));
         return cipher;
       };
       state.decryptMessageData = async packet => {
@@ -105,12 +111,15 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
       const frames = outgoing.get(key);
       assert.ok(frames, 'real TCPFull write must have a corresponding encrypted frame');
       outgoing.delete(key);
+      writes.push(frames.map(frame => frame.id));
+      onWrite?.(this, frames);
       for (const frame of frames) this.dispatch(frame);
     }
 
     dispatch(frame) {
       switch (frame.id) {
         case ackId: return;
+        case pingId: return;
         case createId:
           entered.resolve();
           onCreate(this, frame, sent, () => sent.push({ ...frame, socket: this }));
@@ -130,6 +139,9 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
           return;
         case Api.InvokeWithLayer.CONSTRUCTOR_ID:
           this.reply(frame, new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 }));
+          return;
+        case Api.help.GetConfig.CONSTRUCTOR_ID:
+          onLookup(this, frame);
           return;
         default: assert.fail(`Unexpected outgoing TL constructor ${frame.id.toString(16)}`);
       }
@@ -161,6 +173,7 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
     }
 
     async close() {
+      if (!this.closed) onClose?.(this);
       this.closed = true;
       this.readable.resolve();
     }
@@ -177,9 +190,14 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
     }
     async getDC(id) {
       dcLookups.push(id);
+      if (onLookup) return super.getDC(id);
       return { id, ipAddress: '127.0.0.1', port: 80 };
     }
     async getMe() { return undefined; }
+    async destroy() {
+      await super.destroy();
+      await onDestroy?.();
+    }
   }
 
   const load = Module._load;
@@ -193,7 +211,10 @@ async function fixture(t, onCreate, { bare = false, onTopic, onState = replyStat
     if (connectedAuthKey && !connectedAuthKey.getKey()) await connectedAuthKey.setKey(authKey.getKey());
   });
   return {
-    sent, received, dialogRequests, entered: entered.promise, opened, dcLookups,
+    sent, received, dialogRequests, entered: entered.promise, opened, dcLookups, writes,
+    floodThreshold: () => client.floodSleepThreshold,
+    flushAck: () => client._sender._sendQueue.setReady(),
+    queuePing: () => client._sender.send(new Api.Ping({ pingId: helpers.returnBigInt(1) })).catch(() => {}),
     probe: () => client.invoke(new Api.updates.GetState()), close: () => client.destroy(),
   };
 }
@@ -338,8 +359,79 @@ test('real GramJS creates on one write in the success case', async t => {
   assert.equal(opened[0].closed, true);
 });
 
-function dialogFixture(channel, date) {
-  const peer = new Api.PeerChannel({ channelId: channel.id });
+test('GramJS connect false fails with the connection error before GetState', async t => {
+  const { opened, writes } = await fixture(t, recordSuccess, {
+    onConnect() { throw new Error('synthetic TCP refusal'); },
+  });
+  await assert.rejects(create({ ...account, timeouts: { ...timeouts, connect: 100 } }), {
+    message: 'Could not connect to Telegram MASTER.', creationOutcome: 'not_sent',
+  });
+  assert.deepEqual(writes, []);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].closed, true);
+});
+
+for (const [code, message] of [[401, 'AUTH_KEY_UNREGISTERED'], [500, 'INTERNAL']]) {
+  test(`GramJS GetState distinguishes RPC ${code} from a connection error`, async t => {
+    const { sent } = await fixture(t, recordSuccess, {
+      onState(socket, frame) { socket.reply(frame, rpcError(code, message)); },
+    });
+    await assert.rejects(create({ ...account, timeouts }), error => {
+      assert.equal(error.creationOutcome, 'not_sent');
+      if (code === 401) assert.equal(error.message, 'Saved master Telegram session is no longer authorized.');
+      else {
+        assert.ok(error instanceof errors.RPCError);
+        assert.equal(error.errorMessage, message);
+        assert.equal(error.code, code);
+      }
+      return true;
+    });
+    assert.equal(sent.length, 0);
+  });
+}
+
+for (const phase of ['authorization', 'search']) {
+  test(`GramJS uses its normal flood threshold during ${phase}`, async t => {
+    const flood = rpcError(420, 'FLOOD_WAIT_0');
+    const { floodThreshold, sent } = await fixture(t, recordSuccess, {
+      onState: phase === 'authorization' ? (socket, frame) => socket.reply(frame, flood) : replyState,
+      dialogs: phase === 'search' ? flood : undefined,
+    });
+    await assert.rejects(create({ ...account, timeouts }), {
+      message: 'Request was unsuccessful 1 time(s)', creationOutcome: 'not_sent',
+    });
+    assert.equal(floodThreshold(), 60);
+    assert.equal(sent.length, 0);
+  });
+}
+
+test('GramJS changes the flood threshold after the callback and restores it after the CreateChannel reply', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const observed = [];
+  const { floodThreshold, received, sent } = await fixture(t, (socket, frame, writes, record) => {
+    observed.push(['create', floodThreshold()]);
+    record();
+    complete(socket, frame);
+  }, {
+    onTopic(socket, frame) {
+      observed.push([frame.id, floodThreshold()]);
+      if (frame.id === editId) {
+        socket.enqueue(sent[0], badNotice(sent[0], 32));
+        socket.reply(frame, rpcError(420, 'FLOOD_WAIT_0'));
+      } else {
+        socket.reply(frame, new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 }));
+      }
+    },
+  });
+  assert.deepEqual(await create({
+    ...account, timeouts, beforeSend: () => observed.push(['callback', floodThreshold()]),
+  }), success);
+  assert.deepEqual(observed, [['callback', 60], ['create', -1], [editId, 60], [pinId, 60]]);
+  assert.equal(received.length, 1);
+  assert.equal(sent.length, 1);
+});
+
+function dialogFixture(channel, date, peer = new Api.PeerChannel({ channelId: channel.id })) {
   const dialog = new Api.Dialog({
     peer, topMessage: 1, readInboxMaxId: 0, readOutboxMaxId: 0,
     unreadCount: 0, unreadMentionsCount: 0, unreadReactionsCount: 0,
@@ -354,7 +446,7 @@ function dialogPage(entries, count) {
     dialogs: entries.map(entry => entry.dialog),
     messages: entries.flatMap(entry => entry.message ? [entry.message] : []),
     chats: entries.flatMap(entry => entry.channel ? [entry.channel] : []),
-    users: [],
+    users: entries.flatMap(entry => entry.user ? [entry.user] : []),
   };
   return count === undefined ? new Api.messages.Dialogs(fields) : new Api.messages.DialogsSlice({ count, ...fields });
 }
@@ -432,23 +524,68 @@ test('GramJS verification classifies an interrupted dialog scan as incomplete', 
   assert.equal(sent.length, 0);
 });
 
+test('GramJS verification preserves the matching Channel when closing fails', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { dialogRequests } = await fixture(t, recordSuccess, {
+    dialogs: dialogPage([dialogFixture(channelFixture(), 0)]),
+    onDestroy() { throw new Error('synthetic close failure'); },
+  });
+  await assert.doesNotReject(async () => assert.equal(await verify({ botApiChatId: -100123, timeouts }), true));
+  assert.deepEqual(dialogRequests.map(frame => frame.request.limit), [100]);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [['[storage] Telegram MASTER close failed.']]);
+});
+
+test('GramJS verification reports the matching ChannelForbidden as unavailable', async t => {
+  const channel = new Api.ChannelForbidden({
+    id: helpers.returnBigInt(123), title, megagroup: true, accessHash: helpers.returnBigInt(42),
+  });
+  const { dialogRequests } = await fixture(t, recordSuccess, {
+    dialogs: dialogPage([dialogFixture(channel, 0)]),
+  });
+  await assert.rejects(verify({ botApiChatId: -100123, timeouts }), error => {
+    assert.equal(isDefinitiveMissingStorageError(error), false);
+    assert.equal(error.code, 'STORAGE_RECONCILIATION_UNAVAILABLE');
+    return true;
+  });
+  assert.deepEqual(dialogRequests.map(frame => frame.request.limit), [100]);
+});
+
+for (const type of ['User', 'Chat']) {
+  test(`GramJS verification ignores a colliding ${type} id`, async t => {
+    const id = helpers.returnBigInt(123);
+    const entry = type === 'User'
+      ? { ...dialogFixture({ id }, 0, new Api.PeerUser({ userId: id })),
+        channel: undefined, user: new Api.User({ id, firstName: 'test' }) }
+      : dialogFixture(new Api.Chat({ id, title, photo: new Api.ChatPhotoEmpty(),
+        participantsCount: 1, date: 0, version: 0 }), 0, new Api.PeerChat({ chatId: id }));
+    const { dialogRequests } = await fixture(t, recordSuccess, { dialogs: dialogPage([entry]) });
+    await assert.rejects(verify({ botApiChatId: -100123, timeouts }), {
+      message: 'The private storage group could not be found by MASTER.',
+    });
+    assert.deepEqual(dialogRequests.map(frame => frame.request.limit), [100, 1]);
+  });
+}
+
 for (const [code, message, Type, exhausted = false] of [
   [400, 'CHANNELS_TOO_MUCH', errors.RPCError], [403, 'CHAT_WRITE_FORBIDDEN', errors.RPCError],
   [420, 'FLOOD_WAIT_0', errors.FloodWaitError], [420, 'FLOOD_WAIT_1', errors.FloodWaitError],
   [420, 'FLOOD_WAIT_120', errors.FloodWaitError], [420, 'FLOOD_TEST_PHONE_WAIT_120', errors.FloodTestPhoneWaitError],
   [400, 'EMAIL_UNCONFIRMED_5', errors.EmailUnconfirmedError],
   [401, 'AUTH_KEY_UNREGISTERED', errors.RPCError], [406, 'AUTH_KEY_DUPLICATED', errors.RPCError],
+  [406, 'USER_RESTRICTED', errors.RPCError], [500, 'USER_RESTRICTED', errors.RPCError],
+  [406, 'USER_RESTRICTED_EXTRA', errors.RPCError],
   [500, 'INTERNAL', errors.RPCError], [500, 'RPC_CALL_FAIL', Error, true],
   [420, 'MSG_WAIT_FAILED', Error, true],
   [303, 'USER_MIGRATE_3', Error, true], [400, 'CONNECTION_NOT_INITED', errors.RPCError],
 ]) {
-  test(`real GramJS writes once on ${message}`, async t => {
+  test(`real GramJS writes once on ${message} (RPC ${code})`, async t => {
     const { sent, opened, dcLookups } = await fixture(t, (socket, frame, writes, record) => {
       record();
       if (writes.length === 1) socket.reply(frame, rpcError(code, message));
       else complete(socket, frame);
     });
-    const outcome = !exhausted && [400, 403, 420].includes(code) ? 'definitive_rejection' : 'uncertain';
+    const definitive = [400, 403, 420].includes(code) || (code === 406 && message === 'USER_RESTRICTED');
+    const outcome = !exhausted && definitive ? 'definitive_rejection' : 'uncertain';
     await assert.rejects(create({
       ...account, timeouts: { ...timeouts, create: exhausted ? 3000 : timeouts.create },
     }), error => {
@@ -463,17 +600,29 @@ for (const [code, message, Type, exhausted = false] of [
   });
 }
 
-test('GramJS local serialization error with a definitive numeric code is uncertain', async t => {
+test('GramJS local serialization error with a definitive numeric code was not sent', async t => {
   const local = Object.assign(new Error('serialization failed'), { code: 400 });
   t.mock.method(Api.channels.CreateChannel.prototype, 'getBytes', () => { throw local; });
   const { sent, opened } = await fixture(t, recordSuccess);
   await assert.rejects(create({ ...account, timeouts }), error => {
     assert.equal(error, local);
-    assert.equal(error.creationOutcome, 'uncertain');
+    assert.equal(error.creationOutcome, 'not_sent');
     return true;
   });
   assert.equal(sent.length, 0);
   assert.equal(opened.length, 1);
+});
+
+test('GramJS does not treat 406 USER_RESTRICTED from a DC lookup as a CreateChannel rejection', async t => {
+  const { sent, dcLookups } = await fixture(t, (socket, frame, _writes, record) => {
+    record();
+    socket.reply(frame, rpcError(303, 'USER_MIGRATE_3'));
+  }, { onLookup: (socket, frame) => socket.reply(frame, rpcError(406, 'USER_RESTRICTED')) });
+  await assert.rejects(create({ ...account, timeouts }), {
+    code: 406, errorMessage: 'USER_RESTRICTED', creationOutcome: 'uncertain',
+  });
+  assert.deepEqual(dcLookups, [3]);
+  assert.equal(sent.length, 1);
 });
 
 for (const cut of ['before bytes', 'after bytes', 'after response']) {
@@ -481,6 +630,7 @@ for (const cut of ['before bytes', 'after bytes', 'after response']) {
     const { sent, opened } = await fixture(t, (socket, frame, writes, record) => {
       if (cut !== 'before bytes') record();
       if (cut === 'after response' || writes.length > 1) complete(socket, frame);
+      else if (cut === 'before bytes') throw new Error('socket write failed after it started');
       else void socket.close();
     }, { onTopic: socket => { void socket.close(); } });
     const pending = create({
@@ -525,7 +675,7 @@ test('encryption that finishes after the deadline never reaches the socket', asy
     },
   });
   const pending = create({ ...account, timeouts });
-  const failure = assert.rejects(pending, { code: 'MASTER_DEADLINE_EXCEEDED', creationOutcome: 'uncertain' });
+  const failure = assert.rejects(pending, { code: 'MASTER_DEADLINE_EXCEEDED', creationOutcome: 'not_sent' });
   await Promise.race([encrypted.promise, pending]);
   await failure;
   assert.equal(opened[0].closed, true);
@@ -534,6 +684,98 @@ test('encryption that finishes after the deadline never reaches the socket', asy
   assert.equal(sent.length, 0);
   assert.equal(opened.length, 1);
 });
+
+test('GramJS socket loss during the callback leaves creation not sent', async t => {
+  const { opened, writes } = await fixture(t, recordSuccess);
+  let beforeCreate;
+  await assert.rejects(create({
+    ...account, timeouts,
+    async beforeSend() {
+      await opened[0].close();
+      beforeCreate = writes.length;
+    },
+  }), { creationOutcome: 'not_sent' });
+  assert.equal(writes.length, beforeCreate);
+  assert.equal(opened.length, 1);
+});
+
+for (const closeFailure of ['rejection', 'deadline']) {
+  test(`GramJS rejects a queued socket write after sealing despite close ${closeFailure}`, async t => {
+    t.mock.method(console, 'warn', () => {});
+    const waiting = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const cleanup = Promise.withResolvers();
+    t.after(() => { release.resolve(); cleanup.resolve(); });
+    let queuedPacket;
+    let rejectedWrite;
+    const { sent, writes } = await fixture(t, recordSuccess, {
+      async beforeWrite(encodePacket) {
+        queuedPacket = encodePacket();
+        waiting.resolve(writes.length);
+        await release.promise;
+      },
+      onClose(socket) {
+        try { socket.write(queuedPacket); } catch (error) { rejectedWrite = error; }
+      },
+      onDestroy() {
+        if (closeFailure === 'rejection') throw new Error('synthetic close failure');
+        return cleanup.promise;
+      },
+    });
+    const pending = create({ ...account, timeouts: { ...timeouts, close: 20 } });
+    const failure = assert.rejects(pending, {
+      code: 'MASTER_DEADLINE_EXCEEDED',
+      message: 'Telegram MASTER create deadline exceeded.',
+      creationOutcome: 'not_sent',
+    });
+    const beforeClose = await Promise.race([waiting.promise, pending.catch(() => undefined)]);
+    assert.ok(Number.isInteger(beforeClose));
+    await failure;
+    assert.equal(rejectedWrite?.message, 'Telegram MASTER connection is closed.');
+    assert.equal(writes.length, beforeClose);
+    release.resolve();
+    cleanup.resolve();
+    await delay(25);
+    assert.equal(sent.length, 0);
+  });
+}
+
+for (const [name, serviceId] of [['ACK', ackId], ['ping', pingId]]) {
+  test(`GramJS keeps the outcome uncertain when only the ${name} reaches the socket after invoke`, async t => {
+    const ackWritten = Promise.withResolvers();
+    const serviceWritten = Promise.withResolvers();
+    const local = new Error('local failure while resolving CreateChannel');
+    const { writes, sent, flushAck, queuePing } = await fixture(t, recordSuccess, {
+      onWrite(_socket, frames) {
+        if (frames.every(frame => frame.id === ackId)) ackWritten.resolve();
+        if (frames.every(frame => frame.id === serviceId)) serviceWritten.resolve();
+      },
+    });
+    let beforeCreate;
+    t.mock.method(Api.channels.CreateChannel.prototype, 'resolve', async () => {
+      if (serviceId === ackId) flushAck();
+      else void queuePing();
+      await serviceWritten.promise;
+      throw local;
+    });
+    await assert.rejects(create({
+      ...account, timeouts,
+      async beforeSend() {
+        if (serviceId === pingId) {
+          flushAck();
+          await ackWritten.promise;
+        }
+        beforeCreate = writes.length;
+      },
+    }), error => {
+      assert.equal(error, local);
+      assert.equal(error.creationOutcome, 'uncertain');
+      return true;
+    });
+    assert.deepEqual(writes.slice(beforeCreate), [[serviceId]]);
+    assert.equal(sent.length, 0);
+  });
+}
 
 test('closing real GramJS during creation never writes later', async t => {
   const { sent, entered, opened, close } = await fixture(t, (_socket, _frame, _sent, record) => record());

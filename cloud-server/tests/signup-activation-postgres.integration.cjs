@@ -42,7 +42,6 @@ async function main() {
   class FakeTelegramClient {
     setLogLevel() {}
     async connect() {}
-    async checkAuthorization() { return true; }
     async disconnect() {}
     destroy = this.disconnect;
     async getDialogs() { return Object.assign([...groups.values()].map(entity => ({ entity })), { total: groups.size }); }
@@ -73,7 +72,7 @@ async function main() {
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return { TelegramClient: FakeTelegramClient,
       extensions: { PromisedNetSockets: class {} },
-      Api: { channels: { CreateChannel, EditForumTopic, UpdatePinnedForumTopic } } };
+      Api: { updates: { GetState: class {} }, channels: { CreateChannel, EditForumTopic, UpdatePinnedForumTopic } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
   };

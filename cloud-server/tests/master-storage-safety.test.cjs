@@ -18,7 +18,10 @@ function fixture(t, options = {}) {
   const calls = [];
   const { dialogs = [], count = dialogs.length, scanCount = count } = options;
   class Client {
-    constructor(_session, _id, _hash, clientOptions) { options.configure?.(clientOptions); }
+    constructor(_session, _id, _hash, clientOptions) {
+      options.configure?.(clientOptions);
+      if (clientOptions.networkSocket) this.socket = new clientOptions.networkSocket();
+    }
     setLogLevel() {}
     async connect() { calls.push('connect'); await options.connect?.(); }
     async checkAuthorization() { return true; }
@@ -35,8 +38,10 @@ function fixture(t, options = {}) {
       };
     }
     async invoke(request) {
+      if (request instanceof Api.updates.GetState) return {};
       calls.push(request.className);
       if (request instanceof Api.channels.CreateChannel) {
+        this.socket?.write(Buffer.alloc(0));
         if (options.create) return options.create();
         assert.equal(request.title, title);
         assert.equal(request.megagroup, true);
@@ -54,7 +59,9 @@ function fixture(t, options = {}) {
   process.env.TELEGRAM_API_HASH = 'fake-api-hash';
   const load = Module._load;
   t.mock.method(Module, '_load', function (request, ...args) {
-    if (request === 'telegram') return { TelegramClient: Client, Api, extensions: { PromisedNetSockets: class {} } };
+    if (request === 'telegram') return { TelegramClient: Client, Api, extensions: { PromisedNetSockets: class {
+      write() {}
+    } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return load.call(this, request, ...args);
   });

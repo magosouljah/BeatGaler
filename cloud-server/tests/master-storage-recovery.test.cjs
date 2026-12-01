@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const test = require('node:test');
+const { Api } = require('telegram');
 const { createUserStorageLifecycle, isDefinitiveMissingStorageError } = require('../user-storage-lifecycle');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 
@@ -16,7 +17,7 @@ class FakeTelegramClient {
   constructor() {}
   setLogLevel() {}
   async connect() {}
-  async checkAuthorization() { return true; }
+  async invoke(request) { assert.ok(request instanceof Api.updates.GetState); }
   async getDialogs() { return Object.assign(dialogs, { total: dialogTotal ?? dialogs.length }); }
   iterDialogs() {
     return {
@@ -39,7 +40,7 @@ test('MASTER recovery verifies dialogs and disconnects with a fake Telegram clie
   const originalLoad = Module._load;
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return {
-      TelegramClient: FakeTelegramClient, Api: {}, extensions: { PromisedNetSockets: class {} },
+      TelegramClient: FakeTelegramClient, Api, extensions: { PromisedNetSockets: class {} },
     };
     if (request === 'telegram/sessions') return { StringSession: FakeStringSession };
     return originalLoad.call(this, request, parent, isMain);

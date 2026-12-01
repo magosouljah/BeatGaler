@@ -20,7 +20,6 @@ async function main() {
     if (request === 'telegram') return { TelegramClient: class {
       setLogLevel() {}
       async connect() {}
-      async checkAuthorization() { return true; }
       async disconnect() {}
       destroy = this.disconnect;
       async getDialogs() { return Object.assign(groups.map(entity => ({ entity })), { total: groups.length }); }
@@ -44,7 +43,8 @@ async function main() {
         }
         return {};
       }
-    }, Api: { channels: { CreateChannel } }, extensions: { PromisedNetSockets: class {} } };
+    }, Api: { updates: { GetState: class {} }, channels: { CreateChannel } },
+    extensions: { PromisedNetSockets: class {} } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
   };

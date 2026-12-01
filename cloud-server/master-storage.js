@@ -139,7 +139,6 @@ function makeMasterClient(bounded = false) {
     retryDelay: 0,
     requestRetries: 1,
     autoReconnect: false,
-    floodSleepThreshold: -1, // The comparison in GramJS is inclusive.
     networkSocket: transport.networkSocket,
     useWSS: false,
   } : {
@@ -151,18 +150,29 @@ function makeMasterClient(bounded = false) {
   return { client, Api, transport, RPCError };
 }
 
-async function connectMasterClient(client, closeUnauthorized = false) {
-  await client.connect();
-  if (!(await client.checkAuthorization())) {
-    if (closeUnauthorized) await client.disconnect();
-    throw new Error("Saved master Telegram session is no longer authorized.");
-  }
-}
-
 async function openMasterClient() {
   const { client, Api } = makeMasterClient();
-  await connectMasterClient(client, true);
+  await client.connect();
+  if (!(await client.checkAuthorization())) {
+    await client.disconnect();
+    throw new Error("Saved master Telegram session is no longer authorized.");
+  }
   return { client, Api };
+}
+
+async function connectBoundedMasterClient({ client, Api, RPCError }) {
+  if (await client.connect() === false) {
+    throw new Error("Could not connect to Telegram MASTER.");
+  }
+  // checkAuthorization() masks every failure of this RPC as an unauthorized session.
+  try {
+    await client.invoke(new Api.updates.GetState());
+  } catch (error) {
+    if (error instanceof RPCError && error.code === 401) {
+      throw new Error("Saved master Telegram session is no longer authorized.");
+    }
+    throw error;
+  }
 }
 
 async function closeMasterClient({ transport, client }, timeouts, failed, result) {
@@ -178,11 +188,12 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
   const timeouts = { ...MASTER_TIMEOUTS, ...overrides };
   let master, failed, callbackFailure, result;
   let creationOutcome = "not_sent";
+  let writesBeforeCreate;
   try {
     master = makeMasterClient(true);
-    const { client, Api, RPCError } = master;
+    const { client, Api, transport, RPCError } = master;
     try {
-      await withMasterDeadline("connect", timeouts, () => connectMasterClient(client));
+      await withMasterDeadline("connect", timeouts, () => connectBoundedMasterClient(master));
       const existing = await withMasterDeadline(
         "search", timeouts, () => findStorageChannelByAccountId(client, accountId),
       );
@@ -212,10 +223,17 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
       creationOutcome = "uncertain";
       let created;
       try {
-        created = await withMasterDeadline("create", timeouts, () => client.invoke(request));
+        created = await withMasterDeadline("create", timeouts, () => {
+          client.floodSleepThreshold = -1; // GramJS compares the wait inclusively.
+          writesBeforeCreate = transport.writeCount();
+          return client.invoke(request);
+        });
       } catch (error) {
-        // With this client, only GramJS's response handler produces these RPC errors.
-        if (error instanceof RPCError && [400, 403, 420].includes(error.code)) {
+        // GramJS includes the RPC name in the error message. A DC switch can
+        // also surface an RPC error from its GetConfig lookup.
+        if (error instanceof RPCError && ([400, 403, 420].includes(error.code) ||
+            (error.code === 406 && error.errorMessage === "USER_RESTRICTED" &&
+              error.message.endsWith(" (caused by channels.CreateChannel)")))) {
           creationOutcome = "definitive_rejection";
         }
         throw error;
@@ -223,6 +241,9 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
       const channel = created?.chats?.find(chat => chat?.className === "Channel" && chat.id);
       if (!channel) throw new Error("Telegram created the group but returned no channel entity.");
       result = { ...storageGroupResult(channel), title };
+      // The successful RPC response removed CreateChannel from GramJS's pending
+      // states and ended invoke's retry loop before either topic request is made.
+      client.floodSleepThreshold = 60;
 
       try {
         await withMasterDeadline("topic", timeouts, () => client.invoke(new Api.channels.EditForumTopic({
@@ -258,6 +279,9 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
     }
   } catch (error) {
     if (callbackFailure && Object.is(error, callbackFailure.error)) throw error;
+    if (creationOutcome === "uncertain" && master.transport.sealedWithoutWritesSince(writesBeforeCreate)) {
+      creationOutcome = "not_sent";
+    }
     const classified = error instanceof Error && Object.isExtensible(error)
       ? error : new Error(error instanceof Error ? error.message : String(error));
     Object.defineProperty(classified, "creationOutcome", { value: creationOutcome, configurable: true });
@@ -278,37 +302,44 @@ function missingStorageGroupError() {
 async function verifyPrivateUserStorageGroup({ botApiChatId, timeouts: overrides }) {
   const timeouts = { ...MASTER_TIMEOUTS, ...overrides };
   const master = makeMasterClient(true);
-  let failed;
+  let failed, result;
   try {
-    await withMasterDeadline("connect", timeouts, () => connectMasterClient(master.client));
+    await withMasterDeadline("connect", timeouts, () => connectBoundedMasterClient(master));
     const channelId = storageChannelId(botApiChatId);
-    const found = await withMasterDeadline("search", timeouts, async () => {
+    const channelType = await withMasterDeadline("search", timeouts, async () => {
       try {
         const dialogs = master.client.iterDialogs({ limit: DIALOG_LIMIT });
         let length = 0;
         let scanCount = 0;
         for await (const item of dialogs) {
           const entity = item?.entity;
-          if (entity?.className === "Channel" && String(entity.id) === channelId) return true;
+          if ((entity?.className === "Channel" || entity?.className === "ChannelForbidden") &&
+              String(entity.id) === channelId) return entity.className;
           scanCount = Math.max(scanCount, dialogs.total);
           length += 1;
         }
         const { total } = await master.client.getDialogs({ limit: -1 });
         requireCompleteStorageDialogs(storageDialogScanIsComplete(total, Math.max(scanCount, dialogs.total), length));
-        return false;
+        return null;
       } catch (error) {
         // Recovery's missing-vault matcher also recognizes unscoped RPC text.
         if (error?.code === "STORAGE_RECONCILIATION_INCOMPLETE") throw error;
         throw incompleteStorageDialogsError(error);
       }
     });
-    if (!found) throw missingStorageGroupError();
-    return true;
+    if (!channelType) throw missingStorageGroupError();
+    if (channelType === "ChannelForbidden") {
+      throw Object.assign(new Error("Telegram MASTER cannot verify the storage channel."), {
+        code: "STORAGE_RECONCILIATION_UNAVAILABLE",
+      });
+    }
+    result = true;
+    return result;
   } catch (error) {
     failed = true;
     throw error;
   } finally {
-    await closeMasterClient(master, timeouts, failed);
+    await closeMasterClient(master, timeouts, failed, result);
   }
 }
 
