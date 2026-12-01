@@ -38,6 +38,7 @@ async function main() {
   const groups = new Map();
   const telegram = { sends: 0, creates: 0, failure: null };
   let nextChannel = 200000;
+  let otherRenewals = 0;
 
   class CreateChannel { constructor(input) { Object.assign(this, input); } }
   class EditForumTopic { constructor(input) { Object.assign(this, input); } }
@@ -189,7 +190,8 @@ async function main() {
         ensureEmptyIndexForStorage: async () => null, logger: { warn() {} },
       });
       const installations = { ...sessions.installations,
-        renew() { assert.fail('the activation renews only with the connection that holds its lock'); },
+        // Counted, so that this check cannot stop another case first. It is asserted at the end.
+        renew(input) { otherRenewals += 1; return sessions.installations.renew(input); },
         async linkNewAccount(input) {
           assert.ok(await sessions.vaults.read(input.userId));
           counts.binds += 1;
@@ -504,6 +506,7 @@ async function main() {
     assert.equal((await poolA.query('SELECT 1 FROM pg_stat_activity WHERE pid=$1', [lockPid])).rowCount, 1);
     await assertDurable(usernameId);
     assert.deepEqual((await poolA.query('SELECT state_key FROM runtime_compat_state')).rows, []);
+    assert.equal(otherRenewals, 0, 'the activation renews only with the connection that holds its lock');
     console.log('signup activation PostgreSQL fault injection: PASS');
   } finally {
     Module._load = originalLoad;

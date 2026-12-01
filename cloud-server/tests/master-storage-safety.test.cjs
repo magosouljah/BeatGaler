@@ -28,8 +28,7 @@ function fixture(t, options = {}) {
     async checkAuthorization() { return true; }
     async getDialogs({ limit }) {
       calls.push('search');
-      // Creating and adopting do not depend on a count request.
-      if (limit === -1) throw new Error('count unavailable');
+      if (limit === -1 && options.countFails) throw new Error('count unavailable');
       await options.search?.();
       return Object.assign(dialogs.map(entity => ({ entity })), { total });
     }
@@ -82,6 +81,17 @@ test('manager removal keeps its usual client and dialog lookup', async t => {
   });
   assert.equal(await ensurePrivateUserStorageBotAbsent({ botApiChatId: -100123, botUsername: '@manager' }), true);
   assert.deepEqual(calls, ['connect', 'search', 'manager', 'channels.EditBanned', 'channels.EditBanned', 'disconnect']);
+});
+
+test('creating and adopting do not depend on a count request', async t => {
+  for (const dialogs of [[group], []]) {
+    const calls = fixture(t, { dialogs, countFails: true });
+    let result;
+    await assert.doesNotReject(async () => { result = await create(account); });
+    assert.deepEqual(result, found);
+    assert.equal(calls.filter(name => name === 'search').length, 1);
+    t.mock.restoreAll();
+  }
 });
 
 test('adopts a matching MASTER forum and skips creation and the callback', async t => {

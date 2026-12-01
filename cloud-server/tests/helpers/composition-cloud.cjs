@@ -175,11 +175,12 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
   }
 }
 
-function send(port, method, url, { headers, body, timeoutMs: callTimeoutMs } = {}, defaultTimeoutMs) {
+function send(port, method, url, { headers, body, timeoutMs: callTimeoutMs, signal } = {}, defaultTimeoutMs) {
   const timeoutMs = callTimeoutMs ?? defaultTimeoutMs;
   return new Promise((resolve, reject) => {
     const encoded = body === undefined ? undefined : JSON.stringify(body);
     const req = http.request({
+      signal,
       host: '127.0.0.1',
       port,
       method,

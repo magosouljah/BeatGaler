@@ -540,6 +540,8 @@ function createAccountLifecycleRuntime({
     };
   }
 
+  const isVirtualAccountsSave = file => postgresAuthority && path.resolve(String(file)) === path.resolve(`${accountsFile}.tmp`);
+
   function scrubCloudFile() {
     if (postgresAuthority) return;
     if (!fs.existsSync(cloudDataFile)) return;
@@ -563,8 +565,9 @@ function createAccountLifecycleRuntime({
         let parsed;
         try {
           parsed = JSON.parse(data);
-          // Check the whole save: the filters drop deleted accounts, and would hide a vault in one of them.
-          if (isAccounts && [...state.runtimes].some(runtime => runtime.api.state.postgresAuthority)) assertWithoutVaults(parsed);
+          // Check the whole save: the filters drop deleted accounts, and would hide a vault in one of them. Only the save
+          // of a PostgreSQL runtime is virtual: any other file keeps its own rules.
+          if ([...state.runtimes].some(runtime => runtime.api.state.isVirtualAccountsSave(file))) assertWithoutVaults(parsed);
           for (const runtime of state.runtimes) {
             parsed = isAccounts ? runtime.api.state.filterAccountsValue(parsed) : runtime.api.state.filterCloudValue(parsed);
           }
@@ -897,6 +900,7 @@ function createAccountLifecycleRuntime({
     }),
     state: Object.freeze({
       postgresAuthority,
+      isVirtualAccountsSave,
       stateSnapshot,
       accountsSnapshot,
       accountsUsersWhere,

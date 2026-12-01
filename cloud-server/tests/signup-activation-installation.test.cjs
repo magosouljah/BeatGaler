@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
+const { DatabaseError } = require('pg');
 const { setImmediate: turn } = require('node:timers/promises');
 const { createSessionAuthority } = require('../session-authority');
 const { createPendingSignupRuntime } = require('../pending-signup-runtime');
@@ -27,7 +28,7 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
     id: signupId, status, email_normalized: 'signup@example.test', username_base: 'signup', password_hash: 'hash',
     password_salt: 'salt', installation_id: installationId, verified_at: new Date(NOW), created_at: new Date(NOW), updated_at: new Date(updatedAt),
   };
-  const state = { user, local: user, vault: user?.telegram_chat_id ?? null, openTransaction: false };
+  const state = { user, local: user, vault: user?.telegram_chat_id ?? null, openTransaction: false, holder: null, closed: 0, late: [] };
   const query = async (sql, params = []) => {
     const text = String(sql).replace(/\s+/g, ' ').trim();
     if (text.includes('pg_advisory_lock') && String(params[0]).startsWith('signup-activation')) events.push('lock');
@@ -97,27 +98,49 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
   const coordinator = createSignupActivationCoordinator({
     pool: { query, async connect() {
       let activation = false;
+      // Como en pg-pool: solo se puede liberar una vez. Al descartarlo, su conexión se cierra, su SQL pendiente falla y
+      // PostgreSQL suelta su cerrojo.
+      const ended = Promise.withResolvers();
+      ended.promise.catch(() => {});
+      let released = false;
       const client = Object.assign(new EventEmitter(), {
-        async query(input, values) {
+        query(...args) { return Promise.race([ended.promise, client.run(...args)]); },
+        async run(input, values) {
           const sql = input.text ?? input;
           const params = input.values ?? values;
+          if (released && activation) state.late.push(String(sql));
+          state.lastClient = client;
           if (String(params?.[0]).startsWith('signup-activation')) activation = true;
           if (activation) state.lockClient = client;
           if (activation && state.lockLost) throw new Error('fixture: the lock connection is gone');
           if (activation) await state.beforeQuery?.(String(sql));
           if (activation && /^\s*BEGIN/.test(sql)) state.openTransaction = true;
           if (activation && /^\s*(?:COMMIT|ROLLBACK)/.test(sql)) state.openTransaction = false;
+          if (activation && String(params?.[0]).startsWith('signup-activation')) {
+            if (String(sql).includes('pg_advisory_lock')) {
+              assert.equal(state.holder, null, 'otra ejecución conserva el cerrojo');
+              state.holder = client;
+            } else if (state.unlocked !== false) state.holder = null;
+          }
           return query(sql, params);
         },
-        release(discard) { if (activation) events.push(discard ? 'client discarded' : 'client released'); },
+        release(discard) {
+          if (activation) state.closed += 1;
+          if (released) throw new Error('Release called on client which has already been released to the pool.');
+          released = true;
+          if (activation) events.push(discard ? 'client discarded' : 'client released');
+          if (!discard) return;
+          if (state.holder === client) state.holder = null;
+          ended.reject(new Error('Connection terminated'));
+        },
       });
       return client;
     } },
     service: {
       status: async () => ({ status }),
       async claimActivation({ db }) {
-        assert.equal(db, state.lockClient, 'el alta se reclama con el cliente del cerrojo');
         await db.query('BEGIN');
+        assert.equal(state.lastClient, state.lockClient, 'el alta se reclama con el cliente del cerrojo');
         await db.query("UPDATE pending_signups SET status='ACTIVATING'", [signupId]);
         await db.query('COMMIT');
         events.push('claim');
@@ -125,8 +148,8 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
       },
       async setActivationState(_id, next, { db, errorCode }) {
         if (errorCode) errors.push(errorCode);
-        assert.equal(db, state.lockClient, 'el estado cambia con el cliente del cerrojo');
         await db.query('UPDATE pending_signups SET status=$2', [signupId, next]);
+        assert.equal(state.lastClient, state.lockClient, 'el estado cambia con el cliente del cerrojo');
         pending.status = next;
       },
       recoverStaleActivations: async () => 0,
@@ -199,7 +222,8 @@ test('el ledger solo indica el progreso: el vault se lee de PostgreSQL antes de 
 });
 
 // El ciclo de vida real, con un MASTER que deja de esperar la autorización enseguida.
-function storageWithDeadline(state) {
+// `closing` detiene su cierre.
+function storageWithDeadline(state, { closing } = {}) {
   const vaults = createMemorySessionPort();
   let sends = 0;
   const sealed = Promise.withResolvers();
@@ -208,29 +232,49 @@ function storageWithDeadline(state) {
     verifyPrivateUserStorageGroup() {}, ensurePrivateUserStorageBotAbsent() {}, ensureEmptyIndexForStorage() {},
     vaults: createSessionAuthority(vaults).vaults, logger: {},
     createPrivateUserStorageGroup: createMasterDouble({
-      callbackMs: 20, sealed: async () => sealed.resolve(), send: async () => { sends += 1; return { botApiChatId: -1001 }; },
+      callbackMs: 20, sealed: async () => { sealed.resolve(); await closing; }, send: async () => { sends += 1; return { botApiChatId: -1001 }; },
     }),
   });
   state.storage = options => lifecycle.ensureAssigned({ id: userId, username: 'signup' }, options);
-  return { sealed: sealed.promise, begins: () => vaults.count('begin'), sends: () => sends };
+  return {
+    // Si el alta termina antes de que MASTER se cierre, es una aserción fallida y no una espera sin fin.
+    sealed: run => Promise.race([sealed.promise, run.then(() => {}, () => {}).then(() => assert.fail('el alta terminó antes del cierre'))]),
+    begins: () => vaults.count('begin'), sends: () => sends,
+  };
 }
 
 test('P2: si vence el plazo durante SELECT 1, el alta termina y su respuesta tardía no inicia la renovación', { timeout: 10_000 }, async () => {
-  const { events, port, pending, state, activate } = fixture();
-  const storage = storageWithDeadline(state);
-  const answer = Promise.withResolvers();
-  let checks = 0;
-  state.beforeQuery = async sql => { if (sql === 'SELECT 1' && ++checks === 2) await answer.promise; };
-  await assert.rejects(activate(), { code: 'MASTER_DEADLINE_EXCEEDED' });
-  assert.equal(checks, 2);
-  assert.deepEqual(events.slice(-3), ['release', 'unlock', 'client released']);
-  // La siguiente ejecución de la misma alta usa el mismo token.
-  port.reserved.set('install-1', token);
-  const before = events.length;
-  answer.resolve();
-  for (let i = 0; i < 20; i++) await turn();
-  assert.deepEqual(events.slice(before), [], 'la renovación abandonada no empieza');
-  assert.deepEqual([pending.status, storage.begins(), storage.sends()], ['RETRYABLE', 0, 0]);
+  for (const answered of [true, false]) {
+    const closing = Promise.withResolvers();
+    const { events, port, pending, state, activate } = fixture();
+    const storage = storageWithDeadline(state, { closing: closing.promise });
+    const answer = Promise.withResolvers();
+    let checks = 0;
+    let sent;
+    state.beforeQuery = async sql => {
+      sent?.push(sql);
+      if (sql === 'SELECT 1' && ++checks === 2) { sent = []; await answer.promise; }
+    };
+    const run = activate();
+    run.catch(() => {});
+    await storage.sealed(run);
+    const before = events.length;
+    // La respuesta puede llegar mientras MASTER se cierra. Si no llega, nada puede quedar esperando detrás de esa SQL.
+    if (answered) answer.resolve();
+    for (let i = 0; i < 20; i++) await turn();
+    assert.deepEqual([events.slice(before), sent], [[], []], 'la renovación abandonada no empieza');
+    closing.resolve();
+    await assert.rejects(run, { code: 'MASTER_DEADLINE_EXCEEDED' });
+    assert.equal(checks, 2);
+    assert.deepEqual(events.slice(before), answered ? ['release', 'unlock', 'client released'] : ['client discarded']);
+    assert.deepEqual([state.closed, state.holder, state.late], [1, null, []]);
+    assert.deepEqual([pending.status, storage.begins(), storage.sends()], [answered ? 'RETRYABLE' : 'PROVISIONING', 0, 0]);
+    if (answered) continue;
+    assert.deepEqual([sent, port.reserved.get('install-1')], [[], token], 'nada espera detrás de SELECT 1');
+    answer.resolve();
+    for (let i = 0; i < 20; i++) await turn();
+    assert.deepEqual([sent, state.late], [[], []]);
+  }
 });
 
 test('P2: si vence el plazo con la renovación empezada, el alta la espera antes de ROLLBACK, release y unlock', { timeout: 10_000 }, async () => {
@@ -250,15 +294,116 @@ test('P2: si vence el plazo con la renovación empezada, el alta la espera antes
     let settled = false;
     const run = activate().finally(() => { settled = true; });
     run.catch(() => {});
-    await storage.sealed;
+    await storage.sealed(run);
     for (let i = 0; i < 20; i++) await turn();
     assert.deepEqual([settled, events.at(-1), sent], [false, 'renew', []], 'nada se mezcla con la renovación');
     answer.resolve();
     await assert.rejects(run, { code: 'MASTER_DEADLINE_EXCEEDED' });
-    assert.deepEqual(events.slice(-3), ['release', 'unlock', 'client released']);
-    assert.equal(port.reserved.size, 0);
+    // Si la conexión falla en la transacción, el cliente no sirve para nada más.
+    assert.deepEqual(events.slice(events.lastIndexOf('renew') + 1), fails ? ['client discarded'] : ['release', 'unlock', 'client released']);
+    assert.deepEqual([port.reserved.size, state.closed, state.late], [fails ? 1 : 0, 1, []]);
     assert.deepEqual([storage.begins(), storage.sends()], [0, 0]);
   }
+});
+
+// Las dos renovaciones: la 1 precede a la cuenta y la 2, al grupo. `fault(sql, ejecutar)` sustituye cada sentencia que envía
+// la transacción de la renovación `at`, desde su primera sentencia de trabajo. Devuelve todo lo que el alta envía desde ahí.
+function faultRenewal({ state }, at, fault) {
+  const sent = [];
+  let renewals = 0;
+  state.beforeQuery = async sql => {
+    const first = sql.startsWith('SELECT 1 FROM account_installations');
+    if (first) renewals += 1;
+    if (renewals < at || (renewals === at && !first && sent.length === 0)) return;
+    const text = sql.replace(/\s+/g, ' ').trim();
+    sent.push(text);
+    await fault(text, sent.length);
+  };
+  return sent;
+}
+const pgError = code => Object.assign(new DatabaseError('fixture: rejected', 10, 'error'), { severity: 'ERROR', code });
+const lockRow = 'SELECT 1 FROM account_installations WHERE installation_id = $1 FOR NO KEY UPDATE';
+const isRow = text => text.startsWith('SELECT 1 FROM account_installations');
+
+for (const at of [1, 2]) {
+  const point = at === 1 ? 'antes de la cuenta' : 'antes del grupo';
+  // El cliente queda en duda: se cierra una sola vez, antes de cualquier otra SQL del alta.
+  for (const [name, fault, statements] of [
+    ['SQL retenida más de 5 s', text => (isRow(text) ? new Promise(() => {}) : null), [lockRow]],
+    ['COMMIT incierto', async text => { if (text === 'COMMIT') throw new Error('ECONNRESET'); }, [lockRow, 'UPDATE', 'COMMIT']],
+    ['ROLLBACK fallido', async text => {
+      if (isRow(text)) throw pgError('55P03');
+      if (text === 'ROLLBACK') throw new Error('ECONNRESET');
+    }, [lockRow, 'ROLLBACK']],
+  ]) {
+    test(`P2, renovación ${point}, ${name}: un solo cierre, sin más SQL, y el siguiente intento termina`, { timeout: 12_000 }, async () => {
+      const box = fixture();
+      const { events, port, pending, ledger, state, activate } = box;
+      const sent = faultRenewal(box, at, fault);
+      await assert.rejects(activate(), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+      for (let i = 0; i < 20; i++) await turn();
+      const short = sent.map(text => (text.startsWith('UPDATE account_installations') ? 'UPDATE' : text));
+      assert.deepEqual(short, statements, 'el alta no envía nada después de la renovación');
+      assert.deepEqual([state.closed, state.late], [1, []], 'un solo cierre del cliente real');
+      assert.equal(events.at(-1), 'client discarded');
+      assert.deepEqual([events.includes('release'), events.includes('unlock'), events.includes('client released')], [false, false, false]);
+      assert.deepEqual([Boolean(state.local), events.includes('telegram'), ledger.has('vault')], [at === 2, false, false]);
+      assert.deepEqual([pending.status, port.reserved.get('install-1'), state.holder], ['PROVISIONING', token, null]);
+      // La siguiente ejecución obtiene el cerrojo y reserva con el mismo token.
+      state.beforeQuery = null;
+      assert.equal((await activate()).status, 'ACTIVE');
+      assert.deepEqual([port.owners.get('install-1'), state.closed, state.holder], [userId, 2, null]);
+    });
+  }
+
+  // Con una respuesta segura, el cliente sigue sirviendo.
+  test(`P2, renovación ${point}: un rechazo definitivo conserva el cliente y 40P01 se reintenta`, async () => {
+    const rejected = fixture();
+    const sent = faultRenewal(rejected, at, async text => { if (text === 'COMMIT') throw pgError('23514'); });
+    await assert.rejects(rejected.activate(), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+    assert.equal(sent[3], 'ROLLBACK');
+    assert.deepEqual(rejected.events.slice(-3), ['release', 'unlock', 'client released']);
+    assert.deepEqual([rejected.pending.status, rejected.state.closed, rejected.state.holder, rejected.port.reserved.size],
+      ['RETRYABLE', 1, null, 0]);
+
+    const retried = fixture();
+    let deadlocks = 0;
+    faultRenewal(retried, at, async text => { if (isRow(text) && deadlocks++ === 0) throw pgError('40P01'); });
+    assert.equal((await retried.activate()).status, 'ACTIVE');
+    assert.ok(deadlocks > 1);
+    assert.deepEqual([retried.state.closed, retried.state.late, retried.state.holder], [1, [], null]);
+    assert.equal(retried.events.filter(event => event.startsWith('client')).join(), 'client released');
+  });
+
+  test(`P2, renovación ${point}: si el ejecutor descarta el cliente tras un COMMIT confirmado, tampoco crea nada`, async t => {
+    const box = fixture();
+    const { events, pending, state, activate } = box;
+    // El presupuesto vence entre la respuesta de COMMIT y la liberación del cliente.
+    const now = performance.now.bind(performance);
+    let calls = null;
+    t.mock.method(performance, 'now', () => now() + (calls !== null && ++calls > 1 ? 10_000 : 0));
+    const sent = faultRenewal(box, at, async text => { if (text === 'COMMIT') setImmediate(() => { calls = null; }); });
+    const { beforeQuery } = state;
+    state.beforeQuery = async sql => {
+      await beforeQuery(sql);
+      if (sql === 'COMMIT' && sent.at(-1) === 'COMMIT' && sent.length === 3) calls = 0;
+    };
+    await assert.rejects(activate(), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+    assert.deepEqual([sent.length, state.closed, state.late, state.holder], [3, 1, [], null]);
+    assert.deepEqual([events.at(-1), events.includes('telegram'), Boolean(state.local)], ['client discarded', false, at === 2]);
+    assert.equal(pending.status, 'PROVISIONING');
+  });
+}
+
+test('P2: con el plazo vencido y la renovación en duda, se conserva el error original y nada usa el cliente', { timeout: 12_000 }, async () => {
+  const box = fixture();
+  const storage = storageWithDeadline(box.state);
+  const sent = faultRenewal(box, 2, text => (isRow(text) ? new Promise(() => {}) : null));
+  await assert.rejects(box.activate(), { code: 'MASTER_DEADLINE_EXCEEDED' });
+  assert.deepEqual(sent, [lockRow]);
+  assert.deepEqual([box.state.closed, box.state.late, box.state.holder], [1, [], null]);
+  assert.deepEqual([box.events.at(-1), box.pending.status, storage.begins(), storage.sends()],
+    ['client discarded', 'PROVISIONING', 0, 0]);
 });
 
 test('un intento pendiente deja el alta RETRYABLE y recuperable, sin un código nuevo visible', async () => {

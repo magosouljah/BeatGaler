@@ -316,6 +316,16 @@ test('PostgreSQL decide el vault de cada cuenta en el Cloud compuesto', async t 
         assert.throws(() => fs.renameSync(`${file}.tmp`, file), /temp state is missing/);
         await runtime.flush();
         assert.deepEqual([accounts(), pool.statements.length], [filtered, saved]);
+
+        // Solo el guardado virtual de este runtime tiene esa regla. Un archivo JSON de otro directorio conserva su vault.
+        const elsewhere = fs.mkdtempSync(path.join(stateDir, 'other-'));
+        const foreign = path.join(elsewhere, 'accounts-data.json.tmp');
+        const legacy = { users: [{ id: 'usr_json', username: 'json', storageChatId: '-1001' }], sessions: {} };
+        assert.doesNotThrow(() => fs.writeFileSync(foreign, JSON.stringify(legacy)), 'un guardado JSON ajeno no cambia');
+        assert.deepEqual(JSON.parse(fs.readFileSync(foreign, 'utf8')).users.find(user => user.id === 'usr_json'), legacy.users[0]);
+        // Y el error de un temporal ajeno sigue siendo el suyo.
+        const missing = path.join(elsewhere, 'missing', 'accounts-data.json.tmp');
+        assert.throws(() => fs.writeFileSync(missing, JSON.stringify(legacy)), { code: 'ENOENT' });
       });
     }, {
       requestTimeoutMs: 20_000,

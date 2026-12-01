@@ -32,7 +32,7 @@ function fixture(t, { flush = async () => {}, timeouts, limit = 450, vaultCreati
     constructor(_session, _id, _hash, { networkSocket }) { this.socket = new networkSocket(); }
     setLogLevel() {}
     async connect() { assert.equal(pool.borrowed, 0, 'MASTER never starts with a client'); }
-    async getDialogs() { throw new Error('count unavailable'); }
+    async getDialogs() { return Object.assign([], { total: telegram.total ?? telegram.dialogs.length }); }
     iterDialogs() {
       events.push('search');
       const { dialogs } = telegram;

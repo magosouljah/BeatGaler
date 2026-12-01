@@ -85,13 +85,45 @@ async function loadAuthoritativeUser(client, userId) {
   return result.rows[0] || null;
 }
 
+// All the SQL of an activation's client goes through here. After its only release, nothing else is sent: discarding it
+// closes the connection, so PostgreSQL ends its transaction and frees its locks.
+function exclusiveClient(client) {
+  let released = false;
+  let pending = 0;
+  function requireOpen() {
+    // The same answer as any other unavailable authority.
+    if (released) throw coded('The signup activation connection is closed.', 'SESSION_AUTHORITY_UNAVAILABLE');
+  }
+  return {
+    requireOpen,
+    busy: () => pending > 0,
+    on: (...args) => client.on(...args),
+    removeListener: (...args) => client.removeListener(...args),
+    async query(...args) {
+      requireOpen();
+      pending += 1;
+      try {
+        return await client.query(...args);
+      } finally {
+        pending -= 1;
+      }
+    },
+    release(discard) {
+      if (released) return;
+      released = true;
+      client.release(discard);
+    },
+  };
+}
+
 // Renews with this client's connection, in its own short transaction, and with the same errors as the authority.
 function renewWith(client) {
   const pool = { connect: async () => ({
     query: statement => client.query(statement),
-    on: (...args) => client.on(...args),
-    removeListener: (...args) => client.removeListener(...args),
-    release() {}, // The activation keeps its client and rolls it back after any failure.
+    on: client.on,
+    removeListener: client.removeListener,
+    // The activation keeps its client, unless the transaction may still be open or its outcome is unknown.
+    release(error) { if (error) client.release(true); },
   }) };
   return createSessionAuthority({ installations: createIdentityInstallations({ pool }) }).installations.renew;
 }
@@ -156,7 +188,7 @@ function createSignupActivationCoordinator({
     const initial = await service.status({ signupId: id, continuationSecret: continuation });
     if (!initial) throw coded('Signup continuation is invalid.', 'SIGNUP_CONTINUATION_INVALID');
 
-    const client = await pool.connect();
+    const client = exclusiveClient(await pool.connect());
     const lockKey = `signup-activation:${id}`;
     let activeCommitted = false;
     let reservation = null;
@@ -168,7 +200,8 @@ function createSignupActivationCoordinator({
     let renewal = null;
     // beforeEffect runs right before creating the account or the Telegram group. Every run of a signup uses the same
     // token, so a late renewal could extend the next run's reservation. Nothing starts once the signal aborts. A renewal
-    // that already started ends with the connection that holds the lock, and this run waits for it before unlocking.
+    // that already started ends with the connection that holds the lock, and this run waits for it before unlocking. It
+    // can also close that connection, even after it succeeds: without the lock, nothing can be created.
     async function beforeEffect({ signal } = {}) {
       signal?.throwIfAborted();
       await client.query('SELECT 1');
@@ -176,6 +209,7 @@ function createSignupActivationCoordinator({
       if (!reservation) return;
       renewal = renew(reservation);
       await renewal;
+      client.requireOpen();
     }
     try {
       await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
@@ -284,9 +318,10 @@ function createSignupActivationCoordinator({
         try {
           await bridge.ensureStorage(userId, { vault: authoritativeVault(authoritative), beforeCreate: beforeEffect });
         } finally {
-          // The storage can abandon a renewal. Its transaction has its own deadline, and no other statement of this client
-          // can run inside it, not even the one that records this failure.
+          // The storage can abandon this check. A renewal has its own deadline, and no other statement of this client can
+          // run inside its transaction, not even the one that records this failure. Nor can one wait behind `SELECT 1`.
           await renewal?.catch(() => {});
+          if (client.busy()) client.release(true);
         }
         await flushAuthority();
         const durable = await loadAuthoritativeUser(client, userId);

@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const diagnostics = require('node:diagnostics_channel');
 const http = require('node:http');
-const { Client, Pool } = require('pg');
+const { Client, DatabaseError, Pool } = require('pg');
 const { createMasterDouble } = require('./master-double.cjs');
 
 Object.assign(process.env, {
@@ -127,9 +127,22 @@ globalThis.fetch = async (input, init) => {
 
 // Los COMMIT que crean o borran una sesión, los que guardan un proveedor y los de cada comando del vault. La prueba puede
 // perder el acuse, con el COMMIT aplicado o sin enviarlo.
+// `activation` es lo que pide el cliente que tiene el cerrojo de un alta, desde la primera sentencia de su última
+// renovación. Se anota al pedirlo, antes de cualquier espera.
+const activation = [];
+const activationSteps = [
+  [/^COMMIT$/, 'COMMIT'], [/^ROLLBACK$/, 'ROLLBACK'], [/^(?:INSERT INTO|UPDATE) auth_provisioning_ledger/, 'ledger'],
+  [/^UPDATE pending_signups/, 'state'], [/^DELETE FROM account_installations/, 'release reservation'], [/pg_advisory_unlock/, 'unlock'],
+];
+const rejected = code => Object.assign(new DatabaseError('fixture: rejected', 10, 'error'), { severity: 'ERROR', code });
 const { query } = Client.prototype;
 Client.prototype.query = function barrierQuery(input, ...rest) {
   const text = String(typeof input === 'string' ? input : input?.text ?? '');
+  const values = input?.values ?? rest[0];
+  if (text.includes('pg_advisory_lock(') && String(values?.[0]).startsWith('signup-activation:')) this.activation = true;
+  const renews = text.startsWith('SELECT 1 FROM account_installations');
+  if (this.activation && renews) activation.length = 0;
+  else if (this.activation) activation.push(...activationSteps.filter(([pattern]) => pattern.test(text.trim())).map(([, name]) => name));
   if (text.startsWith('BEGIN')) this.watchedChange = null;
   if (text.startsWith('INSERT INTO auth_sessions')) this.watchedChange = 'issue';
   if (text.startsWith('DELETE FROM auth_sessions WHERE user_id = $1')) this.watchedChange = 'logout';
@@ -138,15 +151,24 @@ Client.prototype.query = function barrierQuery(input, ...rest) {
   if (text.startsWith('INSERT INTO vaults')) this.watchedChange = 'assign';
   if (text.startsWith('DELETE FROM vault_creations')) this.watchedChange = 'cancel';
   // La primera sentencia de una renovación, ya dentro de su transacción y antes de bloquear la fila.
-  if (text.startsWith('SELECT 1 FROM account_installations')) {
-    return barrier(`renew-lock:${input.values[0]}`).then(() => query.call(this, input, ...rest));
+  // La prueba puede rechazarla con 40P01, o con otro error cuyo ROLLBACK tampoco llega.
+  if (renews) {
+    if (this.activation) this.watchedChange = 'renew';
+    return barrier(`renew-lock:${input.values[0]}`).then(answer => {
+      this.loseRollback = answer === 'lost-rollback';
+      if (this.loseRollback) throw rejected('55P03');
+      if (answer === 'deadlock') throw rejected('40P01');
+      return query.call(this, input, ...rest);
+    });
   }
+  if (text === 'ROLLBACK' && this.loseRollback) return Promise.reject(Object.assign(new Error('fixture: lost ROLLBACK'), { code: 'ECONNRESET' }));
   if (text !== 'COMMIT' || !this.watchedChange) return query.call(this, input, ...rest);
   const name = `commit:${this.watchedChange}`;
   this.watchedChange = null;
   const lost = () => Object.assign(new Error('fixture: lost COMMIT acknowledgement'), { code: 'ECONNRESET' });
   return (async () => {
     const answer = await barrier(name);
+    if (answer === 'rejected') throw rejected('23514');
     if (answer === 'lost-unapplied') throw lost();
     const result = await query.call(this, input, ...rest);
     if (answer === 'lost-applied') throw lost();
@@ -157,6 +179,12 @@ Client.prototype.query = function barrierQuery(input, ...rest) {
 const pools = new Set();
 const { connect } = Pool.prototype;
 Pool.prototype.connect = function trackedConnect(...args) {
+  if (!pools.has(this)) {
+    this.on('release', (error, client) => {
+      if (client.activation) activation.push(error ? 'discarded' : 'released');
+      client.activation = false;
+    });
+  }
   pools.add(this);
   return connect.apply(this, args);
 };
@@ -172,11 +200,11 @@ diagnostics.subscribe('http.server.request.start', ({ response }) => {
   response.once('close', () => { if (!response.writableFinished) abandoned += 1; });
 });
 // `borrowed`: clientes del pool principal que alguien tiene. `abandoned`: respuestas cuya conexión se cerró a mitad.
-// `cancels`: entradas a `cancel`.
+// `cancels`: entradas a `cancel`. `activation`: lo que ha pedido el cliente de un alta (arriba).
 process.on('message', message => {
   if (!message?.stats) return;
   const [pool] = [...pools].filter(({ options }) => options.application_name === 'beatgaler-cloud');
-  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels });
+  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels, activation });
 });
 
 require('./accounts-postgres.worker.cjs');

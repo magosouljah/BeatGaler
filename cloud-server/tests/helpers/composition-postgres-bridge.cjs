@@ -39,7 +39,9 @@ function takeVaults(auth, vaults) {
 
 // Compone el server.js real con el puerto de identidad de PostgreSQL sobre `pool` (doble) y la cola, el veneno y el espejo
 // heredados. Con `barrier`, también la barrera HTTP. Debe llamarse en `prepare` y devuelve cómo restaurarlo todo.
-function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersistent = {}, beforeProviderWrite = () => {}, onRuntime = () => {} }) {
+function prepareSessionCutover(stateDir, {
+  pool, barrier = false, vaultCreationOpen = true, initialPersistent = {}, beforeProviderWrite = () => {}, onRuntime = () => {},
+}) {
   const fs = require('node:fs');
   const path = require('node:path');
   const express = require('express');
@@ -66,8 +68,8 @@ function prepareSessionCutover(stateDir, { pool, barrier = false, initialPersist
     if (barrier) uninstallBarrier = installExpressDurabilityBarrier(express, runtime, { logger: { error() {} } });
     onRuntime(runtime);
     return {
-      ...config, readIdentity: uninstall.readIdentity, writeIdentityProviders() { beforeProviderWrite(); return uninstall.commitAuth(); },
-      identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush(), vaultCreationOpen: true }),
+      ...config, vaultCreationOpen, readIdentity: uninstall.readIdentity, writeIdentityProviders() { beforeProviderWrite(); return uninstall.commitAuth(); },
+      identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush(), vaultCreationOpen }),
     };
   };
   return () => {

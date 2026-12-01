@@ -78,12 +78,21 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           release() { delete hooks[name]; released.resolve(); },
         };
       };
-      // El cliente deja la petición a mitad. Espera a que el servidor lo sepa.
+      // El cliente deja la petición cuando ya está en la pausa, por mucho que tarde en llegar. Espera a que el servidor lo
+      // sepa. Si no llega, la prueba falla con su plazo y libera la pausa, para no detener las peticiones siguientes.
       const abandon = async (slow, start) => {
         const before = responses.length;
-        const request = start({ timeoutMs: 300 });
-        const failed = assert.rejects(request, /Tiempo agotado/);
-        await slow.reach(request);
+        const client = new AbortController();
+        const request = start({ signal: client.signal });
+        const failed = assert.rejects(request, { name: 'AbortError' });
+        failed.catch(() => {});
+        try {
+          await slow.reach(request);
+        } catch (error) {
+          slow.release();
+          throw error;
+        }
+        client.abort();
         const [response] = responses.slice(before);
         await Promise.all([failed, response.destroyed || once(response, 'close')]);
       };

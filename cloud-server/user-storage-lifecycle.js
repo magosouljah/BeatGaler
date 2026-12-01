@@ -52,7 +52,8 @@ function createUserStorageLifecycle({
   // means that this flight's own `beforeCreate` failed, so it sent nothing. That only concerns its caller. The
   // rejection can be any value, so it cannot carry this itself.
   const provisioningFlights = new Map();
-  // Each request in progress, with the last flight of its user that ran at the same time. It can already have ended.
+  // Each request in progress, with the last result to share from a flight that ended meanwhile: `failed` and `error`, or
+  // an assigned vault, which is always read again. Another caller's refusal is not one, so it never replaces a result.
   const requests = new Set();
 
   const requiredFunctions = {
@@ -202,36 +203,44 @@ function createUserStorageLifecycle({
   function startFlight(user, userId, beforeCreate) {
     const flight = { refused: false };
     provisioningFlights.set(userId, flight);
-    for (const request of requests) if (request.userId === userId) request.flight = flight;
+    const end = outcome => {
+      provisioningFlights.delete(userId);
+      if (flight.refused) return;
+      for (const request of requests) if (request.userId === userId) request.outcome = outcome;
+    };
     flight.result = Promise.resolve()
       .then(() => launch(user, userId, flight, beforeCreate))
-      .finally(() => provisioningFlights.delete(userId));
+      .then(vault => { end({ failed: false }); return vault; }, error => { end({ failed: true, error }); throw error; });
     return flight;
   }
 
   // Returns the vault that the authority confirmed. `vault` is the one that it returned for this same request, if any.
   // Requests that overlap a flight never repeat it, even if it ends while one of them is still reading the authority.
+  // Only its owner returns its vault. The others read the authority again, because the vault may have changed since.
   async function ensureAssigned(user, { vault = null, beforeCreate } = {}) {
     const userId = userKey(user);
     if (vault) return usable(vault);
-    const request = { userId, flight: provisioningFlights.get(userId) };
+    const request = { userId, outcome: null };
     requests.add(request);
     try {
       for (;;) {
         const current = await vaults.read(userId);
         if (current) return usable(current);
-        // Every new flight replaces this one, so without it there is no flight in progress.
-        const joined = request.flight;
+        if (request.outcome?.failed) throw request.outcome.error;
+        if (request.outcome) return usable(await currentVault(userId));
+        const joined = provisioningFlights.get(userId);
         const flight = joined ?? startFlight(user, userId, beforeCreate);
         try {
-          return await flight.result;
+          const vault = await flight.result;
+          if (!joined) return vault;
         } catch (error) {
           // Callers share every result, except another caller's own refusal. That flight sent nothing, so each of them
           // reads the authority again, and one starts the next flight with its own check. Each turn needs another
           // request whose own check failed and which has therefore ended.
           if (!joined || !flight.refused) throw error;
-          if (request.flight === flight) request.flight = undefined;
+          continue;
         }
+        return usable(await currentVault(userId));
       }
     } finally {
       requests.delete(request);
