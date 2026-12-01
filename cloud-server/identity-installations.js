@@ -1,0 +1,142 @@
+'use strict';
+
+const { createIdentityTransactions } = require('./identity-transaction');
+
+const RESERVATION_TTL_MS = 5 * 60 * 1000;
+const ID_INVALID = 'INSTALLATION_ID_INVALID';
+const RESERVATION_INVALID = 'INSTALLATION_RESERVATION_INVALID';
+const RESERVATION_LOST = 'INSTALLATION_RESERVATION_LOST';
+const UNAVAILABLE = 'INSTALLATION_AUTHORITY_UNAVAILABLE';
+const TX_ERRORS = ['IDENTITY_TX_ABORTED', 'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE'];
+const COMMAND_ERRORS = new Set([...TX_ERRORS, 'IDENTITY_COMMIT_INDETERMINATE', RESERVATION_LOST]);
+// Inside the caller's transaction, its executor still has to recognize the retryable errors.
+const STATEMENT_ERRORS = new Set([...TX_ERRORS, '40P01', '40001']);
+// The key exceeds the index row limit, or contains a character that PostgreSQL text cannot store.
+const REJECTED_KEY = new Set(['54000', '22021']);
+
+// A tombstone is never removed, so missing a recent one can only cause a safe refusal. A missing user proves
+// nothing: after waiting on a conflict, this subquery still reads the snapshot taken before the wait.
+const TOMBSTONED = 'EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = i.user_id)';
+const FREE = `(i.user_id IS NULL AND i.reserved_until <= statement_timestamp())
+    OR ${TOMBSTONED}`;
+const EXPIRY = "clock_timestamp() + interval '1 millisecond' * $2::double precision";
+
+const OWNER = `SELECT i.user_id FROM account_installations AS i WHERE i.installation_id = $1 AND NOT ${TOMBSTONED}`;
+const BIND = `INSERT INTO account_installations AS i (installation_id, user_id, linked_at) VALUES ($1, $2, now())
+  ON CONFLICT (installation_id) DO UPDATE SET user_id = EXCLUDED.user_id, linked_at = EXCLUDED.linked_at,
+    reserved_by = NULL, reserved_until = NULL
+  WHERE i.user_id = EXCLUDED.user_id OR ${FREE}`;
+// Fencing: a token only turns its own reservation into a link, even after it expires. It never creates a row or
+// takes a free installation. The same user's existing link lets a signup resume.
+const BIND_RESERVED = `UPDATE account_installations
+  SET user_id = $2, linked_at = now(), reserved_by = NULL, reserved_until = NULL
+  WHERE installation_id = $1 AND (user_id = $2 OR (user_id IS NULL AND reserved_by = $3))`;
+const UNBIND = 'DELETE FROM account_installations WHERE installation_id = $1 AND user_id = $2';
+const RESERVE = `INSERT INTO account_installations AS i (installation_id, reserved_until, reserved_by)
+  VALUES ($1, ${EXPIRY}, $3)
+  ON CONFLICT (installation_id) DO UPDATE SET user_id = NULL, linked_at = NULL,
+    reserved_by = EXCLUDED.reserved_by, reserved_until = ${EXPIRY}
+  WHERE (i.user_id IS NULL AND i.reserved_by = $3) OR ${FREE}`;
+const RENEW = `UPDATE account_installations SET reserved_until = ${EXPIRY}
+  WHERE installation_id = $1 AND reserved_by = $3 AND reserved_until > clock_timestamp()`;
+const RELEASE = `DELETE FROM account_installations
+  WHERE installation_id = $1 AND user_id IS NULL AND reserved_by = $2`;
+
+function failure(code) {
+  // PostgreSQL details can contain installation IDs and reservation tokens.
+  return Object.assign(new Error(code), { code });
+}
+
+function stableFailure(error, allowed) {
+  if (REJECTED_KEY.has(error?.code)) return failure(ID_INVALID);
+  return failure(allowed.has(error?.code) ? error.code : UNAVAILABLE);
+}
+
+function requireId(id) {
+  if (typeof id !== 'string' || !id || id !== id.trim()) throw failure(ID_INVALID);
+  return id;
+}
+
+function requireToken(token) {
+  if (typeof token !== 'string' || !/^(?:signup|oauth):\S+$/.test(token)) throw failure(RESERVATION_INVALID);
+  return token;
+}
+
+function requireTtl(ttlMs) {
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1) throw failure(RESERVATION_INVALID);
+  return ttlMs;
+}
+
+async function statement(query, sql, values) {
+  try {
+    return await query(sql, values);
+  } catch (error) {
+    throw stableFailure(error, STATEMENT_ERRORS);
+  }
+}
+
+async function readOwner(query, id) {
+  return (await statement(query, OWNER, [id])).rows[0]?.user_id ?? null;
+}
+
+// Takes `tx.query` from a transaction that has locked and revalidated the user. Any failure must abort it.
+async function bindInstallation(query, { installationId, userId, token = null }) {
+  const id = requireId(installationId);
+  const { rowCount } = token === null
+    ? await statement(query, BIND, [id, userId])
+    : await statement(query, BIND_RESERVED, [id, userId, requireToken(token)]);
+  if (rowCount === 1) return;
+  // This read only classifies the refusal. A refused upsert keeps the row locked; a refused token may not.
+  if (await readOwner(query, id)) throw failure('INSTALLATION_CONFLICT');
+  throw failure(token === null ? 'INSTALLATION_CLAIM_BUSY' : RESERVATION_LOST);
+}
+
+// Same transaction contract. Returns false when the installation is not linked to this user.
+async function unbindInstallation(query, { installationId, userId }) {
+  return (await statement(query, UNBIND, [requireId(installationId), userId])).rowCount === 1;
+}
+
+function createIdentityInstallations({ pool, transactions = createIdentityTransactions({ pool }) }) {
+  // A reservation has no user row to act as witness: an uncertain COMMIT stays indeterminate.
+  async function command(work) {
+    try {
+      return await transactions.run(work);
+    } catch (error) {
+      throw stableFailure(error, COMMAND_ERRORS);
+    }
+  }
+
+  // The result never authorizes a write: only bindInstallation decides the owner.
+  async function owner(installationId) {
+    return readOwner((sql, values) => pool.query(sql, values), requireId(installationId));
+  }
+
+  // 'reserved', 'owned' (by userId), 'conflict' (another owner, permanent) or 'busy' (another reservation, retryable).
+  async function reserve({ installationId, token, userId, ttlMs = RESERVATION_TTL_MS }) {
+    const id = requireId(installationId);
+    const values = [id, requireTtl(ttlMs), requireToken(token)];
+    return command(async tx => {
+      if ((await tx.query(RESERVE, values)).rowCount === 1) return 'reserved';
+      const current = await readOwner(tx.query, id);
+      if (!current) return 'busy';
+      return current === userId ? 'owned' : 'conflict';
+    });
+  }
+
+  async function renew({ installationId, token, ttlMs = RESERVATION_TTL_MS }) {
+    const values = [requireId(installationId), requireTtl(ttlMs), requireToken(token)];
+    await command(async tx => {
+      if ((await tx.query(RENEW, values)).rowCount !== 1) throw failure(RESERVATION_LOST);
+    });
+  }
+
+  // Returns false when this token no longer holds the reservation.
+  async function release({ installationId, token }) {
+    const values = [requireId(installationId), requireToken(token)];
+    return command(async tx => (await tx.query(RELEASE, values)).rowCount === 1);
+  }
+
+  return { owner, reserve, renew, release };
+}
+
+module.exports = { bindInstallation, createIdentityInstallations, unbindInstallation };
