@@ -54,9 +54,22 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return encoding ? Buffer.from(value, 'utf8').toString(encoding) : Buffer.from(value, 'utf8');
   };
 
+  // The virtual snapshots hold decrypted secrets. Only their exact `.tmp` is virtual;
+  // any other sibling would be a physical copy, so reject it before writing (X123).
+  function assertNotPhysicalSibling(filePath) {
+    const resolved = normalize(filePath);
+    if (!resolved.startsWith(`${auth}.`) && !resolved.startsWith(`${persistent}.`)) return;
+    throw Object.assign(new Error(`Refusing to write a physical control-plane copy: ${path.basename(resolved)}`), {
+      code: 'CONTROL_PLANE_PHYSICAL_WRITE_BLOCKED',
+    });
+  }
+
   fsModule.writeFileSync = function writeFileSync(filePath, data, options) {
     const resolved = trackedPath(filePath);
-    if (!resolved) return originals.writeFileSync.apply(this, arguments);
+    if (!resolved) {
+      assertNotPhysicalSibling(filePath);
+      return originals.writeFileSync.apply(this, arguments);
+    }
     const encoding = typeof options === 'string' ? options : options?.encoding || 'utf8';
     const value = Buffer.isBuffer(data) ? data.toString(encoding) : String(data);
     // Validate before accepting a virtual write. A malformed in-memory snapshot

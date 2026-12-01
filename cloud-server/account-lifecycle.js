@@ -177,6 +177,7 @@ function createAccountLifecycleRuntime({
   randomBytes = size => crypto.randomBytes(size),
   emailNotifier = null,
   pool = null,
+  postgresAuthority = false,
   getCapabilityStore = () => null,
   // X111: almacén durable de lápidas (account-tombstones.js). Sin él (modo json/composición) solo vale el estado local.
   tombstones = null,
@@ -513,6 +514,8 @@ function createAccountLifecycleRuntime({
   }
 
   function scrubAccountsFile() {
+    // PostgreSQL provides a virtual snapshot. The local scrub is only for JSON authority.
+    if (postgresAuthority) return;
     if (!fs.existsSync(accountsFile)) return;
     atomicWriteJson(accountsFile, filterAccountsValue(readJson(accountsFile, {})));
   }
@@ -549,6 +552,7 @@ function createAccountLifecycleRuntime({
   }
 
   function scrubCloudFile() {
+    if (postgresAuthority) return;
     if (!fs.existsSync(cloudDataFile)) return;
     atomicWriteJson(cloudDataFile, filterCloudValue(readJson(cloudDataFile, {})));
   }

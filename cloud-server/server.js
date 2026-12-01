@@ -221,6 +221,7 @@ async function start() {
     env: d8LifecycleEnv(getRuntimeEnv()),
     emailNotifier: accountEmailNotifier,
     pool,
+    postgresAuthority: cutover.authority === 'postgres',
     getCapabilityStore: () => directCapabilities?.store || null,
     // X111: con autoridad postgres la lápida de cuenta borrada es durable y compartida entre procesos.
     tombstones: pool && cutover.authority === 'postgres' ? createPostgresAccountTombstones(pool) : null,
