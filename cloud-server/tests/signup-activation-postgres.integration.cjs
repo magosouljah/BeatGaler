@@ -41,19 +41,31 @@ async function main() {
   class EditForumTopic { constructor(input) { Object.assign(this, input); } }
   class UpdatePinnedForumTopic { constructor(input) { Object.assign(this, input); } }
   class FakeTelegramClient {
+    constructor(_session, _id, _hash, { networkSocket }) {
+      this.socket = new networkSocket();
+    }
     setLogLevel() {}
-    async connect() {}
-    async checkAuthorization() { return true; }
+    async connect() { await this.socket.connect(); }
     async disconnect() {}
-    async getDialogs() { return [...groups.values()].map(entity => ({ entity })); }
+    destroy = this.disconnect;
+    async getDialogs() { return Object.assign([...groups.values()].map(entity => ({ entity })), { total: groups.size }); }
+    iterDialogs() {
+      const total = groups.size;
+      return {
+        total,
+        async *[Symbol.asyncIterator]() { for (const entity of groups.values()) yield { entity }; },
+      };
+    }
     async invoke(request) {
       if (!(request instanceof CreateChannel)) return {};
+      this.socket.write(Buffer.alloc(0));
       if (telegram.failure === 'during') {
         telegram.failure = null;
         throw new Error('injected Telegram CreateChannel failure');
       }
       telegram.creates += 1;
-      const entity = { id: ++nextChannel, title: request.title };
+      const entity = { id: ++nextChannel, title: request.title, className: 'Channel', creator: true,
+        megagroup: true, forum: true };
       groups.set(entity.id, entity);
       if (telegram.failure === 'after-create') {
         telegram.failure = null;
@@ -64,7 +76,8 @@ async function main() {
   }
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return { TelegramClient: FakeTelegramClient,
-      Api: { channels: { CreateChannel, EditForumTopic, UpdatePinnedForumTopic } } };
+      extensions: { PromisedNetSockets: class { connect() {} write() {} close() {} } },
+      Api: { updates: { GetState: class {} }, channels: { CreateChannel, EditForumTopic, UpdatePinnedForumTopic } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -254,7 +267,13 @@ async function main() {
       else if (fault === 'after-telegram') telegram.failure = 'after-create';
       else activeFaults.set(signupId, fault);
       const first = coordinator(poolA, signupId);
-      await assert.rejects(first.activate({ signupId, continuationSecret: continuation }), /injected/);
+      await assert.rejects(first.activate({ signupId, continuationSecret: continuation }), error => {
+        assert.match(error.message, /injected/);
+        if (fault === 'during-telegram' || fault === 'after-telegram') {
+          assert.equal(error.creationOutcome, 'uncertain');
+        }
+        return true;
+      });
       const afterFailure = await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [signupId]);
       assert.equal(afterFailure.rows[0].status, fault === 'after-active' ? 'ACTIVE' : 'RETRYABLE');
       // A failed attempt releases its reservation. A link that was already committed stays.

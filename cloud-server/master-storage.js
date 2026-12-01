@@ -1,9 +1,11 @@
 const { telegramEnv } = require('./runtime-env');
 const fs = require("fs");
 const path = require("path");
+const { MASTER_TIMEOUTS, createMasterTransport, withMasterDeadline } = require("./master-storage-transport");
 
 const SESSION_FILE = path.join(__dirname, "master-session.txt");
 const STORAGE_TITLE_LIMIT = 120;
+const DIALOG_LIMIT = 1000;
 
 function readSession() {
   const envSession = String(telegramEnv.beatGalerMasterSession() || "").trim();
@@ -61,28 +63,65 @@ function storageGroupResult(entity) {
 }
 
 async function findStorageChannelByAccountId(client, accountId) {
-  const dialogs = await client.getDialogs({ limit: 1000 });
+  const marker = storageAccountMarker(accountId);
+  const { dialogs, complete } = await readStorageDialogs(client);
   const matches = dialogs
     .map(item => item?.entity)
-    .filter(entity => entity?.id && storageGroupMatchesAccount(entity, accountId));
+    .filter(entity => String(entity?.title || "").trim().endsWith(marker));
   if (matches.length > 1) {
     const error = new Error(`Multiple Telegram storage groups exist for BeatGaler account ${accountId}.`);
     error.code = "DUPLICATE_STORAGE_GROUPS";
     throw error;
   }
-  if (!matches.length && dialogs.length >= 1000) {
-    const error = new Error('Telegram storage reconciliation did not inspect every dialog.');
-    error.code = 'STORAGE_RECONCILIATION_INCOMPLETE';
+  const channel = matches[0];
+  if (channel && (!channel.id || channel.className !== "Channel" ||
+      channel.megagroup !== true || channel.forum !== true || channel.creator !== true)) {
+    const error = new Error("Telegram storage reconciliation found an ambiguous group.");
+    error.code = "STORAGE_RECONCILIATION_AMBIGUOUS";
     throw error;
   }
-  return matches[0] || null;
+  requireCompleteStorageDialogs(complete);
+  return channel || null;
 }
 
-async function openMasterClient() {
-  let TelegramClient, StringSession, Api;
+async function readStorageDialogs(client) {
+  // GramJS uses a non-positive limit for a count-only request. Its iterator can
+  // skip entries, and the last page may overwrite the iterator total.
+  const { total } = await client.getDialogs({ limit: -1 });
+  const iterator = client.iterDialogs({ limit: DIALOG_LIMIT });
+  const dialogs = [];
+  let scanCount = 0;
+  for await (const dialog of iterator) {
+    scanCount = Math.max(scanCount, iterator.total);
+    dialogs.push(dialog);
+  }
+  return {
+    dialogs,
+    complete: storageDialogScanIsComplete(total, Math.max(scanCount, iterator.total), dialogs.length),
+  };
+}
+
+function storageDialogScanIsComplete(count, scanCount, length) {
+  return count === length && Number.isSafeInteger(scanCount) &&
+    scanCount >= 0 && scanCount <= length && length < DIALOG_LIMIT;
+}
+
+function requireCompleteStorageDialogs(complete) {
+  if (!complete) throw incompleteStorageDialogsError();
+}
+
+function incompleteStorageDialogsError(cause) {
+  return Object.assign(new Error("Telegram storage reconciliation did not inspect every dialog.", { cause }), {
+    code: "STORAGE_RECONCILIATION_INCOMPLETE",
+  });
+}
+
+function makeMasterClient(bounded = false) {
+  let TelegramClient, StringSession, Api, extensions, RPCError;
   try {
-    ({ TelegramClient, Api } = require("telegram"));
+    ({ TelegramClient, Api, extensions } = require("telegram"));
     ({ StringSession } = require("telegram/sessions"));
+    ({ RPCError } = require("telegram/errors"));
   } catch {
     throw new Error('Missing GramJS. Run "cd cloud-server" then "npm install".');
   }
@@ -94,12 +133,26 @@ async function openMasterClient() {
     throw new Error("Master Telegram account is not configured. Run node setup-master-account.js.");
   }
 
-  const client = new TelegramClient(new StringSession(session), apiId, apiHash, {
+  const transport = bounded ? createMasterTransport(extensions.PromisedNetSockets) : null;
+  const client = new TelegramClient(new StringSession(session), apiId, apiHash, transport ? {
+    connectionRetries: 1,
+    retryDelay: 0,
+    requestRetries: 1,
+    floodSleepThreshold: -1, // GramJS compares the wait inclusively.
+    autoReconnect: false,
+    networkSocket: transport.networkSocket,
+    useWSS: false,
+  } : {
     connectionRetries: 5,
     autoReconnect: true,
     useWSS: false,
   });
   try { client.setLogLevel?.("none"); } catch (_) {}
+  return { client, Api, transport, RPCError };
+}
+
+async function openMasterClient() {
+  const { client, Api } = makeMasterClient();
   await client.connect();
   if (!(await client.checkAuthorization())) {
     await client.disconnect();
@@ -108,79 +161,183 @@ async function openMasterClient() {
   return { client, Api };
 }
 
-async function createPrivateUserStorageGroup({ username, accountId }) {
-  const { client, Api } = await openMasterClient();
+async function connectBoundedMasterClient({ client, Api, RPCError }) {
+  if (await client.connect() === false) {
+    throw new Error("Could not connect to Telegram MASTER.");
+  }
+  // checkAuthorization() masks every failure of this RPC as an unauthorized session.
   try {
-    // The stable account id is part of the private MASTER-only title so a retry
-    // after process death can recover the already-created Telegram group instead
-    // of creating a duplicate vault.
-    const existing = await findStorageChannelByAccountId(client, accountId);
-    if (existing) return storageGroupResult(existing);
-
-    const title = storageGroupTitle(username, accountId);
-    const created = await client.invoke(new Api.channels.CreateChannel({
-      title,
-      about: `Private BeatGaler storage. Managed automatically. ${storageAccountMarker(accountId)}`,
-      megagroup: true,
-      forum: true,
-    }));
-
-    const channel = (created.chats || []).find(chat => chat && chat.id);
-    if (!channel) throw new Error("Telegram created the group but returned no channel entity.");
-
-    try {
-      await client.invoke(new Api.channels.EditForumTopic({
-        channel,
-        topicId: 1,
-        title: "#general",
-      }));
-    } catch (error) {
-      const message = String(error?.errorMessage || error?.message || error);
-      if (!/TOPIC_NOT_MODIFIED/i.test(message)) {
-        console.warn("[storage] storage group created but #general rename failed:", message);
-      }
+    await client.invoke(new Api.updates.GetState());
+  } catch (error) {
+    if (error instanceof RPCError && (error.code === 401 ||
+        (error.code === 406 && error.errorMessage === "AUTH_KEY_DUPLICATED"))) {
+      throw new Error("Saved master Telegram session is no longer authorized.");
     }
-
-    try {
-      await client.invoke(new Api.channels.UpdatePinnedForumTopic({
-        channel,
-        topicId: 1,
-        pinned: true,
-      }));
-    } catch (error) {
-      console.warn("[storage] storage group created but #general pin failed:", error?.message || error);
-    }
-
-    // Keep the manager/service bot outside user vaults. PostgreSQL assigns the
-    // persistent transport bot separately on first access; exceptional provisioning
-    // adds/promotes that same bot. Session close leaves its membership intact.
-    return {
-      title,
-      channelId: String(channel.id),
-      botApiChatId: channelIdToBotApiChatId(channel.id),
-    };
-  } finally {
-    await client.disconnect();
+    throw error;
   }
 }
 
-async function findStorageChannelByBotApiId(client, botApiChatId) {
-  const text = String(botApiChatId || "").trim();
-  if (!/^-100\d+$/.test(text)) throw new Error("Invalid stored Telegram storage chat id.");
-  const channelId = text.slice(4);
-  const dialogs = await client.getDialogs({ limit: 1000 });
-  const dialog = dialogs.find(item => String(item?.entity?.id || "") === channelId);
-  if (!dialog?.entity) throw new Error("The private storage group could not be found by MASTER.");
-  return dialog.entity;
+async function closeMasterClient({ transport, client }, timeouts, failed, result) {
+  try {
+    await withMasterDeadline("close", timeouts, () => transport.close(client));
+  } catch (error) {
+    if (!failed && !result) throw error;
+    console.warn("[storage] Telegram MASTER close failed.");
+  }
 }
 
-async function verifyPrivateUserStorageGroup({ botApiChatId }) {
-  const { client } = await openMasterClient();
+async function createPrivateUserStorageGroup({ username, accountId, beforeSend, timeouts: overrides }) {
+  const timeouts = { ...MASTER_TIMEOUTS, ...overrides };
+  let master, failed, callbackFailure, result;
+  let creationOutcome = "not_sent";
+  let writesBeforeCreate;
   try {
-    await findStorageChannelByBotApiId(client, botApiChatId);
-    return true;
+    master = makeMasterClient(true);
+    const { client, Api, transport, RPCError } = master;
+    try {
+      await withMasterDeadline("connect", timeouts, () => connectBoundedMasterClient(master));
+      const existing = await withMasterDeadline(
+        "search", timeouts, () => findStorageChannelByAccountId(client, accountId),
+      );
+      if (existing) {
+        result = storageGroupResult(existing);
+        return result;
+      }
+
+      const title = storageGroupTitle(username, accountId);
+      const request = new Api.channels.CreateChannel({
+        title,
+        about: `Private BeatGaler storage. Managed automatically. ${storageAccountMarker(accountId)}`,
+        megagroup: true,
+        forum: true,
+      });
+      if (beforeSend) {
+        await withMasterDeadline("callback", timeouts, async () => {
+          try {
+            await beforeSend();
+          } catch (error) {
+            callbackFailure = { error };
+            throw error;
+          }
+        });
+      }
+
+      creationOutcome = "uncertain";
+      let created;
+      try {
+        created = await withMasterDeadline("create", timeouts, () => {
+          writesBeforeCreate = transport.writeCount();
+          return client.invoke(request);
+        });
+      } catch (error) {
+        // GramJS includes the RPC name in the error message. A DC switch can
+        // also surface an RPC error from its GetConfig lookup.
+        if (error instanceof RPCError && error.message.endsWith(" (caused by channels.CreateChannel)") &&
+            ([400, 403, 420].includes(error.code) ||
+              (error.code === 406 && error.errorMessage === "USER_RESTRICTED"))) {
+          creationOutcome = "definitive_rejection";
+        }
+        throw error;
+      }
+      const channel = created?.chats?.find(chat => chat?.className === "Channel" && chat.id);
+      if (!channel) throw new Error("Telegram created the group but returned no channel entity.");
+      result = { ...storageGroupResult(channel), title };
+
+      try {
+        await withMasterDeadline("topic", timeouts, () => client.invoke(new Api.channels.EditForumTopic({
+          channel,
+          topicId: 1,
+          title: "#general",
+        })));
+      } catch (error) {
+        const message = String(error?.errorMessage || error?.message || error);
+        if (!/TOPIC_NOT_MODIFIED/i.test(message)) {
+          console.warn("[storage] storage group created but #general rename failed.");
+        }
+        if (error?.code === "MASTER_DEADLINE_EXCEEDED") return result;
+      }
+
+      try {
+        await withMasterDeadline("topic", timeouts, () => client.invoke(new Api.channels.UpdatePinnedForumTopic({
+          channel,
+          topicId: 1,
+          pinned: true,
+        })));
+      } catch {
+        console.warn("[storage] storage group created but #general pin failed.");
+      }
+
+      // Keep the manager/service bot outside user vaults.
+      return result;
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      await closeMasterClient(master, timeouts, failed, result);
+    }
+  } catch (error) {
+    if (callbackFailure && Object.is(error, callbackFailure.error)) throw error;
+    if (creationOutcome === "uncertain" && master.transport.sealedWithoutWritesSince(writesBeforeCreate)) {
+      creationOutcome = "not_sent";
+    }
+    const classified = error instanceof Error && Object.isExtensible(error)
+      ? error : new Error(error instanceof Error ? error.message : String(error));
+    Object.defineProperty(classified, "creationOutcome", { value: creationOutcome, configurable: true });
+    throw classified;
+  }
+}
+
+function storageChannelId(botApiChatId) {
+  const text = String(botApiChatId || "").trim();
+  if (!/^-100\d+$/.test(text)) throw new Error("Invalid stored Telegram storage chat id.");
+  return text.slice(4);
+}
+
+function missingStorageGroupError() {
+  return new Error("The private storage group could not be found by MASTER.");
+}
+
+async function verifyPrivateUserStorageGroup({ botApiChatId, timeouts: overrides }) {
+  const timeouts = { ...MASTER_TIMEOUTS, ...overrides };
+  const master = makeMasterClient(true);
+  let failed, result;
+  try {
+    await withMasterDeadline("connect", timeouts, () => connectBoundedMasterClient(master));
+    const channelId = storageChannelId(botApiChatId);
+    const channelType = await withMasterDeadline("search", timeouts, async () => {
+      try {
+        const dialogs = master.client.iterDialogs({ limit: DIALOG_LIMIT });
+        let length = 0;
+        let scanCount = 0;
+        for await (const item of dialogs) {
+          const entity = item?.entity;
+          if ((entity?.className === "Channel" || entity?.className === "ChannelForbidden") &&
+              String(entity.id) === channelId) return entity.className;
+          scanCount = Math.max(scanCount, dialogs.total);
+          length += 1;
+        }
+        const { total } = await master.client.getDialogs({ limit: -1 });
+        requireCompleteStorageDialogs(storageDialogScanIsComplete(total, Math.max(scanCount, dialogs.total), length));
+        return null;
+      } catch (error) {
+        // Recovery's missing-vault matcher also recognizes unscoped RPC text.
+        if (error?.code === "STORAGE_RECONCILIATION_INCOMPLETE") throw error;
+        throw incompleteStorageDialogsError(error);
+      }
+    });
+    if (!channelType) throw missingStorageGroupError();
+    if (channelType === "ChannelForbidden") {
+      throw Object.assign(new Error("Telegram MASTER cannot verify the storage channel."), {
+        code: "STORAGE_RECONCILIATION_UNAVAILABLE",
+      });
+    }
+    result = true;
+    return result;
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await client.disconnect();
+    await closeMasterClient(master, timeouts, failed, result);
   }
 }
 
@@ -189,7 +346,10 @@ async function ensurePrivateUserStorageBotAbsent({ botApiChatId, botUsername }) 
   if (!username) return false;
   const { client, Api } = await openMasterClient();
   try {
-    const channel = await findStorageChannelByBotApiId(client, botApiChatId);
+    const channelId = storageChannelId(botApiChatId);
+    const dialogs = await client.getDialogs({ limit: DIALOG_LIMIT });
+    const channel = dialogs.find(item => String(item?.entity?.id || "") === channelId)?.entity;
+    if (!channel) throw missingStorageGroupError();
     const botPeer = await client.getInputEntity(username);
     try {
       await client.invoke(new Api.channels.EditBanned({

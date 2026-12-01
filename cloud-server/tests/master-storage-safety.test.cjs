@@ -1,0 +1,291 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const test = require('node:test');
+const { Api, errors } = require('telegram');
+const { createPrivateUserStorageGroup: create, ensurePrivateUserStorageBotAbsent } = require('../master-storage');
+
+const account = { username: 'test-user', accountId: 'usr_safety' };
+const title = 'test-user [BG:usr_safety]';
+const group = {
+  id: 123, title, className: 'Channel', creator: true, megagroup: true, forum: true,
+};
+const found = { channelId: '123', botApiChatId: -100123, title };
+
+function fixture(t, options = {}) {
+  const calls = [];
+  const { dialogs = [], count = dialogs.length, scanCount = count } = options;
+  class Client {
+    constructor(_session, _id, _hash, clientOptions) {
+      options.configure?.(clientOptions);
+      if (clientOptions.networkSocket) this.socket = new clientOptions.networkSocket();
+    }
+    setLogLevel() {}
+    async connect() { calls.push('connect'); await options.connect?.(); }
+    async checkAuthorization() { return true; }
+    async getDialogs({ limit }) {
+      calls.push(limit === -1 ? 'count' : 'search');
+      await options.search?.();
+      return Object.assign(dialogs.map(entity => ({ entity })), { total: limit === -1 ? count : scanCount });
+    }
+    iterDialogs({ limit }) {
+      const self = this;
+      return {
+        total: scanCount,
+        async *[Symbol.asyncIterator]() { yield* await self.getDialogs({ limit }); },
+      };
+    }
+    async invoke(request) {
+      if (request instanceof Api.updates.GetState) return {};
+      calls.push(request.className);
+      if (request instanceof Api.channels.CreateChannel) {
+        this.socket?.write(Buffer.alloc(0));
+        if (options.create) return options.create();
+        assert.equal(request.title, title);
+        assert.equal(request.megagroup, true);
+        assert.equal(request.forum, true);
+        return { chats: [group] };
+      }
+      return options.topic?.(request);
+    }
+    async getInputEntity(username) { calls.push(username); return username; }
+    async disconnect() { calls.push('disconnect'); }
+    async destroy() { calls.push('close'); await options.close?.(); }
+  }
+  process.env.BEATGALER_MASTER_SESSION = 'fake-master-session';
+  process.env.TELEGRAM_API_ID = '12345';
+  process.env.TELEGRAM_API_HASH = 'fake-api-hash';
+  const load = Module._load;
+  t.mock.method(Module, '_load', function (request, ...args) {
+    if (request === 'telegram') return { TelegramClient: Client, Api, extensions: { PromisedNetSockets: class {
+      write() {}
+    } } };
+    if (request === 'telegram/sessions') return { StringSession: class {} };
+    return load.call(this, request, ...args);
+  });
+  return calls;
+}
+
+test('manager removal keeps its usual client and dialog lookup', async t => {
+  const calls = fixture(t, {
+    dialogs: [group], count: 2,
+    configure(options) {
+      assert.equal(options.connectionRetries, 5);
+      assert.equal(options.autoReconnect, true);
+      assert.equal(options.networkSocket, undefined);
+    },
+  });
+  assert.equal(await ensurePrivateUserStorageBotAbsent({ botApiChatId: -100123, botUsername: '@manager' }), true);
+  assert.deepEqual(calls, ['connect', 'search', 'manager', 'channels.EditBanned', 'channels.EditBanned', 'disconnect']);
+});
+
+test('adopts a matching MASTER forum and skips creation and the callback', async t => {
+  const calls = fixture(t, { dialogs: [group] });
+  assert.deepEqual(await create({ ...account, beforeSend: () => assert.fail('unexpected callback') }), found);
+  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+});
+
+for (const fields of [
+  { className: 'Chat' }, { creator: false }, { creator: 1 }, { megagroup: false },
+  { forum: false }, { id: undefined },
+]) {
+  test(`rejects a marked but ambiguous group (${JSON.stringify(fields)}) without sending`, async t => {
+    const calls = fixture(t, { dialogs: [{ ...group, ...fields }] });
+    await assert.rejects(create(account), {
+      code: 'STORAGE_RECONCILIATION_AMBIGUOUS', creationOutcome: 'not_sent',
+    });
+    assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+  });
+}
+
+test('counts two matching groups as duplicates even if one is ambiguous', async t => {
+  const calls = fixture(t, { dialogs: [group, { ...group, id: 124, creator: false }] });
+  await assert.rejects(create(account), {
+    code: 'DUPLICATE_STORAGE_GROUPS', creationOutcome: 'not_sent',
+    message: 'Multiple Telegram storage groups exist for BeatGaler account usr_safety.',
+  });
+  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+});
+
+for (const [label, search] of [
+  ['one match at the limit', { dialogs: [group, ...Array(999).fill({ title: 'other' })] }],
+  ['no match at the limit', { dialogs: Array(1000).fill({ title: 'other' }) }],
+  ['one match with omitted dialogs', { dialogs: [group], count: 2 }],
+  ['one match with a higher count during the search', { dialogs: [group], scanCount: 2 }],
+  ['no match with omitted dialogs', { count: 2, scanCount: 0 }],
+  ['an unknown count', { count: NaN }],
+]) {
+  test(`blocks creation and adoption for ${label}`, async t => {
+    const calls = fixture(t, search);
+    await assert.rejects(create(account), {
+      code: 'STORAGE_RECONCILIATION_INCOMPLETE', creationOutcome: 'not_sent',
+    });
+    assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+  });
+}
+
+test('waits for the callback after the search and before submitting a new vault', async t => {
+  const calls = fixture(t, { dialogs: [{ ...group, title: 'test-user [BG:usr_safety_other]' }] });
+  const pause = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const pending = create({
+    ...account,
+    async beforeSend() {
+      calls.push('callback');
+      entered.resolve();
+      await pause.promise;
+    },
+  });
+  try {
+    await Promise.race([entered.promise, pending]);
+    assert.deepEqual(calls, ['connect', 'count', 'search', 'callback']);
+  } finally {
+    pause.resolve();
+  }
+  assert.deepEqual(await pending, found);
+  assert.deepEqual(calls, [
+    'connect', 'count', 'search', 'callback', 'channels.CreateChannel',
+    'channels.EditForumTopic', 'channels.UpdatePinnedForumTopic', 'close',
+  ]);
+});
+
+test('passes callback rejection by identity when closing also fails', async t => {
+  const callerError = Object.freeze(new Error('intent rejected'));
+  const calls = fixture(t, { close() { throw new Error('close failed'); } });
+  await assert.rejects(create({
+    ...account,
+    async beforeSend() { calls.push('callback'); throw callerError; },
+  }), error => error === callerError);
+  assert.deepEqual(calls, ['connect', 'count', 'search', 'callback', 'close']);
+});
+
+for (const [code, message] of [
+  [400, 'OPAQUE_A'], [403, 'OPAQUE_B'], [420, 'OPAQUE_C'],
+  [500, 'INTERNAL'], [500, 'RPC_CALL_FAIL'], [401, 'AUTH_KEY_UNREGISTERED'], [406, 'AUTH_KEY_DUPLICATED'],
+  [303, 'USER_MIGRATE_3'], ['400', 'STRING_CODE'], [null, 'ECONNRESET'],
+]) {
+  test(`classifies CreateChannel rejection ${message} by RPC type and numeric code`, async t => {
+    t.mock.method(console, 'warn', () => {});
+    const failure = code ? new errors.RPCError(message, { className: 'channels.CreateChannel' }, code) : new Error(message);
+    const calls = fixture(t, {
+      create() { throw failure; },
+      close() { throw new Error('close failed'); },
+    });
+    const outcome = [400, 403, 420].includes(code) ? 'definitive_rejection' : 'uncertain';
+    await assert.rejects(create(account), error => error === failure && error.creationOutcome === outcome);
+    assert.deepEqual(calls, ['connect', 'count', 'search', 'channels.CreateChannel', 'close']);
+  });
+}
+
+test('an RPC error during search occurs before CreateChannel', async t => {
+  const failure = new errors.RPCError('SEARCH_REJECTED', undefined, 400);
+  const calls = fixture(t, { search() { throw failure; } });
+  await assert.rejects(create(account), error => error === failure && error.creationOutcome === 'not_sent');
+  assert.deepEqual(calls, ['connect', 'count', 'close']);
+});
+
+for (const chats of [[], [{ id: 123, className: 'Chat' }]]) {
+  test(`classifies a creation response without a channel as uncertain (${chats.length} other chats)`, async t => {
+    fixture(t, { create: () => ({ chats }) });
+    await assert.rejects(create(account), {
+      message: 'Telegram created the group but returned no channel entity.',
+      creationOutcome: 'uncertain',
+    });
+  });
+}
+
+test('preserves the existing best-effort topic edits on Telegram rejection', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const calls = fixture(t, { topic() { throw new errors.RPCError('CHAT_WRITE_FORBIDDEN', undefined, 403); } });
+  await assert.doesNotReject(async () => assert.deepEqual(await create(account), found));
+  assert.deepEqual(calls.slice(-3), ['channels.EditForumTopic', 'channels.UpdatePinnedForumTopic', 'close']);
+  assert.equal(warn.mock.callCount(), 2);
+  for (const call of warn.mock.calls) assert.equal(call.arguments.length, 1);
+});
+
+for (const adopted of [false, true]) {
+  test(`preserves the ${adopted ? 'adopted' : 'created'} group when close fails`, async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const calls = fixture(t, {
+      dialogs: adopted ? [group] : [],
+      close() { throw new Error('private details'); },
+    });
+    await assert.doesNotReject(async () => assert.deepEqual(await create(account), found));
+    assert.equal(calls.at(-1), 'close');
+    assert.equal(calls.includes('channels.CreateChannel'), !adopted);
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments), [['[storage] Telegram MASTER close failed.']]);
+  });
+}
+
+for (const stage of ['connect', 'search', 'callback', 'create']) {
+  test(`bounds stalled ${stage} and observes late rejection`, { timeout: 1000 }, async t => {
+    const blocked = Promise.withResolvers();
+    const fallback = setTimeout(() => blocked.reject(new Error('late rejection')), 100);
+    t.after(() => clearTimeout(fallback));
+    const stall = () => blocked.promise;
+    const calls = fixture(t, { [stage]: stall });
+    await assert.rejects(create({
+      ...account,
+      beforeSend: stage === 'callback' ? stall : undefined,
+      timeouts: { [stage]: 10 },
+    }), {
+      code: 'MASTER_DEADLINE_EXCEEDED',
+      message: `Telegram MASTER ${stage} deadline exceeded.`,
+      creationOutcome: stage === 'create' ? 'uncertain' : 'not_sent',
+    });
+    blocked.reject(new Error('late rejection'));
+    await nextTurn();
+    assert.equal(calls.at(-1), 'close');
+    assert.equal(calls.includes('channels.CreateChannel'), stage === 'create');
+    assert.equal(calls.includes('channels.UpdatePinnedForumTopic'), false);
+  });
+}
+
+for (const step of ['channels.EditForumTopic', 'channels.UpdatePinnedForumTopic', 'close']) {
+  test(`preserves the created group after the ${step} deadline`, { timeout: 1000 }, async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const blocked = Promise.withResolvers();
+    let fallbackReached = false;
+    const fallback = setTimeout(() => {
+      fallbackReached = true;
+      blocked.reject(new Error('late rejection'));
+    }, 100);
+    t.after(() => clearTimeout(fallback));
+    const calls = fixture(t, {
+      topic: request => request.className === step ? blocked.promise : undefined,
+      close: () => step === 'close' ? blocked.promise : undefined,
+    });
+    await assert.doesNotReject(async () =>
+      assert.deepEqual(await create({ ...account, timeouts: { topic: 10, close: 10 } }), found));
+    assert.equal(fallbackReached, false);
+    blocked.reject(new Error('late rejection'));
+    await nextTurn();
+    assert.equal(calls.at(-1), 'close');
+    assert.equal(calls.includes('channels.UpdatePinnedForumTopic'), step !== 'channels.EditForumTopic');
+    assert.equal(warn.mock.callCount(), 1);
+  });
+}
+
+test('a callback that resolves after its deadline never submits the group', async t => {
+  const calls = fixture(t);
+  const delayed = Promise.withResolvers();
+  await assert.rejects(create({
+    ...account, beforeSend: () => delayed.promise, timeouts: { callback: 10 },
+  }), { code: 'MASTER_DEADLINE_EXCEEDED', creationOutcome: 'not_sent' });
+  delayed.resolve();
+  await nextTurn();
+  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+});
+
+test('late callback rejection during close preserves the classified deadline error', async t => {
+  const delayed = Promise.withResolvers();
+  const calls = fixture(t, {
+    close() { delayed.reject(new Error('callback rejected during close')); },
+  });
+  await assert.rejects(create({
+    ...account, beforeSend: () => delayed.promise, timeouts: { callback: 10 },
+  }), { code: 'MASTER_DEADLINE_EXCEEDED', creationOutcome: 'not_sent' });
+  assert.deepEqual(calls, ['connect', 'count', 'search', 'close']);
+});
