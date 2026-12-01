@@ -1,6 +1,6 @@
 'use strict';
 
-const { withExternalWaitLock } = require('./postgres-runtime-config');
+const { withExternalWaitLock } = require('./postgres-external-wait');
 
 const ASSIGNMENT_LOCK_KEY = 'beatgaler:direct-vault-assignment:v1';
 const MEMBERSHIP_LOCK_PREFIX = 'beatgaler:direct-vault-membership:v1';

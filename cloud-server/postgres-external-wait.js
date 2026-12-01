@@ -1,0 +1,82 @@
+'use strict';
+
+// Sesiones que conservan un advisory lock mientras esperan a un proveedor. Usan su propio pool acotado
+// para no quitar capacidad a la identidad. Orden único: pool de espera → pool principal.
+
+const DEFAULT_WAIT_MS = 15_000;
+const queues = new WeakMap();
+
+// En un mismo proceso, solo el primero de cada clave ocupa un cliente; el resto espera en memoria, con plazo.
+// El advisory lock de PostgreSQL sigue siendo la exclusión real entre procesos.
+async function enterQueue(pool, key) {
+  let tails = queues.get(pool);
+  if (!tails) queues.set(pool, tails = new Map());
+  const previous = tails.get(key);
+  const turn = Promise.withResolvers();
+  const tail = Promise.all([previous, turn.promise]);
+  tails.set(key, tail);
+  void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
+  if (!previous) return turn.resolve;
+
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error('External wait queue timed out.'), {
+      code: 'EXTERNAL_WAIT_QUEUE_TIMEOUT',
+    })), pool.options?.statement_timeout || DEFAULT_WAIT_MS);
+  });
+  try {
+    await Promise.race([previous, expired]);
+    return turn.resolve;
+  } catch (error) {
+    turn.resolve();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function withExternalWaitClient(pool, action) {
+  const client = await pool.connect();
+  let destroy = false;
+  const discard = () => { destroy = true; };
+  client.on?.('error', discard);
+  try {
+    return await action(client, discard);
+  } finally {
+    client.removeListener?.('error', discard);
+    client.release(destroy);
+  }
+}
+
+// Un cliente que no demuestra haber soltado el lock se destruye: PostgreSQL lo libera al cerrar la sesión.
+async function unlockExternalWaitClient(client, discard, sql, key) {
+  try {
+    const result = await client.query(sql, [key]);
+    if (result.rows?.[0]?.pg_advisory_unlock === false) discard();
+  } catch (_) {
+    discard();
+  }
+}
+
+async function withExternalWaitLock(pool, hash, key, action) {
+  const leaveQueue = await enterQueue(pool, key);
+  try {
+    return await withExternalWaitClient(pool, async (client, discard) => {
+      try {
+        await client.query('SELECT pg_advisory_lock(' + hash + ')', [key]);
+      } catch (error) {
+        discard();
+        throw error;
+      }
+      try {
+        return await action(client);
+      } finally {
+        await unlockExternalWaitClient(client, discard, 'SELECT pg_advisory_unlock(' + hash + ')', key);
+      }
+    });
+  } finally {
+    leaveQueue();
+  }
+}
+
+module.exports = { withExternalWaitClient, unlockExternalWaitClient, withExternalWaitLock };

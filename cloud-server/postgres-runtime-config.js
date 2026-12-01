@@ -55,42 +55,4 @@ function createPostgresPool(Pool, env = requiredEnv(), options = {}) {
   return pool;
 }
 
-async function withExternalWaitClient(pool, action) {
-  const client = await pool.connect();
-  let destroy = false;
-  const discard = () => { destroy = true; };
-  client.on?.('error', discard);
-  try {
-    return await action(client, discard);
-  } finally {
-    client.removeListener?.('error', discard);
-    client.release(destroy);
-  }
-}
-
-async function unlockExternalWaitClient(client, discard, sql, key) {
-  try {
-    const result = await client.query(sql, [key]);
-    if (result.rows?.[0]?.pg_advisory_unlock === false) discard();
-  } catch (_) {
-    discard();
-  }
-}
-
-function withExternalWaitLock(pool, hash, key, action) {
-  return withExternalWaitClient(pool, async (client, discard) => {
-    try {
-      await client.query('SELECT pg_advisory_lock(' + hash + ')', [key]);
-    } catch (error) {
-      discard();
-      throw error;
-    }
-    try {
-      return await action(client);
-    } finally {
-      await unlockExternalWaitClient(client, discard, 'SELECT pg_advisory_unlock(' + hash + ')', key);
-    }
-  });
-}
-
-module.exports = { postgresConfig, createPostgresPool, withExternalWaitClient, unlockExternalWaitClient, withExternalWaitLock };
+module.exports = { postgresConfig, createPostgresPool };

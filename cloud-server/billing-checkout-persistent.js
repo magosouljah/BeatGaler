@@ -1,6 +1,6 @@
 'use strict';
 
-const { withExternalWaitLock } = require('./postgres-runtime-config');
+const { withExternalWaitLock } = require('./postgres-external-wait');
 
 const crypto = require('crypto');
 

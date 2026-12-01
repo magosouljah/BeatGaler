@@ -1,6 +1,6 @@
 'use strict';
 
-const { withExternalWaitLock } = require('./postgres-runtime-config');
+const { withExternalWaitLock } = require('./postgres-external-wait');
 
 const crypto = require('crypto');
 const { BillingLifecycleError, createBillingLifecycle, resolveOffer, providerIds, currentOrderPeriod, orderProjection } = require('./billing-lifecycle');
