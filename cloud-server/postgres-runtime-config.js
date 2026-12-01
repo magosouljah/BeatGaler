@@ -36,7 +36,7 @@ function createPostgresPool(Pool, env = requiredEnv()) {
   if (typeof Pool !== 'function') throw new Error('A PostgreSQL Pool constructor is required.');
   const config = postgresConfig(env);
   if (!config.enabled) return null;
-  return new Pool({
+  const pool = new Pool({
     connectionString: config.connectionString,
     max: config.max,
     connectionTimeoutMillis: config.connectionTimeoutMillis,
@@ -45,6 +45,12 @@ function createPostgresPool(Pool, env = requiredEnv()) {
     ssl: config.ssl,
     application_name: 'beatgaler-cloud',
   });
+  pool.on('error', () => console.error('[postgres-pool] idle-client-error'));
+  // pg solo mantiene su propio oyente mientras el cliente está inactivo.
+  pool.on('connect', (client) => {
+    client.on('error', () => console.error('[postgres-pool] client-error'));
+  });
+  return pool;
 }
 
 module.exports = { postgresConfig, createPostgresPool };

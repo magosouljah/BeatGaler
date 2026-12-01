@@ -1,12 +1,13 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { startPostgresControlPlane } = require('../postgres-bootstrap');
 
 test('failed migration signals the condition and closes the disposable pool', async () => {
   let closed = false;
   let signalled = 0;
-  class Pool { async end() { closed = true; } }
+  class Pool extends EventEmitter { async end() { closed = true; } }
   await assert.rejects(startPostgresControlPlane({
     env: { BEATGALER_POSTGRES_ENABLED: 'true', DATABASE_URL: 'postgres://example.invalid/test',
       BEATGALER_POSTGRES_SSL_MODE: 'disable' },
@@ -20,7 +21,7 @@ test('failed migration signals the condition and closes the disposable pool', as
 
 test('a broken condition logger cannot hide the migration error or skip pool close', async () => {
   let closed = false;
-  class Pool { async end() { closed = true; } }
+  class Pool extends EventEmitter { async end() { closed = true; } }
   await assert.rejects(startPostgresControlPlane({
     env: { BEATGALER_POSTGRES_ENABLED: 'true', DATABASE_URL: 'postgres://example.invalid/test',
       BEATGALER_POSTGRES_SSL_MODE: 'disable' },

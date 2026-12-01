@@ -164,4 +164,4 @@ async function sessionHashes(pool, account) {
   return rows.map(row => row.session_key_hash);
 }
 
-module.exports = { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres };
+module.exports = { login, password, runnerDatabase, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres };
