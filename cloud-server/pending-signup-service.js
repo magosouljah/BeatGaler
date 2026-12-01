@@ -27,15 +27,31 @@ function createPendingSignupService({
   const pepper = requirePepper(env);
   const cooldownMs = Math.max(1_000, Number(env.BEATGALER_SIGNUP_RESEND_COOLDOWN_MS || 60_000));
 
+  // The client returns to the pool only without this lock or an open transaction, as in signup-activation-coordinator.js.
   async function withEmailLock(email, work) {
     const client = await pool.connect();
     const normalized = normalizeEmail(email);
+    const lockKey = `pending-signup:${normalized}`;
+    // Set only when PostgreSQL confirms the lock, and cleared if this client may still have a transaction open.
+    let locked = false;
     try {
-      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [`pending-signup:${normalized}`]);
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
+      locked = true;
       return await work(client, normalized);
+    } catch (error) {
+      // A failed `work` can leave a transaction open. ROLLBACK also succeeds if there is none.
+      locked &&= (await client.query('ROLLBACK').catch(() => null))?.command === 'ROLLBACK';
+      throw error;
     } finally {
-      try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [`pending-signup:${normalized}`]); } catch {}
-      client.release();
+      let unlocked = false;
+      if (locked) {
+        const result = await client.query(
+          'SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked', [lockKey],
+        ).catch(() => null);
+        unlocked = result?.rows?.[0]?.unlocked === true;
+      }
+      // Otherwise discard the client: closing its connection ends its transaction and frees its lock.
+      client.release(!unlocked);
     }
   }
 

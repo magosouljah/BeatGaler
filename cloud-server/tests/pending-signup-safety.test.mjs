@@ -17,7 +17,7 @@ function poolWithClient(queryImpl) {
   const client = {
     released: false,
     async query(sql, params) { return queryImpl(String(sql), params || []); },
-    release() { this.released = true; },
+    release(discard = false) { this.released = true; this.discarded = discard; },
   };
   return {
     client,
@@ -43,8 +43,7 @@ assert.equal(publicError({ code: 'DATABASE_PASSWORD=secret', message: 'postgres:
   const queries = [];
   const { pool, client } = poolWithClient(async (sql) => {
     queries.push(sql);
-    if (sql.includes('FROM users')) return { rows: [] };
-    if (sql.includes('FROM pending_signups')) return { rows: [] };
+    if (sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
     return { rows: [] };
   });
   const runtime = {
@@ -58,7 +57,64 @@ assert.equal(publicError({ code: 'DATABASE_PASSWORD=secret', message: 'postgres:
   assert.equal(createCalls, 1);
   assert.equal(queries.some(sql => sql.includes('pg_advisory_lock')), true);
   assert.equal(queries.some(sql => sql.includes('pg_advisory_unlock')), true);
-  assert.equal(client.released, true);
+  assert.deepEqual([client.released, client.discarded], [true, false]);
+}
+
+// The email lock: the client returns to the pool only after PostgreSQL confirms the unlock and, if `work` failed, the
+// ROLLBACK. Otherwise it is discarded. The caller always gets the result or the error of `work`.
+{
+  const original = Object.assign(new Error('fixture: original'), { code: 'EMAIL_CONFLICT' });
+  const cancelled = Object.assign(new Error('fixture: canceling statement due to statement timeout'), { code: '57014' });
+  const lost = () => Object.assign(new Error('fixture: Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+  const signup = { signup_id: 'psu_lock', continuation_secret: 'sc_lock', status: 'DELIVERY_PENDING' };
+  const unlocked = { rows: [{ unlocked: true }] };
+  const ended = { command: 'ROLLBACK', rows: [] };
+  const run = ['lock', 'users', 'pending', 'create'];
+  for (const { name, lock, users, create, rollback = ended, unlock = unlocked, steps, discarded } of [
+    { name: 'success', steps: [...run, 'unlock'], discarded: false },
+    { name: 'lock wait cancelled', lock: cancelled, steps: ['lock'], discarded: true },
+    { name: 'connection lost while waiting for the lock', lock: lost(), steps: ['lock'], discarded: true },
+    { name: 'unlock returns false', unlock: { rows: [{ unlocked: false }] }, steps: [...run, 'unlock'], discarded: true },
+    { name: 'unlock returns no value', unlock: { rows: [] }, steps: [...run, 'unlock'], discarded: true },
+    { name: 'unlock fails', unlock: lost(), steps: [...run, 'unlock'], discarded: true },
+    { name: 'work fails in create', create: original,
+      steps: [...run, 'rollback', 'unlock'], discarded: false },
+    { name: 'work fails in a query', users: original, steps: ['lock', 'users', 'rollback', 'unlock'], discarded: false },
+    { name: 'work and ROLLBACK fail', users: original, rollback: lost(), steps: ['lock', 'users', 'rollback'], discarded: true },
+    { name: 'ROLLBACK is not confirmed', users: original, rollback: { command: 'COMMIT', rows: [] },
+      steps: ['lock', 'users', 'rollback'], discarded: true },
+    { name: 'work and unlock fail', create: original, unlock: lost(),
+      steps: [...run, 'rollback', 'unlock'], discarded: true },
+    { name: 'work fails and unlock returns false', create: original, unlock: { rows: [{ unlocked: false }] },
+      steps: [...run, 'rollback', 'unlock'], discarded: true },
+  ]) {
+    const sent = [];
+    const keys = new Set();
+    const answers = { lock, users, create: create ?? signup, rollback, unlock };
+    const answer = step => {
+      sent.push(step);
+      const value = answers[step] ?? { rows: [] };
+      if (value instanceof Error) throw value;
+      return value;
+    };
+    const { pool, client } = poolWithClient(async (sql, params) => {
+      const step = sql.includes('pg_advisory_lock') ? 'lock' : sql.includes('pg_advisory_unlock') ? 'unlock'
+        : sql === 'ROLLBACK' ? 'rollback' : sql.includes('FROM users') ? 'users' : 'pending';
+      if (step === 'lock' || step === 'unlock') keys.add(params[0]);
+      return answer(step);
+    });
+    const service = createPendingSignupService({
+      pool, env: { BEATGALER_SIGNUP_PEPPER: 'p'.repeat(32) },
+      runtime: { create: async () => answer('create') },
+    });
+    const expected = lock ?? users ?? create;
+    const outcome = await service.begin({ email: ' Lock@Example.com ' }).then(value => ({ value }), error => ({ error }));
+    if (expected) assert.equal(outcome.error, expected, `${name}: the original error is kept`);
+    else assert.deepEqual(outcome.value, { accepted: true, created: true, ...signup }, `${name}: the result is kept`);
+    assert.deepEqual(sent, steps, name);
+    assert.deepEqual([client.released, client.discarded], [true, discarded], `${name}: [released, discarded]`);
+    assert.deepEqual([...keys], ['pending-signup:lock@example.com'], name);
+  }
 }
 
 {

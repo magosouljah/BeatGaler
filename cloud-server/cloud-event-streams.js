@@ -5,6 +5,9 @@ const { requestSession, sendAuthorityFailure, sendSessionUnavailable } = require
 
 const EVENT_TICKET_TTL_MS = 60 * 1000;
 const EVENT_SESSION_CHECK_MS = 60 * 1000;
+// Enough for two changes of the account in a row, such as signing in and linking its installation. If they continue, the
+// 503 does not decide: the client asks for another ticket.
+const REDEEM_READS = 3;
 const SESSION_INVALID = "SESSION_INVALID";
 const NOT_AUTHORIZED = "INSTALLATION_NOT_AUTHORIZED";
 
@@ -75,6 +78,7 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     const sourceId = String(req.query.sourceId || "").slice(0, 160);
     const ticket = consumeTicket(req.query.ticket, beatgalerUserId);
     if (!ticket) return res.status(401).json({ error: "Event authorization expired. Reconnect." });
+    if (res.destroyed) return; // Already closed, so it will not emit `close`. The ticket is spent.
 
     // Subscribe before redeeming. Until the stream opens, a change only makes the pending answer stale. Afterwards, it
     // checks the stream, unless it is a link that cannot have moved this session.
@@ -88,15 +92,15 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     });
     res.once("close", () => { unwatch(); stream?.stop(); });
 
-    // Only an answer, or a failure, that started after the last change counts.
-    let seen;
-    let answer;
-    do {
-      seen = changes;
-      answer = await refusalOf(ticket).then(code => ({ code }), () => ({ unavailable: true }));
-    } while (!res.destroyed && seen !== changes);
-    if (res.destroyed) return;
-    if (answer.unavailable) return sendSessionUnavailable(res);
+    // Only an answer, or a failure, that started after the last change counts. Without one, the answer is 503.
+    let answer = null;
+    for (let reads = 0; !answer && reads < REDEEM_READS; reads += 1) {
+      const seen = changes;
+      const latest = await refusalOf(ticket).then(code => ({ code }), () => ({ unavailable: true }));
+      if (res.destroyed) return;
+      if (seen === changes) answer = latest;
+    }
+    if (!answer || answer.unavailable) return sendSessionUnavailable(res);
     if (answer.code) return sendAuthorityFailure(res, answer);
     stream = watchStream(ticket, () => res.end());
 

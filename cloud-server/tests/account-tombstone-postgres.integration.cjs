@@ -6,9 +6,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { setTimeout: delay } = require('node:timers/promises');
 const { deterministicId } = require('../legacy-import-executor');
-const { password, seedAccount, sessionHashes, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { password, seedAccount, sessionHashes, settledDeliveries, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
 const worker = 'identity-golden.worker.cjs';
 const invalid = { error: 'Invalid email or password.' };
@@ -36,7 +35,7 @@ async function deleteAccount(cloud, token) {
 
 // Lo que ve hoy una cuenta borrada en el proceso que la borró (antes de reiniciar) y lo que debe ver cualquier otro
 // arranque o proceso: ninguna vía devuelve una sesión válida de esa cuenta ni la reconstruye.
-async function assertBehavesDeleted(cloud, pool, account, label) {
+async function assertBehavesDeleted(cloud, { pool, allMail }, account, label) {
   assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), invalid, label + ' login');
 
   const started = json(await cloud.request('oauth/start', { body: { provider: 'google', beatgalerUserId: 'install_tomb_g_' + label } }), 200);
@@ -57,21 +56,23 @@ async function assertBehavesDeleted(cloud, pool, account, label) {
     body: { email: account.email, username_base: 'again', password, beatgalerUserId: 'install_tomb_again_' + label },
   }), 202);
   assert.equal(registered.status, 'CHECK_EMAIL');
-  await delay(300);
-  assert.deepEqual(cloud.mail().filter(mail => mail.to === account.email), [], label + ' ni reset ni alta envían correo');
+  // El reset envía su correo antes de responder. El del alta lo puede enviar después cualquier proceso.
+  await settledDeliveries(pool);
+  assert.deepEqual(allMail().filter(mail => mail.to === account.email), [], label + ' ni reset ni alta envían correo');
   assert.deepEqual((await pool.query('SELECT id FROM pending_signups WHERE email_normalized=$1', [account.email])).rows, [], label + ' alta');
   assert.deepEqual((await pool.query('SELECT id FROM users WHERE lower(email)=lower($1)', [account.email])).rows, [{ id: account.id }], label + ' sin cuenta nueva');
 }
 
 test('X111: tras reiniciar (mismo directorio o host nuevo) la cuenta borrada sigue borrada en todas las entradas', async () => {
-  await withAccountsPostgres(async ({ pool, start }) => {
+  await withAccountsPostgres(async context => {
+    const { pool, start } = context;
     const account = await seedWithGoogle(pool, 'tomb-restart', 61);
     const cloud = await start('restart', { worker });
     const { token } = json(await cloud.request('login', { body: loginBody(account) }), 200);
     const deleted = json(await deleteAccount(cloud, token), 200);
     assert.equal(deleted.deleted, true);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM account_tombstones WHERE user_id=$1', [account.id])).rows[0].n, 1);
-    await assertBehavesDeleted(cloud, pool, account, 'antes');
+    await assertBehavesDeleted(cloud, context, account, 'antes');
     await cloud.stop();
 
     for (const dir of ['restart', 'restart-fresh-host']) {
@@ -79,14 +80,15 @@ test('X111: tras reiniciar (mismo directorio o host nuevo) la cuenta borrada sig
       const old = await restarted.request('session', { headers: bearer(token), body: { beatgalerUserId: account.installation } });
       assert.equal(old.status, 401, old.text);
       assert.deepEqual(old.cookies, []);
-      await assertBehavesDeleted(restarted, pool, account, dir);
+      await assertBehavesDeleted(restarted, context, account, dir);
       await restarted.stop();
     }
   });
 });
 
 test('X111: dos procesos: A borra y B (que ya conocía la cuenta) la rechaza; lectura de lápida fallida ⇒ denegado', async () => {
-  await withAccountsPostgres(async ({ pool, start }) => {
+  await withAccountsPostgres(async context => {
+    const { pool, start } = context;
     // La base es compartida por las pruebas del archivo: la identidad Google ya es de la cuenta de la primera.
     const account = await seedAccount(pool, 'tomb-cross', 62);
     const other = await seedAccount(pool, 'tomb-cross-other', 63);
@@ -109,7 +111,7 @@ test('X111: dos procesos: A borra y B (que ya conocía la cuenta) la rechaza; le
     assert.deepEqual(await sessionHashes(pool, account), []);
     json(await b.request('login', { body: loginBody(other) }), 200);
 
-    await assertBehavesDeleted(b, pool, account, 'b');
+    await assertBehavesDeleted(b, context, account, 'b');
   }, { characterizeMultipleClouds: true }); // dos Cloud vivos a la vez: excepción histórica del arnés (M7.4d-d1)
 });
 

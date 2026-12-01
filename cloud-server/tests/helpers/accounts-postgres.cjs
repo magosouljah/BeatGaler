@@ -6,6 +6,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
 const { applyMigrations } = require('../../postgres-migrations');
 const { hashPassword } = require('../../password-kdf');
@@ -37,6 +38,24 @@ async function seedAccount(pool, name, number) {
   await pool.query(`INSERT INTO vaults(id,user_id,telegram_chat_id,title) VALUES($1,$2,$3,'Vault de prueba')`,
     [`vault_${name}`, account.id, `-1000000000${number}`]);
   return account;
+}
+
+function readMail(stateDir) {
+  const file = path.join(stateDir, 'mail.jsonl');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
+}
+
+// Espera a que terminen las entregas de la tabla común, o solo las de un alta, y las devuelve. El alta guarda la suya antes
+// de responder. Cada envío suma un intento antes de empezar y la entrega termina después, así que ya no queda ninguno.
+async function settledDeliveries(pool, signupId = null) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const { rows } = await pool.query(`SELECT state, attempt_count FROM auth_delivery_outbox
+      WHERE $1::text IS NULL OR signup_id = $1`, [signupId]);
+    if (rows.every(({ state }) => ['SENT', 'FAILED', 'CANCELLED'].includes(state))) return rows;
+    assert.ok(Date.now() < deadline, `quedan entregas sin terminar: ${JSON.stringify(rows)}`);
+    await delay(25);
+  }
 }
 
 async function withAccountsPostgres(exercise, { characterizeMultipleClouds = false } = {}) {
@@ -125,10 +144,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
       port,
       exited: child.closed.then(({ code }) => code),
       request,
-      mail() {
-        const file = path.join(stateDir, 'mail.jsonl');
-        return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [];
-      },
+      mail: () => readMail(stateDir),
       async post(route, body = {}, token, status = 200) {
         const res = await request(route, { body, headers: token ? { authorization: `Bearer ${token}` } : {} });
         assert.equal(res.status, status, `${name} POST /auth/${route}: ${res.text}`);
@@ -137,11 +153,14 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
     };
   }
 
+  // Los correos de alta salen de una tabla común: los puede enviar cualquier proceso del caso, también uno ya detenido.
+  const allMail = () => fs.readdirSync(root).flatMap(name => readMail(path.join(root, name)));
+
   try {
     await applyMigrations(pool);
     await pool.query(`INSERT INTO control_plane_cutovers(id,snapshot_sha256,state) VALUES('legacy-json-v1',$1,'READY')
       ON CONFLICT (id) DO NOTHING`, [snapshot]);
-    await exercise({ pool, start, launch });
+    await exercise({ pool, start, launch, allMail });
   } finally {
     await Promise.all(workers.map(stop => stop()));
     try { await pool.end(); } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
@@ -164,4 +183,4 @@ async function sessionHashes(pool, account) {
   return rows.map(row => row.session_key_hash);
 }
 
-module.exports = { login, password, runnerDatabase, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres };
+module.exports = { login, password, runnerDatabase, seedAccount, sessionHashes, settledDeliveries, sha256, signIn, withAccountsPostgres };

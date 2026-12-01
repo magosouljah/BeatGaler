@@ -2,7 +2,8 @@
 
 // E2b: el canje del ticket SSE frente a una revocación simultánea, sin las listas locales (que se retiran en E5).
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
+const { EventEmitter, once } = require('node:events');
+const http = require('node:http');
 const test = require('node:test');
 const { sha256String } = require('../auth-helpers');
 const { createEventStreams } = require('../cloud-event-streams');
@@ -16,13 +17,15 @@ test.afterEach(() => { for (const res of responses.splice(0)) res.end(); });
 function response() {
   const res = new EventEmitter();
   responses.push(res);
+  // Como en Node, `close` se emite una sola vez y `destroyed` ya es verdadero.
+  const close = () => { if (!res.destroyed) { res.destroyed = true; res.emit('close'); } };
   return Object.assign(res, {
-    statusCode: 200, body: null, chunks: [], destroyed: false,
+    statusCode: 200, body: null, chunks: [], destroyed: false, close,
     status(code) { res.statusCode = code; return res; },
-    json(body) { res.body = body; res.emit('close'); return res; },
+    json(body) { res.body = body; close(); return res; },
     setHeader() {}, flushHeaders() {},
     write(chunk) { res.chunks.push(chunk); },
-    end() { res.ended = true; res.emit('close'); },
+    end() { res.ended = true; close(); },
   });
 }
 
@@ -31,8 +34,17 @@ async function fixture() {
   const sessions = createSessionAuthority(port);
   const token = await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_1' } });
   const sessionHash = sha256String(token);
+  // Cuántas suscripciones hizo `open` y cuántas siguen dadas de alta.
+  const watching = { total: 0, active: 0 };
+  const watchRevocations = watcher => {
+    const unwatch = sessions.watchRevocations(watcher);
+    watching.total += 1;
+    watching.active += 1;
+    return () => { if (unwatch()) watching.active -= 1; };
+  };
   const streams = createEventStreams({
-    sessions, safeRequestId: value => value, authenticatedInstallation: () => ({ beatgalerUserId: 'install_1' }),
+    sessions: { ...sessions, watchRevocations },
+    safeRequestId: value => value, authenticatedInstallation: () => ({ beatgalerUserId: 'install_1' }),
   });
   const issued = response();
   streams.issueTicket({ beatgalerSessionSecurity: { ok: true, innerHash: sessionHash, userId: 'usr_1' } }, issued);
@@ -40,7 +52,7 @@ async function fixture() {
     await streams.open({ query: { ticket: issued.body.ticket, beatgalerUserId } }, res);
     return res;
   };
-  return { port, sessions, sessionHash, open };
+  return { port, sessions, sessionHash, open, watching };
 }
 
 test('una revocación durante el canje rechaza el ticket aunque PG respondiera antes con la sesión vigente', async () => {
@@ -88,34 +100,106 @@ test('una respuesta anterior a la revocación no abre el stream: decide una sola
 });
 
 test('el stream se abre con la sesión vigente, se cierra al revocarla y deja de observar al desconectarse', async () => {
-  const { port, sessions, sessionHash, open } = await fixture();
+  const { port, sessions, sessionHash, open, watching } = await fixture();
   const res = await open(response());
   assert.equal(res.chunks.length, 1);
+  assert.deepEqual(watching, { total: 1, active: 1 });
   await sessions.revoke({ userId: 'usr_other', sessionHash });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(res.ended, undefined);
   await sessions.revoke({ userId: 'usr_1', sessionHash });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(res.ended, true);
+  assert.deepEqual(watching, { total: 1, active: 0 });
   const before = port.count('resolve');
   sessions.notifyRevoked('usr_1');
   assert.equal(port.count('resolve'), before);
+
+  // También si se va el cliente.
+  const left = await fixture();
+  const abandoned = await left.open(response());
+  assert.deepEqual([abandoned.chunks.length, left.watching], [1, { total: 1, active: 1 }]);
+  abandoned.close();
+  assert.deepEqual(left.watching, { total: 1, active: 0 });
 });
 
-test('el ticket es de un solo uso y solo vale para su instalación; si el cliente se va durante el canje, no se abre', async () => {
+test('el ticket es de un solo uso y solo vale para su instalación; si el cliente se va durante el canje, no se abre', async t => {
+  // Si se abriera en una respuesta ya cerrada, nada detendría sus temporizadores y la prueba no terminaría.
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const other = await fixture();
   assert.equal((await other.open(response(), 'install_2')).statusCode, 401);
   assert.equal((await other.open(response())).statusCode, 401);
   assert.equal(other.port.count('resolve'), 0);
+  assert.equal(other.watching.total, 0);
 
   const gone = await fixture();
   const res = response();
-  gone.port.before.resolve = async () => { res.destroyed = true; res.emit('close'); };
+  // El aviso previo al cierre dejaría anticuada la lectura. Aun así, no se repite.
+  gone.port.before.resolve = async () => { gone.sessions.notifyRevoked('usr_1'); res.close(); };
   await gone.open(res);
   assert.deepEqual([res.chunks, res.body], [[], null]);
-  const before = gone.port.count('resolve');
-  gone.sessions.notifyRevoked('usr_1');
-  assert.equal(gone.port.count('resolve'), before, 'no quedan observadores');
+  assert.equal(gone.port.count('resolve'), 1, 'cerrada, no vuelve a consultar');
+  assert.deepEqual(gone.watching, { total: 1, active: 0 });
+});
+
+test('E3c: si la respuesta ya está cerrada al entrar, gasta el ticket sin suscribirse ni consultar', async () => {
+  const { port, open, watching } = await fixture();
+  const res = response();
+  res.close();
+  await open(res);
+  assert.deepEqual([watching.total, port.count('resolve')], [0, 0]);
+  assert.deepEqual([res.chunks, res.body], [[], null]);
+  assert.equal((await open(response())).statusCode, 401, 'el ticket es de un solo uso');
+});
+
+test('E3c: con una respuesta HTTP real cerrada antes del canje tampoco hay suscripción ni consulta', async () => {
+  const { port, open, watching } = await fixture();
+  const server = http.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const client = http.get({ host: '127.0.0.1', port: server.address().port, agent: false });
+    client.on('error', () => {}); // El cliente se va sin esperar la respuesta.
+    const [, res] = await once(server, 'request');
+    const closed = once(res, 'close');
+    client.destroy();
+    await closed;
+    await open(res);
+    assert.deepEqual([watching.total, port.count('resolve'), res.headersSent], [0, 0, false]);
+  } finally {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  }
+});
+
+test('E3c: el canje lee como máximo 3 veces; solo decide una lectura sin avisos posteriores y, si no la hay, 503', async () => {
+  // Cada cambio llega cuando la lectura ya tiene su respuesta, así que queda anticuada.
+  for (const [changes, refused, status, code] of [
+    [2, false, 200, undefined],
+    [2, true, 401, 'SESSION_INVALID'],
+    [3, false, 503, 'SESSION_AUTHORITY_UNAVAILABLE'],
+    [3, true, 503, 'SESSION_AUTHORITY_UNAVAILABLE'],
+    // Son finitos para que, sin el límite, la prueba termine y falle por una aserción.
+    [20, false, 503, 'SESSION_AUTHORITY_UNAVAILABLE'],
+  ]) {
+    const { port, sessions, open, watching } = await fixture();
+    if (refused) port.rows.clear();
+    const { resolve } = port;
+    let reads = 0;
+    port.resolve = async hash => {
+      const row = await resolve(hash);
+      reads += 1;
+      if (reads <= changes) sessions.notifyRevoked('usr_1');
+      return row;
+    };
+    const res = await open(response());
+    const label = `${changes} cambios, rechazado: ${refused}`;
+    assert.deepEqual([res.statusCode, res.body?.code, res.chunks.length], [status, code, status === 200 ? 1 : 0], label);
+    assert.equal(reads, 3, label);
+    assert.deepEqual(watching, { total: 1, active: status === 200 ? 1 : 0 }, label);
+  }
 });
 
 test('E3: un ticket exige que la sesión siga en su instalación y que su usuario sea el dueño', async () => {
@@ -129,15 +213,18 @@ test('E3: un ticket exige que la sesión siga en su instalación y que su usuari
     change(stream);
     const res = await stream.open(response());
     assert.deepEqual([res.statusCode, res.body, res.chunks], [403, notAuthorized, []]);
+    assert.deepEqual(stream.watching, { total: 1, active: 0 });
   }
   // Sin sesión sigue siendo 401, y un fallo de la autoridad, 503.
   const revoked = await fixture();
   revoked.port.owners.clear();
   revoked.port.rows.clear();
   assert.equal((await revoked.open(response())).statusCode, 401);
+  assert.deepEqual(revoked.watching, { total: 1, active: 0 });
   const offline = await fixture();
   offline.port.before.resolve = async () => { throw new Error('down'); };
   assert.equal((await offline.open(response())).statusCode, 503);
+  assert.deepEqual(offline.watching, { total: 1, active: 0 });
 });
 
 test('E3: disconnect y logout en este proceso cierran los streams de esa instalación; el resto sigue abierto', async () => {
