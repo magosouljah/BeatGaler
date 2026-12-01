@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createSessionAuthority } = require('../session-authority');
+const { createPendingSignupRuntime } = require('../pending-signup-runtime');
 const { createSignupActivationCoordinator, stableUserId } = require('../signup-activation-coordinator');
 const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 
@@ -16,7 +17,7 @@ const token = `signup:${signupId}`;
 function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt = NOW - 3_600_000, staleMs, ledger = new Map(), user = null } = {}) {
   const events = [];
   const port = createMemorySessionPort();
-  for (const operation of ['reserve', 'renew', 'linkNewAccount', 'release']) port.before[operation] = async () => { events.push(operation); };
+  for (const operation of ['reserve', 'renew', 'linkNewAccount']) port.before[operation] = async () => { events.push(operation); };
   const pending = {
     id: signupId, status, email_normalized: 'signup@example.test', username_base: 'signup', password_hash: 'hash',
     password_salt: 'salt', installation_id: installationId, verified_at: new Date(NOW), created_at: new Date(NOW), updated_at: new Date(updatedAt),
@@ -25,9 +26,19 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
   const query = async (sql, params = []) => {
     const text = String(sql).replace(/\s+/g, ' ').trim();
     if (text.includes('pg_advisory_lock') && String(params[0]).startsWith('signup-activation')) events.push('lock');
-    if (text.includes('pg_advisory_unlock') && String(params[0]).startsWith('signup-activation')) events.push('unlock');
+    if (text.includes('pg_advisory_unlock') && String(params[0]).startsWith('signup-activation')) {
+      events.push('unlock');
+      return { rows: [{ unlocked: state.unlocked ?? true }] };
+    }
+    if (text === 'ROLLBACK') return { rows: [], command: state.rollback ?? 'ROLLBACK' };
     if (text.startsWith('SELECT * FROM pending_signups')) return { rows: [{ ...pending }] };
     if (text.startsWith("UPDATE pending_signups SET status='CANCELLED'")) pending.status = 'CANCELLED';
+    if (text.startsWith('DELETE FROM account_installations')) {
+      events.push('release');
+      const [installation, owner] = params;
+      const released = port.reserved.get(installation) === owner && port.reserved.delete(installation);
+      return { rows: [], rowCount: released ? 1 : 0 };
+    }
     const key = params[1];
     if (text.startsWith('SELECT state,external_ref')) return { rows: ledger.has(key) ? [ledger.get(key)] : [] };
     if (text.startsWith('UPDATE auth_provisioning_ledger') && text.includes("state='DONE'")) {
@@ -47,8 +58,10 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
     async ensureStorage(id, { beforeCreate }) {
       assert.equal(id, userId);
       events.push('storage');
+      state.onStorage?.();
       await beforeCreate();
       events.push('telegram');
+      state.onTelegram?.();
       state.local = { ...state.local, telegram_chat_id: '-1001' };
     },
     createSession: async () => { events.push('session'); return 'token'; },
@@ -57,18 +70,31 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
   const coordinator = createSignupActivationCoordinator({
     pool: { query, async connect() {
       let activation = false;
-      return {
-        query(sql, params) {
+      const client = {
+        async query(sql, params) {
           if (String(params?.[0]).startsWith('signup-activation')) activation = true;
+          if (activation) state.lockClient = client;
+          if (activation && state.lockLost) throw new Error('fixture: the lock connection is gone');
+          if (activation) await state.beforeQuery?.(String(sql));
           return query(sql, params);
         },
-        release() { if (activation) events.push('client released'); },
+        release(discard) { if (activation) events.push(discard ? 'client discarded' : 'client released'); },
       };
+      return client;
     } },
     service: {
       status: async () => ({ status }),
-      async claimActivation() { events.push('claim'); return { claimed: true, row: { ...pending } }; },
-      async setActivationState(_id, next) { pending.status = next; },
+      async claimActivation({ db }) {
+        assert.equal(db, state.lockClient, 'el alta se reclama con el cliente del cerrojo');
+        await db.query("UPDATE pending_signups SET status='ACTIVATING'", [signupId]);
+        events.push('claim');
+        return { claimed: true, row: { ...pending } };
+      },
+      async setActivationState(_id, next, { db }) {
+        assert.equal(db, state.lockClient, 'el estado cambia con el cliente del cerrojo');
+        await db.query('UPDATE pending_signups SET status=$2', [signupId, next]);
+        pending.status = next;
+      },
       recoverStaleActivations: async () => 0,
     },
     getBridge: () => bridge,
@@ -86,7 +112,7 @@ function fixture({ installationId = 'install-1', status = 'VERIFIED', updatedAt 
 test('reserva, crea, renueva, vincula y libera, en ese orden y dentro de su cerrojo; emite después', async () => {
   const { events, port, activate } = fixture({ installationId: ' install-1 ' });
   assert.equal((await activate()).status, 'ACTIVE');
-  assert.deepEqual(events, ['lock', 'reserve', 'claim', 'user', 'storage', 'renew', 'telegram', 'linkNewAccount', 'release',
+  assert.deepEqual(events, ['lock', 'reserve', 'claim', 'renew', 'user', 'storage', 'renew', 'telegram', 'linkNewAccount', 'release',
     'unlock', 'client released', 'session']);
   const reservation = { installationId: 'install-1', token, userId, ttlMs: 5 * 60_000 };
   assert.deepEqual(port.calls.find(([name]) => name === 'reserve')[1], reservation);
@@ -140,12 +166,119 @@ test('un fallo de PG al reservar no significa «libre»; se intenta liberar y el
 });
 
 test('una reserva perdida detiene el alta antes de Telegram y no toca la reserva ajena', async () => {
-  const { events, port, pending, activate } = fixture();
-  port.before.renew = async () => { events.push('renew'); port.reserved.set('install-1', 'oauth:rival'); };
-  await assert.rejects(activate(), { code: 'INSTALLATION_CLAIM_BUSY' });
-  assert.deepEqual(events.slice(events.indexOf('storage')), ['storage', 'renew', 'release', 'unlock', 'client released']);
-  assert.equal(port.reserved.get('install-1'), 'oauth:rival');
-  assert.equal(pending.status, 'RETRYABLE');
+  // Se pierde antes de crear la cuenta o, ya creada, antes de Telegram.
+  for (const [lostAt, steps] of [[1, ['renew']], [2, ['renew', 'user', 'storage', 'renew']]]) {
+    const { events, port, pending, state, activate } = fixture();
+    let renewals = 0;
+    port.before.renew = async () => {
+      events.push('renew');
+      if (++renewals === lostAt) port.reserved.set('install-1', 'oauth:rival');
+    };
+    await assert.rejects(activate(), { code: 'INSTALLATION_CLAIM_BUSY' });
+    assert.deepEqual(events, ['lock', 'reserve', 'claim', ...steps, 'release', 'unlock', 'client released']);
+    assert.equal(Boolean(state.local), lostAt === 2);
+    assert.equal(port.reserved.get('install-1'), 'oauth:rival');
+    assert.equal(pending.status, 'RETRYABLE');
+  }
+});
+
+test('sin la conexión de su cerrojo, una ejecución no cambia el estado, no renueva, no crea y no suelta la reserva', async () => {
+  // Otra ejecución de la misma alta, con el mismo token, puede estar usando la reserva y el estado.
+  for (const step of ['reserve', 'telegram']) {
+    for (const permanent of [false, true]) {
+      const { events, port, pending, state, activate } = fixture();
+      const lose = () => {
+        state.lockLost = true;
+        pending.status = 'PROVISIONING';
+      };
+      if (step === 'reserve') port.before.reserve = async () => { events.push('reserve'); lose(); };
+      else state.onTelegram = () => { lose(); throw Object.assign(new Error('fixture: Telegram'), permanent && { code: 'INSTALLATION_CONFLICT' }); };
+      await assert.rejects(activate());
+      assert.deepEqual(events, step === 'reserve'
+        ? ['lock', 'reserve', 'client discarded']
+        : ['lock', 'reserve', 'claim', 'renew', 'user', 'storage', 'renew', 'telegram', 'client discarded']);
+      assert.equal(port.reserved.get('install-1'), token);
+      assert.equal(pending.status, 'PROVISIONING');
+    }
+  }
+  // La pierde mientras espera el almacenamiento: no renueva la reserva de la otra ejecución ni crea el grupo.
+  const { events, port, state, activate } = fixture();
+  state.onStorage = () => { state.lockLost = true; };
+  await assert.rejects(activate());
+  assert.deepEqual(events.slice(events.indexOf('storage')), ['storage', 'client discarded']);
+  assert.equal(port.reserved.get('install-1'), token);
+});
+
+test('si PG corta la espera del cerrojo de otra ejecución, no escribe, no libera ni desbloquea, y descarta el cliente', async () => {
+  for (const permanent of [false, true]) {
+    const { events, port, pending, ledger, state, activate } = fixture({ status: 'PROVISIONING' });
+    port.reserved.set('install-1', token); // La otra ejecución sigue viva, con el mismo token.
+    const error = Object.assign(new Error('canceling statement due to statement timeout'), {
+      code: permanent ? 'INSTALLATION_CONFLICT' : '57014',
+    });
+    const sent = [];
+    // La conexión sigue sirviendo: solo falla esa consulta.
+    state.beforeQuery = async sql => {
+      sent.push(sql);
+      if (sql.includes('pg_advisory_lock')) throw error;
+    };
+    await assert.rejects(activate(), actual => actual === error);
+    assert.equal(sent.length, 1, `no envía nada más: ${sent.slice(1)}`);
+    assert.deepEqual(events, ['client discarded']);
+    assert.equal(port.reserved.get('install-1'), token);
+    assert.deepEqual([pending.status, ledger.size], ['PROVISIONING', 0]);
+  }
+});
+
+test('sin ROLLBACK o desbloqueo confirmados, el cliente se descarta y se conserva el error original', async () => {
+  const original = Object.assign(new Error('fixture: original'), { code: 'ORIGINAL' });
+
+  // La reclamación deja su transacción abierta y ROLLBACK tampoco se confirma: no se usa ese cliente para nada más.
+  for (const rollback of ['rejects', 'unconfirmed']) {
+    const open = fixture();
+    let failed = false;
+    open.state.beforeQuery = async sql => {
+      if (sql.includes("'ACTIVATING'")) { failed = true; throw original; }
+      if (failed && rollback === 'rejects') throw new Error('current transaction is aborted');
+    };
+    if (rollback === 'unconfirmed') open.state.rollback = 'COMMIT';
+    await assert.rejects(open.activate(), error => error === original);
+    assert.deepEqual(open.events, ['lock', 'reserve', 'client discarded'], rollback);
+    assert.equal(open.port.reserved.get('install-1'), token);
+    assert.equal(open.pending.status, 'VERIFIED');
+  }
+
+  for (const unlock of ['rejects', 'false']) {
+    for (const fails of [true, false]) {
+      const { events, port, pending, state, activate } = fixture();
+      if (fails) state.onTelegram = () => { throw original; };
+      if (unlock === 'false') state.unlocked = false;
+      else state.beforeQuery = async sql => { if (sql.includes("AS unlocked")) throw new Error('fixture: unlock failed'); };
+      // El alta ya quedó confirmada: no poder desbloquear solo cuesta esa conexión.
+      if (fails) await assert.rejects(activate(), error => error === original);
+      else assert.equal((await activate()).status, 'ACTIVE');
+      assert.equal(events.includes('client discarded'), true, `${unlock}: el cerrojo no vuelve al pool`);
+      assert.equal(events.includes('client released'), false);
+      assert.equal(port.reserved.size, 0, 'con el cerrojo, la reserva sí se libera');
+      assert.equal(pending.status, fails ? 'RETRYABLE' : 'ACTIVE');
+    }
+  }
+});
+
+test('reclamar el alta o cambiar su estado exige el cliente del cerrojo; nunca usa el pool', async () => {
+  let used = 0;
+  const use = async () => { used += 1; return { rows: [{}], release() {}, query: use }; };
+  const runtime = createPendingSignupRuntime({
+    pool: { query: use, connect: use }, keyring: { key: Buffer.alloc(32, 7), keyVersion: 1 },
+    env: { BEATGALER_SIGNUP_PEPPER: 'activation-fixture-pepper-32-bytes' },
+  });
+  const required = { code: 'SIGNUP_LOCK_CLIENT_REQUIRED' };
+  for (const db of [undefined, null]) {
+    await assert.rejects(runtime.claimActivation({ signupId, continuationSecret: 'secret', db }), required);
+    await assert.rejects(runtime.setActivationState(signupId, 'RETRYABLE', { errorCode: 'X', db }), required);
+  }
+  await assert.rejects(runtime.setActivationState(signupId, 'ACTIVE'), required);
+  assert.equal(used, 0);
 });
 
 test('un alta con su vínculo ya confirmado reanuda sin reservar de nuevo; si otro lo tiene, no lo quita', async () => {

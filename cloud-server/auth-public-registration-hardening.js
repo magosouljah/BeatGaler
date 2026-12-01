@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { hasUsablePasswordShared } = require('./sensitive-auth-containment');
+const { renewRequestInstallation } = require('./session-authority');
 
 const FETCH_PATCH = Symbol.for('beatgaler.authPublicRegistration.fetchPatch');
 const FS_PATCH = Symbol.for('beatgaler.authPublicRegistration.fsPatch');
@@ -307,6 +308,10 @@ function installAuthPublicRegistrationHardening(ctx, {
       linkUserId: remembered?.linkUserId ? String(remembered.linkUserId) : null,
       linkSessionHash: remembered?.linkSessionHash || null,
       registrationOpen: publicRegistrationOpen(env),
+      // The containment guard reserves the installation later in this request. The core needs the mark: without it, this
+      // context was lost or `fetch` was replaced, and nobody applied the rules below.
+      renewInstallation: () => renewRequestInstallation(req),
+      markPrepared: () => { req.beatgalerOAuthPrepared = true; },
     }, next);
   }
 
@@ -397,6 +402,10 @@ function installAuthPublicRegistrationHardening(ctx, {
           };
       if (!identity.id) return response;
 
+      // Required before `prepare`, which commits X. The core renews again before its own first change. A rejection goes
+      // through `fetch`, and the core answers it as a refused installation or an unavailable authority.
+      await ctx.renewInstallation();
+
       let authority = null;
       try { authority = getProviderIdentityAuthority?.() || null; } catch {}
       if (authority && typeof authority.prepare === 'function') {
@@ -415,6 +424,7 @@ function installAuthPublicRegistrationHardening(ctx, {
             linkSessionHash: ctx.linkSessionHash || null,
             registrationOpen: ctx.registrationOpen,
           });
+          ctx.markPrepared();
           return response;
         } catch (error) {
           const safe = oauthAuthorityError(error);
@@ -432,7 +442,10 @@ function installAuthPublicRegistrationHardening(ctx, {
         link: ctx.link,
         registrationOpen: ctx.registrationOpen,
       });
-      if (decision.allow) return response;
+      if (decision.allow) {
+        ctx.markPrepared();
+        return response;
+      }
       return new Response(JSON.stringify({ error: decision.code, error_description: decision.message }), {
         status: decision.code === 'GOOGLE_EMAIL_CONFLICT' || decision.code === 'X_HANDLE_RECONCILIATION_REQUIRED' ? 409 : 403,
         headers: { 'content-type': 'application/json; charset=utf-8' },

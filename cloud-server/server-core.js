@@ -39,7 +39,7 @@ const webhookRuntime = require("./billing-webhook-runtime");
 const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
 const { createPlanMeHandler, createAccountHandler, accountPublicPayload: buildAccountPublicPayload } = require("./access-consumer-handlers");
-const { installationRefusal, requestSession, sendAuthorityFailure, sendSessionUnavailable } = require("./session-authority");
+const { installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionUnavailable } = require("./session-authority");
 const { hashPassword, verifyPassword, verifyPasswordCredential } = require("./password-kdf");
 const { createUserStorageLifecycle } = require("./user-storage-lifecycle");
 
@@ -905,6 +905,10 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
         throw new Error(LINK_SESSION_INVALID);
       }
     }
+    // Nothing above changes an account. From here, both are required: the fetch patch applied the provider rules to this
+    // identity, and this flow still holds its installation.
+    if (!req.beatgalerOAuthPrepared) throw Object.assign(new Error("OAuth preparation is unavailable."), { code: "SESSION_AUTHORITY_UNAVAILABLE" });
+    await renewRequestInstallation(req);
     let user;
     if (flow.linkUserId) {
       user = beatGalerUsersById.get(flow.linkUserId);
@@ -946,7 +950,8 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     if (provider === "google" && !user.email && identity.email) user.email = normalizeEmail(identity.email);
     if (provider === "x" && identity.username) setUserUsername(user, identity.username, "x");
     await saveAuthData(cloudBoot.writeIdentityProviders);
-    // The containment guard reserved the installation and releases it when this handler ends.
+    // The containment guard reserved the installation and releases it when this handler ends. Renew it again right before
+    // the Telegram group is created.
     const installation = req.beatgalerInstallationReservation;
     await ensureUserStorage(user, { beforeCreate: () => sessions.installations.renew({ ...installation, userId: user.id }) });
     // OAuth activation does not automatically issue promotional access.
@@ -992,6 +997,8 @@ app.post("/auth/oauth/poll", async (req, res) => {
   // This is not the request's own session, so it is not a 401 that clears the browser cookies.
   if (String(session?.user_id || "") !== user.id) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
   if (res.destroyed) return;
+  // This is the only decision about the deadline. After the link, the result is delivered even if the flow expires.
+  if (req.beatgalerOAuthExpiresAt <= Date.now()) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
   if (installationId) {
     try {
       await sessions.installations.link({ userId: user.id, sessionHash: result.sessionHash, installation: { installationId } });

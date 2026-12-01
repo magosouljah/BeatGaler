@@ -41,8 +41,8 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
         return JSON.parse(response.data);
       };
       const post = (route, headers = {}, body = {}) => send('POST', `/auth/${route}`, { headers, body });
-      const signIn = async () => {
-        const { token } = json(await post('login', {}, loginBody), 200);
+      const signIn = async (own = {}) => {
+        const { token } = json(await post('login', {}, { ...loginBody, ...own }), 200);
         return { token, hash: hashOf(token), headers: { authorization: `Bearer ${token}` } };
       };
       const webSignIn = async () => {
@@ -216,12 +216,12 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
       });
 
       await t.test('SSE: el ticket y el stream dependen de la sesión', async () => {
-        const ticketFor = async session => {
-          const { ticket } = json(await send('POST', '/events/ticket', { headers: session.headers, body: installation }), 200);
-          return `/events?${new URLSearchParams({ ticket, ...installation })}`;
+        const ticketFor = async (session, own = installation) => {
+          const { ticket } = json(await send('POST', '/events/ticket', { headers: session.headers, body: own }), 200);
+          return `/events?${new URLSearchParams({ ticket, ...own })}`;
         };
-        const redeem = async session => {
-          const url = await ticketFor(session);
+        const redeem = async (session, own) => {
+          const url = await ticketFor(session, own);
           return send('GET', url);
         };
 
@@ -253,12 +253,15 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
         assert.equal(raced.status, 401, raced.data);
         delete pool.before.resolve;
 
-        // Logout en este proceso: se cierra su stream, no el de otra sesión del mismo usuario.
+        // Logout en este proceso: se cierra su stream, no el de otra sesión del mismo usuario en otra instalación. Los de la
+        // instalación que el logout desvincula también se cierran (E3).
+        const elsewhere = { beatgalerUserId: 'surviving-installation' };
         const closing = await signIn();
-        const surviving = await signIn();
-        const open = async session => {
+        const sharing = await signIn();
+        const surviving = await signIn(elsewhere);
+        const open = async (session, own) => {
           const count = opened.length;
-          const stream = redeem(session);
+          const stream = redeem(session, own);
           let early;
           void stream.then(response => { early = response; }, error => { early = error; });
           while (opened.length === count) {
@@ -268,9 +271,12 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
           return { stream, check: intervals.at(-1) };
         };
         const closed = await open(closing);
-        const alive = await open(surviving);
+        const shared = await open(sharing);
+        const alive = await open(surviving, elsewhere);
         json(await post('logout', closing.headers, {}), 200);
         assert.match((await closed.stream).data, /event: ready/);
+        assert.match((await shared.stream).data, /event: ready/);
+        assert.equal(pool.rows.has(sharing.hash), true);
         let ended = false;
         void alive.stream.then(() => { ended = true; });
         await turn();
@@ -305,7 +311,7 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
         const writes = new Set(pool.statements.filter(sql => /^\s*(?:INSERT INTO|UPDATE|DELETE FROM) auth_sessions/.test(sql))
           .map(sql => sql.replace(/\s+/g, ' ').trim()));
         assert.deepEqual([...writes].sort(), [
-          'DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2',
+          'DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2 RETURNING installation_id',
           "INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at, installation_id) VALUES ($1, $2, statement_timestamp(), statement_timestamp() + interval '1 millisecond' * $3::double precision, $4)",
           'UPDATE auth_sessions SET installation_id = $3 WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()',
         ]);

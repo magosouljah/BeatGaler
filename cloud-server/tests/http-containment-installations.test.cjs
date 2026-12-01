@@ -251,8 +251,8 @@ test('el callback pasa el dueño esperado: el suyo continúa sin reserva y el de
   assert.equal((await pollFlow('changed', signed('usr_a'))).error, expired);
 });
 
-test('si la autoridad no responde a la reserva: 503 sin contactar con el proveedor, y el poll no habla de otro dueño', async t => {
-  const { containment, port, signed, startFlow, pollFlow } = fixture(t);
+test('si la autoridad no responde a la reserva: 503 sin contactar con el proveedor, y el flujo termina sin decir que hay otro dueño', async t => {
+  const { containment, port, bindings, signed, startFlow, pollFlow } = fixture(t);
   port.before.reserve = down;
   const req = await startFlow('down', signed('usr_a', { body: { beatgalerUserId: 'fresh' } }));
   const res = response();
@@ -260,31 +260,51 @@ test('si la autoridad no responde a la reserva: 503 sin contactar con el proveed
   assert.deepEqual([res.statusCode, res.body.error], [503, coordination]);
   // El COMMIT pudo aplicarse, así que se intenta liberar.
   assert.deepEqual(port.calls.at(-1), ['release', { installationId: 'fresh', token: 'oauth:flow-down' }]);
-  assert.deepEqual((await pollFlow('down')).res.body, { ok: true, pending: true });
-  for (let i = 0; i < 2; i++) {
-    const poll = await pollFlow('down', signed('usr_a'));
-    assert.deepEqual([poll.status, poll.res.body.code, poll.passed], [503, 'SESSION_AUTHORITY_UNAVAILABLE', false]);
+  // `state` ya se consumió, así que el flujo ha terminado. Solo lo sabe, una vez, quien lo inició.
+  for (const other of [undefined, signed('usr_b'), signed('usr_a', { hash: 'another-session' })]) {
+    assert.deepEqual((await pollFlow('down', other)).res.body, { ok: true, pending: true });
   }
+  const ended = await pollFlow('down', signed('usr_a'));
+  assert.deepEqual([ended.status, ended.error, ended.passed], [400, expired, false]);
+  assert.equal('oauth-flow:flow-down' in bindings(), false, 'el iniciador consume la guarda');
+
+  // Cuando PG se recupera, un flujo nuevo funciona.
+  delete port.before.reserve;
+  const again = await startFlow('again', signed('usr_a', { body: { beatgalerUserId: 'fresh' } }));
+  assert.equal(await containment.guardOAuthCallback(async () => 'done')(again, response()), 'done');
+  assert.equal((await pollFlow('again', signed('usr_a'))).passed, true);
 });
 
-test('un poll que vence mientras se procesa responde 400 y no entrega nada', async t => {
+test('el poll entrega al núcleo el plazo de la guarda y no cambia su respuesta', async t => {
   const { containment, clock, bindings, startFlow } = fixture(t);
-  for (const [id, elapsed, status, delivered] of [['late', 10 * 60_000, 400, false], ['in-time', 10 * 60_000 - 1, 200, true]]) {
-    clock.now = START;
-    await startFlow(id, anonymous({ beatgalerUserId: id }));
-    const req = { headers: {}, body: { flowId: `flow-${id}` } };
-    const res = response();
-    containment.guardOAuthPoll(req, res, () => {
-      assert.equal(req.body.beatgalerUserId, id);
-      clock.now = START + elapsed;
-      res.json({ ok: true, token: 'issued', user: { id: 'usr_a' } });
-    });
-    assert.equal(res.statusCode, status);
-    assert.equal(Boolean(res.body.token), delivered);
-    if (!delivered) assert.deepEqual(res.body, { error: expired });
-    res.emit('finish');
-    assert.equal(`oauth-flow:flow-${id}` in bindings(), false);
-  }
+  await startFlow('late', anonymous({ beatgalerUserId: 'late' }));
+  const req = { headers: {}, body: { flowId: 'flow-late' } };
+  const res = response();
+  containment.guardOAuthPoll(req, res, () => {
+    assert.deepEqual([req.body.beatgalerUserId, req.beatgalerOAuthExpiresAt], ['late', START + 10 * 60_000]);
+    // Si el vínculo se confirmó, el resultado se entrega aunque el flujo venza después.
+    clock.now = req.beatgalerOAuthExpiresAt;
+    res.json({ ok: true, token: 'issued', user: { id: 'usr_a' } });
+  });
+  assert.deepEqual([res.statusCode, res.body.token], [200, 'issued']);
+  res.emit('finish');
+  assert.equal('oauth-flow:flow-late' in bindings(), false);
+});
+
+test('el flujo puede renovar su reserva con el dueño esperado; perderla es un rechazo', async t => {
+  const { containment, port, signed, startFlow } = fixture(t);
+  const run = async (req, handler) => containment.guardOAuthCallback(handler)(req, response());
+  await run(await startFlow('session', signed('usr_a', { body: { beatgalerUserId: 'mine' } })), async req => {
+    await req.beatgalerRenewInstallation();
+    assert.deepEqual(port.calls.at(-1), ['renew', { installationId: 'mine', token: 'oauth:flow-session', userId: 'usr_a' }]);
+    // La misma cuenta la vinculó mientras tanto.
+    port.owners.set('mine', 'usr_a');
+    await assert.doesNotReject(req.beatgalerRenewInstallation());
+  });
+  await run(await startFlow('new', anonymous({ beatgalerUserId: 'free' })), async req => {
+    port.reserved.set('free', 'signup:rival');
+    await assert.rejects(req.beatgalerRenewInstallation(), { code: 'INSTALLATION_CLAIM_BUSY' });
+  });
 });
 
 test('el archivo de guardas conserva las asociaciones antiguas, pero no las usa ni escribe otras', async t => {

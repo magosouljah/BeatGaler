@@ -29,6 +29,8 @@ function createUserStorageLifecycle({
   now = () => Date.now(),
   logger = console,
 } = {}) {
+  // user ID -> { result, refused }. `refused` means that this flight's own `beforeCreate` rejected, so it requested no
+  // group. That only concerns its caller. The rejection can be any value, so it cannot carry this itself.
   const provisioningFlights = new Map();
 
   const requiredFunctions = {
@@ -68,19 +70,20 @@ function createUserStorageLifecycle({
   async function withProvisioningFlight(user, operation) {
     const key = userKey(user);
     const existing = provisioningFlights.get(key);
-    if (existing) return existing;
+    if (existing) return existing.result;
 
-    const flight = Promise.resolve().then(operation);
+    const flight = { refused: false };
+    flight.result = Promise.resolve().then(() => operation(flight));
     provisioningFlights.set(key, flight);
     try {
-      return await flight;
+      return await flight.result;
     } finally {
       if (provisioningFlights.get(key) === flight) provisioningFlights.delete(key);
     }
   }
 
   // `beforeCreate` runs right before the Telegram group is created. If it rejects, nothing is created.
-  async function provisionUnassigned(user, { beforeCreate } = {}) {
+  async function provisionUnassigned(user, flight, { beforeCreate } = {}) {
     if (user.storageChatId) {
       assignedAccount(user);
       return user;
@@ -97,7 +100,12 @@ function createUserStorageLifecycle({
       throw new Error("Master Telegram storage account is not configured. Run: node setup-master-account.js");
     }
 
-    await beforeCreate?.();
+    try {
+      await beforeCreate?.();
+    } catch (error) {
+      flight.refused = true;
+      throw error;
+    }
     const created = await createPrivateUserStorageGroup({ username: user.username, accountId: user.id });
     user.storageChatId = String(created.botApiChatId);
     user.storageChatTitle = created.title;
@@ -113,8 +121,15 @@ function createUserStorageLifecycle({
 
   async function ensureAssigned(user, options) {
     // Once the chat is in memory, concurrent callers still wait for its COMMIT.
-    const pending = writeIdentityVault && provisioningFlights.get(String(user?.id || "").trim());
-    if (pending) return pending;
+    const pending = provisioningFlights.get(String(user?.id || "").trim());
+    if (pending && (writeIdentityVault || !user.storageChatId)) {
+      // Callers share every result, except another caller's own refusal. That flight has already ended, so one of them
+      // starts the next one with its own check. A failure during or after the creation is never repeated here.
+      return pending.result.catch(error => {
+        if (!pending.refused) throw error;
+        return ensureAssigned(user, options);
+      });
+    }
     if (user?.storageChatId) {
       // Login/session restore trusts the durable assignment. This validation is
       // deliberately local: no MASTER client, dialogs scan or manager cleanup.
@@ -122,14 +137,14 @@ function createUserStorageLifecycle({
       return user;
     }
 
-    return withProvisioningFlight(user, async () => {
+    return withProvisioningFlight(user, async flight => {
       // Re-check after joining the flight so concurrent first-use calls cannot
       // create two vaults for the same account.
       if (user.storageChatId) {
         assignedAccount(user);
         return user;
       }
-      return provisionUnassigned(user, options);
+      return provisionUnassigned(user, flight, options);
     });
   }
 
@@ -170,7 +185,7 @@ function createUserStorageLifecycle({
     const expected = String(expectedStorageChatId || "").trim();
     if (!expected) throw new Error("Controlled storage recovery requires expectedStorageChatId.");
 
-    return withProvisioningFlight(user, async () => {
+    return withProvisioningFlight(user, async flight => {
       const current = String(user?.storageChatId || "").trim();
       if (current !== expected) {
         throw new Error("Storage assignment changed before recovery; refusing stale recovery.");
@@ -191,7 +206,7 @@ function createUserStorageLifecycle({
       else saveAuthData();
       await clearStorageBindingsForUser(user);
 
-      return provisionUnassigned(user);
+      return provisionUnassigned(user, flight);
     });
   }
 

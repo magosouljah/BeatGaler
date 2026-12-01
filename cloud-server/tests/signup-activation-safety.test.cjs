@@ -150,8 +150,8 @@ async function main() {
       borrowed: 0,
       async query(sql, params = []) {
         const text = String(sql).replace(/\s+/g, ' ').trim();
-        if (text.includes('pg_advisory_lock') || text.includes('pg_advisory_unlock')) return { rows: [] };
-        if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(text)) return { rows: [] };
+        if (text.includes('pg_advisory_lock') || text.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
+        if (['BEGIN', 'COMMIT', 'ROLLBACK', 'SELECT 1'].includes(text)) return { rows: [] };
         if (text.startsWith('SELECT * FROM pending_signups')) return { rows: [{ ...pending }] };
         if (text.startsWith('SELECT state,external_ref FROM auth_provisioning_ledger')) {
           const key = `${params[0]}:${params[1]}`;

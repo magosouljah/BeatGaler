@@ -1,10 +1,12 @@
 "use strict";
 
 const crypto = require("crypto");
-const { requestSession, sendSessionInvalid, sendSessionUnavailable } = require("./session-authority");
+const { requestSession, sendAuthorityFailure, sendSessionUnavailable } = require("./session-authority");
 
 const EVENT_TICKET_TTL_MS = 60 * 1000;
 const EVENT_SESSION_CHECK_MS = 60 * 1000;
+const SESSION_INVALID = "SESSION_INVALID";
+const NOT_AUTHORIZED = "INSTALLATION_NOT_AUTHORIZED";
 
 // Event-driven desktop updates. BeatGaler holds one lightweight SSE connection;
 // it does NOT poll the whole Telegram library on a timer.
@@ -34,26 +36,25 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     return entry;
   }
 
-  async function isLive({ sessionHash, userId }) {
-    return String((await sessions.resolve(sessionHash))?.user_id || "") === userId;
+  // Why this ticket no longer authorizes its installation, or null. The session must be live, still use that installation,
+  // and belong to its owner.
+  async function refusalOf({ sessionHash, userId, installationId }) {
+    const session = await sessions.resolve(sessionHash);
+    if (String(session?.user_id || "") !== userId) return SESSION_INVALID;
+    return session.installation_id === installationId && session.installation_linked_at ? null : NOT_AUTHORIZED;
   }
 
-  // Calls `close` when this session stops being live or the authority cannot confirm it: after a revocation in this
-  // process and, for any other change, every minute. A periodic check still pending after a minute also closes it.
-  function watchSession(ticket, close, onRevocation = () => {}) {
-    const check = () => isLive(ticket).catch(() => false).then(live => { if (!live) close(); });
+  // After the stream opens, calls `end` if this ticket is no longer authorized or the authority cannot confirm it. It asks
+  // every minute, and a check still pending after a minute also ends the stream. Returns `check` and `stop`.
+  function watchStream(ticket, end) {
+    const check = () => refusalOf(ticket).catch(() => SESSION_INVALID).then(reason => { if (reason) end(); });
     let checking = false;
     const timer = setInterval(() => {
-      if (checking) return close();
+      if (checking) return end();
       checking = true;
       void check().finally(() => { checking = false; });
     }, EVENT_SESSION_CHECK_MS);
-    const unwatch = sessions.watchRevocations(userId => {
-      if (userId !== ticket.userId) return;
-      onRevocation();
-      void check();
-    });
-    return () => { clearInterval(timer); unwatch(); };
+    return { check, stop: () => clearInterval(timer) };
   }
 
   // Middleware has already resolved the session. The ticket is bound to its hash.
@@ -75,23 +76,29 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     const ticket = consumeTicket(req.query.ticket, beatgalerUserId);
     if (!ticket) return res.status(401).json({ error: "Event authorization expired. Reconnect." });
 
-    // Start watching before redeeming the ticket, so a revocation during that query also rejects it.
-    let revoked = false;
-    let revocations = 0;
-    let close = () => { revoked = true; };
-    res.once("close", watchSession(ticket, () => close(), () => { revocations += 1; }));
-    let live;
-    try {
-      // An answer that was already pending when a revocation finished may predate it, so ask again.
-      let asked;
-      do {
-        asked = revocations;
-        live = await isLive(ticket);
-      } while (live && !revoked && !res.destroyed && asked !== revocations);
-    } catch { return sendSessionUnavailable(res); }
+    // Subscribe before redeeming. Until the stream opens, a change only makes the pending answer stale. Afterwards, it
+    // checks the stream, unless it is a link that cannot have moved this session.
+    let changes = 0;
+    let stream = null;
+    const unwatch = sessions.watchRevocations((userId, link) => {
+      if (userId !== ticket.userId) return;
+      changes += 1;
+      const unrelated = link && (link.sessionHash !== ticket.sessionHash || link.installationId === ticket.installationId);
+      if (!unrelated) void stream?.check();
+    });
+    res.once("close", () => { unwatch(); stream?.stop(); });
+
+    // Only an answer, or a failure, that started after the last change counts.
+    let seen;
+    let answer;
+    do {
+      seen = changes;
+      answer = await refusalOf(ticket).then(code => ({ code }), () => ({ unavailable: true }));
+    } while (!res.destroyed && seen !== changes);
     if (res.destroyed) return;
-    if (revoked || !live) return sendSessionInvalid(res);
-    close = () => res.end();
+    if (answer.unavailable) return sendSessionUnavailable(res);
+    if (answer.code) return sendAuthorityFailure(res, answer);
+    stream = watchStream(ticket, () => res.end());
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");

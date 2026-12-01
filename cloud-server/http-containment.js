@@ -112,6 +112,10 @@ function createHttpContainment(options = {}) {
     const auth = req.beatgalerPreAuth || authenticate(req, res);
     if (!auth) { if (upload) cleanupUploadedFile(req); return null; }
     const { installation_id: installationId, installation_linked_at: linkedAt } = auth.session;
+    // Only the JSON adapter stores an association that can expire before its session.
+    if (auth.session.installation_expired) {
+      sendJson(res, 401, "Session expired. Sign in again."); return null;
+    }
     if (!installationId) {
       if (upload) cleanupUploadedFile(req);
       sendJson(res, 403, "This session is not bound to an authorized BeatGaler installation. Sign in again."); return null;
@@ -238,7 +242,8 @@ function createHttpContainment(options = {}) {
         try {
           outcome = await installations.reserve({ ...reservation, userId: guard.expectedOwnerId });
         } catch (error) {
-          markOAuthFlow(guard.flowId, installationRefusal(error) ? { blocked: true } : { unavailable: true });
+          // `state` is already used, so this flow cannot continue even if the authority recovers.
+          markOAuthFlow(guard.flowId, installationRefusal(error) ? { blocked: true } : { ended: true });
           return sendInstallationFailure(res, error);
         }
         release = outcome === "reserved";
@@ -259,6 +264,10 @@ function createHttpContainment(options = {}) {
         }
         // If the expected owner has the installation, nothing was reserved and the token can only confirm that link.
         req.beatgalerInstallationReservation = reservation;
+        // Required after the provider answers, before any change to an account: the fetch patch in
+        // auth-public-registration-hardening and the core both call it (`renewRequestInstallation`). The provider can
+        // take longer than the reservation lasts.
+        req.beatgalerRenewInstallation = () => installations.renew({ ...reservation, userId: guard.expectedOwnerId });
         return await handler(req, res, next);
       } finally {
         // If this fails, the reservation expires on its own.
@@ -273,24 +282,21 @@ function createHttpContainment(options = {}) {
     const bindings = authzData();
     const guard = bindings[key];
     if (!guard || Number(guard.expiresAt || 0) <= now()) return sendJson(res, 400, "OAuth sign-in request expired. Start again.");
-    if (guard.blocked || guard.unavailable) {
+    if (guard.blocked || guard.ended) {
       // Only the session that started the flow, if any, can consume its result.
       if (guard.sessionHash && requestSession(req)?.innerHash !== guard.sessionHash) return res.json({ ok: true, pending: true });
-      if (guard.unavailable) return sendSessionUnavailable(res);
       delete bindings[key]; saveAuthz(bindings);
+      if (guard.ended) return sendJson(res, 400, "OAuth sign-in request expired. Start again.");
       return sendJson(res, 403, "This BeatGaler installation changed ownership during sign-in. Start again.");
     }
     req.body = req.body || {};
     req.body.beatgalerUserId = String(guard.installationId);
+    // The core decides once, right before it links. A poll that links in time is delivered.
+    req.beatgalerOAuthExpiresAt = Number(guard.expiresAt);
     let completed = false;
     const originalJson = res.json.bind(res);
     res.json = payload => {
       completed = !payload?.pending;
-      // The flow can expire while the core validates the session and links the installation.
-      if (completed && Number(res.statusCode || 200) < 300 && Number(guard.expiresAt) <= now()) {
-        res.status(400);
-        return originalJson({ error: "OAuth sign-in request expired. Start again." });
-      }
       return originalJson(payload);
     };
     // A 503 (session authority or durability barrier) did not deliver the result, so the client can poll again.

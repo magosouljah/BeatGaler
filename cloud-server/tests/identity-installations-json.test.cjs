@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { accountsDataPath, sha256String } = require('../auth-helpers');
+const { createHttpContainment } = require('../http-containment');
 const { createJsonSessionPort } = require('../identity-sessions-json');
 const { INSTALLATION_OPERATIONS, SESSION_TTL_MS, createSessionAuthority } = require('../session-authority');
 
@@ -24,8 +25,9 @@ function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-installations-json-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const clock = { now: START };
+  const capabilities = { async revokeAuthSession() {} };
   const port = createJsonSessionPort({
-    dataDir: dir, now: () => clock.now, getCapabilityStore: () => ({ async revokeAuthSession() {} }),
+    dataDir: dir, now: () => clock.now, getCapabilityStore: () => capabilities,
   });
   const accountsFile = accountsDataPath(dir);
   // server-core guarda juntos usuarios y sesiones.
@@ -34,7 +36,7 @@ function fixture(t) {
   port.json.onChange(saveAccounts);
   const sessions = createSessionAuthority(port);
   const raw = name => fs.readFileSync(path.join(dir, name), 'utf8');
-  return { dir, clock, sessions, port, saveAccounts, state: () => raw('cloud-data.json'), bindings: () => raw('authz-session-bindings.json') };
+  return { dir, clock, capabilities, sessions, port, saveAccounts, state: () => raw('cloud-data.json'), bindings: () => raw('authz-session-bindings.json') };
 }
 
 // Forma, orden y formato que escribía server-core.
@@ -80,7 +82,9 @@ test('vincular, reanudar, salir y desconectar escriben los mismos bytes y conser
 
   // Desconectar conserva la asociación de la sesión. Salir solo quita lo propio y deja intacto el archivo de guardas.
   assert.equal(await sessions.installations.unlink({ userId: 'usr_a', sessionHash: hash, installationId: 'one' }), true);
-  assert.equal(await sessions.installations.unlink({ userId: 'usr_a', sessionHash: hash, installationId: 'two' }), false);
+  assert.equal(await sessions.installations.unlink({ userId: 'usr_a', sessionHash: hash, installationId: 'one' }), false);
+  await assert.rejects(sessions.installations.unlink({ userId: 'usr_a', sessionHash: hash, installationId: 'two' }),
+    { code: 'INSTALLATION_NOT_AUTHORIZED' });
   session = await sessions.resolve(hash);
   assert.deepEqual([session.installation_id, session.installation_linked_at], ['one', null]);
   const before = bindings();
@@ -165,4 +169,108 @@ test('las reservas tienen token y plazo, y todas las operaciones del puerto exis
   await installations.renew({ ...mine, userId: 'usr_b' });
   await assert.rejects(installations.renew({ ...mine, userId: 'usr_a' }), BUSY);
   assert.equal(await installations.release(rival), false, 'el vínculo consume la reserva');
+});
+
+test('un ID como __proto__ o constructor se guarda y se lee como cualquier otro', async t => {
+  const { dir, sessions, state, bindings } = fixture(t);
+  const old = '{"linkedAccounts":{"__proto__":{"beatgalerAccountId":"usr_b","old":1}},"beatTopics":{"__proto__":{"messageThreadId":1}}}';
+  fs.writeFileSync(path.join(dir, 'cloud-data.json'), old);
+  fs.writeFileSync(path.join(dir, 'authz-session-bindings.json'), '{"__proto__":{"kept":1}}');
+  const { installations } = sessions;
+  assert.equal(await installations.owner('__proto__'), 'usr_b');
+  for (const id of ['constructor', 'toString']) assert.equal(await installations.owner(id), null);
+  await assert.rejects(sessions.issue({ userId: 'usr_a', installation: { installationId: '__proto__' } }), CONFLICT);
+  const b = sha256String(await sessions.issue({ userId: 'usr_b', installation: { installationId: '__proto__' } }));
+  const a = sha256String(await sessions.issue({ userId: 'usr_a', installation: { installationId: 'constructor' } }));
+  const text = value => JSON.stringify(value, null, 2).replaceAll('\n', '\n    ');
+  assert.equal(state(), `{
+  "linkedAccounts": {
+    "__proto__": ${text(link(users[1], START))},
+    "constructor": ${text(link(users[0], START))}
+  },
+  "uploadedFiles": {},
+  "beatTopics": {
+    "__proto__": {
+      "messageThreadId": 1
+    }
+  },
+  "pendingTopicDeletes": {},
+  "messageRedirects": {}
+}`);
+  assert.equal(Object.hasOwn(JSON.parse(bindings()), '__proto__'), true);
+  assert.deepEqual(Object.keys(JSON.parse(bindings())).sort(), ['__proto__', a, b].sort());
+  for (const [hash, id] of [[b, '__proto__'], [a, 'constructor']]) {
+    const { installation_id: own, installation_linked_at: linkedAt } = await sessions.resolve(hash);
+    assert.deepEqual([own, linkedAt instanceof Date], [id, true]);
+  }
+  assert.deepEqual([await installations.list('usr_a'), await installations.list('usr_b')], [['constructor'], ['__proto__']]);
+  assert.equal(await installations.unlink({ userId: 'usr_b', sessionHash: b, installationId: '__proto__' }), true);
+  assert.equal(await installations.owner('__proto__'), null);
+});
+
+test('logout y disconnect no usan una instalación que la sesión ya dejó', async t => {
+  const { sessions } = fixture(t);
+  const { installations } = sessions;
+  for (const command of ['unlink', 'revoke']) {
+    const sessionHash = sha256String(await sessions.issue({ userId: 'usr_a', installation: { installationId: 'before' } }));
+    await installations.link({ userId: 'usr_a', sessionHash, installation: { installationId: 'after' } });
+    const input = { userId: 'usr_a', sessionHash, installationId: 'before' };
+    if (command === 'unlink') await assert.rejects(installations.unlink(input), { code: 'INSTALLATION_NOT_AUTHORIZED' });
+    else assert.equal(await sessions.revoke(input), 1);
+    assert.deepEqual(await installations.list('usr_a'), ['before', 'after']);
+    assert.equal(Boolean(await sessions.resolve(sessionHash)), command === 'unlink');
+  }
+  // Una sesión sin instalación (tras un alta) sí usa la que pide.
+  const unbound = sha256String(await sessions.issue({ userId: 'usr_a' }));
+  await sessions.revoke({ userId: 'usr_a', sessionHash: unbound, installationId: 'before' });
+  assert.deepEqual(await installations.list('usr_a'), ['after']);
+});
+
+test('dos logouts de la misma sesión con un login entre ambos: solo desvincula el que la borró', async t => {
+  const { capabilities, sessions } = fixture(t);
+  const installation = { installationId: 'one' };
+  const old = sha256String(await sessions.issue({ userId: 'usr_a', installation }));
+  const waiting = [];
+  capabilities.revokeAuthSession = () => new Promise(resolve => waiting.push(resolve));
+  const logout = () => sessions.revoke({ userId: 'usr_a', sessionHash: old, installationId: 'one' });
+  // Los dos leen la sesión antes de que ninguno la borre.
+  const slow = logout();
+  const fast = logout();
+  assert.equal(waiting.length, 2);
+  waiting[1]();
+  assert.equal(await fast, 1);
+  assert.equal(await sessions.installations.owner('one'), null);
+  const entered = sha256String(await sessions.issue({ userId: 'usr_a', installation }));
+  waiting[0]();
+  assert.equal(await slow, 0, 'no borró ninguna sesión');
+  assert.equal(await sessions.installations.owner('one'), 'usr_a');
+  assert.ok((await sessions.resolve(entered)).installation_linked_at, 'el login nuevo sigue autorizado');
+
+  // Cerrar todas a la vez también cuenta solo las que borra cada llamada.
+  waiting.length = 0;
+  const all = [1, 2].map(() => sessions.revokeAll({ userId: 'usr_a' }));
+  for (const resolve of waiting) resolve();
+  assert.deepEqual((await Promise.all(all)).sort(), [0, 1]);
+});
+
+test('una asociación vencida con la sesión viva da el 401 anterior, sin autorizar', async t => {
+  const { dir, clock, sessions } = fixture(t);
+  const sessionHash = sha256String(await sessions.issue({ userId: 'usr_a', installation: { installationId: 'one' } }));
+  const file = path.join(dir, 'authz-session-bindings.json');
+  const containment = createHttpContainment({ dataDir: dir, env: {}, now: () => clock.now, sessions });
+  const authorize = async expiresAt => {
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    saved[sessionHash].expiresAt = expiresAt;
+    fs.writeFileSync(file, JSON.stringify(saved));
+    const record = await sessions.resolve(sessionHash);
+    const res = { status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+    const req = { body: {}, headers: {}, beatgalerSessionSecurity: { ok: true, userId: 'usr_a', innerHash: sessionHash, record } };
+    let passed = false;
+    containment.installationOwner(req, res, () => { passed = true; });
+    return [passed, res.code, res.body?.error];
+  };
+  // Sin fecha, la asociación no vence por su cuenta.
+  for (const expiresAt of [START + 1, 0]) assert.deepEqual(await authorize(expiresAt), [true, undefined, undefined]);
+  for (const expiresAt of [START, START - 1]) assert.deepEqual(await authorize(expiresAt), [false, 401, 'Session expired. Sign in again.']);
+  assert.equal((await sessions.resolve(sessionHash)).installation_linked_at, null);
 });

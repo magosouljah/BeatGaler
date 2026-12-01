@@ -25,11 +25,12 @@ const noVault = number => ({ id: `usr_no_vault_${number}`, email: `no-vault-${nu
 
 test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', async t => {
   const pool = createSessionPoolDouble();
-  const hooks = {}; // `kdf`, `fetch` y `telegram` se esperan dentro de cada operación lenta.
+  const hooks = {}; // `kdf`, `fetch` (código), `profile` (identidad) y `telegram` se esperan dentro de cada operación lenta.
   const groups = [];
   const responses = [];
   const track = ({ response }) => responses.push(response);
   const originalFetch = globalThis.fetch;
+  let providerFetch; // El doble del proveedor, sin el parche de fetch.
   const kdf = require('../password-kdf');
   const originalVerify = kdf.verifyPasswordCredential;
   const realNow = Date.now;
@@ -51,6 +52,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         const { token } = json(await login(email, installationId));
         return { hash: hashOf(token), headers: { authorization: `Bearer ${token}` } };
       };
+      const accounts = () => fs.readFileSync(path.join(stateDir, 'accounts-data.json'), 'utf8');
       const ownerOf = id => pool.installations.get(id)?.user_id;
       const linkTo = (id, userId) => pool.installations.set(id, { user_id: userId, linked_at: new Date() });
       const startOAuth = async (installationId, subject, { headers, body } = {}) => {
@@ -281,20 +283,53 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
       });
 
       await t.test('OAuth: una reserva perdida detiene el flujo antes de Telegram; al final nunca sobrescribe', async () => {
-        // Otro flujo la ocupa mientras responde el proveedor.
-        const lost = await startOAuth('oauth-lost', 'lost-subject');
-        const provider = pause('fetch');
-        let callback = lost.callback();
-        await provider.reach(callback);
-        pool.installations.set('oauth-lost', { reserved_by: 'signup:rival', reserved_until: Date.now() + 60_000 });
-        const created = groups.length;
-        provider.release();
-        const stopped = await callback;
-        assert.equal(stopped.status, 403);
-        assert.ok(stopped.data.includes(busy));
-        assert.equal(groups.length, created, 'no se crea el grupo');
-        assert.equal(pool.installations.get('oauth-lost').reserved_by, 'signup:rival', 'no libera la reserva ajena');
-        assert.equal(json(await lost.poll(), 403).error, busy);
+        let callback;
+        const rival = { reserved_by: 'signup:rival', reserved_until: Date.now() + 60_000 };
+        const loseReservation = async (id, flow, lose) => {
+          const created = groups.length;
+          callback = flow.callback();
+          await lose();
+          const stopped = await callback;
+          assert.equal(stopped.status, 403, stopped.data);
+          assert.ok(stopped.data.includes(busy));
+          assert.equal(groups.length, created, 'no se crea el grupo');
+          assert.equal(pool.installations.get(id), rival, 'no libera ni cambia la reserva ajena');
+        };
+        // Otro flujo la ocupa en cualquiera de las dos esperas del proveedor: no cambia ninguna cuenta.
+        for (const step of ['fetch', 'profile']) {
+          const id = `oauth-lost-${step}`;
+          const lost = await startOAuth(id, `${id}-subject`);
+          const before = accounts();
+          const provider = pause(step);
+          await loseReservation(id, lost, async () => {
+            await provider.reach(callback);
+            pool.installations.set(id, rival);
+            provider.release();
+          });
+          assert.equal(accounts(), before, 'sin cuenta ni proveedor');
+          assert.equal(json(await lost.poll(), 403).error, busy);
+
+          // Conectar un proveedor a una cuenta existente, igual.
+          const { headers } = await signIn(noVault(1).email, `${id}-link`);
+          const { reauth_token: reauthToken } = json(await post('/auth/reauth', { password: account.password }, headers));
+          json(await post('/telegram/disconnect', {}, headers));
+          const linking = await startOAuth(`${id}-link`, `${id}-link-subject`, { headers, body: { reauthToken } });
+          const unchanged = accounts();
+          const slow = pause(step);
+          await loseReservation(`${id}-link`, linking, async () => {
+            await slow.reach(callback);
+            pool.installations.set(`${id}-link`, rival);
+            slow.release();
+          });
+          assert.equal(accounts(), unchanged, 'sin proveedor nuevo');
+        }
+
+        // Si la pierde mientras se guarda la cuenta, la segunda renovación evita Telegram.
+        const saved = await startOAuth('oauth-saved', 'saved-subject');
+        await loseReservation('oauth-saved', saved, async () => {
+          hooks.providerCommit = () => pool.installations.set('oauth-saved', rival);
+        });
+        assert.ok(accounts().includes('saved-subject'), 'la cuenta ya se había guardado (E5)');
 
         // Telegram tarda más que el plazo y otra cuenta vincula la instalación.
         const late = await startOAuth('oauth-late', 'late-subject');
@@ -311,7 +346,8 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(pool.rows.size, rows, 'sin sesión');
         assert.equal(json(await late.poll(), 403).error, otherAccount);
 
-        // Un fallo de PG al renovar también lo detiene, como indisponibilidad.
+        // Un fallo de PG al renovar también lo detiene, como indisponibilidad y sin crear nada.
+        const unchanged = accounts();
         const broken = await startOAuth('oauth-broken', 'broken-subject');
         const waiting = pause('fetch');
         callback = broken.callback();
@@ -323,10 +359,105 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         delete pool.before.renew;
         assert.equal(failed.status, 503, failed.data);
         assert.equal(groups.length, groupsBefore);
+        assert.equal(accounts(), unchanged);
         assert.equal(json(await broken.poll(), 503).code, unavailable);
       });
 
-      await t.test('poll: rechaza un vínculo ajeno, no retiene clientes y responde 400 si vence antes de entregar', async () => {
+      await t.test('OAuth: sin renovación, sin contexto o con la reserva perdida tras preparar, el núcleo no cambia nada', async () => {
+        const refusals = {
+          // El parche de fetch renueva y, después, la petición se queda sin renovación.
+          'sin-renovacion': [503, (_id, req) => { req.beatgalerRenewInstallation = async () => { delete req.beatgalerRenewInstallation; }; }],
+          // Alguien sustituyó fetch: el proveedor responde sin pasar por el parche.
+          'sin-parche': [503, () => { globalThis.fetch = providerFetch; }],
+          // La reserva se pierde entre la renovación del parche y el núcleo.
+          perdida: [403, (id, req) => {
+            const renew = req.beatgalerRenewInstallation;
+            req.beatgalerRenewInstallation = async () => {
+              req.beatgalerRenewInstallation = renew;
+              pool.installations.set(id, { reserved_by: 'signup:rival', reserved_until: Date.now() + 60_000 });
+            };
+          }],
+        };
+        const patched = globalThis.fetch;
+        for (const [name, [status, change]] of Object.entries(refusals)) {
+          for (const linking of [false, true]) {
+            const id = `required-${name}-${linking ? 'link' : 'new'}`;
+            let options;
+            if (linking) {
+              const { headers } = await signIn(noVault(1).email, id);
+              const { reauth_token: reauthToken } = json(await post('/auth/reauth', { password: account.password }, headers));
+              json(await post('/telegram/disconnect', {}, headers));
+              options = { headers, body: { reauthToken } };
+            }
+            const flow = await startOAuth(id, `${id}-subject`, options);
+            const before = [accounts(), groups.length, pool.rows.size];
+            hooks.fetch = () => { delete hooks.fetch; change(id, responses.at(-1).req); };
+            let response;
+            try {
+              response = await flow.callback();
+            } finally {
+              globalThis.fetch = patched;
+            }
+            assert.equal(response.status, status, `${id}: ${response.data}`);
+            assert.deepEqual([accounts(), groups.length, pool.rows.size], before, `${id}: sin cuenta, proveedor, grupo ni sesión`);
+            assert.equal(ownerOf(id), undefined);
+          }
+        }
+        // Tampoco quedó nada en memoria: el siguiente guardado escribe todas las cuentas.
+        assert.equal((await (await startOAuth('required-none', 'allowed-subject')).callback()).status, 200);
+        assert.ok(accounts().includes('allowed-subject'));
+        assert.doesNotMatch(accounts(), /required-/);
+      });
+
+      await t.test('OAuth: si PG falla al reservar, 503; el flujo ha terminado y otro nuevo funciona al recuperarse', async () => {
+        const failed = await startOAuth('oauth-recovered', 'recovered-subject');
+        pool.before.reserve = down;
+        assert.equal((await failed.callback()).status, 503);
+        delete pool.before.reserve;
+        assert.equal((await failed.callback()).status, 400, 'state es de un solo uso');
+        const ended = await failed.poll({ 'x-beatgaler-client': 'web' });
+        assert.equal(json(ended, 400).error, 'OAuth sign-in request expired. Start again.');
+        assert.equal(ended.headers['set-cookie'], undefined);
+        const next = await startOAuth('oauth-recovered', 'recovered-subject');
+        assert.equal((await next.callback()).status, 200);
+        assert.equal(json(await next.poll()).user.id, ownerOf('oauth-recovered'));
+      });
+
+      await t.test('disconnect y logout no quitan el vínculo si otra petición movió la sesión a otra instalación', async () => {
+        for (const [route, status] of [['/telegram/disconnect', 403], ['/auth/logout', 200]]) {
+          const session = await signIn(account.email, 'moved-from');
+          const sharing = await signIn(account.email, 'moved-from');
+          // La petición ya leyó la sesión en `moved-from`. Antes de obtener el bloqueo del usuario, se mueve.
+          pool.before.userLock = async () => {
+            delete pool.before.userLock;
+            linkTo('moved-to', account.id);
+            pool.rows.get(session.hash).installation_id = 'moved-to';
+          };
+          const response = await post(route, {}, { 'x-beatgaler-client': 'web', ...session.headers });
+          const body = json(response, status);
+          if (status === 403) {
+            assert.equal(body.error, 'This installation is not authorized for the signed-in account.');
+            assert.equal(response.headers['set-cookie'], undefined);
+          }
+          assert.equal(pool.rows.has(session.hash), status === 403, 'logout cierra la sesión igualmente');
+          assert.deepEqual([ownerOf('moved-from'), ownerOf('moved-to')], [account.id, account.id]);
+          json(await post('/events/ticket', {}, sharing.headers));
+        }
+      });
+
+      await t.test('SSE: un ticket ya emitido da 403 cuando su sesión deja de estar autorizada en la instalación', async () => {
+        const session = await signIn(account.email, 'sse');
+        const { ticket } = json(await post('/events/ticket', {}, session.headers));
+        json(await post('/telegram/disconnect', {}, session.headers));
+        linkTo('sse', other.id);
+        // Un stream abierto no terminaría: la espera acotada lo convierte en una aserción.
+        const refused = await send('GET', `/events?${new URLSearchParams({ ticket, beatgalerUserId: 'sse' })}`, { timeoutMs: 2000 })
+          .catch(error => assert.fail(`el stream se abrió sin autorización: ${error.message}`));
+        assert.equal(json(refused, 403).error, 'This installation is not authorized for the signed-in account.');
+        assert.equal(pool.rows.has(session.hash), true);
+      });
+
+      await t.test('poll: rechaza un vínculo ajeno, no retiene clientes y decide el plazo una vez, justo antes de vincular', async () => {
         const flow = await startOAuth('poll-foreign', 'returning-subject');
         assert.equal((await flow.callback()).status, 200);
         assert.equal(ownerOf('poll-foreign'), other.id);
@@ -345,8 +476,10 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         delete pool.before.sessionCommit;
         assert.equal(json(await retried.poll()).user.id, other.id);
 
+        // Vence durante la consulta de la sesión: 400, y no vincula una instalación que quedó libre.
         const late = await startOAuth('poll-late', 'returning-subject');
         assert.equal((await late.callback()).status, 200);
+        pool.installations.delete('poll-late');
         const reading = Promise.withResolvers();
         const answer = Promise.withResolvers();
         pool.before.resolve = () => { reading.resolve(); return answer.promise; };
@@ -361,6 +494,18 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         const response = await pending;
         assert.equal(json(response, 400).error, 'OAuth sign-in request expired. Start again.');
         assert.doesNotMatch(response.data, /token/);
+        assert.equal(ownerOf('poll-late'), undefined);
+
+        // Vence durante el COMMIT del vínculo: ya se decidió, así que entrega el resultado.
+        const linked = await startOAuth('poll-linked', 'returning-subject');
+        assert.equal((await linked.callback()).status, 200);
+        pool.before.sessionCommit = async () => {
+          delete pool.before.sessionCommit;
+          skew += 10 * 60_000;
+          for (const row of pool.rows.values()) row.expires_at = new Date(Date.now() + 60_000);
+        };
+        assert.equal(json(await linked.poll()).user.id, other.id);
+        assert.equal(ownerOf('poll-linked'), other.id);
       });
 
       await t.test('conectar un proveedor exige la sesión iniciadora también al vincular la instalación', async () => {
@@ -429,13 +574,14 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           await hooks.kdf?.();
           return verified;
         };
-        globalThis.fetch = async (url, init = {}) => {
+        providerFetch = globalThis.fetch = async (url, init = {}) => {
           if (String(url) === 'https://oauth2.googleapis.com/token') {
             const code = new URLSearchParams(init.body).get('code');
             await hooks.fetch?.();
             return Response.json({ access_token: code });
           }
           assert.equal(String(url), 'https://openidconnect.googleapis.com/v1/userinfo');
+          await hooks.profile?.();
           const sub = init.headers.Authorization.slice('Bearer '.length);
           const email = sub === 'returning-subject' ? other.email : `${sub}@example.test`;
           return Response.json({ sub, email, email_verified: true, name: sub });

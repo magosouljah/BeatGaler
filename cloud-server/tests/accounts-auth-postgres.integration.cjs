@@ -165,7 +165,7 @@ test('E2b: dos Cloud ven al instante emisi√≥n, logout y revoke-all; reinicio, l√
     const allowed = [
       /^UPDATE auth_sessions SET installation_id = \$3\s+WHERE user_id = \$1 AND session_key_hash = \$2/,
       /^INSERT INTO auth_sessions \(session_key_hash, user_id, created_at, expires_at, installation_id\)\s+VALUES \(\$1, \$2, statement_timestamp\(\)/,
-      /^DELETE FROM auth_sessions WHERE user_id = \$1 AND session_key_hash = \$2$/,
+      /^DELETE FROM auth_sessions WHERE user_id = \$1 AND session_key_hash = \$2\s+RETURNING installation_id$/,
       /^DELETE FROM auth_sessions\s+WHERE user_id = \$1 AND session_key_hash IS DISTINCT FROM \$2$/,
       // Borrado de cuenta, reset y correo: flujo heredado hasta E5.
       /^DELETE FROM auth_sessions WHERE user_id=\$1$/,
