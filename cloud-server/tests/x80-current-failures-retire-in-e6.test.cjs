@@ -7,7 +7,6 @@ const { setImmediate: nextTurn } = require('node:timers/promises');
 const { test } = require('node:test');
 const { createGuardContext, mountAccountRouteGuards, ROUTE_GUARD_TABLE } = require('../account-route-guards');
 const { installExpressDurabilityBarrier } = require('../control-plane-json-compat');
-const { createPostgresSessionWriter } = require('../identity-store');
 const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
 const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
 const { installRuntimeOperability } = require('../runtime-operability');
@@ -55,10 +54,6 @@ function transactionDouble() {
             pending.passwords[params[0]] = params[1];
             return { rowCount: 1 };
           }
-          if (sql === 'DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])') {
-            pending.sessions = pending.sessions.filter(hash => !params[0].includes(hash));
-            return { rowCount: 1 };
-          }
           assert.fail(`Unexpected SQL: ${sql}`);
         },
         release() {},
@@ -78,7 +73,7 @@ async function fixture() {
     pool: db.pool, cryptoConfig: { key: Buffer.alloc(32, 1), keyVersion: 1 },
   });
   await installMultiprocessAuthSnapshotCompatibility(runtime, db.pool, { initialAuth });
-  return { db, runtime, save: createPostgresSessionWriter(runtime, initialAuth) };
+  return { db, runtime, save: value => runtime.saveAuthSnapshot(value) };
 }
 
 function healthHandler() {
@@ -125,7 +120,8 @@ test('X80: /healthz waits for another user’s COMMIT and sends 503 when it fail
   }
 });
 
-test('X80: after A’s password change and logout fail at COMMIT, poison rejects B and bypassing it loses A’s delta', async () => {
+// E2: the delta no longer deletes A's session, even if a snapshot omits it. The session command owns that DELETE.
+test('X80: after A’s password change fails at COMMIT, poison rejects B and bypassing it loses A’s delta', async () => {
   const { db, runtime, save } = await fixture();
   assert.deepEqual(db.committed(), { passwords: initialPasswords, sessions: [sessionA] });
   db.failCommit();
@@ -138,7 +134,6 @@ test('X80: after A’s password change and logout fail at COMMIT, poison rejects
   const updatePassword = 'UPDATE users SET password_hash=$2,updated_at=now() WHERE id=$1';
   assert.deepEqual(db.transactions, [[
     ['BEGIN', []], [updatePassword, ['a', 'new-a']],
-    ['DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])', [[sessionA]]],
     ['COMMIT', []], ['ROLLBACK', []],
   ]]);
   await assert.rejects(save(snapshot('new-a', 'blocked-b')), error => error === poison);

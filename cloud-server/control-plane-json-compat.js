@@ -90,10 +90,10 @@ function installLegacyJsonCompatibility({ fsModule, runtime, authPath, persisten
     return parsed;
   }
 
-  function commitAuth(createdSessionHash) {
+  function commitAuth() {
     const parsed = promote(authTmp, auth);
     identity.commit(parsed);
-    return saveIdentitySnapshot ? saveIdentitySnapshot(parsed, createdSessionHash) : runtime.saveAuthSnapshot(parsed);
+    return saveIdentitySnapshot ? saveIdentitySnapshot(parsed) : runtime.saveAuthSnapshot(parsed);
   }
 
   function commitInstallations() {

@@ -4,6 +4,7 @@ const { requiredEnv } = require('./runtime-env');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { sendSessionUnavailable } = require('./session-authority');
 
 const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 
@@ -164,6 +165,7 @@ function createProviderReauthCoordinator(runtime, {
   fetchImpl = global.fetch,
   now = () => Date.now(),
   randomBytes = size => crypto.randomBytes(size),
+  sessions,
 } = {}) {
   const pending = new Map();
   const completed = new Map();
@@ -251,6 +253,11 @@ function createProviderReauthCoordinator(runtime, {
       if (!user || !currentProviderId || currentProviderId !== flow.expectedProviderId || identity.id !== flow.expectedProviderId) {
         throw Object.assign(new Error('Provider identity did not match the account.'), { code: 'PROVIDER_REAUTH_MISMATCH' });
       }
+      // The session that started the flow may have been revoked during the provider round trip.
+      const session = await sessions.resolve(flow.sessionHash);
+      if (!session || String(session.user_id) !== flow.userId) {
+        throw Object.assign(new Error('The initiating session is no longer valid.'), { code: 'PROVIDER_REAUTH_FAILED' });
+      }
       completed.set(flow.flowId, {
         ok: true,
         provider,
@@ -261,12 +268,14 @@ function createProviderReauthCoordinator(runtime, {
       });
       return res.status(200).send('<html><body><h2>BeatGaler reauthentication complete</h2><p>You can close this window and return to BeatGaler.</p></body></html>');
     } catch (error) {
+      const unavailable = error?.code === 'SESSION_AUTHORITY_UNAVAILABLE';
       completed.set(flow.flowId, {
         ok: false,
+        unavailable,
         code: error?.code === 'PROVIDER_REAUTH_MISMATCH' ? 'PROVIDER_REAUTH_MISMATCH' : 'PROVIDER_REAUTH_FAILED',
         expiresAt: now() + OAUTH_FLOW_TTL_MS,
       });
-      return res.status(400).send('<html><body><h2>BeatGaler reauthentication failed</h2><p>Return to BeatGaler and try again.</p></body></html>');
+      return res.status(unavailable ? 503 : 400).send('<html><body><h2>BeatGaler reauthentication failed</h2><p>Return to BeatGaler and try again.</p></body></html>');
     }
   }
 
@@ -276,6 +285,7 @@ function createProviderReauthCoordinator(runtime, {
     const result = completed.get(flowId);
     if (!result) return next();
     completed.delete(flowId);
+    if (result.unavailable) return sendSessionUnavailable(res);
     if (!result.ok) return res.status(401).json({ error: 'Provider reauthentication failed.', code: result.code || 'PROVIDER_REAUTH_FAILED' });
     const info = runtime.api.session.sessionInfoFromRequest(req);
     if (!info) return res.status(401).json({ error: 'Session expired. Sign in again.', code: 'SESSION_REQUIRED' });

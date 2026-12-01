@@ -141,3 +141,32 @@ test("server-core source has no synchronous scrypt (text guard)", () => {
   const serverSource = fs.readFileSync(path.join(__dirname, "..", "server-core.js"), "utf8");
   assert.equal(serverSource.includes("scryptSync"), false, "request paths must not contain synchronous scrypt");
 });
+
+test("verifyPasswordCredential returns the PostgreSQL credential only when no override verified the password", async t => {
+  const { setPasswordAuthorityResolver, verifyPasswordCredential } = require("../password-kdf");
+  t.after(() => setPasswordAuthorityResolver(null));
+  const credential = async (password, salt) => ({ passwordSalt: salt, passwordHash: await hashPassword(password, salt) });
+  const user = { id: "u1", ...await credential("stored", "00".repeat(16)) };
+  let override = null;
+  setPasswordAuthorityResolver(id => (id === "u1" ? override : null));
+
+  assert.equal(await verifyPasswordCredential("wrong", user), null);
+  const stored = await verifyPasswordCredential("stored", user);
+  assert.deepEqual(stored.credential, { hash: user.passwordHash, salt: user.passwordSalt, algorithm: "scrypt-v1" });
+  assert.equal(stored.isPasswordOverrideCurrent(), true);
+  assert.equal((await verifyPasswordCredential("stored", { ...user, passwordHashAlgorithm: "scrypt" })).credential.algorithm, "scrypt");
+
+  // A reset after verification makes the earlier result stale and leaves only the new password valid.
+  override = await credential("reset", "11".repeat(16));
+  assert.equal(stored.isPasswordOverrideCurrent(), false);
+  assert.equal(await verifyPasswordCredential("stored", user), null);
+  const overridden = await verifyPasswordCredential("reset", user);
+  assert.equal(overridden.credential, undefined, "PostgreSQL may not contain the override yet");
+  // Reset history changes the same record, not the password.
+  override.previousPasswordHash = user.passwordHash;
+  assert.equal(overridden.isPasswordOverrideCurrent(), true);
+  override = await credential("reset-again", "22".repeat(16));
+  assert.equal(overridden.isPasswordOverrideCurrent(), false);
+  override = null;
+  assert.equal(overridden.isPasswordOverrideCurrent(), false, "a later password change removes the override");
+});

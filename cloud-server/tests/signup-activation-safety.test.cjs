@@ -147,6 +147,7 @@ async function main() {
 
     const client = {
       released: false,
+      borrowed: 0,
       async query(sql, params = []) {
         const text = String(sql).replace(/\s+/g, ' ').trim();
         if (text.includes('pg_advisory_lock') || text.includes('pg_advisory_unlock')) return { rows: [] };
@@ -178,10 +179,10 @@ async function main() {
         }
         throw new Error(`unexpected activation query: ${text}`);
       },
-      release() { this.released = true; },
+      release() { this.released = true; this.borrowed -= 1; },
     };
     const pool = {
-      async connect() { return client; },
+      async connect() { client.borrowed += 1; return client; },
       async query(sql) {
         throw new Error(`unexpected pool query after ACTIVE guard: ${sql}`);
       },
@@ -236,7 +237,10 @@ async function main() {
         localUser.vault_created_at = new Date();
       },
       bindInstallation() { throw new Error('no installation expected'); },
-      createSession() { throw Object.assign(new Error('session delivery fault'), { code: 'FAULT_AFTER_ACTIVE' }); },
+      createSession() {
+        assert.equal(client.borrowed, 0, 'session issuance must not hold the activation client');
+        throw Object.assign(new Error('session delivery fault'), { code: 'FAULT_AFTER_ACTIVE' });
+      },
       async publicPayload() { throw new Error('must not reach public payload after session fault'); },
     };
     async function flushAuthority() {

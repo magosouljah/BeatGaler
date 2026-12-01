@@ -107,7 +107,7 @@ test('revoke failure prevents sensitive auth mutation from executing', async () 
   assert.equal(result.payload.code, 'DIRECT_CAPABILITY_REVOKE_FAILED');
 });
 
-test('logout uses the same pre-mutation revoke ordering', async () => {
+test('logout leaves capability revocation to the session COMMIT', async () => {
   const events = [];
   const store = {
     async revokeAuthSession(input) {
@@ -130,6 +130,6 @@ test('logout uses the same pre-mutation revoke ordering', async () => {
     body: {},
   });
 
-  assert.deepEqual(events, ['revoke:logout', 'logout']);
+  assert.deepEqual(events, ['logout']);
   assert.equal(result.statusCode, 200);
 });

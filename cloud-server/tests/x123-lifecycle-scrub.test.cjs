@@ -12,12 +12,21 @@ const { installLegacyJsonCompatibility } = require('../control-plane-json-compat
 const { d8LifecycleEnv, installImmediateAccountDeletion } = require('../d8-ro-resolutions');
 const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
 const { withCloud } = require('./helpers/composition-cloud.cjs');
+const { createSessionAuthority } = require('../session-authority');
+const { createMemorySessionPort, resolveRequest } = require('./helpers/session-fixtures.cjs');
 
 const sessionToken = 'x123-invented-session-token';
 const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
 const newPassword = 'x123-invented-new-password';
 const jsonBytes = value => `${JSON.stringify(value, null, 2)}\n`;
 const sessionHeaders = { authorization: `Bearer ${sessionToken}` };
+
+async function signedRequest(subject, body) {
+  const port = createMemorySessionPort();
+  port.rows.set(sessionHash, { session_key_hash: sessionHash, user_id: subject.id, expires_at: new Date(Date.now() + 60_000) });
+  return resolveRequest({ method: 'POST', path: '/auth/account', headers: { ...sessionHeaders }, body },
+    { dataDir: os.tmpdir(), sessions: createSessionAuthority(port) });
+}
 
 async function withState(authority, exercise, { startupTombstone = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x123-scrub-'));
@@ -84,6 +93,14 @@ async function withState(authority, exercise, { startupTombstone = false } = {})
 
     // Both direct fixtures have a pool, including the default JSON runtime.
     const pool = createEmailVerificationFakePool([subject]);
+    if (authority === 'postgres') {
+      // With PostgreSQL authority, only auth_sessions supplies the hashes to revoke.
+      const { query } = pool;
+      pool.query = async (sql, params) => {
+        const result = await query(sql, params);
+        return sql.startsWith('SELECT session_key_hash FROM auth_sessions') ? { rows: [{ session_key_hash: sessionHash }] } : result;
+      };
+    }
     const revocations = [];
     const getCapabilityStore = () => ({
       async revokeAuthSession(input) { revocations.push(input); },
@@ -159,7 +176,7 @@ for (const authority of ['postgres', 'json']) {
     const exportToken = runtime.api.session.issueReauth(subject.id, sessionHash, 'password');
     secrets.push(exportToken);
     const exported = response();
-    await runtime.api.data.exportAccount({ headers: sessionHeaders, body: { reauthToken: exportToken } }, exported);
+    await runtime.api.data.exportAccount(await signedRequest(subject, { reauthToken: exportToken }), exported);
     assert.equal(exported.statusCode, 200);
     assert.deepEqual(exported.body.export.linked_installations, [
       { installation_id: 'deletedInstall', storage_chat_id: null, storage_chat_title: null },
@@ -167,10 +184,7 @@ for (const authority of ['postgres', 'json']) {
     const reauthToken = runtime.api.session.issueReauth(subject.id, sessionHash, 'password');
     secrets.push(reauthToken);
     const res = response();
-    await runtime.api.data.deleteAccount({
-      headers: sessionHeaders,
-      body: { reauthToken },
-    }, res);
+    await runtime.api.data.deleteAccount(await signedRequest(subject, { reauthToken }), res);
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.deleted, true);
     assert.ok(runtime.api.state.deletedUserIds.has(subject.id));
@@ -202,7 +216,7 @@ for (const authority of ['postgres', 'json']) {
 
   test(`${authority}: revokeUserSessions for email change`, () => withState(authority, async fixture => {
     const { runtime, subject, auth, pool, revocations, readAccounts } = fixture;
-    const req = { headers: sessionHeaders };
+    const req = await signedRequest(subject, {});
     assert.equal(runtime.api.session.sessionInfoFromRequest(req)?.userId, subject.id);
     assert.equal(await runtime.api.session.revokeUserSessions(subject.id, 'email_change'), 1);
     assert.deepEqual(revocations, [{ authSessionHash: sessionHash, reason: 'email_change' }]);

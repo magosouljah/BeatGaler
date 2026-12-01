@@ -2,8 +2,8 @@
 
 const { sha256String: sha256, bearerTokenOptionalRequest: bearerToken } = require('./auth-helpers');
 
+// Logout revokes capabilities in the same COMMIT as its session (identity-sessions).
 const SENSITIVE_ROUTES = new Map([
-  ['/auth/logout', 'logout'],
   ['/auth/password/change', 'password_change'],
   ['/auth/account/delete', 'account_delete'],
 ]);

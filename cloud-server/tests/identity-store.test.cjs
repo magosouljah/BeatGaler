@@ -10,6 +10,7 @@ const { createAccountLifecycleRuntime } = require('../account-lifecycle');
 const { createSessionSecurityRuntime } = require('../session-security');
 const { installLegacyJsonCompatibility } = require('../control-plane-json-compat');
 const { virtualIdentity } = require('../identity-store');
+const { resolveRequest } = require('./helpers/session-fixtures.cjs');
 
 const now = 1_800_000_000_000;
 const token = 'identity-store-token';
@@ -21,11 +22,11 @@ const req = {
   headers: { host: 'test', authorization: `Bearer ${token}` },
 };
 
-function credential(security) {
-  const request = { ...req };
+async function credential(security) {
+  const request = { ...req, headers: { ...req.headers } };
   const response = { setHeader() {}, getHeader() {} };
   let accepted = false;
-  security.requestMiddleware(request, response, () => { accepted = true; });
+  await security.requestMiddleware(request, response, () => { accepted = true; });
   assert.equal(accepted, true);
   return request.beatgalerSessionSecurity;
 }
@@ -55,73 +56,75 @@ function fixture(t, { virtual } = {}) {
   } else fs.writeFileSync(file, JSON.stringify(initial));
   return {
     file, persistent,
+    // Cada consulta es una petición nueva que pasa por el resolvedor real.
+    signed: () => resolveRequest({ ...req, headers: { ...req.headers } }, { dataDir: dir, now: () => now }),
     lifecycle: createAccountLifecycleRuntime({ dataDir: dir, now: () => now, readIdentity: uninstall?.readIdentity }),
-    security: createSessionSecurityRuntime({ dataDir: dir, now: () => now, readIdentity: uninstall?.readIdentity }),
+    security: createSessionSecurityRuntime({ dataDir: dir, now: () => now }),
   };
 }
 
-test('el índice virtual solo se reconstruye al confirmar el archivo de identidad', t => {
-  const { file, persistent, lifecycle } = fixture(t, { virtual: true });
+test('el índice virtual solo se reconstruye al confirmar el archivo de identidad', async t => {
+  const { file, persistent, lifecycle, signed } = fixture(t, { virtual: true });
   const initial = virtualIdentity(fs, file);
-  const info = () => lifecycle.api.session.sessionInfoFromRequest(req);
+  const info = async () => lifecycle.api.session.sessionInfoFromRequest(await signed());
   const next = snapshot('usr_after', 'After@Example.Test');
   next.users.push({ id: 'usr_after', email: 'after@example.test', duplicate: true });
-  assert.equal(info().user.id, 'usr_before');
+  assert.equal((await info()).user.id, 'usr_before');
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(next));
   fs.writeFileSync(`${persistent}.tmp`, '{}');
   fs.renameSync(`${persistent}.tmp`, persistent);
-  assert.equal(info().user.id, 'usr_before');
+  assert.equal((await info()).user.id, 'usr_before');
   assert.equal(virtualIdentity(fs, file), initial);
 
   fs.renameSync(`${file}.tmp`, file);
   const committed = virtualIdentity(fs, file);
   assert.notEqual(committed, initial);
-  assert.equal(info().userId, 'usr_after');
+  assert.equal((await info()).userId, 'usr_after');
   assert.deepEqual(lifecycle.api.state.userById('usr_after'), next.users[0]);
   assert.deepEqual(committed.userByEmail(' AFTER@example.test '), next.users[0]);
   assert.equal(lifecycle.api.state.userById('usr_before'), null);
   assert.equal(virtualIdentity(fs, file), committed);
 });
 
-test('una escritura directa al archivo final sin rename sombrea el índice virtual', t => {
-  const { file, lifecycle } = fixture(t, { virtual: true });
-  const info = () => lifecycle.api.session.sessionInfoFromRequest(req);
+test('una escritura directa al archivo final sin rename sombrea el índice virtual', async t => {
+  const { file, lifecycle, signed } = fixture(t, { virtual: true });
+  const info = async () => lifecycle.api.session.sessionInfoFromRequest(await signed());
   assert.ok(virtualIdentity(fs, file));
-  assert.equal(info().user.id, 'usr_before');
+  assert.equal((await info()).user.id, 'usr_before');
   fs.writeFileSync(file, JSON.stringify(snapshot('usr_direct', 'direct@example.test')));
   // Sin rename no hay índice: se lee el contenido escrito por la vía heredada.
   assert.equal(virtualIdentity(fs, file), null);
-  assert.equal(info().user.id, 'usr_direct');
+  assert.equal((await info()).user.id, 'usr_direct');
 });
 
-test('las peticiones y las copias completas reciben datos de identidad aislados', t => {
-  const { lifecycle, security } = fixture(t, { virtual: true });
-  const info = () => lifecycle.api.session.sessionInfoFromRequest(req);
-  const before = info();
+test('las peticiones y las copias completas reciben datos de identidad aislados', async t => {
+  const { lifecycle, security, signed } = fixture(t, { virtual: true });
+  const info = async () => lifecycle.api.session.sessionInfoFromRequest(await signed());
+  const before = await info();
   const expected = structuredClone(before);
+  const record = structuredClone((await credential(security)).record);
   before.user.providers.example.linked = false;
-  before.session.details.client = 'changed';
-  credential(security).record.details.client = 'changed by security';
+  (await credential(security)).record.details.client = 'changed by security';
   const full = lifecycle.api.state.accountsSnapshot();
   full.users[0].providers.example.linked = false;
-  delete full.sessions[hash];
 
-  assert.deepEqual(info(), expected);
-  assert.deepEqual(credential(security).record, expected.session);
-  assert.deepEqual(lifecycle.api.state.accountsSnapshot(), snapshot('usr_before', 'before@example.test'));
+  assert.deepEqual(await info(), expected);
+  assert.deepEqual((await credential(security)).record, record);
+  // El índice de identidad contiene cuentas, pero no sesiones.
+  assert.deepEqual(lifecycle.api.state.accountsSnapshot(), { users: snapshot('usr_before', 'before@example.test').users });
 });
 
-test('el archivo JSON real se vuelve a leer después de una escritura externa', t => {
-  const { file, lifecycle, security } = fixture(t);
-  const info = () => lifecycle.api.session.sessionInfoFromRequest(req);
+test('el archivo JSON real se vuelve a leer después de una escritura externa', async t => {
+  const { file, lifecycle, security, signed } = fixture(t);
+  const info = async () => lifecycle.api.session.sessionInfoFromRequest(await signed());
   assert.equal(virtualIdentity(fs, file), undefined);
-  assert.equal(info().userId, 'usr_before');
-  assert.equal(credential(security).userId, 'usr_before');
+  assert.equal((await info()).userId, 'usr_before');
+  assert.equal((await credential(security)).userId, 'usr_before');
 
   const replacement = `${file}.external`;
   fs.writeFileSync(replacement, JSON.stringify(snapshot('usr_after', 'after@example.test')));
   fs.renameSync(replacement, file);
-  assert.equal(info().userId, 'usr_after');
-  assert.equal(credential(security).userId, 'usr_after');
+  assert.equal((await info()).userId, 'usr_after');
+  assert.equal((await credential(security)).userId, 'usr_after');
   assert.equal(virtualIdentity(fs, file), undefined);
 });

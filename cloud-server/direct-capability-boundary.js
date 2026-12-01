@@ -329,7 +329,7 @@ function wrapDirectCapabilityPost(routePath, handlers) {
   const { next, ctx } = this;
   const boundary = ctx?.entries.directCapability?.handlers;
   if (!boundary) return next(routePath, ...handlers);
-  if (routePath === "/auth/logout") return next(routePath, boundary.revokeAuthOnSuccess("logout"), ...handlers);
+  // Logout revokes capabilities in the same COMMIT as its session (identity-sessions).
   if (routePath === "/auth/password/change") return next(routePath, boundary.revokeAuthOnSuccess("password_change"), ...handlers);
   if (routePath === "/auth/account/delete") return next(routePath, boundary.revokeAuthOnSuccess("account_delete"), ...handlers);
   return next(routePath, ...handlers);

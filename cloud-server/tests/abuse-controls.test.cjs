@@ -9,6 +9,7 @@ const { EventEmitter } = require("node:events");
 const { createAuthAbuseControls, installAuthAbuseControls } = require("../auth-abuse-controls");
 const { FILE_UPLOAD_LIMIT_BYTES, createHttpContainment } = require("../http-containment");
 const { createGuardContext } = require("../account-route-guards");
+const { resolveRequest } = require("./helpers/session-fixtures.cjs");
 
 function responseRecorder() {
   const res = new EventEmitter();
@@ -165,6 +166,7 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
     [sessionKey(foreignToken)]: { installationId: "tenant_b", tenantId: userId, boundAt: Date.now(), expiresAt },
   }));
 
+  const resolvedUpload = options => resolveRequest(uploadRequest(options), { dataDir: dir });
   try {
     const containment = createHttpContainment({ dataDir: dir, env: {
       NODE_ENV: "production",
@@ -208,14 +210,14 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
     {
       const res = responseRecorder();
       let nextCalled = false;
-      containment.preUpload(uploadRequest(), res, () => { nextCalled = true; });
+      containment.preUpload(await resolvedUpload(), res, () => { nextCalled = true; });
       assert.equal(res.statusCode, 401);
       assert.equal(nextCalled, false);
     }
 
     // 403 cross-tenant: even a stale/forged session binding cannot authorize an installation owned by another account.
     {
-      const req = uploadRequest({ token: foreignToken, headers: { "x-beatgaler-installation-id": "tenant_b" }, body: { beatgalerUserId: "tenant_b" } });
+      const req = await resolvedUpload({ token: foreignToken, headers: { "x-beatgaler-installation-id": "tenant_b" }, body: { beatgalerUserId: "tenant_b" } });
       const res = responseRecorder();
       containment.preUpload(req, res, () => assert.fail("foreign tenant must not continue"));
       assert.equal(res.statusCode, 403);
@@ -224,7 +226,7 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
 
     // 1.99 GB exact accepted at post-parse boundary; +1 byte rejected. No large file is created.
     {
-      const req = uploadRequest({ token, headers: { "x-beatgaler-installation-id": installationId }, body: { beatgalerUserId: installationId }, file: { size: FILE_UPLOAD_LIMIT_BYTES } });
+      const req = await resolvedUpload({ token, headers: { "x-beatgaler-installation-id": installationId }, body: { beatgalerUserId: installationId }, file: { size: FILE_UPLOAD_LIMIT_BYTES } });
       const res = responseRecorder();
       containment.preUpload(req, res, () => {});
       let nextCalled = false;
@@ -234,7 +236,7 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
       res.emit("finish");
     }
     {
-      const req = uploadRequest({ token, headers: { "x-beatgaler-installation-id": installationId }, body: { beatgalerUserId: installationId }, file: { size: FILE_UPLOAD_LIMIT_BYTES + 1 } });
+      const req = await resolvedUpload({ token, headers: { "x-beatgaler-installation-id": installationId }, body: { beatgalerUserId: installationId }, file: { size: FILE_UPLOAD_LIMIT_BYTES + 1 } });
       const res = responseRecorder();
       containment.preUpload(req, res, () => {});
       containment.postUpload(req, res, () => assert.fail("limit + 1 byte must not continue"));
@@ -244,7 +246,7 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
 
     // Early Content-Length rejection happens before multipart parsing and without payload allocation.
     {
-      const req = uploadRequest({ token, headers: { "content-length": String(FILE_UPLOAD_LIMIT_BYTES + 1024 * 1024 + 1) } });
+      const req = await resolvedUpload({ token, headers: { "content-length": String(FILE_UPLOAD_LIMIT_BYTES + 1024 * 1024 + 1) } });
       const res = responseRecorder();
       let nextCalled = false;
       containment.preUpload(req, res, () => { nextCalled = true; });
@@ -254,10 +256,10 @@ function uploadRequest({ token = "", headers = {}, body = {}, ip = "127.0.0.1", 
 
     // 429 concurrency, with no destructive payload/race.
     {
-      const firstReq = uploadRequest({ token });
+      const firstReq = await resolvedUpload({ token });
       const firstRes = responseRecorder();
       containment.preUpload(firstReq, firstRes, () => {});
-      const secondReq = uploadRequest({ token });
+      const secondReq = await resolvedUpload({ token });
       const secondRes = responseRecorder();
       let secondNext = false;
       containment.preUpload(secondReq, secondRes, () => { secondNext = true; });

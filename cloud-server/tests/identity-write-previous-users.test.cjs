@@ -107,7 +107,7 @@ function commit(label, expected) {
   assert.equal(snapshots.at(-1), JSON.stringify(JSON.parse(expected)), `${label}: snapshot entregado a PG`);
   assert.equal(fs.readFileSync(auth, 'utf8'), expected, `${label}: bytes visibles tras el rename`);
   const committed = JSON.parse(expected);
-  assert.equal(view(), JSON.stringify({ users: committed.users, sessions: committed.sessions }), `${label}: índice tras el rename`);
+  assert.equal(view(), JSON.stringify({ users: committed.users }), `${label}: índice tras el rename`);
   return committed;
 }
 const save = (label, value) => commit(label, stage(label, value));
@@ -136,7 +136,7 @@ function main() {
   copy.users[2].username = 'HACKED';
   copy.users[6].providers.x.accessToken = 'HACKED';
   copy.users.length = 0;
-  delete copy.sessions[sha('s1')];
+  assert.equal(Object.hasOwn(copy, 'sessions'), false, 'el índice de identidad no contiene sesiones');
   const byId = state.userById('usr_3');
   byId.username = 'HACKED-BY-ID';
   assert.equal(view(), original, 'mutar copias no altera el índice');

@@ -1,8 +1,8 @@
 'use strict';
 
-function createPlanMeHandler({ getUser, bearerToken, resolveUserPlan }) {
+function createPlanMeHandler({ getUser, resolveUserPlan }) {
   return async (req, res) => {
-    const user = getUser(bearerToken(req));
+    const user = getUser(req);
     if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
     return res.json({ ok: true, plan: await resolveUserPlan(user) });
   };
@@ -35,11 +35,10 @@ async function accountPublicPayload(user, token, { resolveUserPlan, userProvider
 
 function createAccountHandler({ getUser, bearerToken, resolveUserPlan, userProvider, syncIdentity = async () => {} }) {
   return async (req, res) => {
-    const token = bearerToken(req);
-    const user = getUser(token);
+    const user = getUser(req);
     if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
     await syncIdentity(user).catch(() => false);
-    return res.json(await accountPublicPayload(user, token, { resolveUserPlan, userProvider }));
+    return res.json(await accountPublicPayload(user, bearerToken(req), { resolveUserPlan, userProvider }));
   };
 }
 

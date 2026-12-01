@@ -8,6 +8,9 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createAccountLifecycleRuntime } = require('../account-lifecycle');
 const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
+const { createJsonSessionPort } = require('../identity-sessions-json');
+const { createSessionAuthority } = require('../session-authority');
+const { resolveRequest } = require('./helpers/session-fixtures.cjs');
 const {
   EMAIL_TEMPLATES,
   renderAccountEmail,
@@ -162,6 +165,11 @@ async function main() {
     },
   });
 
+  const port = createJsonSessionPort({ dataDir: dir, now: () => clock });
+  // `resolveFault` sustituye la respuesta de la autoridad en el callback.
+  let resolveFault = null;
+  const sessions = createSessionAuthority({ ...port, resolve: hash => (resolveFault ? resolveFault(hash) : port.resolve(hash)) });
+  const signed = options => resolveRequest(request(options), { dataDir: dir, now: () => clock });
   const capabilityRevokes = [];
   const runtime = createAccountLifecycleRuntime({
     dataDir: dir,
@@ -221,10 +229,11 @@ async function main() {
     fetchImpl,
     now: () => clock,
     randomBytes,
+    sessions,
   });
 
   const googleStart = response();
-  coordinator.start(request({
+  coordinator.start(await signed({
     token: sessionOne,
     body: { purpose: 'reauth', provider: 'google' },
   }), googleStart, () => { throw new Error('reauth start must be handled'); });
@@ -241,7 +250,7 @@ async function main() {
   assert.equal(googleCallback.statusCode, 200);
 
   const wrongSessionPoll = response();
-  coordinator.poll(request({
+  coordinator.poll(await signed({
     token: sessionTwo,
     body: { flowId: googleStart.body.flow_id },
   }), wrongSessionPoll, () => { throw new Error('completed reauth poll must be handled'); });
@@ -249,7 +258,7 @@ async function main() {
   assert.equal(wrongSessionPoll.body.code, 'REAUTH_SCOPE_DENIED');
 
   const googleStart2 = response();
-  coordinator.start(request({
+  coordinator.start(await signed({
     token: sessionOne,
     body: { purpose: 'reauth', provider: 'google' },
   }), googleStart2, () => {});
@@ -260,19 +269,19 @@ async function main() {
     params: { provider: 'google' },
   }), googleCallback2, () => {});
   const googlePoll = response();
-  coordinator.poll(request({
+  coordinator.poll(await signed({
     token: sessionOne,
     body: { flowId: googleStart2.body.flow_id },
   }), googlePoll, () => {});
   assert.equal(googlePoll.statusCode, 200);
   assert.match(googlePoll.body.reauth_token, /^reauth_/);
 
-  const consumed = runtime.api.session.consumeReauth(request({ token: sessionOne }), googlePoll.body.reauth_token);
+  const consumed = runtime.api.session.consumeReauth(await signed({ token: sessionOne }), googlePoll.body.reauth_token);
   assert.equal(consumed.ok, true);
   assert.equal(consumed.method, 'oauth:google');
 
   const xStart = response();
-  coordinator.start(request({
+  coordinator.start(await signed({
     token: sessionOne,
     body: { purpose: 'reauth', provider: 'x' },
   }), xStart, () => {});
@@ -285,13 +294,13 @@ async function main() {
     params: { provider: 'x' },
   }), xCallback, () => {});
   const xPoll = response();
-  coordinator.poll(request({ token: sessionOne, body: { flowId: xStart.body.flow_id } }), xPoll, () => {});
+  coordinator.poll(await signed({ token: sessionOne, body: { flowId: xStart.body.flow_id } }), xPoll, () => {});
   assert.equal(xPoll.statusCode, 200);
   assert.equal(xPoll.body.provider, 'x');
 
   googleIdentity = 'different-google-subject';
   const mismatchStart = response();
-  coordinator.start(request({
+  coordinator.start(await signed({
     token: sessionOne,
     body: { purpose: 'reauth', provider: 'google' },
   }), mismatchStart, () => {});
@@ -303,15 +312,41 @@ async function main() {
   }), mismatchCallback, () => {});
   assert.equal(mismatchCallback.statusCode, 400);
   const mismatchPoll = response();
-  coordinator.poll(request({ token: sessionOne, body: { flowId: mismatchStart.body.flow_id } }), mismatchPoll, () => {});
+  coordinator.poll(await signed({ token: sessionOne, body: { flowId: mismatchStart.body.flow_id } }), mismatchPoll, () => {});
   assert.equal(mismatchPoll.statusCode, 401);
   assert.equal(mismatchPoll.body.code, 'PROVIDER_REAUTH_MISMATCH');
   googleIdentity = 'google-subject-1';
   xIdentity = 'x-subject-1';
 
+  // El callback revalida la sesión que inició el flujo. Si está revocada, es de otro usuario o la autoridad no responde, no hay grant.
+  const revoked = async () => null;
+  const foreign = async () => ({ user_id: 'usr_other' });
+  const unavailable = async () => { throw new Error('pg down'); };
+  for (const [fault, callbackStatus, pollStatus, code] of [
+    [revoked, 400, 401, 'PROVIDER_REAUTH_FAILED'],
+    [foreign, 400, 401, 'PROVIDER_REAUTH_FAILED'],
+    [unavailable, 503, 503, 'SESSION_AUTHORITY_UNAVAILABLE'],
+  ]) {
+    const started = response();
+    coordinator.start(await signed({ token: sessionOne, body: { purpose: 'reauth', provider: 'google' } }), started, () => {});
+    resolveFault = fault;
+    const callback = response();
+    await coordinator.callback(request({
+      query: { state: new URL(started.body.authorization_url).searchParams.get('state'), code: 'code' },
+      params: { provider: 'google' },
+    }), callback, () => {});
+    resolveFault = null;
+    assert.equal(callback.statusCode, callbackStatus);
+    const poll = response();
+    coordinator.poll(await signed({ token: sessionOne, body: { flowId: started.body.flow_id } }), poll, () => {});
+    assert.equal(poll.statusCode, pollStatus);
+    assert.equal(poll.body.code, code);
+    assert.equal(poll.body.reauth_token, undefined);
+  }
+
   const deleteGrant = runtime.api.session.issueReauth(userId, sessionHashOne, 'oauth:google');
   const deleteRes = response();
-  await runtime.api.data.deleteAccount(request({
+  await runtime.api.data.deleteAccount(await signed({
     token: sessionOne,
     body: { reauthToken: deleteGrant },
   }), deleteRes);

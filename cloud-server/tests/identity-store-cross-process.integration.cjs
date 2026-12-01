@@ -56,7 +56,7 @@ async function rejectsLogin(cloud, account, options = {}) {
   assert.equal(result.error, invalidCredentials);
 }
 
-test('X87b: A sigue aceptando la contraseña antigua después de cambiarla en B', async () => {
+test('E2: tras cambiar la contraseña en B, A deja de emitir con la antigua (la coteja con PostgreSQL)', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'cross-password', 1);
     await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())',
@@ -72,9 +72,12 @@ test('X87b: A sigue aceptando la contraseña antigua después de cambiarla en B'
 
     await rejectsLogin(b, account);
     await signIn(b, account, { secret: newPassword });
+    // La memoria de A conserva la clave antigua hasta reiniciar. `issue` la rechaza bajo el bloqueo del usuario y A aún
+    // no conoce la nueva.
     await rejectsLogin(a, account, { secret: newPassword });
-    await signIn(a, account);
-    // El login de A con la clave antigua no deshace el cambio duradero.
+    const before = await sessionHashes(pool, account);
+    await rejectsLogin(a, account);
+    assert.deepEqual(await sessionHashes(pool, account), before);
     await a.stop();
     await signIn(await start('a'), account, { secret: newPassword });
   }, { characterizeMultipleClouds: true });
@@ -98,7 +101,7 @@ test('X87: el cambio de correo en B revoca la sesión en A y A rechaza ambos cor
     const newTokenB = await signIn(b, account, { email });
     assert.equal((await b.post('lifecycle/status', {}, newTokenB)).email_verified, true);
 
-    assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_REVOKED');
+    assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_INVALID');
     await rejectsLogin(a, account);
     await rejectsLogin(a, account, { email });
     await a.stop();
@@ -121,7 +124,7 @@ test('X87: el borrado de cuenta en B revoca la sesión que A ya conocía', async
     const deleted = await b.post('account/delete', { reauthToken: proof }, tokenB);
     assert.equal(deleted.deleted, true);
 
-    assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_REVOKED');
+    assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_INVALID');
     assert.deepEqual(await sessionHashes(pool, account), []);
   }, { characterizeMultipleClouds: true });
 });
@@ -138,7 +141,7 @@ test('X87: una identidad insertada por SQL permanece invisible para A y B vivos'
   }, { characterizeMultipleClouds: true });
 });
 
-test('X87: una contraseña actualizada por SQL conserva el valor anterior en A y B vivos', async () => {
+test('E2: tras actualizar la contraseña por SQL, A y B no emiten con la anterior y aceptan la nueva al reiniciar', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'cross-sql-update', 5);
     const a = await start('a');
@@ -151,8 +154,9 @@ test('X87: una contraseña actualizada por SQL conserva el valor anterior en A y
 
     for (const cloud of [a, b]) {
       await rejectsLogin(cloud, account, { secret: newPassword });
-      await signIn(cloud, account);
+      await rejectsLogin(cloud, account);
     }
+    assert.deepEqual(await sessionHashes(pool, account), []);
     await a.stop();
     const restarted = await start('a');
     await rejectsLogin(restarted, account);
@@ -160,7 +164,7 @@ test('X87: una contraseña actualizada por SQL conserva el valor anterior en A y
   }, { characterizeMultipleClouds: true });
 });
 
-test('X87: parar y arrancar A recupera las sesiones vigentes de A y B', async () => {
+test('E2: A ve las sesiones de A y B al instante y tras reiniciar', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'cross-restart', 6);
     const a = await start('a');
@@ -168,7 +172,7 @@ test('X87: parar y arrancar A recupera las sesiones vigentes de A y B', async ()
     const tokenA = await signIn(a, account);
     const tokenB = await signIn(b, account);
     assert.equal((await a.post('lifecycle/status', {}, tokenA)).ok, true);
-    assert.equal((await a.post('lifecycle/status', {}, tokenB, 401)).code, 'SESSION_EXPIRED');
+    assert.equal((await a.post('lifecycle/status', {}, tokenB)).ok, true);
     assert.deepEqual(await sessionHashes(pool, account), [sha256(tokenA), sha256(tokenB)].sort());
 
     await a.stop();

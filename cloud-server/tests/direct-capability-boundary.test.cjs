@@ -336,7 +336,6 @@ test("sensitive account routes revoke the whole authenticated capability set and
   const app = Object.create(fakeExpress.application);
   mountAccountRouteGuards(app, undefined, guardContext);
   const cases = [
-    ["/auth/logout", "logout"],
     ["/auth/password/change", "password_change"],
     ["/auth/account/delete", "account_delete"],
   ];
@@ -354,6 +353,13 @@ test("sensitive account routes revoke the whole authenticated capability set and
     assert.deepEqual(call, { authSessionHash: authHash("session-secret"), reason });
     assert.equal(Object.hasOwn(call, "installationId"), false);
   }
+
+  // E2: logout revokes its capabilities in the session COMMIT, so this boundary must not do it separately.
+  app.post("/auth/logout", (_req, res) => res.json({ ok: true }));
+  const before = calls.length;
+  const logout = await runRoute(fakeExpress.routes.get("/auth/logout"), { headers: { authorization: "Bearer session-secret" }, body: {} });
+  assert.deepEqual(logout.payload, { ok: true });
+  assert.equal(calls.length, before);
 });
 
 test("sensitive account route fails closed when durable capability revocation fails", async () => {
@@ -403,10 +409,10 @@ test("E18: two guard contexts in one process keep separate capability runtimes",
   const expressC = createFakeExpress();
   const appC = Object.create(expressC.application);
   mountAccountRouteGuards(appC, undefined, ctxC);
-  appC.post("/auth/logout", (_req, res) => res.json({ ok: true }));
-  const result = await runRoute(expressC.routes.get("/auth/logout"), { headers: { authorization: "Bearer s" }, body: {} });
+  appC.post("/auth/password/change", (_req, res) => res.json({ ok: true }));
+  const result = await runRoute(expressC.routes.get("/auth/password/change"), { headers: { authorization: "Bearer s" }, body: {} });
   assert.equal(result.statusCode, 200);
-  assert.deepEqual(calls, { a: ["logout"], b: [] });
+  assert.deepEqual(calls, { a: ["password_change"], b: [] });
 });
 
 test("E18: install without a guard context or with an invalid store fails immediately without partial state", () => {

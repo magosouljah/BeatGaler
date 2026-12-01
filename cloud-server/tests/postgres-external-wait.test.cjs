@@ -287,6 +287,8 @@ test('server.js entrega los dos pools distintos a sus consumidores y los cierra'
     './legacy-media-upload-disable': { installLegacyMediaUploadDisable() {} },
     './control-plane-authority': { controlPlaneAuthorityConfig: () => ({ authority: 'json' }) },
     './cloud-boot': { prepareCloudBoot() {}, prepareCloudCatalog() {} },
+    './session-authority': { createSessionAuthority() {} },
+    './identity-sessions-json': { createJsonSessionPort() {} },
     './catalog/config': { readCatalogConfig: () => ({}) },
     './catalog-assembly': { prepareControlPlaneCutover: async () => ({ authority: 'postgres' }),
       assembleServerCatalog: async ({ ctx }) => { configure('catalog')(ctx); return {}; } },

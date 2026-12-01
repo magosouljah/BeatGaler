@@ -3,6 +3,7 @@
 const { requiredEnv } = require('./runtime-env');
 const { bearerTokenRequiredRequest: bearerToken, accountsDataPath } = require("./auth-helpers");
 const { assertIdentityReaderInjected } = require("./identity-reader-guard");
+const { SESSION_TTL_MS, requestSession } = require("./session-authority");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -61,12 +62,8 @@ function createHttpContainment(options = {}) {
   const pendingInstallationClaims = new Map();
   const installationClaimCoordinator = options.installationClaimCoordinator || null;
 
-  function accountsData() { return readJson(accountsFile, { users: [], sessions: {} }); }
+  function accountsData() { return readJson(accountsFile, { users: [] }); }
   // Modo PG virtual: índice del almacén confirmado (copias); modo JSON: lectura actual del archivo.
-  function sessionByHash(key) {
-    const identity = readIdentity();
-    return (identity ? identity.session(key) : accountsData().sessions?.[key]) || undefined;
-  }
   function userById(id) {
     const identity = readIdentity();
     if (identity) return identity.userById(id);
@@ -83,16 +80,10 @@ function createHttpContainment(options = {}) {
   function saveAuthz(data) { writeJsonAtomic(bindingsFile, data); }
 
   function authenticate(req, res) {
-    const token = bearerToken(req);
-    if (!token) { sendJson(res, 401, "Session expired. Sign in again."); return null; }
-    const key = sessionKey(token);
-    const session = sessionByHash(key);
-    if (!session || Number(session.expiresAt || 0) <= now()) {
-      sendJson(res, 401, "Session expired. Sign in again."); return null;
-    }
-    const user = userById(String(session.userId || ""));
+    const session = requestSession(req);
+    const user = session && userById(session.userId);
     if (!user) { sendJson(res, 401, "Session expired. Sign in again."); return null; }
-    return { token, key, session, user };
+    return { key: session.innerHash, session: session.record, user };
   }
 
   function linkedAccount(installationId) {
@@ -158,18 +149,27 @@ function createHttpContainment(options = {}) {
     return true;
   }
 
-  function bindSessionInstallation(token, installationId, expectedUserId) {
+  // `session` ({ hash, userId, expiresAt }) is already confirmed by the authority. Its owner must own the installation.
+  function bindSessionInstallation(session, installationId) {
     const id = String(installationId || "").trim();
-    if (!token || !id) return false;
+    if (!session?.hash || !session.userId || !id) return false;
     const cloudAccount = linkedAccount(id);
-    if (!cloudAccount || String(cloudAccount.beatgalerAccountId || "") !== String(expectedUserId || "")) return false;
-    const key = sessionKey(token);
-    const session = sessionByHash(key);
-    if (!session || String(session.userId || "") !== String(expectedUserId || "")) return false;
+    if (!cloudAccount || String(cloudAccount.beatgalerAccountId || "") !== String(session.userId)) return false;
     const bindings = authzData();
-    bindings[key] = { installationId: id, tenantId: String(expectedUserId), boundAt: now(), expiresAt: Number(session.expiresAt || 0) };
+    bindings[session.hash] = { installationId: id, tenantId: String(session.userId), boundAt: now(), expiresAt: session.expiresAt };
     saveAuthz(bindings);
     return true;
+  }
+
+  // The successful response contains either this request's session or a new one from a committed `issue`.
+  function confirmedSession(req, payload) {
+    const own = requestSession(req);
+    const token = String(payload.token || own?.innerToken || "");
+    if (!token) return null;
+    const hash = sessionKey(token);
+    if (own?.innerHash !== hash) return { hash, userId: String(payload.user.id), expiresAt: now() + SESSION_TTL_MS };
+    if (own.userId !== String(payload.user.id)) return null;
+    return { hash, userId: own.userId, expiresAt: new Date(own.record.expires_at).getTime() };
   }
 
   function authorizeSessionInstallation(req, res, { upload = false } = {}) {
@@ -326,13 +326,17 @@ function createHttpContainment(options = {}) {
     }
     req.body = req.body || {};
     req.body.beatgalerUserId = String(guard.installationId);
+    let completed = false;
     const originalJson = res.json.bind(res);
     res.json = payload => {
-      if (!payload?.pending) {
-        const latest = authzData(); delete latest[key]; saveAuthz(latest);
-      }
+      completed = !payload?.pending;
       return originalJson(payload);
     };
+    // A 503 (session authority or durability barrier) did not deliver the result, so the client can poll again.
+    res.once("finish", () => {
+      if (!completed || Number(res.statusCode || 200) >= 500) return;
+      const latest = authzData(); delete latest[key]; saveAuthz(latest);
+    });
     next();
   }
 
@@ -417,8 +421,7 @@ function createHttpContainment(options = {}) {
     res.json = payload => {
       const status = Number(res.statusCode || 200);
       if (status >= 200 && status < 300 && payload?.user?.id) {
-        const token = String(payload?.token || bearerToken(req) || "");
-        bindSessionInstallation(token, requestedInstallation, payload.user.id);
+        bindSessionInstallation(confirmedSession(req, payload), requestedInstallation);
       }
       return originalJson(payload);
     };

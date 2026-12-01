@@ -22,11 +22,11 @@ test('M7.1f: dos procesos guardan deltas y el reinicio recupera sesiones, overri
     const sessionB = sessions.find(session => session.current);
     await b.post('sessions/revoke', { session_id: sessionA.id }, tokenB);
 
-    // A vuelve a volcar su snapshot: todavía conoce la sesión que borró B
-    // y arrancó antes de que B emitiera su propia sesión.
+    // Ningún snapshot contiene sesiones: un nuevo login en A no revive la que
+    // revocó B ni borra la que B emitió.
     const replacement = await signIn(a, account);
     assert.deepEqual(await sessionHashes(pool, account), [sha256(tokenB), sha256(replacement)].sort());
-    assert.equal((await a.post('sessions', {}, tokenA, 401)).code, 'SESSION_REVOKED');
+    assert.equal((await a.post('sessions', {}, tokenA, 401)).code, 'SESSION_INVALID');
 
     const deletedToken = await signIn(a, deletedAccount);
     const resetToken = await signIn(a, resetAccount);

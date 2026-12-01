@@ -10,7 +10,7 @@ const { resolveSecretEnvelopeKeyring } = require('./secret-envelope-provider');
 const { PostgresControlPlaneRuntime } = require('./postgres-control-plane-runtime');
 const { installMultiprocessAuthSnapshotCompatibility } = require('./postgres-auth-multiprocess-compat');
 const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = require('./control-plane-json-compat');
-const { createPostgresProviderWriter, createPostgresSessionPort, createPostgresSessionWriter } = require('./identity-store');
+const { createPostgresProviderWriter, createPostgresSessionPort } = require('./identity-store');
 const { flushIdentityVaults } = require('./identity-vault-writer');
 const { createPostgresInstallationWriter } = require('./identity-installation-writer');
 const { STATE_DIR, statePath } = require('./state-dir');
@@ -31,22 +31,23 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     cryptoConfig,
   });
   const initial = await runtime.initialize();
+  // PostgreSQL decides sessions on each request. The compatibility snapshot and its delta never carry them.
+  const { sessions: _sessions, ...initialAuth } = initial.auth;
+  const prepareProviderWrite = createPostgresProviderWriter(runtime.cryptoConfig, initialAuth);
   // Multiple cloud processes share this authority. Install per-process auth
   // deltas before virtual JSON writes can reach saveAuthSnapshot(), so one
   // process never globally deletes another process's providers/MFA.
-  await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth: initial.auth, flushVaults: flushIdentityVaults });
+  await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth, flushVaults: flushIdentityVaults });
 
   const { readIdentity, commitAuth, commitInstallations } = installLegacyJsonCompatibility({
     fsModule: fs,
     runtime,
     authPath,
     persistentPath,
-    initialAuth: initial.auth,
+    initialAuth,
     initialPersistent: initial.persistent,
     saveInstallations: createPostgresInstallationWriter(runtime),
-    saveIdentitySnapshot: createPostgresSessionWriter(
-      runtime, initial.auth, createPostgresProviderWriter(runtime.cryptoConfig, initial.auth),
-    ),
+    saveIdentitySnapshot: snapshot => runtime.saveAuthSnapshot(snapshot, prepareProviderWrite(snapshot)),
   });
   installExpressDurabilityBarrier(express, runtime);
 
@@ -54,9 +55,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
     authority: 'postgres',
     runtime,
     readIdentity,
-    // Prepared for the simultaneous switch of HTTP readers, writers and the legacy delta.
     identitySessions: createPostgresSessionPort({ pool, flush: () => runtime.flush() }),
-    writeIdentitySession: commitAuth,
     writeIdentityProviders: commitAuth,
     writeIdentityVault: commitAuth,
     writeIdentityInstallations: commitInstallations,

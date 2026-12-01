@@ -2,10 +2,10 @@
 
 // Comportamiento (M7.5b-B6t) de la revocacion por ciclo de vida de cuenta contra server.js real en un proceso hijo
 // (entorno por allowlist, loopback, puerto efimero). Login web y de escritorio -> peticion autenticada (200) ->
-// revokeUserSessions del runtime de ciclo de vida -> reutilizar la credencial en una ruta sin handler propio ->
-// 401 SESSION_REQUIRED de `account-lifecycle-request-guard` (sin borrar cookies). La revocacion purga el archivo de
-// sesiones y session-security responderia antes (SESSION_EXPIRED); se restituye el archivo para aislar la guarda.
-// Instalar la guarda en un ctx ajeno hace que la credencial revocada llegue al router (404).
+// revokeUserSessions del runtime de ciclo de vida -> reutilizar la credencial en una ruta sin handler propio -> 401
+// SESSION_INVALID. La revocacion purga el archivo de sesiones; se restituye para que solo la lista de ciclo de vida
+// rechace la credencial. E2: la comprueban el resolvedor comun (borra cookies) y `account-lifecycle-request-guard`
+// (no las borra). Cada una basta por si sola. Sin ambas, la credencial revocada llega al router (404).
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -14,7 +14,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { findLocalSecretFiles } = require('./helpers/local-secret-files.cjs');
 
-async function childScenario(foreignCtx) {
+async function childScenario({ resolver, guard: guardInstalled }) {
   const { withCloud, account } = require('./helpers/composition-cloud.cjs');
   const out = {};
   let runtime = null;
@@ -26,8 +26,13 @@ async function childScenario(foreignCtx) {
     const original = guard.installLifecycleRequestGuard;
     guard.installLifecycleRequestGuard = (ctx, rt) => {
       runtime = rt;
-      return original(foreignCtx ? { entries: {}, state: new WeakMap() } : ctx, rt);
+      return original(guardInstalled ? ctx : { entries: {}, state: new WeakMap() }, rt);
     };
+    if (!resolver) {
+      const lifecycle = require('../account-lifecycle');
+      const install = lifecycle.installAccountLifecycle;
+      lifecycle.installAccountLifecycle = (ctx, options) => install(ctx, { ...options, sessions: undefined });
+    }
   };
   await withCloud(async (_app, send) => {
     const browser = { 'x-beatgaler-client': 'web', origin: 'http://127.0.0.1' };
@@ -91,26 +96,33 @@ function runChild(mode) {
 }
 
 if (process.argv[2] === '--child') {
-  childScenario(process.argv[3] === 'foreign').then(
+  childScenario({ resolver: process.argv[3] !== 'guard' && process.argv[3] !== 'none', guard: process.argv[3] !== 'resolver' && process.argv[3] !== 'none' }).then(
     result => { process.stdout.write(`@@${JSON.stringify(result)}`); process.exit(0); },
     error => { console.error(error); process.exit(1); },
   );
 } else {
   test('tras revocar por ciclo de vida, la cookie web y el bearer de escritorio reciben 401', () => {
-    const r = runChild('own');
+    const r = runChild('both');
     assert.equal(r.before.web.status, 200);
     assert.equal(r.before.desktop.status, 200);
     assert.equal(r.passThrough.web.status, 404, 'credencial vigente: la guarda deja pasar');
     assert.equal(r.passThrough.desktop.status, 404);
     assert.ok(r.revoked >= 2, 'revoca la sesion web y la de escritorio');
-    assert.equal(r.after.web.status, 401);
-    assert.equal(r.after.web.code, 'SESSION_REQUIRED');
-    assert.equal(r.after.web.cleared, false);
-    assert.deepEqual(r.after.desktop, { status: 401, code: 'SESSION_REQUIRED', cleared: false });
+    assert.deepEqual(r.after.web, { status: 401, code: 'SESSION_INVALID', cleared: true });
+    assert.deepEqual(r.after.desktop, { status: 401, code: 'SESSION_INVALID', cleared: false });
   });
 
-  test('la guarda instalada en un ctx ajeno deja pasar al bearer revocado (sin SESSION_REQUIRED)', () => {
-    const r = runChild('foreign');
+  for (const [mode, webCleared] of [['resolver', true], ['guard', false]]) {
+    test(`la lista de ciclo de vida rechaza la credencial solo con ${mode}`, () => {
+      const r = runChild(mode);
+      assert.equal(r.passThrough.web.status, 404);
+      assert.deepEqual(r.after.web, { status: 401, code: 'SESSION_INVALID', cleared: webCleared });
+      assert.deepEqual(r.after.desktop, { status: 401, code: 'SESSION_INVALID', cleared: false });
+    });
+  }
+
+  test('sin ninguna de las dos comprobaciones, la credencial revocada llega al router', () => {
+    const r = runChild('none');
     assert.equal(r.after.desktop.status, 404);
     assert.equal(r.after.web.status, 404);
   });

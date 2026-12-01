@@ -1,14 +1,22 @@
 'use strict';
 
-// M7.5n-n4a-r. (R1) Con autoridad `postgres`, tomar el arranque del núcleo sin el escritor de sesiones del cutover falla
-// cerrado (IDENTITY_WRITER_REQUIRED); en json sin PostgreSQL se conserva el comportamiento previo. (R3) El emisor de
-// sesiones no entrega el token si el COMMIT de esa sesión falla: propaga el fallo antes de que nadie construya la
-// respuesta. Proceso propio: la autoridad se lee de process.env.
+// M7.5n-n4a-r y E2. (R1) Con autoridad `postgres`, tomar el arranque del núcleo sin el puerto de sesiones del cutover, o
+// con el adaptador JSON, falla cerrado (SESSION_AUTHORITY_REQUIRED). En json sin PostgreSQL se usa el adaptador JSON.
+// (R3) El emisor solo entrega el token después de confirmarlo. Cualquier fallo, incluido un COMMIT indeterminado, llega
+// como SESSION_AUTHORITY_UNAVAILABLE y sin token. Proceso propio: la autoridad se lee de process.env.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createGuardContext } = require('../account-route-guards');
 const { prepareCloudBoot, takeCloudBoot, REQUIRED_PRODUCTION_ENTRIES } = require('../cloud-boot');
-const { createAuthSessionIssuer } = require('../identity-store');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { sha256String } = require('../auth-helpers');
+const { createJsonSessionPort } = require('../identity-sessions-json');
+const { createSessionAuthority, SESSION_OPERATIONS, SESSION_TTL_MS } = require('../session-authority');
+const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
+
+const pgSessions = () => createSessionAuthority(createMemorySessionPort());
 
 function withEnv(values, fn) {
   const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
@@ -35,60 +43,62 @@ const fullGuards = () => {
   return guards;
 };
 
-const WRITER_REQUIRED = error => error?.code === 'IDENTITY_WRITER_REQUIRED'
-  && /server-core requires writeIdentitySession .*authority=postgres/.test(error.message);
+const PORT_REQUIRED = error => error?.code === 'SESSION_AUTHORITY_REQUIRED'
+  && /server-core requires the PostgreSQL session authority .*authority=postgres/.test(error.message);
 
-test('R1: authority=postgres sin escritor de sesiones -> el núcleo no arranca (IDENTITY_WRITER_REQUIRED)', () => {
+test('R1: authority=postgres sin puerto de sesiones de PG -> el núcleo no arranca (SESSION_AUTHORITY_REQUIRED)', () => {
+  const json = createSessionAuthority(createJsonSessionPort({ dataDir: os.tmpdir() }));
+  const incomplete = SESSION_OPERATIONS.map(name => ({ ...pgSessions(), [name]: undefined }));
   for (const authority of ['postgres', ' Postgres ']) {
     for (const nodeEnv of [undefined, 'production']) {
-      for (const writeIdentitySession of [undefined, null, {}, 'commit']) {
+      for (const sessions of [undefined, null, {}, 'commit', json, ...incomplete]) {
         withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: authority, NODE_ENV: nodeEnv }, () => {
-          prepareCloudBoot({ guards: fullGuards(), writeIdentitySession });
-          assert.throws(takeCloudBoot, WRITER_REQUIRED, `${authority}/${nodeEnv}/${typeof writeIdentitySession}`);
+          prepareCloudBoot({ guards: fullGuards(), sessions });
+          assert.throws(takeCloudBoot, PORT_REQUIRED, `${authority}/${nodeEnv}/${typeof sessions}`);
         });
       }
     }
     // Sin arranque preparado (fuera de producción) tampoco se entrega un contexto vacío con autoridad postgres.
     withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: authority, NODE_ENV: undefined }, () => {
-      assert.throws(() => quiet(takeCloudBoot), WRITER_REQUIRED);
+      assert.throws(() => quiet(takeCloudBoot), PORT_REQUIRED);
     });
   }
 });
 
-test('R1: authority=postgres con escritor -> entrega el contexto con ese escritor', () => {
-  const writeIdentitySession = () => Promise.resolve();
+test('R1: authority=postgres con el puerto -> entrega el contexto con ese puerto', () => {
+  const sessions = pgSessions();
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders: async () => {}, writeIdentityVault: async () => {}, writeIdentityInstallations: async () => {} });
+    prepareCloudBoot({ guards, sessions, writeIdentityProviders: async () => {}, writeIdentityVault: async () => {}, writeIdentityInstallations: async () => {} });
     const boot = takeCloudBoot();
     assert.equal(boot.guards, guards);
-    assert.equal(boot.writeIdentitySession, writeIdentitySession);
+    assert.equal(boot.sessions, sessions);
   });
 });
 
 test('authority=postgres exige también el escritor de proveedores', () => {
-  const writeIdentitySession = async () => {};
+  const sessions = pgSessions();
   const writeIdentityProviders = async () => {};
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, writeIdentitySession });
+    prepareCloudBoot({ guards, sessions });
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
       && /requires writeIdentityProviders .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault: async () => {}, writeIdentityInstallations: async () => {} });
+    prepareCloudBoot({ guards, sessions, writeIdentityProviders, writeIdentityVault: async () => {}, writeIdentityInstallations: async () => {} });
     assert.equal(takeCloudBoot().writeIdentityProviders, writeIdentityProviders);
   });
 });
 
 test('authority=postgres exige también el escritor de vaults', () => {
-  const writeIdentitySession = async () => {};
+  const sessions = pgSessions();
   const writeIdentityProviders = async () => {};
   const writeIdentityVault = async () => {};
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders });
+    prepareCloudBoot({ guards, sessions, writeIdentityProviders });
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
       && /requires writeIdentityVault .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, writeIdentitySession, writeIdentityProviders, writeIdentityVault, writeIdentityInstallations: async () => {} });
+    prepareCloudBoot({ guards, sessions, writeIdentityProviders, writeIdentityVault, writeIdentityInstallations: async () => {} });
     assert.equal(takeCloudBoot().writeIdentityVault, writeIdentityVault);
   });
 });
@@ -97,7 +107,7 @@ test('authority=postgres exige también el escritor de instalaciones', () => {
   const write = async () => {};
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const writers = {
-      guards: fullGuards(), writeIdentitySession: write, writeIdentityProviders: write, writeIdentityVault: write,
+      guards: fullGuards(), sessions: pgSessions(), writeIdentityProviders: write, writeIdentityVault: write,
     };
     prepareCloudBoot(writers);
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
@@ -107,61 +117,119 @@ test('authority=postgres exige también el escritor de instalaciones', () => {
   });
 });
 
-test('R1: json sin PostgreSQL sin escritor -> igual que antes (contexto preparado o vacío con aviso)', () => {
+test('R1: json sin PostgreSQL sin puerto -> adaptador JSON (contexto preparado o vacío con aviso)', () => {
   for (const authority of [undefined, 'json']) {
     withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: authority, NODE_ENV: undefined }, () => {
       const guards = createGuardContext();
       prepareCloudBoot({ guards });
       const boot = takeCloudBoot();
       assert.equal(boot.guards, guards);
-      assert.equal(boot.writeIdentitySession, undefined);
+      assert.ok(boot.sessions.json);
       const empty = quiet(takeCloudBoot);
       assert.equal(empty.catalog, undefined);
-      assert.equal(empty.writeIdentitySession, undefined);
+      assert.ok(empty.sessions.json);
     });
   }
 });
 
-function issuer(writeIdentitySession) {
-  const authSessions = new Map();
-  const saves = [];
-  const createAuthSession = createAuthSessionIssuer({
-    authSessions,
-    sessionKey: token => `hash:${token}`,
-    saveAuthData: commit => { saves.push(commit); return commit ? commit() : undefined; },
-    writeIdentitySession,
-    ttlMs: 60_000,
-  });
-  return { createAuthSession, authSessions, saves };
-}
-
-test('R3: COMMIT de la sesión que falla -> createAuthSession rechaza y no entrega el token', async () => {
-  const commitError = new Error('PostgreSQL control-plane durability failed during auth snapshot delta: COMMIT failed');
-  const written = [];
-  const { createAuthSession, saves } = issuer(hash => { written.push(hash); return Promise.reject(commitError); });
-  let delivered;
-  await assert.rejects(createAuthSession('usr_1').then(token => { delivered = token; }), error => error === commitError);
-  assert.equal(delivered, undefined, 'el token no debe llegar al llamante si el COMMIT falla');
-  assert.equal(saves.length, 1);
-  assert.equal(written.length, 1);
+test('R3: un fallo al emitir -> sin token. Solo SESSION_INVALID conserva su código', async () => {
+  for (const [code, expected] of [
+    ['IDENTITY_COMMIT_INDETERMINATE', 'SESSION_AUTHORITY_UNAVAILABLE'], ['IDENTITY_TX_TIMEOUT', 'SESSION_AUTHORITY_UNAVAILABLE'],
+    ['ECONNREFUSED', 'SESSION_AUTHORITY_UNAVAILABLE'], ['SESSION_INVALID', 'SESSION_INVALID'],
+  ]) {
+    const port = createMemorySessionPort();
+    port.before.issue = async () => { throw Object.assign(new Error('detalle interno'), { code }); };
+    let delivered;
+    await assert.rejects(createSessionAuthority(port).issue({ userId: 'usr_1' }).then(token => { delivered = token; }),
+      { code: expected, message: expected });
+    assert.equal(delivered, undefined);
+  }
 });
 
-test('R3: COMMIT correcto -> entrega el token tras el COMMIT; json sin escritor -> token síncrono', async () => {
-  let release;
-  const committed = new Promise(resolve => { release = resolve; });
-  const written = [];
-  const { createAuthSession, authSessions } = issuer(hash => { written.push(hash); return committed; });
-  let delivered;
-  const pending = createAuthSession('usr_1').then(token => { delivered = token; return token; });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(delivered, undefined, 'no se entrega antes del COMMIT');
-  release();
-  const token = await pending;
-  assert.equal(written[0], `hash:${token}`);
-  assert.equal(authSessions.get(`hash:${token}`).userId, 'usr_1');
+test('un error de la autoridad nunca equivale a «sin sesión»; las listas locales solo rechazan', async () => {
+  const port = createMemorySessionPort();
+  const sessions = createSessionAuthority(port);
+  const hash = sha256String(await sessions.issue({ userId: 'usr_1' }));
+  for (const [operation, input] of [['resolve', hash], ['list', 'usr_1'], ['revoke', { userId: 'usr_1', sessionHash: hash }], ['revokeAll', { userId: 'usr_1' }]]) {
+    port.before[operation] = async () => { throw new Error('pg down'); };
+    await assert.rejects(sessions[operation](input), { code: 'SESSION_AUTHORITY_UNAVAILABLE' }, operation);
+    delete port.before[operation];
+  }
+  assert.equal((await sessions.resolve(hash)).user_id, 'usr_1', 'los fallos no cambian la sesión');
 
-  const json = issuer(undefined);
-  const syncToken = json.createAuthSession('usr_2');
-  assert.equal(typeof syncToken, 'string');
-  assert.deepEqual(json.saves, [undefined]);
+  // Las listas se leen después de la respuesta: una revocación local simultánea también rechaza.
+  const revoked = new Set();
+  sessions.rejectWhen(value => revoked.has(value));
+  sessions.rejectWhen((_value, userId) => userId === 'usr_deleted');
+  port.before.resolve = async () => { revoked.add(hash); };
+  assert.equal(await sessions.resolve(hash), null);
+  const deleted = sha256String(await sessions.issue({ userId: 'usr_deleted' }));
+  assert.equal(await sessions.resolve(deleted), null);
+  // Lo que no está en la autoridad no pasa aunque ninguna lista lo rechace.
+  assert.equal(await sessions.resolve(sha256String('unknown')), null);
+});
+
+test('una revocación avisa a los streams del usuario, incluso si su COMMIT es indeterminado', async () => {
+  const port = createMemorySessionPort();
+  const sessions = createSessionAuthority(port);
+  const notified = [];
+  const unwatch = sessions.watchRevocations(userId => notified.push(userId));
+  await sessions.revoke({ userId: 'usr_1', sessionHash: 'x' });
+  port.before.revokeAll = async () => { throw Object.assign(new Error(), { code: 'IDENTITY_COMMIT_INDETERMINATE' }); };
+  await assert.rejects(sessions.revokeAll({ userId: 'usr_2' }));
+  sessions.notifyRevoked('usr_3');
+  unwatch();
+  sessions.notifyRevoked('usr_4');
+  assert.deepEqual(notified, ['usr_1', 'usr_2', 'usr_3']);
+});
+
+test('adaptador JSON: conserva el formato del archivo, revoca capacidades y guarda antes de entregar', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-json-sessions-'));
+  const file = path.join(dataDir, 'accounts-data.json');
+  const users = [{ id: 'usr_1', username: 'one#0001', usernameSource: 'beatgaler', email: 'one@example.test' }];
+  const now = 1_800_000_000_000;
+  const revoked = [];
+  let store = { async revokeAuthSession(input) { revoked.push(input); } };
+  try {
+    const port = createJsonSessionPort({ dataDir, now: () => now, getCapabilityStore: () => store });
+    const old = { userId: 'usr_1', createdAt: 1, expiresAt: now + 5 };
+    port.json.load({ old, expired: { ...old, expiresAt: now } });
+    let saves = 0;
+    const save = () => {
+      saves += 1;
+      fs.writeFileSync(file, JSON.stringify({ users, sessions: port.json.records() }, null, 2));
+    };
+    port.json.onChange(save);
+    save();
+
+    const token = await port.issue({ userId: 'usr_1' });
+    const hash = sha256String(token);
+    assert.equal(saves, 2);
+    assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify({
+      users, sessions: { old, [hash]: { userId: 'usr_1', createdAt: now, expiresAt: now + SESSION_TTL_MS } },
+    }, null, 2));
+    const row = await port.resolve(hash);
+    assert.deepEqual([row.user_id, row.username, row.username_source, row.email, row.expires_at.getTime()],
+      ['usr_1', 'one#0001', 'beatgaler', 'one@example.test', now + SESSION_TTL_MS]);
+    assert.deepEqual((await port.list('usr_1')).map(item => item.session_key_hash), [hash, 'old']);
+    await assert.rejects(port.issue({ userId: 'usr_1', isPasswordOverrideCurrent: () => false }), { code: 'SESSION_INVALID' });
+    assert.equal(saves, 2, 'una clave sustituida no guarda ninguna sesión');
+
+    // Una sesión ajena no se revoca. Si falla el almacén de capacidades, la propia se conserva.
+    assert.equal(await port.revoke({ userId: 'usr_2', sessionHash: hash }), 0);
+    store = null;
+    await assert.rejects(port.revoke({ userId: 'usr_1', sessionHash: hash }), { code: 'DIRECT_CAPABILITY_REVOKE_FAILED' });
+    assert.ok(await port.resolve(hash));
+    store = { async revokeAuthSession(input) { revoked.push(input); } };
+    assert.equal(await port.revoke({ userId: 'usr_1', sessionHash: hash }), 1);
+    assert.equal(await port.resolve(hash), null);
+    assert.equal(await port.revokeAll({ userId: 'usr_1', exceptHash: 'old' }), 0);
+    assert.equal(await port.revokeAll({ userId: 'usr_1' }), 1);
+    assert.deepEqual(revoked, [
+      { authSessionHash: hash, reason: 'session_revoke_one' }, { authSessionHash: 'old', reason: 'session_revoke_all' },
+    ]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).sessions, {});
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

@@ -1,14 +1,14 @@
 'use strict';
 
 // M7.4-char: comportamiento del almacén de identidad con PostgreSQL y dos procesos Cloud (se ejecuta con el PG efímero).
-// Fija lo que M7.4 no puede cambiar sin decisión: qué ve cada proceso, quién decide la validez y que la respuesta
-// no sale antes de confirmar la escritura. Complementa M7.1e/f (accounts-*-postgres.integration.cjs), sin repetirlas.
+// Fija qué ve cada proceso (E2: las sesiones salen de PG en cada petición; las cuentas siguen siendo locales hasta E5),
+// quién decide la validez y que la respuesta no sale antes de confirmar la escritura. Complementa M7.1e/f (accounts-*-postgres.integration.cjs), sin repetirlas.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { emailHash } = require('../email-verification-authority');
 const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
-test('M7.4-char: sesión vencida en PostgreSQL: PostgreSQL decide aunque el proceso la crea vigente', async () => {
+test('M7.4-char: sesión vencida en PostgreSQL: PostgreSQL decide antes y después de reiniciar', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'm74-expiry', 1);
     const a = await start('a');
@@ -16,23 +16,22 @@ test('M7.4-char: sesión vencida en PostgreSQL: PostgreSQL decide aunque el proc
     await a.post('sessions', {}, token);
     await pool.query("UPDATE auth_sessions SET created_at=now()-interval '2 seconds',expires_at=now()-interval '1 second' WHERE session_key_hash=$1", [sha256(token)]);
     const rejected = await a.post('sessions', {}, token, 401);
-    assert.equal(rejected.code, 'SESSION_REVOKED');
-    // Tras el reinicio la sesión vencida ya no entra en el almacén del proceso.
+    assert.equal(rejected.code, 'SESSION_INVALID');
     await a.stop();
     const restarted = await start('a');
-    assert.equal((await restarted.post('sessions', {}, token, 401)).code, 'SESSION_EXPIRED');
+    assert.equal((await restarted.post('sessions', {}, token, 401)).code, 'SESSION_INVALID');
   });
 });
 
-test('M7.4-char: el almacén es local a cada proceso: sesión y usuario ajenos solo se ven tras reiniciar', async () => {
+test('M7.4-char: la sesión ajena se ve al instante; el usuario ajeno, solo tras reiniciar (hasta E5)', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const known = await seedAccount(pool, 'm74-known', 2);
     const a = await start('a');
     const b = await start('b');
-    // Sesión emitida por A y presentada a B: PostgreSQL la tiene, el almacén de B no.
+    // Sesión emitida por A y presentada a B: PostgreSQL decide.
     const tokenA = await signIn(a, known);
     assert.deepEqual(await sessionHashes(pool, known), [sha256(tokenA)]);
-    assert.equal((await b.post('sessions', {}, tokenA, 401)).code, 'SESSION_EXPIRED');
+    assert.ok((await b.post('sessions', {}, tokenA)).sessions.some(session => session.current));
     assert.ok((await a.post('sessions', {}, tokenA)).sessions.some(session => session.current));
 
     // Usuario creado en PostgreSQL con los procesos ya en marcha: ninguno lo conoce hasta reiniciar.

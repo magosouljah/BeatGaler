@@ -3,6 +3,7 @@
 const { buildLegacyRows } = require('./legacy-import-executor');
 const { encryptSecretForStorage, decryptSecretFromStorage } = require('./secret-envelope');
 const { normalizeSecretKeyring } = require('./secret-keyring');
+const { PASSWORD_HASH_ALGORITHM } = require('./password-kdf');
 
 const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
 const CUTOVER_ID = 'legacy-json-v1';
@@ -132,6 +133,10 @@ async function loadAuthSnapshot(pool, cryptoConfig) {
       ...(row.username_source ? { usernameSource: row.username_source } : {}),
       ...(row.email ? { email: row.email } : {}),
       ...(row.password_hash ? { passwordHash: row.password_hash, passwordSalt: row.password_salt } : {}),
+      // Session issue compares the whole stored credential, including labels other than the one written by this code.
+      ...(row.password_hash_algorithm && row.password_hash_algorithm !== PASSWORD_HASH_ALGORITHM
+        ? { passwordHashAlgorithm: row.password_hash_algorithm }
+        : {}),
       createdAt: toMs(row.created_at) || 0,
       ...(providersByUser.has(row.id) ? { providers: providersByUser.get(row.id) } : {}),
       ...(mfaByUser.has(row.id) ? { mfaSecret: mfaByUser.get(row.id) } : {}),

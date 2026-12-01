@@ -11,6 +11,8 @@ const { STATE_DIR, assertProductionStateDir } = require("./state-dir");
 const { installDirectCapabilityBoundary } = require("./direct-capability-boundary");
 const { installSensitiveAuthCapabilityRevocation } = require("./sensitive-auth-capability-revocation");
 const { installSessionSecurity } = require("./session-security");
+const { createSessionAuthority } = require("./session-authority");
+const { createJsonSessionPort } = require("./identity-sessions-json");
 const { installAccountLifecycle } = require("./account-lifecycle");
 const { createPostgresAccountTombstones } = require("./account-tombstones");
 const { installAuthPublicRegistrationHardening } = require("./auth-public-registration-hardening");
@@ -108,9 +110,15 @@ async function start() {
     }
   }
   const cutover = await prepareControlPlaneCutover({ pool, env: getRuntimeEnv() });
+  let directCapabilities = null;
+  // With PostgreSQL authority, the consumers reject the JSON adapter at startup (identity-reader-guard).
+  const sessions = createSessionAuthority(cutover.identitySessions || createJsonSessionPort({
+    dataDir: STATE_DIR,
+    getCapabilityStore: () => directCapabilities?.store || null,
+  }));
   prepareCloudBoot({
     guards: guardContext,
-    writeIdentitySession: cutover.writeIdentitySession,
+    sessions,
     writeIdentityProviders: cutover.writeIdentityProviders,
     writeIdentityVault: cutover.writeIdentityVault,
     writeIdentityInstallations: cutover.writeIdentityInstallations,
@@ -194,7 +202,6 @@ async function start() {
     });
   }
 
-  let directCapabilities = null;
   // Install these boundaries before lifecycle/containment wrappers so a public
   // register request can never fall through to the legacy create+provision path.
   installAuthPublicRegistrationHardening(guardContext, {
@@ -225,6 +232,7 @@ async function start() {
     pool,
     postgresAuthority: cutover.authority === 'postgres',
     getCapabilityStore: () => directCapabilities?.store || null,
+    sessions,
     // X111: con autoridad postgres la lápida de cuenta borrada es durable y compartida entre procesos.
     tombstones: pool && cutover.authority === 'postgres' ? createPostgresAccountTombstones(pool) : null,
   });
@@ -264,15 +272,9 @@ async function start() {
   // Sensitive legacy mutations are contained before provider reauth wraps the
   // OAuth routes, so purpose=reauth can still reach the D8 coordinator.
   installSensitiveAuthContainment(guardContext, accountLifecycle, { pool });
-  applyD8RoResolutions(guardContext, accountLifecycle, { env: getRuntimeEnv() });
+  applyD8RoResolutions(guardContext, accountLifecycle, { env: getRuntimeEnv(), sessions });
   // Configure the remaining entries before server-core mounts the guard table.
-  installSessionSecurity(guardContext, {
-    express,
-    dataDir: STATE_DIR,
-    readIdentity: cutover.readIdentity,
-    pool,
-    getCapabilityStore: () => directCapabilities?.store || null,
-  });
+  installSessionSecurity(guardContext, { express, dataDir: STATE_DIR, sessions });
   installLifecycleRequestGuard(guardContext, accountLifecycle);
   installHttpContainment(guardContext, { dataDir: STATE_DIR, readIdentity: cutover.readIdentity, installationClaimCoordinator, env: getRuntimeEnv() });
   directCapabilities = installDirectCapabilityBoundary(guardContext, { pool, env: getRuntimeEnv() });

@@ -51,14 +51,9 @@ const {
   };
 
   const delta = authSnapshotDelta(previous, current);
-  assert.deepEqual(delta.removed_sessions, ['s1']);
   assert.equal(delta.removed_mfa.length, 1);
-  assert.equal(delta.current.sessions.some(row => row.session_key_hash === 's3'), true);
-
-  // A session created by another process is absent from both this
-  // process's previous and current snapshots, so it can never appear in the
-  // removal lists.
-  assert.equal(delta.removed_sessions.includes('foreign-session'), false);
+  // PostgreSQL is the authority for sessions, so the delta cannot calculate session removals.
+  assert.deepEqual(Object.keys(delta).sort(), ['current', 'previous', 'removed_mfa']);
 }
 
 // A stale process adding a session must not restore an email or provider that

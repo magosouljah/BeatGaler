@@ -43,7 +43,7 @@ async function verifyReboot(fixture) {
     const active = json(await post(send, 'sessions', {}, fixture.activeToken), 200);
     assert.equal(active.sessions.find(session => session.current)?.id, fixture.activeSessionId);
     const revoked = json(await post(send, 'sessions', {}, fixture.revokedToken), 401);
-    assert.equal(revoked.code, 'SESSION_REVOKED');
+    assert.equal(revoked.code, 'SESSION_INVALID');
 
     // El snapshot de cuentas tiene todavía el hash anterior al reset.
     assert.equal(json(await login(send, account.password), 401).error, 'Invalid email or password.');

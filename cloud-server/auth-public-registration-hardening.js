@@ -313,6 +313,8 @@ function installAuthPublicRegistrationHardening(ctx, {
       if (status >= 500 && String(payload?.error || '') === 'Public registration is temporarily unavailable.') {
         return originalJson(payload);
       }
+      // Fixed body: clients must be able to distinguish an unavailable authority from a rejected session.
+      if (status === 503 && payload?.code === 'SESSION_AUTHORITY_UNAVAILABLE') return originalJson(payload);
       if (status >= 500 || authErrorLooksInternal(payload?.error)) {
         const requestId = String(req?.beatgalerRequestId || '');
         return originalJson({

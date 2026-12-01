@@ -32,14 +32,14 @@ test('M7.1e: login, sesión y lifecycle con revocación PostgreSQL desde otro pr
 
     const revoked = await b.post('sessions/revoke', { session_id: sessionA.id }, tokenB);
     assert.deepEqual(revoked, { ok: true, revoked_session_id: sessionA.id, current_revoked: false });
-    assert.equal((await a.post('sessions', {}, tokenA, 401)).code, 'SESSION_REVOKED');
+    assert.equal((await a.post('sessions', {}, tokenA, 401)).code, 'SESSION_INVALID');
     assert.deepEqual(await sessionHashes(pool, account), [sha256(tokenB)]);
 
     const anotherTokenB = await signIn(b, account);
     const all = await b.post('sessions/revoke-all', {}, tokenB);
     assert.deepEqual(all, { ok: true, revoked_count: 2, current_revoked: true });
     for (const token of [tokenB, anotherTokenB]) {
-      assert.equal((await b.post('sessions', {}, token, 401)).code, 'SESSION_REVOKED');
+      assert.equal((await b.post('sessions', {}, token, 401)).code, 'SESSION_INVALID');
     }
     assert.deepEqual(await sessionHashes(pool, account), []);
   }, { characterizeMultipleClouds: true });
@@ -91,4 +91,88 @@ test('M7.1e: cambio escalonado de email con reenvío, rotación del código y re
     const newSession = await signIn(cloud, account, { email });
     assert.equal((await cloud.post('lifecycle/status', {}, newSession)).email_verified, true);
   });
+});
+
+test('E2b: dos Cloud ven al instante emisión, logout y revoke-all; reinicio, lápida y ticket SSE dependen de PostgreSQL', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const account = await seedAccount(pool, 'pg-e2b', 3);
+    const deleted = await seedAccount(pool, 'pg-e2b-deleted', 4);
+    // Registra cada sentencia que escribe auth_sessions durante todo el caso.
+    await pool.query(`CREATE TABLE e2b_session_writes (op text, sql text);
+      CREATE FUNCTION e2b_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN INSERT INTO e2b_session_writes VALUES (TG_OP, current_query()); RETURN NULL; END $$;
+      CREATE TRIGGER e2b_audit AFTER INSERT OR UPDATE OR DELETE ON auth_sessions FOR EACH STATEMENT EXECUTE FUNCTION e2b_audit()`);
+    const a = await start('a');
+    const b = await start('b');
+    const current = async (cloud, token) => (await cloud.post('sessions', {}, token)).sessions.filter(session => session.current).length;
+    const rejected = async (cloud, token) => assert.equal((await cloud.post('sessions', {}, token, 401)).code, 'SESSION_INVALID');
+    const events = (cloud, token, ticket) => fetch(`http://127.0.0.1:${cloud.port}/events${ticket ? `?${new URLSearchParams({ ticket, beatgalerUserId: account.installation })}` : '/ticket'}`, {
+      method: ticket ? 'GET' : 'POST', signal: AbortSignal.timeout(15_000),
+      ...(!ticket && {
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ beatgalerUserId: account.installation }),
+      }),
+    });
+
+    // Emisión y logout: B no conocía la sesión, pero se aplican en su siguiente petición.
+    const first = await signIn(a, account);
+    assert.equal(await current(b, first), 1);
+    await b.post('logout', {}, first);
+    await rejected(a, first);
+    // Una escritura heredada de A no la revive.
+    const second = await signIn(a, account);
+    await a.post('mfa/setup', {}, second);
+    await rejected(a, first);
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(second)]);
+
+    // Ticket emitido por A y sesión revocada en B: el canje en A falla, el stream abierto en B se cierra y el ticket no se reutiliza.
+    const ticketResponse = await events(a, second);
+    assert.equal(ticketResponse.status, 200);
+    const { ticket } = await ticketResponse.json();
+    // La instalación se vinculó en A; B emite su propio ticket después de volver a vincularla.
+    await b.post('session', { beatgalerUserId: account.installation }, second);
+    const streamTicket = (await (await events(b, second)).json()).ticket;
+    const stream = await events(b, null, streamTicket);
+    assert.equal(stream.status, 200);
+    const third = await signIn(b, account);
+    await b.post('sessions/revoke-all', {}, third);
+    assert.match(await stream.text(), /event: ready/, 'el stream termina al revocar en su proceso');
+    const redeemed = await events(a, null, ticket);
+    assert.equal(redeemed.status, 401);
+    assert.equal((await redeemed.json()).code, 'SESSION_INVALID');
+    assert.equal((await events(a, null, ticket)).status, 401);
+    for (const token of [second, third]) for (const cloud of [a, b]) await rejected(cloud, token);
+
+    // Reinicio: siguen vigentes solo las sesiones de PG.
+    const kept = await signIn(b, account);
+    await a.stop();
+    const restarted = await start('a');
+    assert.equal(await current(restarted, kept), 1);
+    for (const token of [first, second, third]) await rejected(restarted, token);
+
+    // Cuenta borrada en B: A rechaza su sesión y nadie puede volver a entrar.
+    const doomed = await signIn(restarted, deleted);
+    const { reauth_token: proof } = await b.post('reauth', { password }, doomed);
+    assert.equal((await b.post('account/delete', { reauthToken: proof }, doomed)).deleted, true);
+    await rejected(restarted, doomed);
+    for (const cloud of [restarted, b]) await login(cloud, deleted, { status: 401 });
+    // Una fila con lápida no autoriza.
+    await pool.query("INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at) VALUES($1,$2,now(),now()+interval '1 hour')", [sha256('e2b-forged'), deleted.id]);
+    await rejected(b, 'e2b-forged');
+    await pool.query('DELETE FROM auth_sessions WHERE session_key_hash=$1', [sha256('e2b-forged')]);
+
+    const { rows } = await pool.query('SELECT DISTINCT op, sql FROM e2b_session_writes');
+    const allowed = [
+      /^INSERT INTO auth_sessions \(session_key_hash, user_id, created_at, expires_at\)\s+VALUES \(\$1, \$2, statement_timestamp\(\)/,
+      /^DELETE FROM auth_sessions WHERE user_id = \$1 AND session_key_hash = \$2$/,
+      /^DELETE FROM auth_sessions\s+WHERE user_id = \$1 AND session_key_hash IS DISTINCT FROM \$2$/,
+      // Borrado de cuenta, reset y correo: flujo heredado hasta E5.
+      /^DELETE FROM auth_sessions WHERE user_id=\$1$/,
+      // Escrituras de esta prueba.
+      /^INSERT INTO auth_sessions\(session_key_hash,user_id,created_at,expires_at\) VALUES\(\$1,\$2,now\(\),now\(\)/,
+      /^DELETE FROM auth_sessions WHERE session_key_hash=\$1$/,
+    ];
+    for (const { sql } of rows) assert.ok(allowed.some(pattern => pattern.test(sql.trim())), `escritor inesperado de auth_sessions: ${sql}`);
+    assert.deepEqual([...new Set(rows.map(row => row.op))].sort(), ['DELETE', 'INSERT']);
+  }, { characterizeMultipleClouds: true });
 });

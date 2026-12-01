@@ -80,7 +80,9 @@ test('las guardas globales y por ruta respetan el orden efectivo de la tabla en 
       const expected = {
         '/auth/login': ['decorateSessionResponse', 'guardLoginInstallation', 'bindSessionOnSuccess', 'enforceDurableAuthAbuse', 'middleware'],
         '/auth/register': ['decorateSessionResponse', 'registrationGate', 'guardRegisterInstallation', 'bindSessionOnSuccess', 'enforceDurableAuthAbuse', 'middleware'],
-        '/auth/logout': ['decorateSessionResponse', 'logoutSession', 'revokeAuthOnSuccessResponse', 'revokeBeforeMutation'],
+        '/auth/logout': ['decorateSessionResponse', 'logoutSession'],
+        // Logout revoca las capacidades en el COMMIT de la sesión. El cambio de clave conserva las guardas heredadas hasta E5.
+        '/auth/password/change': ['decorateSessionResponse', 'revokeAuthOnSuccessResponse', 'revokeBeforeMutation', 'enforceDurableAuthAbuse', 'middleware'],
       };
       const routes = postRoutes(app);
       for (const [path, guards] of Object.entries(expected)) {
@@ -149,7 +151,6 @@ test('las guardas globales y por ruta respetan el orden efectivo de la tabla en 
       const replay = await send('GET', callbackPath);
       assert.doesNotMatch(replay.data, /BeatGaler reauthentication failed/, 'el flujo D8 queda consumido');
 
-      lifecycle._test.revokedSessionHashes.add(createHash('sha256').update(token).digest('hex'));
       const headers = { ...browser, cookie };
 
       const deniedBySession = await send('POST', '/auth/lifecycle/status', { headers });
@@ -157,9 +158,13 @@ test('las guardas globales y por ruta respetan el orden efectivo de la tabla en 
       assert.equal(JSON.parse(deniedBySession.data).code, 'CSRF_REQUIRED');
       assert.equal(deniedBySession.headers['cache-control'], 'no-store', 'las cabeceras preceden a sesión');
 
-      const deniedByLifecycle = await send('GET', '/plans/me', { headers });
-      assert.equal(deniedByLifecycle.status, 401, 'sesión normaliza la cookie antes de que ciclo de vida la rechace');
-      assert.equal(JSON.parse(deniedByLifecycle.data).code, 'SESSION_REQUIRED');
+      // La sesión debe estar vigente antes de comprobar CSRF: tras revocarla, el mismo POST ya no responde CSRF_REQUIRED.
+      lifecycle._test.revokedSessionHashes.add(createHash('sha256').update(token).digest('hex'));
+      for (const [method, url] of [['POST', '/auth/lifecycle/status'], ['GET', '/plans/me']]) {
+        const denied = await send(method, url, { headers });
+        assert.equal(denied.status, 401, `${url}: ${denied.data}`);
+        assert.equal(JSON.parse(denied.data).code, 'SESSION_INVALID');
+      }
     }, {
       prepare() {
         const accountLifecycle = require('../account-lifecycle');

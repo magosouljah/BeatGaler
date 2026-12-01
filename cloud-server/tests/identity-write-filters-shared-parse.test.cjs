@@ -115,6 +115,15 @@ const { readIdentity } = installLegacyJsonCompatibility({
   initialAuth: initial,
   initialPersistent: {},
 });
+// Con autoridad PG, auth_sessions (no el índice virtual) dice qué hashes revoca el ciclo de vida.
+const pool = {
+  async query(sql, [userId]) {
+    const rows = sql.startsWith('SELECT session_key_hash FROM auth_sessions')
+      ? Object.entries(current().sessions).filter(([, s]) => s.userId === userId).map(([hash]) => ({ session_key_hash: hash }))
+      : [];
+    return { rows };
+  },
+};
 const express = { application: {}, json: () => (_req, _res, next) => next() };
 const ctx = createGuardContext();
 installAuthPublicRegistrationHardening(ctx, {
@@ -124,6 +133,7 @@ installAuthPublicRegistrationHardening(ctx, {
 const life = installAccountLifecycle(ctx, {
   express,
   readIdentity,
+  pool,
   postgresAuthority: true,
   dataDir: dir, env: {}, now: () => NOW,
   getCapabilityStore: () => ({ async revokeAuthSession() {} }),

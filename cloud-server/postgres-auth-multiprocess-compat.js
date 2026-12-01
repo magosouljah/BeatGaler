@@ -9,7 +9,7 @@ const {
 const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
 
 function clone(value) {
-  return JSON.parse(JSON.stringify(value || { users: [], sessions: {} }));
+  return JSON.parse(JSON.stringify(value || { users: [] }));
 }
 
 function setOf(rows, key) {
@@ -37,7 +37,7 @@ function cachedRowJson(row) {
 }
 
 function legacyRows(auth) {
-  return buildLegacyRows(auth || { users: [], sessions: {} }, { includeEntitlements: false, includeProviders: false });
+  return buildLegacyRows(auth || { users: [] }, { includeEntitlements: false, includeProviders: false });
 }
 
 function changedColumns(previous, current, columns) {
@@ -49,7 +49,6 @@ function authSnapshotDelta(previousAuth, currentAuth, rows = {}) {
   const previous = rows.previous || legacyRows(previousAuth);
   const current = rows.current || legacyRows(currentAuth);
   return {
-    removed_sessions: removedKeys(previous.sessions, current.sessions, 'session_key_hash'),
     removed_mfa: removedKeys(previous.mfa, current.mfa, 'id'),
     previous,
     current,
@@ -85,7 +84,7 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
       await client.query(`UPDATE users SET ${columns.map((column, index) => `${column}=$${index + 2}`).join(',')},updated_at=now() WHERE id=$1`, [row.id, ...values]);
     }
 
-    // The identity store supplies session and provider writes explicitly. Sharing the transaction keeps
+    // The identity store supplies provider writes explicitly. Sharing the transaction keeps
     // the user FK, rollback and quarantine retry in their original order.
     if (options.writeIdentityRows) await options.writeIdentityRows(client);
 
@@ -106,10 +105,8 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
     : await flushDelta(pool, apply);
   return {
     users: rows.users.length,
-    sessions: rows.sessions.length,
     mfa: rows.mfa.length,
     vaults: rows.vaults.length,
-    removed_sessions: delta.removed_sessions.length,
     removed_mfa: delta.removed_mfa.length,
     quarantined,
   };

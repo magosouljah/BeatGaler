@@ -74,7 +74,6 @@ test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () =
       prepare(stateDir) {
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { createPostgresSessionWriter } = require('../identity-store');
         const { flushIdentityVaults } = require('../identity-vault-writer');
         const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
         const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
@@ -104,7 +103,6 @@ test('login espera el COMMIT del vault y MASTER espera fuera de SQL', async () =
           uninstall = bridge.install({
             fsModule: fs, runtime, authPath, initialAuth, initialPersistent: {},
             persistentPath: path.join(stateDir, 'cloud-data.json'),
-            saveIdentitySnapshot: createPostgresSessionWriter(runtime, initialAuth),
           });
           // La barrera global y la sesión durable podrían ocultar un await ausente en ensureUserStorage.
           express.response.send = function observedSend(body) {

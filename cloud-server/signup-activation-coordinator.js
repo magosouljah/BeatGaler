@@ -131,7 +131,7 @@ function createSignupActivationCoordinator({
   if (typeof getBridge !== 'function') throw new Error('Signup activation requires a server-core bridge resolver.');
   if (typeof flushAuthority !== 'function') throw new Error('Signup activation requires control-plane flush authority.');
 
-  async function activate({ signupId, continuationSecret } = {}) {
+  async function activateAccount({ signupId, continuationSecret } = {}) {
     const id = String(signupId || '').trim();
     const continuation = String(continuationSecret || '').trim();
     const initial = await service.status({ signupId: id, continuationSecret: continuation });
@@ -281,20 +281,12 @@ function createSignupActivationCoordinator({
 
       await service.setActivationState(id, 'ACTIVE', { userId });
       activeCommitted = true;
-
-      // Session issuance is deliberately after the durable ACTIVE transition.
-      // If only session delivery fails, the account stays ACTIVE and the user can
-      // retry verification or simply sign in with email + password.
-      const token = await bridge.createSession(userId);
-      await flushAuthority();
-      const account = await bridge.publicPayload(userId, token);
       return {
         status: 'ACTIVE',
         signup_pending: false,
         user_id: userId,
         username: userRef.username || null,
         storage_ready: Boolean(vaultRef.telegram_chat_id),
-        account,
       };
     } catch (error) {
       const code = errorCode(error);
@@ -311,6 +303,17 @@ function createSignupActivationCoordinator({
       try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]); } catch {}
       client.release();
     }
+  }
+
+  // Session issuance is deliberately after the durable ACTIVE transition and after releasing the activation and
+  // installation clients, because `issue` waits for legacy writes and acquires its own client. If only session
+  // delivery fails, the account stays ACTIVE and the user can retry verification or sign in with email and password.
+  async function activate(input) {
+    const result = await activateAccount(input);
+    if (result.signup_pending !== false) return result; // This attempt did not activate the account.
+    const bridge = getBridge();
+    const token = await bridge.createSession(result.user_id);
+    return { ...result, account: await bridge.publicPayload(result.user_id, token) };
   }
 
   return {

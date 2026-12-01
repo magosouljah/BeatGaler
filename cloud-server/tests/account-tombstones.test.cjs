@@ -10,19 +10,21 @@ const path = require('node:path');
 const { createAccountLifecycleRuntime } = require('../account-lifecycle');
 const { createPostgresAccountTombstones } = require('../account-tombstones');
 const { sha256String: sha256, accountsDataPath } = require('../auth-helpers');
+const { createSessionAuthority } = require('../session-authority');
+const { createMemorySessionPort, resolveRequest } = require('./helpers/session-fixtures.cjs');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-account-tombstones-'));
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 const token = 'x111-session-token';
 
-function runtimeWith(tombstones, { legacy = {} } = {}) {
+function runtimeWith(tombstones, { legacy = {}, sessions } = {}) {
   const dataDir = fs.mkdtempSync(path.join(root, 'state-'));
   fs.writeFileSync(accountsDataPath(dataDir), JSON.stringify({
     users: [{ id: 'u1', email: 'one@example.test' }, { id: 'u2', email: 'two@example.test' }],
     sessions: { [sha256(token)]: { userId: 'u1', expiresAt: Date.now() + 60_000 } },
   }));
   if (Object.keys(legacy).length) fs.writeFileSync(path.join(dataDir, 'account-lifecycle-state.json'), JSON.stringify({ tombstones: legacy }));
-  return createAccountLifecycleRuntime({ dataDir, env: {}, tombstones });
+  return createAccountLifecycleRuntime({ dataDir, env: {}, tombstones, sessions });
 }
 
 function gate(runtime, route, req) {
@@ -32,15 +34,28 @@ function gate(runtime, route, req) {
   });
 }
 
-test('la puerta refresca desde el almacén la sesión y el email de login antes de la comprobación local', async () => {
+test('la puerta refresca el email de login; el resolvedor compartido decide sobre el portador, sin otra consulta', async () => {
   const asked = [];
-  const runtime = runtimeWith({ async deletedAmong(ids) { asked.push(ids); return ['u1']; }, async record() {}, async listDeleted() { return []; } });
-  assert.deepEqual(await gate(runtime, '/auth/session', { headers: { authorization: 'Bearer ' + token } }), { next: true });
+  const port = createMemorySessionPort();
+  port.rows.set(sha256(token), { session_key_hash: sha256(token), user_id: 'u1', expires_at: new Date(Date.now() + 60_000) });
+  const sessions = createSessionAuthority(port);
+  const tombstones = { async deletedAmong(ids) { asked.push(ids); return ['u1']; }, async record() {}, async listDeleted() { return []; } };
+  const runtime = runtimeWith(tombstones, { sessions });
+  const bearer = () => ({ method: 'POST', path: '/auth/session', headers: { authorization: 'Bearer ' + token } });
+  const signed = await resolveRequest(bearer(), { dataDir: root, sessions });
+  assert.deepEqual(await gate(runtime, '/auth/session', signed), { next: true });
+  assert.deepEqual(asked, [], 'el resolvedor ya comprobó la lápida del portador');
+  assert.equal(runtime.api.session.sessionInfoFromRequest(signed).userId, 'u1');
+
+  assert.deepEqual(await gate(runtime, '/auth/login', { headers: {}, body: { email: 'one@example.test' } }), { next: true });
   assert.deepEqual(asked, [['u1']]);
   assert.equal(runtime.api.state.deletedUserIds.has('u1'), true);
-  assert.equal(runtime.api.session.sessionInfoFromRequest({ headers: { authorization: 'Bearer ' + token } }), null);
-  // Ya conocida: no se vuelve a consultar; el email de login sí añade su dueño.
-  assert.deepEqual(await gate(runtime, '/auth/login', { headers: { authorization: 'Bearer ' + token }, body: { email: 'two@example.test' } }), { next: true });
+  // Una vez conocida, la lápida rechaza la sesión ya resuelta y las peticiones siguientes.
+  assert.equal(runtime.api.session.sessionInfoFromRequest(signed), null);
+  assert.equal((await resolveRequest(bearer(), { dataDir: root, sessions })).beatgalerSessionSecurity, null);
+  // Ya conocida: no se vuelve a consultar. Otro email de login sí añade a su dueño.
+  assert.deepEqual(await gate(runtime, '/auth/login', { headers: {}, body: { email: 'one@example.test' } }), { next: true });
+  assert.deepEqual(await gate(runtime, '/auth/login', { headers: {}, body: { email: 'two@example.test' } }), { next: true });
   assert.deepEqual(asked, [['u1'], ['u2']]);
 });
 

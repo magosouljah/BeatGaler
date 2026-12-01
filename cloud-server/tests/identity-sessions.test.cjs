@@ -63,7 +63,33 @@ test('el puerto espera flush sin cliente, revalida el override y entrega el toke
     await pending;
   }
   assert.equal(sha256String(delivered), insertedHash);
-  assert.deepEqual(events, ['override', 'connect', 'release']);
+  assert.deepEqual(events, ['override', 'connect', 'release', 'override']);
+});
+
+test('un reset que cambia el override durante el COMMIT revoca la sesión recién emitida y no entrega el token', async () => {
+  for (const revokeFails of [false, true]) {
+    const statements = [];
+    let current = true;
+    const client = Object.assign(new EventEmitter(), {
+      async query(sql) {
+        const { text = sql, values } = sql;
+        statements.push({ text, values });
+        // El reset instala el override y borra sesiones antes de que este COMMIT sea visible.
+        if (text === 'COMMIT') current = false;
+        if (revokeFails && text.startsWith('DELETE FROM auth_sessions')) throw new Error('pg down');
+        return { command: text.split(' ')[0], rowCount: 1 };
+      },
+      release() {},
+    });
+    const port = createPostgresSessionPort({ pool: { async connect() { return client; } }, flush: async () => {} });
+    let delivered;
+    await assert.rejects(port.issue({ userId, isPasswordOverrideCurrent: () => current }).then(token => { delivered = token; }),
+      revokeFails ? { code: 'IDENTITY_TX_ABORTED' } : INVALID);
+    assert.equal(delivered, undefined);
+    const inserted = statements.find(({ text }) => text.startsWith('INSERT INTO auth_sessions')).values[0];
+    const removed = statements.find(({ text }) => text.startsWith('DELETE FROM auth_sessions')).values;
+    assert.deepEqual(removed, [userId, inserted]);
+  }
 });
 
 test('el puerto nunca pide cliente cuando falla el flush o el override ya no es vigente', async () => {

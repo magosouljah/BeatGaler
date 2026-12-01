@@ -1,8 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
-const { normalizeEmail } = require('./auth-helpers');
+const { normalizeEmail, sha256String } = require('./auth-helpers');
 const { providerIdentityRows } = require('./legacy-import-executor');
 const { encryptionCallbacks, providerProfile } = require('./postgres-control-plane-runtime');
 const { createIdentitySessions } = require('./identity-sessions');
@@ -31,18 +30,11 @@ function indexUsers(users, keyFor) {
 
 class IdentitySnapshot {
   #value;
-  #sessions;
   #usersById;
   #usersByEmail;
 
   constructor(value) {
-    this.#value = structuredClone({
-      users: Array.isArray(value?.users) ? value.users : [],
-      sessions: value?.sessions && typeof value.sessions === 'object' && !Array.isArray(value.sessions)
-        ? value.sessions
-        : {},
-    });
-    this.#sessions = new Map(Object.entries(this.#value.sessions));
+    this.#value = structuredClone({ users: Array.isArray(value?.users) ? value.users : [] });
     this.#usersById = indexUsers(this.#value.users, userIdKey);
     this.#usersByEmail = indexUsers(this.#value.users, userEmailKey);
   }
@@ -57,10 +49,6 @@ class IdentitySnapshot {
     const picked = [];
     for (const user of this.#value.users) if (keep(userIdKey(user))) picked.push(user);
     return structuredClone(picked);
-  }
-
-  session(hash) {
-    return structuredClone(this.#sessions.get(hash));
   }
 
   userById(id) {
@@ -116,62 +104,28 @@ function createPostgresSessionPort({ pool, flush }) {
         const code = 'SESSION_AUTHORITY_UNAVAILABLE';
         throw Object.assign(new Error(code), { code });
       }
-      // The override still lives outside PostgreSQL until E5. Check it after the last legacy wait.
-      if (isPasswordOverrideCurrent && isPasswordOverrideCurrent() !== true) {
+      const assertPasswordCurrent = () => {
+        if (!isPasswordOverrideCurrent || isPasswordOverrideCurrent() === true) return;
         const code = 'SESSION_INVALID';
         throw Object.assign(new Error(code), { code });
+      };
+      // The override still lives outside PostgreSQL until E5. Check it after the last legacy wait.
+      assertPasswordCurrent();
+      const token = await sessions.issue({ userId, credential });
+      try {
+        // A reset sets the override before it deletes sessions. If that DELETE ran before this COMMIT, the override
+        // has already changed here. If the override changes later, the DELETE will remove this session.
+        assertPasswordCurrent();
+      } catch (error) {
+        await sessions.revoke({ userId, sessionHash: sha256String(token) });
+        throw error;
       }
-      return sessions.issue({ userId, credential });
+      return token;
     },
     revoke: sessions.revoke,
     revokeAll: sessions.revokeAll,
     list: sessions.list,
   });
-}
-
-function createAuthSessionIssuer({ authSessions, sessionKey, saveAuthData, writeIdentitySession, ttlMs }) {
-  return function createAuthSession(userId) {
-    const token = randomBytes(32).toString('base64url');
-    const hash = sessionKey(token);
-    authSessions.set(hash, { userId, createdAt: Date.now(), expiresAt: Date.now() + ttlMs });
-    if (writeIdentitySession) {
-      // R3 (M7.5n-n4a-r): the token only exists for the caller after its COMMIT. A failed COMMIT rejects here
-      // (the shared runtime stays poisoned), so no path can build a response or a pending OAuth result with it;
-      // the durability barrier still produces the X80 503 without cookies.
-      return Promise.resolve(saveAuthData(() => writeIdentitySession(hash))).then(() => token);
-    }
-    saveAuthData();
-    return token;
-  };
-}
-
-function createPostgresSessionWriter(runtime, initialAuth, prepareProviderWrite) {
-  let previousSessions = initialAuth.sessions || {};
-
-  return function saveIdentitySnapshot(snapshot, createdSessionHash) {
-    const sessions = snapshot.sessions || {};
-    const removed = Object.keys(previousSessions).filter(hash => !Object.hasOwn(sessions, hash));
-    previousSessions = sessions;
-    // Use the record that passed the legacy lifecycle and registration filters.
-    const created = createdSessionHash && sessions[createdSessionHash];
-    const writeProviders = prepareProviderWrite?.(snapshot);
-    return runtime.saveAuthSnapshot(snapshot, removed.length || created || writeProviders ? async client => {
-      if (removed.length) {
-        await client.query('DELETE FROM auth_sessions WHERE session_key_hash=ANY($1::text[])', [removed]);
-      }
-      if (created) {
-        // X111: no se persiste ninguna sesión nueva para una cuenta con lápida durable, aunque este proceso aún no
-        // la conozca (otro Cloud la borró): otro proceso o un reinicio no la verán. NO invalida la sesión en la memoria
-        // de este proceso ni las sesiones previas fuera de /auth/*; eso exige proceso único (advisory lock) o n5.
-        await client.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
-          SELECT $1::text,$2::text,$3::timestamptz,$4::timestamptz
-          WHERE NOT EXISTS (SELECT 1 FROM account_tombstones WHERE user_id=$2::text)
-          ON CONFLICT(session_key_hash) DO UPDATE SET user_id=EXCLUDED.user_id,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
-        [createdSessionHash, String(created.userId), new Date(created.createdAt), new Date(created.expiresAt)]);
-      }
-      if (writeProviders) await writeProviders(client);
-    } : undefined);
-  };
 }
 
 function captureProviderRows(snapshot) {
@@ -230,6 +184,5 @@ function createPostgresProviderWriter(cryptoConfig, initialAuth) {
 }
 
 module.exports = {
-  IdentitySnapshot, installVirtualIdentity, virtualIdentity, createAuthSessionIssuer, createPostgresSessionWriter,
-  createPostgresProviderWriter, createPostgresSessionPort,
+  IdentitySnapshot, installVirtualIdentity, virtualIdentity, createPostgresProviderWriter, createPostgresSessionPort,
 };

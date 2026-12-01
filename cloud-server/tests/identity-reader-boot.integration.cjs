@@ -1,9 +1,9 @@
 'use strict';
 
 // M7.5n-n3b (R1), defensa (b): el server.js REAL con autoridad PostgreSQL EFÍMERA (solo `node scripts/run-cloud-tests.mjs
-// --integration`) entrega a session-security, http-containment y account-lifecycle el MISMO `readIdentity` del cutover; si
-// cualquiera de ellos lo pierde, el arranque falla cerrado (no cae en silencio a la vía JSON). En modo json sin PostgreSQL
-// el arranque sigue llegando a listen sin el puerto.
+// --integration`) entrega a http-containment y account-lifecycle el MISMO `readIdentity` del cutover, y a session-security
+// el puerto de sesiones de PostgreSQL (E2). Si alguno pierde lo suyo, el arranque falla cerrado (no cae en silencio a la
+// vía JSON). En modo json sin PostgreSQL arranca sin `readIdentity` y con el adaptador JSON.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -27,7 +27,11 @@ const PG_ENV = {
   BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: SNAPSHOT,
   BEATGALER_SECRET_ENVELOPE_KEY_B64: Buffer.alloc(32, 7).toString('base64'),
 };
-const READERS = { sessionSecurity: 'session-security', httpContainment: 'http-containment', accountLifecycle: 'account-lifecycle' };
+const READERS = {
+  sessionSecurity: /^session-security requires the PostgreSQL session authority from the control-plane cutover/,
+  httpContainment: /^http-containment requires readIdentity from the PostgreSQL control-plane cutover/,
+  accountLifecycle: /^account-lifecycle requires readIdentity from the PostgreSQL control-plane cutover/,
+};
 const boot = (env) => bootCloud(env, { pgAllow: PG_ALLOW, timeoutMs: 90_000, preloads: ['identity-reader-probe-preload.cjs'] });
 function readersSeen(output) {
   const seen = {};
@@ -48,14 +52,14 @@ test('authority=postgres: server.js real entrega el readIdentity del cutover a l
   const r = await boot(PG_ENV);
   assert.equal(r.failureMessage, null, r.output.slice(-1500));
   assert.equal(r.listening, true, r.output.slice(-1500));
-  assert.deepEqual(readersSeen(r.output), { accountLifecycle: 'cutover', sessionSecurity: 'cutover', httpContainment: 'cutover' }, r.output.slice(-1500));
+  assert.deepEqual(readersSeen(r.output), { accountLifecycle: 'cutover', sessionSecurity: 'postgres', httpContainment: 'cutover' }, r.output.slice(-1500));
 });
 
-for (const [key, name] of Object.entries(READERS)) {
-  test(`authority=postgres: sin readIdentity en ${name} el arranque falla cerrado`, async () => {
+for (const [key, message] of Object.entries(READERS)) {
+  test(`authority=postgres: sin su puerto de identidad, ${key} hace fallar el arranque (fallo cerrado)`, async () => {
     const r = await boot({ ...PG_ENV, BOOT_IDENTITY_PROBE_STRIP: key });
     assert.equal(r.listening, false, r.output.slice(-1500));
-    assert.match(r.failureMessage || '', new RegExp(`^${name} requires readIdentity from the PostgreSQL control-plane cutover`), r.output.slice(-1500));
+    assert.match(r.failureMessage || '', message, r.output.slice(-1500));
     assert.notEqual(r.exitCode, 0);
   });
 }
@@ -64,5 +68,5 @@ test('modo json sin PostgreSQL: arranca sin readIdentity (comportamiento previo)
   const r = await boot({});
   assert.equal(r.failureMessage, null, r.output.slice(-1500));
   assert.equal(r.listening, true, r.output.slice(-1500));
-  assert.deepEqual(readersSeen(r.output), { accountLifecycle: 'missing', sessionSecurity: 'missing', httpContainment: 'missing' }, r.output.slice(-1500));
+  assert.deepEqual(readersSeen(r.output), { accountLifecycle: 'missing', sessionSecurity: 'json', httpContainment: 'missing' }, r.output.slice(-1500));
 });

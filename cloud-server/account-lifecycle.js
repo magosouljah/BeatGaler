@@ -7,6 +7,7 @@ const path = require('node:path');
 const passwordKdf = require('./password-kdf');
 const { statusForUser, markVerifiedEmail, clearVerifiedEmail } = require('./email-verification-authority');
 const { assertIdentityReaderInjected, assertIdentityWriterInjected } = require('./identity-reader-guard');
+const { requestSession, sendSessionInvalid } = require('./session-authority');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -179,6 +180,7 @@ function createAccountLifecycleRuntime({
   pool = null,
   postgresAuthority = false,
   getCapabilityStore = () => null,
+  sessions = null,
   // X111: almacén durable de lápidas (account-tombstones.js). Sin él (modo json/composición) solo vale el estado local.
   tombstones = null,
 } = {}) {
@@ -195,6 +197,9 @@ function createAccountLifecycleRuntime({
   const retentionDays = retentionValue === '' ? null : Number(retentionValue);
   const retentionConfigured = Number.isInteger(retentionDays) && retentionDays >= 0 && retentionDays <= 3650;
   const deliveryConfigured = typeof emailNotifier === 'function';
+  const rejectsSession = (sessionHash, userId) => revokedSessionHashes.has(sessionHash) || deletedUserIds.has(userId);
+  // D8, OAuth and SSE resolve sessions outside the request resolver and must get the same rejections.
+  sessions?.rejectWhen(rejectsSession);
 
   function stateSnapshot() { return persisted; }
 
@@ -233,21 +238,10 @@ function createAccountLifecycleRuntime({
     deletedUserIds.add(String(userId));
   }
 
-  function sessionUserId(req, snapshot = accountsRead()) {
-    const token = bearerToken(req);
-    if (!token) return '';
-    const sessionHash = sha256(token);
-    const session = typeof snapshot.session === 'function' ? snapshot.session(sessionHash) : snapshot.sessions?.[sessionHash];
-    return String(session?.userId || session?.user_id || '');
-  }
-
-  // Candidatos de /auth/*: el dueño de la sesión del portador y, en login, el dueño local del email.
+  // En login, el candidato es el dueño local del email. El resolvedor de sesiones ya comprueba la lápida del portador.
   function tombstoneGate(routePath, req, res, next) {
-    if (!tombstones) return next();
-    const snapshot = accountsRead();
-    const ids = [sessionUserId(req, snapshot)];
-    if (routePath === '/auth/login') ids.push(userByEmail(String(req?.body?.email || req?.body?.identifier || ''), snapshot)?.id);
-    refreshDeletedUsers(ids).then(() => next(), () => res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }));
+    if (!tombstones || routePath !== '/auth/login') return next();
+    refreshDeletedUsers([userByEmail(String(req?.body?.email || req?.body?.identifier || ''))?.id]).then(() => next(), () => res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }));
   }
 
   function accountsSnapshot() {
@@ -299,17 +293,11 @@ function createAccountLifecycleRuntime({
   }
 
   function sessionInfoFromRequest(req, snapshot = accountsRead()) {
-    const token = bearerToken(req);
-    if (!token) return null;
-    const sessionHash = sha256(token);
-    if (revokedSessionHashes.has(sessionHash)) return null;
-    const session = typeof snapshot.session === 'function' ? snapshot.session(sessionHash) : snapshot.sessions?.[sessionHash];
-    if (!session || Number(session?.expiresAt || session?.expires_at || 0) <= now()) return null;
-    const userId = String(session?.userId || session?.user_id || '');
-    if (!userId || deletedUserIds.has(userId)) return null;
-    const user = userById(userId, snapshot);
-    if (!user) return null;
-    return { token, sessionHash, session, user, userId };
+    const session = requestSession(req);
+    if (!session || rejectsSession(session.innerHash, session.userId)) return null;
+    // The session comes from the authority. The local account object stays until E5 moves its writers.
+    const user = userById(session.userId, snapshot);
+    return user ? { sessionHash: session.innerHash, user, userId: session.userId } : null;
   }
 
   async function publicStatusForUser(user) {
@@ -469,7 +457,7 @@ function createAccountLifecycleRuntime({
 
   async function revokeUserSessions(userId, reason) {
     const snapshot = accountsSnapshot();
-    const localHashes = Object.entries(snapshot.sessions)
+    const localHashes = Object.entries(snapshot.sessions || {})
       .filter(([, session]) => String(session?.userId || session?.user_id || '') === String(userId))
       .map(([sessionHash]) => sessionHash);
     const durable = pool
@@ -488,6 +476,8 @@ function createAccountLifecycleRuntime({
       await pool.query('DELETE FROM auth_sessions WHERE user_id=$1', [String(userId)]);
     }
     for (const sessionHash of hashes) revokedSessionHashes.add(sessionHash);
+    // Streams of this user check again even if saving the local list fails.
+    sessions?.notifyRevoked(String(userId));
     saveState();
     scrubAccountsFile();
     return hashes.length;
@@ -1001,15 +991,15 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
     const pathName = String(routePath || '');
     const extras = [];
     if (pathName.startsWith('/auth/')) {
-      // X111: antes de cualquier comprobación local de lápida, refrescarla desde PostgreSQL (otro proceso o un
-      // arranque anterior pudo borrar la cuenta). Fallo de lectura ⇒ 503, nunca acceso.
+      // X111: antes de que el login compruebe la lápida local, refrescarla desde PostgreSQL (otro proceso o un arranque
+      // anterior pudo borrar la cuenta). Fallo de lectura ⇒ 503, nunca acceso.
       extras.push((req, res, next) => runtime.api.state.tombstoneGate(pathName, req, res, next));
       extras.push((req, res, next) => {
         const route = String(req?.path || req?.url || pathName).split('?')[0];
         if (SAFE_PUBLIC_AUTH_ROUTES.has(route)) return next();
         const info = runtime.api.session.sessionInfoFromRequest(req);
         if (!bearerToken(req) || info) return next();
-        return res.status(401).json({ error: 'Session expired. Sign in again.', code: 'SESSION_REQUIRED' });
+        return sendSessionInvalid(res);
       });
     }
     if (pathName === '/auth/login') extras.push(runtime.api.session.loginRecoveryMiddleware);

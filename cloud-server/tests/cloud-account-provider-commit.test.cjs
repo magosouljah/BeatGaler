@@ -117,7 +117,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
         };
         const cutover = require('../control-plane-cutover-runtime');
         const prepareCutover = cutover.prepareControlPlaneCutover;
-        const { createPostgresProviderWriter, createPostgresSessionWriter } = require('../identity-store');
+        const { createPostgresProviderWriter } = require('../identity-store');
         const { installMultiprocessAuthSnapshotCompatibility } = require('../postgres-auth-multiprocess-compat');
         const { PostgresControlPlaneRuntime } = require('../postgres-control-plane-runtime');
         const bridge = preparePostgresBridgeForJsonCloud();
@@ -133,12 +133,11 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
           const initialAuth = JSON.parse(fs.readFileSync(authPath, 'utf8'));
           const runtime = new PostgresControlPlaneRuntime({ pool, cryptoConfig: { key, keyVersion } });
           await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
+          const prepareProviderWrite = createPostgresProviderWriter(runtime.cryptoConfig, initialAuth);
           uninstall = bridge.install({
             fsModule: fs, runtime, authPath, initialAuth, initialPersistent: {},
             persistentPath: path.join(stateDir, 'cloud-data.json'),
-            saveIdentitySnapshot: createPostgresSessionWriter(
-              runtime, initialAuth, createPostgresProviderWriter(runtime.cryptoConfig, initialAuth),
-            ),
+            saveIdentitySnapshot: snapshot => runtime.saveAuthSnapshot(snapshot, prepareProviderWrite(snapshot)),
           });
           // Observe the handler without the global HTTP barrier.
           express.response.send = function observedSend(body) {
@@ -147,7 +146,7 @@ test('OAuth callback waits for the provider COMMIT, encrypts Google and clears X
           };
           return {
             ...config, readIdentity: uninstall.readIdentity,
-            writeIdentitySession: uninstall.commitAuth, writeIdentityProviders: uninstall.commitAuth,
+            writeIdentityProviders: uninstall.commitAuth,
           };
         };
       },

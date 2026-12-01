@@ -9,6 +9,7 @@ const passwordKdf = require('../password-kdf');
 const { createAccountLifecycleRuntime, RECOVERY_PREFIX } = require('../account-lifecycle');
 const { installLifecyclePasswordAuthority } = require('../account-lifecycle-password-authority');
 const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
+const { resolveRequest } = require('./helpers/session-fixtures.cjs');
 
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('hex');
@@ -163,6 +164,7 @@ async function main() {
     buffer.fill(randomCounter++ % 251 || 1);
     return buffer;
   };
+  const signed = options => resolveRequest(req(options), { dataDir: dir, now: () => clock });
   const runtime = createAccountLifecycleRuntime({
     dataDir: dir,
     pool: emailPool,
@@ -265,7 +267,7 @@ async function main() {
   let reauthToken;
   {
     const reauthRes = makeRes();
-    await runtime.api.session.reauthenticate(req({
+    await runtime.api.session.reauthenticate(await signed({
       token: sessionOne,
       body: { password: 'new-password-123', recoveryCode },
       pathName: '/auth/reauth',
@@ -278,7 +280,7 @@ async function main() {
 
   {
     const exportRes = makeRes();
-    await runtime.api.data.exportAccount(req({ token: sessionOne, body: { reauthToken }, pathName: '/auth/account/export' }), exportRes);
+    await runtime.api.data.exportAccount(await signed({ token: sessionOne, body: { reauthToken }, pathName: '/auth/account/export' }), exportRes);
     assert.equal(exportRes.statusCode, 200);
     const serialized = JSON.stringify(exportRes.body);
     assert.equal(serialized.includes(passwordHash), false);
@@ -289,7 +291,7 @@ async function main() {
 
   {
     const replayRes = makeRes();
-    await runtime.api.data.exportAccount(req({ token: sessionOne, body: { reauthToken } }), replayRes);
+    await runtime.api.data.exportAccount(await signed({ token: sessionOne, body: { reauthToken } }), replayRes);
     assert.equal(replayRes.statusCode, 401);
     assert.equal(replayRes.body.code, 'REAUTH_REQUIRED');
   }
@@ -297,7 +299,7 @@ async function main() {
   {
     const codes = runtime._test.generateRecoveryCodes(userId);
     const reauthRes = makeRes();
-    await runtime.api.session.reauthenticate(req({
+    await runtime.api.session.reauthenticate(await signed({
       token: sessionOne,
       body: { password: 'new-password-123', recoveryCode: codes[0] },
       pathName: '/auth/reauth',
@@ -308,7 +310,7 @@ async function main() {
   {
     const beforeRevokes = capabilityRevokes.length;
     const deleteRes = makeRes();
-    await runtime.api.data.deleteAccount(req({ token: sessionOne, body: { reauthToken }, pathName: '/auth/account/delete' }), deleteRes);
+    await runtime.api.data.deleteAccount(await signed({ token: sessionOne, body: { reauthToken }, pathName: '/auth/account/delete' }), deleteRes);
     assert.equal(deleteRes.statusCode, 200);
     assert.equal(deleteRes.body.deleted, true);
     assert.equal(deleteRes.body.receipt.retention_days, 30);
@@ -362,7 +364,7 @@ async function main() {
     }));
     const providerRuntime = createAccountLifecycleRuntime({ dataDir: providerDir, now: () => clock, env: {} });
     const providerRes = makeRes();
-    await providerRuntime.api.session.reauthenticate(req({ token: providerToken, body: {} }), providerRes);
+    await providerRuntime.api.session.reauthenticate(await resolveRequest(req({ token: providerToken, body: {} }), { dataDir: providerDir, now: () => clock }), providerRes);
     assert.equal(providerRes.statusCode, 409);
     assert.equal(providerRes.body.code, 'PROVIDER_REAUTH_REQUIRED');
     fs.rmSync(providerDir, { recursive: true, force: true });

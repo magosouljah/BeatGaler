@@ -145,7 +145,7 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
       await t.test('La credencial inválida precede a CSRF y CSRF a los handlers protegidos', async () => {
         const { cookie: sessionCookie, ...csrf } = webSession(await login());
         const expired = await post('email/change', { ...browser, cookie: `${sessionName}=expired-fixture` });
-        errorCode(expired, 401, 'SESSION_EXPIRED');
+        errorCode(expired, 401, 'SESSION_INVALID');
         clearsCookies(expired);
         errorCode(await post('account', { ...browser, authorization: 'Bearer browser-cookie-session' }),
           401, 'SESSION_INVALID');
@@ -185,7 +185,7 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
         const logout = await post('logout', logoutSession);
         assert.deepEqual(json(logout, 200), { ok: true });
         clearsCookies(logout);
-        errorCode(await post('sessions', logoutSession), 401, 'SESSION_REVOKED');
+        errorCode(await post('sessions', logoutSession), 401, 'SESSION_INVALID');
 
         const credentials = { ...browser, ...webSession(await login()) };
         const { sessions } = json(await post('sessions', credentials), 200);
@@ -194,7 +194,7 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
         const revoked = await post('sessions/revoke', credentials, { session_id: id });
         assert.equal(json(revoked, 200).ok, true);
         clearsCookies(revoked);
-        errorCode(await post('sessions', credentials), 401, 'SESSION_REVOKED');
+        errorCode(await post('sessions', credentials), 401, 'SESSION_INVALID');
         const other = { ...browser, ...webSession(await login()) };
         assert.equal((await post('sessions/revoke', other, { session_id: 'no-existe' })).status, 404);
         assert.ok(json(await post('sessions', other), 200).sessions.find(session => session.current));
@@ -206,7 +206,7 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
         assert.ok(allBody.revoked_count >= 1);
         clearsCookies(all);
         const replay = await post('sessions', other);
-        errorCode(replay, 401, 'SESSION_REVOKED');
+        errorCode(replay, 401, 'SESSION_INVALID');
         clearsCookies(replay);
       });
 
@@ -247,7 +247,7 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
         assert.deepEqual(json(throttled, 429), { error: 'Too many authentication attempts. Please retry later.' });
         assert.equal(throttled.headers['retry-after'], '60');
         errorCode(await post('password/change', { ...credentials, cookie: `${sessionName}=expired-fixture` },
-          { email: rateEmail }), 401, 'SESSION_EXPIRED');
+          { email: rateEmail }), 401, 'SESSION_INVALID');
         errorCode(await post('password/change', { ...credentials, [csrfHeader]: '' }, { email: rateEmail }),
           403, 'CSRF_REQUIRED');
         errorCode(await post('password/change', credentials, { email: rateEmail }), 503, 'AUTH_SERVICE_UNAVAILABLE');

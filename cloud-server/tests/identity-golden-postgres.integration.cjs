@@ -243,6 +243,34 @@ test('M7.5n-n0 · alta pendiente con el puente, MASTER y correo dobles', async (
   });
 });
 
+test('E2/X125 · el alta Web entrega la sesión solo en la cookie, y esa sesión ya está en PostgreSQL', async () => {
+  await withAccountsPostgres(async ({ pool, start }) => {
+    const cloud = await start('signup-web', { worker, args: ['--chat-base=1000000520'] });
+    const email = 'golden-signup-web@example.test';
+    const registered = await cloud.request('register', { headers: browser, body: {
+      email, username_base: 'goldenweb', password, beatgalerUserId: 'install_golden_signup_web',
+    } });
+    const registeredJson = json(registered, 202, null);
+    assert.equal(registeredJson.continuation_secret, undefined);
+    const cookie = registered.cookies.map(value => value.split(';')[0]).join('; ');
+    const deadline = Date.now() + 10_000;
+    let message;
+    while (!(message = cloud.mail().find(mail => mail.to === email)) && Date.now() < deadline) await delay(50);
+    const response = await cloud.request('signup/verify', { headers: { ...browser, cookie },
+      body: { signup_id: registeredJson.signup_id, code: message.token } });
+    const activated = json(response, 200, null);
+    assert.equal(activated.status, 'ACTIVE');
+    const sessionCookie = response.cookies.find(value => value.startsWith(sessionName + '='));
+    const token = sessionCookie.slice(sessionName.length + 1).split(';')[0];
+    assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+    const hasToken = value => Boolean(value && typeof value === 'object')
+      && Object.entries(value).some(([key, entry]) => key === 'token' || hasToken(entry));
+    assert.equal(hasToken(activated), false);
+    assert.equal(response.text.includes(token), false);
+    assert.deepEqual(await sessionHashes(pool, { id: activated.user_id }), [sha256(token)]);
+  });
+});
+
 test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y desconexión', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const second = await seedAccount(pool, 'golden-x-existing', 52);
@@ -380,29 +408,46 @@ test('M7.5n-n0 · R2 rechaza el username en el handler aun aislando la guarda ex
   });
 });
 
-test('M7.5n-n0 · fallo real de escritura, 503 sin cookies y cola envenenada', async () => {
+test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno heredado sí, pero conserva las sesiones', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'golden-poison', 57);
     const cloud = await start('poison', { worker });
     const error = { error: 'Control-plane persistence unavailable. Request was not acknowledged.' };
     await pool.query("ALTER TABLE auth_sessions ADD CONSTRAINT golden_auth_session_failure CHECK (user_id <> 'usr_golden-poison') NOT VALID");
     try {
-      assert.deepEqual(json(await cloud.request('login', { body: loginBody(account), headers: browser }), 503), error);
+      assert.deepEqual(json(await cloud.request('login', { body: loginBody(account), headers: browser }), 503), {
+        error: 'Session validation is temporarily unavailable.', code: 'SESSION_AUTHORITY_UNAVAILABLE',
+      });
       assert.deepEqual(await sessionHashes(pool, account), []);
     } finally {
       await pool.query('ALTER TABLE auth_sessions DROP CONSTRAINT golden_auth_session_failure');
     }
-    // Veneno X80 tal como es hoy: tras el 503 el rechazo de la cola no se maneja y el proceso termina.
-    assert.notEqual(await cloud.exited, 0);
-    assert.deepEqual(await sessionHashes(pool, account), []);
-    const restarted = await start('poison', { worker });
-    const login = await restarted.request('login', { body: loginBody(account), headers: browser });
+    // El mismo proceso sigue funcionando: la sesión ya no pasa por la cola heredada.
+    const login = await cloud.request('login', { body: loginBody(account), headers: browser });
     const session = cookieSession(login, json(login, 200, null));
+    assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+
+    // Veneno X80 (hasta E6): falla el COMMIT de MFA. El proceso responde 503 o termina, pero las sesiones no cambian.
+    await pool.query("ALTER TABLE mfa_factors ADD CONSTRAINT golden_mfa_failure CHECK (user_id <> 'usr_golden-poison') NOT VALID");
+    try {
+      const setup = json(await cloud.request('mfa/setup', { headers: session.headers }), 200);
+      const failed = await cloud.request('mfa/enable', { headers: session.headers, body: { code: totp(setup.secret) } }).catch(() => null);
+      if (failed) assert.deepEqual(json(failed, 503), error);
+      const blocked = await cloud.request('login', { body: loginBody(account), headers: browser }).catch(() => null);
+      if (blocked) json(blocked, 503);
+      else assert.notEqual(await cloud.exited, 0);
+      assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+    } finally {
+      await pool.query('ALTER TABLE mfa_factors DROP CONSTRAINT golden_mfa_failure');
+    }
+    await cloud.stop();
+    const restarted = await start('poison', { worker });
+    json(await restarted.request('account', { headers: session.headers }), 200, null);
     assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
   });
 });
 
-test('M7.5n-n0 · syncXIdentity (server-core:427) no llega a guardar en postgres y la sesión vencida no se borra de PG', async () => {
+test('M7.5n-n0 · syncXIdentity no llega a guardar en postgres; PG decide cuándo vence la sesión y conserva su fila', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const cloud = await start('sync', { worker, args: ['--chat-base=1000000420'] });
     await cloud.send({ xProfile: { code: 'sync', profile: { id: 'golden-x-sync', username: 'goldensync', name: 'X Sync' } } });
@@ -430,10 +475,13 @@ test('M7.5n-n0 · syncXIdentity (server-core:427) no llega a guardar en postgres
     assert.equal(provider.refresh_token_ciphertext, null);
     const sessions = await sessionHashes(pool, user);
     assert.equal(sessions.length, 1);
+    // E2: decide el reloj de PG, no el del proceso.
     await cloud.send({ advanceMs: 31 * 24 * 60 * 60 * 1000 });
+    json(await cloud.request('session', { headers: auth, body: { beatgalerUserId: 'install_golden_sync' } }), 200);
+    await pool.query("UPDATE auth_sessions SET created_at=now()-interval '2 seconds',expires_at=now()-interval '1 second' WHERE user_id=$1", [user.id]);
     const expired = await cloud.request('session', { headers: auth, body: { beatgalerUserId: 'install_golden_sync' } });
-    assert.deepEqual(json(expired, 401), { error: 'Session expired. Sign in again.', code: 'SESSION_EXPIRED' });
-    // session-security corta antes de server-core (getAuthUserFromToken:489): la fila vencida sigue en PG.
+    assert.deepEqual(json(expired, 401), { error: 'Session invalid. Sign in again.', code: 'SESSION_INVALID' });
+    // La lectura no borra la fila vencida.
     assert.deepEqual(await sessionHashes(pool, user), sessions);
   });
 });
@@ -477,7 +525,7 @@ test('M7.5n-n0 · borrado de cuenta: lápida durable en PostgreSQL; tras reinici
   });
 });
 
-test('M7.5n-n0 · R1 serializa por id: una colisión local de username (PG la admite) tumba el proceso en la primera escritura', async () => {
+test('M7.5n-n0 · R1 serializa por id: una colisión local de username (PG la admite) hace fallar la primera escritura', async () => {
   // Va el último: deja en PG dos filas que hacen fallar a cualquier Cloud que arranque después sobre esta base.
   await withAccountsPostgres(async ({ pool, start }) => {
     const first = await seedAccount(pool, 'golden-r1-a', 54);
@@ -487,11 +535,14 @@ test('M7.5n-n0 · R1 serializa por id: una colisión local de username (PG la ad
     await pool.query("UPDATE users SET username='samegolden' WHERE id=$1", [second.id]);
     const cloud = await start('r1', { worker });
     // Con R1 se guardan ambos usuarios por id; el delta reescribe '@samegolden' -> 'samegolden' y viola el índice.
-    // Sin R1 (índice por nombre) el primero no se serializaría y el login respondería 200.
-    const outcome = await cloud.request('login', { body: loginBody(first) }).then(res => res.status, () => 'connection-lost');
+    // Sin R1 (índice por nombre) el primero no se serializaría y la escritura respondería 200.
+    // E2: el login ya no escribe cuentas. La primera escritura heredada es la de MFA.
+    const { token } = json(await cloud.request('login', { body: loginBody(first) }), 200);
+    const outcome = await cloud.request('mfa/setup', { headers: bearer(token) }).then(res => res.status, () => 'connection-lost');
     assert.ok(outcome === 503 || outcome === 'connection-lost', String(outcome));
-    assert.notEqual(await cloud.exited, 0);
-    assert.deepEqual(await sessionHashes(pool, first), []);
+    if (outcome === 'connection-lost') assert.notEqual(await cloud.exited, 0);
+    await cloud.stop();
+    assert.deepEqual(await sessionHashes(pool, first), [sha256(token)]);
     assert.equal((await userRow(pool, first.id)).username, '@samegolden');
     assert.equal((await userRow(pool, second.id)).username, 'samegolden');
   });
