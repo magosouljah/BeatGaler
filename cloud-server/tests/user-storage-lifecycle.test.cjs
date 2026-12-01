@@ -671,6 +671,7 @@ for (const last of ["assigned", "down", "absent"]) {
     // B ends after exactly one more read, which fails, or after none. An extra one stays held, so it must not be awaited.
     const expected = last === "down" ? 1 : 0;
     await until(() => ended || queries() - queried > expected, "B did not end");
+    for (let i = 0; i < 20; i++) await turn(); // A late read also counts.
     assert.equal(queries() - queried, expected, "B made an unexpected number of final reads");
     if (last === "down") await assert.rejects(second, UNAVAILABLE);
     else if (last === "assigned") assert.equal(await succeeds(second), stored);
