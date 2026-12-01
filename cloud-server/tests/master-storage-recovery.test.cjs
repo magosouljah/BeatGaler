@@ -9,6 +9,7 @@ const { createUserStorageLifecycle, isDefinitiveMissingStorageError } = require(
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 
 let dialogs = [];
+let dialogTotal;
 let disconnectCount = 0;
 
 class FakeTelegramClient {
@@ -16,8 +17,15 @@ class FakeTelegramClient {
   setLogLevel() {}
   async connect() {}
   async checkAuthorization() { return true; }
-  async getDialogs() { return dialogs; }
+  async getDialogs() { return Object.assign(dialogs, { total: dialogTotal ?? dialogs.length }); }
+  iterDialogs() {
+    return {
+      total: dialogTotal ?? dialogs.length,
+      async *[Symbol.asyncIterator]() { yield* dialogs; },
+    };
+  }
   async disconnect() { disconnectCount += 1; }
+  destroy = this.disconnect;
 }
 
 class FakeStringSession {
@@ -30,35 +38,51 @@ test('MASTER recovery verifies dialogs and disconnects with a fake Telegram clie
   process.env.TELEGRAM_API_HASH = 'test-api-hash';
   const originalLoad = Module._load;
   Module._load = function(request, parent, isMain) {
-    if (request === 'telegram') return { TelegramClient: FakeTelegramClient, Api: {} };
+    if (request === 'telegram') return {
+      TelegramClient: FakeTelegramClient, Api: {}, extensions: { PromisedNetSockets: class {} },
+    };
     if (request === 'telegram/sessions') return { StringSession: FakeStringSession };
     return originalLoad.call(this, request, parent, isMain);
   };
   try {
     delete require.cache[require.resolve('../master-storage.js')];
     const storage = require('../master-storage.js');
+    dialogs = Array.from({ length: 1000 }, (_, id) => ({ entity: { id: id + 1, title: 'other' } }));
     await assert.rejects(
-      () => storage.findStorageChannelByAccountId({ async getDialogs() { return Array.from({ length: 1000 }, (_, id) => ({ entity: { id: id + 1, title: 'other' } })); } }, 'usr_recovery'),
+      () => storage.findStorageChannelByAccountId(new FakeTelegramClient(), 'usr_recovery'),
       error => error?.code === 'STORAGE_RECONCILIATION_INCOMPLETE',
     );
 
+    dialogs = [];
     await assert.rejects(
       () => storage.verifyPrivateUserStorageGroup({ botApiChatId: '-100123' }),
       /private storage group could not be found by MASTER/i,
     );
 
-    dialogs = [{ entity: { id: 123 } }];
+    dialogs = [{ entity: { id: 123, className: 'Channel' } }];
     assert.equal(
       await storage.verifyPrivateUserStorageGroup({ botApiChatId: '-100123' }),
       true,
     );
-    assert.equal(disconnectCount, 2, 'MASTER client must disconnect on both success and missing-vault paths');
+    dialogTotal = 2;
+    await assert.doesNotReject(async () =>
+      assert.equal(await storage.verifyPrivateUserStorageGroup({ botApiChatId: '-100123' }), true));
+    for (const incomplete of [[], [{ entity: { id: 123, className: 'User' } }]]) {
+      dialogs = incomplete;
+      await assert.rejects(
+        () => storage.verifyPrivateUserStorageGroup({ botApiChatId: '-100123' }),
+        error => error.code === 'STORAGE_RECONCILIATION_INCOMPLETE' &&
+          !isDefinitiveMissingStorageError(error),
+      );
+    }
+    assert.equal(disconnectCount, 5, 'MASTER client must disconnect on every verification path');
 
     assert.equal(isDefinitiveMissingStorageError(new Error('CHANNEL_INVALID')), true);
     assert.equal(isDefinitiveMissingStorageError(new Error('CHANNEL_PRIVATE')), true);
     assert.equal(isDefinitiveMissingStorageError(new Error('ETIMEDOUT')), false);
     assert.equal(isDefinitiveMissingStorageError(new Error('ECONNRESET')), false);
   } finally {
+    dialogTotal = undefined;
     Module._load = originalLoad;
   }
 });

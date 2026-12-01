@@ -44,7 +44,15 @@ async function main() {
     async connect() {}
     async checkAuthorization() { return true; }
     async disconnect() {}
-    async getDialogs() { return [...groups.values()].map(entity => ({ entity })); }
+    destroy = this.disconnect;
+    async getDialogs() { return Object.assign([...groups.values()].map(entity => ({ entity })), { total: groups.size }); }
+    iterDialogs() {
+      const total = groups.size;
+      return {
+        total,
+        async *[Symbol.asyncIterator]() { for (const entity of groups.values()) yield { entity }; },
+      };
+    }
     async invoke(request) {
       if (!(request instanceof CreateChannel)) return {};
       if (telegram.failure === 'during') {
@@ -52,7 +60,8 @@ async function main() {
         throw new Error('injected Telegram CreateChannel failure');
       }
       telegram.creates += 1;
-      const entity = { id: ++nextChannel, title: request.title };
+      const entity = { id: ++nextChannel, title: request.title, className: 'Channel', creator: true,
+        megagroup: true, forum: true };
       groups.set(entity.id, entity);
       if (telegram.failure === 'after-create') {
         telegram.failure = null;
@@ -63,6 +72,7 @@ async function main() {
   }
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return { TelegramClient: FakeTelegramClient,
+      extensions: { PromisedNetSockets: class {} },
       Api: { channels: { CreateChannel, EditForumTopic, UpdatePinnedForumTopic } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
