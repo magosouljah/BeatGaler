@@ -23,6 +23,7 @@ const account = { username: 'test-user', accountId: 'usr_gramjs' };
 const title = 'test-user [BG:usr_gramjs]';
 const success = { title, channelId: '123', botApiChatId: -100123 };
 const timeouts = { connect: 1000, search: 1000, create: 250, topic: 250, close: 250 };
+const createRequestSuffix = / \(caused by channels\.CreateChannel\)$/;
 test.after(() => assert.deepEqual(attempts, []));
 
 function readFrames(bytes, container) {
@@ -212,7 +213,6 @@ async function fixture(t, onCreate, {
   });
   return {
     sent, received, dialogRequests, entered: entered.promise, opened, dcLookups, writes,
-    floodThreshold: () => client.floodSleepThreshold,
     flushAck: () => client._sender._sendQueue.setReady(),
     queuePing: () => client._sender.send(new Api.Ping({ pingId: helpers.returnBigInt(1) })).catch(() => {}),
     probe: () => client.invoke(new Api.updates.GetState()), close: () => client.destroy(),
@@ -371,14 +371,17 @@ test('GramJS connect false fails with the connection error before GetState', asy
   assert.equal(opened[0].closed, true);
 });
 
-for (const [code, message] of [[401, 'AUTH_KEY_UNREGISTERED'], [500, 'INTERNAL']]) {
-  test(`GramJS GetState distinguishes RPC ${code} from a connection error`, async t => {
+for (const [code, message, unauthorized = false] of [
+  [401, 'AUTH_KEY_UNREGISTERED', true], [406, 'AUTH_KEY_DUPLICATED', true],
+  [406, 'AUTH_KEY_DUPLICATED_EXTRA'], [406, 'USER_RESTRICTED'], [500, 'INTERNAL'],
+]) {
+  test(`GramJS GetState classifies ${message} (RPC ${code})`, async t => {
     const { sent } = await fixture(t, recordSuccess, {
       onState(socket, frame) { socket.reply(frame, rpcError(code, message)); },
     });
     await assert.rejects(create({ ...account, timeouts }), error => {
       assert.equal(error.creationOutcome, 'not_sent');
-      if (code === 401) assert.equal(error.message, 'Saved master Telegram session is no longer authorized.');
+      if (unauthorized) assert.equal(error.message, 'Saved master Telegram session is no longer authorized.');
       else {
         assert.ok(error instanceof errors.RPCError);
         assert.equal(error.errorMessage, message);
@@ -390,43 +393,57 @@ for (const [code, message] of [[401, 'AUTH_KEY_UNREGISTERED'], [500, 'INTERNAL']
   });
 }
 
-for (const phase of ['authorization', 'search']) {
-  test(`GramJS uses its normal flood threshold during ${phase}`, async t => {
-    const flood = rpcError(420, 'FLOOD_WAIT_0');
-    const { floodThreshold, sent } = await fixture(t, recordSuccess, {
-      onState: phase === 'authorization' ? (socket, frame) => socket.reply(frame, flood) : replyState,
-      dialogs: phase === 'search' ? flood : undefined,
+function observeFloodSleep(t) {
+  const sleep = helpers.sleep;
+  const mocked = t.mock.method(helpers, 'sleep', ms => ms === 1000 ? Promise.resolve() : sleep(ms));
+  return () => mocked.mock.calls.filter(call => call.arguments[0] === 1000).length;
+}
+
+for (const [rpc, outcome, createCount] of [
+  ['updates.GetState', 'not_sent', 0],
+  ['messages.GetDialogs', 'not_sent', 0],
+  ['channels.CreateChannel', 'definitive_rejection', 1],
+]) {
+  test(`GramJS propagates a positive flood wait from ${rpc} without sleeping`, async t => {
+    const sleeps = observeFloodSleep(t);
+    const flood = rpcError(420, 'FLOOD_WAIT_1');
+    const { sent } = await fixture(t, (socket, frame, _writes, record) => {
+      record();
+      socket.reply(frame, flood);
+    }, {
+      onState: rpc === 'updates.GetState' ? (socket, frame) => socket.reply(frame, flood) : replyState,
+      dialogs: rpc === 'messages.GetDialogs' ? flood : undefined,
     });
     await assert.rejects(create({ ...account, timeouts }), {
-      message: 'Request was unsuccessful 1 time(s)', creationOutcome: 'not_sent',
+      constructor: errors.FloodWaitError, code: 420, seconds: 1, creationOutcome: outcome,
+      message: `A wait of 1 seconds is required (caused by ${rpc})`,
     });
-    assert.equal(floodThreshold(), 60);
-    assert.equal(sent.length, 0);
+    assert.equal(sleeps(), 0);
+    assert.equal(sent.length, createCount);
   });
 }
 
-test('GramJS changes the flood threshold after the callback and restores it after the CreateChannel reply', async t => {
-  t.mock.method(console, 'warn', () => {});
-  const observed = [];
-  const { floodThreshold, received, sent } = await fixture(t, (socket, frame, writes, record) => {
-    observed.push(['create', floodThreshold()]);
-    record();
-    complete(socket, frame);
-  }, {
+test('GramJS tolerates a positive topic flood wait without sleeping and keeps the created group', async t => {
+  const sleeps = observeFloodSleep(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const topics = [];
+  const { received, sent } = await fixture(t, recordSuccess, {
     onTopic(socket, frame) {
-      observed.push([frame.id, floodThreshold()]);
+      topics.push(frame.id);
       if (frame.id === editId) {
         socket.enqueue(sent[0], badNotice(sent[0], 32));
-        socket.reply(frame, rpcError(420, 'FLOOD_WAIT_0'));
+        socket.reply(frame, rpcError(420, 'FLOOD_WAIT_1'));
       } else {
         socket.reply(frame, new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 }));
       }
     },
   });
-  assert.deepEqual(await create({
-    ...account, timeouts, beforeSend: () => observed.push(['callback', floodThreshold()]),
-  }), success);
-  assert.deepEqual(observed, [['callback', 60], ['create', -1], [editId, 60], [pinId, 60]]);
+  assert.deepEqual(await create({ ...account, timeouts }), success);
+  assert.equal(sleeps(), 0);
+  assert.deepEqual(topics, [editId, pinId]);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[storage] storage group created but #general rename failed.'],
+  ]);
   assert.equal(received.length, 1);
   assert.equal(sent.length, 1);
 });
@@ -570,6 +587,7 @@ for (const [code, message, Type, exhausted = false] of [
   [400, 'CHANNELS_TOO_MUCH', errors.RPCError], [403, 'CHAT_WRITE_FORBIDDEN', errors.RPCError],
   [420, 'FLOOD_WAIT_0', errors.FloodWaitError], [420, 'FLOOD_WAIT_1', errors.FloodWaitError],
   [420, 'FLOOD_WAIT_120', errors.FloodWaitError], [420, 'FLOOD_TEST_PHONE_WAIT_120', errors.FloodTestPhoneWaitError],
+  [420, 'FLOOD_PREMIUM_WAIT_1', errors.FloodWaitError], [420, 'SLOWMODE_WAIT_1', errors.SlowModeWaitError],
   [400, 'EMAIL_UNCONFIRMED_5', errors.EmailUnconfirmedError],
   [401, 'AUTH_KEY_UNREGISTERED', errors.RPCError], [406, 'AUTH_KEY_DUPLICATED', errors.RPCError],
   [406, 'USER_RESTRICTED', errors.RPCError], [500, 'USER_RESTRICTED', errors.RPCError],
@@ -592,7 +610,8 @@ for (const [code, message, Type, exhausted = false] of [
       // Keep this predicate free of assertions so the original rejection is
       // reported by assert.rejects if native retries change the error.
       return error.creationOutcome === outcome && error.constructor === Type &&
-        (exhausted ? error.message === 'Request was unsuccessful 1 time(s)' : error.code === code);
+        (exhausted ? error.message === 'Request was unsuccessful 1 time(s)'
+          : error.code === code && createRequestSuffix.test(error.message));
     });
     assert.equal(sent.length, 1);
     assert.equal(opened.length, 1);
@@ -613,17 +632,24 @@ test('GramJS local serialization error with a definitive numeric code was not se
   assert.equal(opened.length, 1);
 });
 
-test('GramJS does not treat 406 USER_RESTRICTED from a DC lookup as a CreateChannel rejection', async t => {
-  const { sent, dcLookups } = await fixture(t, (socket, frame, _writes, record) => {
-    record();
-    socket.reply(frame, rpcError(303, 'USER_MIGRATE_3'));
-  }, { onLookup: (socket, frame) => socket.reply(frame, rpcError(406, 'USER_RESTRICTED')) });
-  await assert.rejects(create({ ...account, timeouts }), {
-    code: 406, errorMessage: 'USER_RESTRICTED', creationOutcome: 'uncertain',
+for (const [code, message, Type] of [
+  [400, 'CONNECTION_LAYER_INVALID', errors.RPCError],
+  [403, 'CHAT_WRITE_FORBIDDEN', errors.RPCError],
+  [406, 'USER_RESTRICTED', errors.RPCError],
+  [420, 'FLOOD_WAIT_1', errors.FloodWaitError],
+]) {
+  test(`GramJS does not treat RPC ${code} from a DC lookup as a CreateChannel rejection`, async t => {
+    const { sent, dcLookups } = await fixture(t, (socket, frame, _writes, record) => {
+      record();
+      socket.reply(frame, rpcError(303, 'USER_MIGRATE_3'));
+    }, { onLookup: (socket, frame) => socket.reply(frame, rpcError(code, message)) });
+    await assert.rejects(create({ ...account, timeouts }), {
+      constructor: Type, code, message: / \(caused by help\.GetConfig\)$/, creationOutcome: 'uncertain',
+    });
+    assert.deepEqual(dcLookups, [3]);
+    assert.equal(sent.length, 1);
   });
-  assert.deepEqual(dcLookups, [3]);
-  assert.equal(sent.length, 1);
-});
+}
 
 for (const cut of ['before bytes', 'after bytes', 'after response']) {
   test(`no writes after real GramJS loses its connection ${cut}`, async t => {

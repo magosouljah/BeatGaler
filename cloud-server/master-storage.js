@@ -138,6 +138,7 @@ function makeMasterClient(bounded = false) {
     connectionRetries: 1,
     retryDelay: 0,
     requestRetries: 1,
+    floodSleepThreshold: -1, // GramJS compares the wait inclusively.
     autoReconnect: false,
     networkSocket: transport.networkSocket,
     useWSS: false,
@@ -168,7 +169,8 @@ async function connectBoundedMasterClient({ client, Api, RPCError }) {
   try {
     await client.invoke(new Api.updates.GetState());
   } catch (error) {
-    if (error instanceof RPCError && error.code === 401) {
+    if (error instanceof RPCError && (error.code === 401 ||
+        (error.code === 406 && error.errorMessage === "AUTH_KEY_DUPLICATED"))) {
       throw new Error("Saved master Telegram session is no longer authorized.");
     }
     throw error;
@@ -224,16 +226,15 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
       let created;
       try {
         created = await withMasterDeadline("create", timeouts, () => {
-          client.floodSleepThreshold = -1; // GramJS compares the wait inclusively.
           writesBeforeCreate = transport.writeCount();
           return client.invoke(request);
         });
       } catch (error) {
         // GramJS includes the RPC name in the error message. A DC switch can
         // also surface an RPC error from its GetConfig lookup.
-        if (error instanceof RPCError && ([400, 403, 420].includes(error.code) ||
-            (error.code === 406 && error.errorMessage === "USER_RESTRICTED" &&
-              error.message.endsWith(" (caused by channels.CreateChannel)")))) {
+        if (error instanceof RPCError && error.message.endsWith(" (caused by channels.CreateChannel)") &&
+            ([400, 403, 420].includes(error.code) ||
+              (error.code === 406 && error.errorMessage === "USER_RESTRICTED"))) {
           creationOutcome = "definitive_rejection";
         }
         throw error;
@@ -241,9 +242,6 @@ async function createPrivateUserStorageGroup({ username, accountId, beforeSend, 
       const channel = created?.chats?.find(chat => chat?.className === "Channel" && chat.id);
       if (!channel) throw new Error("Telegram created the group but returned no channel entity.");
       result = { ...storageGroupResult(channel), title };
-      // The successful RPC response removed CreateChannel from GramJS's pending
-      // states and ended invoke's retry loop before either topic request is made.
-      client.floodSleepThreshold = 60;
 
       try {
         await withMasterDeadline("topic", timeouts, () => client.invoke(new Api.channels.EditForumTopic({

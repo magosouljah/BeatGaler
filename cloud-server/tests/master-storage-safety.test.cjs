@@ -168,7 +168,7 @@ for (const [code, message] of [
 ]) {
   test(`classifies CreateChannel rejection ${message} by RPC type and numeric code`, async t => {
     t.mock.method(console, 'warn', () => {});
-    const failure = code ? new errors.RPCError(message, undefined, code) : new Error(message);
+    const failure = code ? new errors.RPCError(message, { className: 'channels.CreateChannel' }, code) : new Error(message);
     const calls = fixture(t, {
       create() { throw failure; },
       close() { throw new Error('close failed'); },

@@ -18,8 +18,11 @@ async function main() {
   const originalLoad = Module._load;
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return { TelegramClient: class {
+      constructor(_session, _id, _hash, { networkSocket }) {
+        this.socket = new networkSocket();
+      }
       setLogLevel() {}
-      async connect() {}
+      async connect() { await this.socket.connect(); }
       async disconnect() {}
       destroy = this.disconnect;
       async getDialogs() { return Object.assign(groups.map(entity => ({ entity })), { total: groups.length }); }
@@ -31,6 +34,7 @@ async function main() {
       }
       async invoke(requestObject) {
         if (requestObject instanceof CreateChannel) {
+          this.socket.write(Buffer.alloc(0));
           createAttempts += 1;
           if (process.env.TEST_CRASH_AFTER_TELEGRAM === '1') {
             const entity = { id: 900001, title: requestObject.title, className: 'Channel', creator: true,
@@ -44,7 +48,7 @@ async function main() {
         return {};
       }
     }, Api: { updates: { GetState: class {} }, channels: { CreateChannel } },
-    extensions: { PromisedNetSockets: class {} } };
+    extensions: { PromisedNetSockets: class { connect() {} write() {} close() {} } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
   };

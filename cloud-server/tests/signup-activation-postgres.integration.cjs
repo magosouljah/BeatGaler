@@ -40,8 +40,11 @@ async function main() {
   class EditForumTopic { constructor(input) { Object.assign(this, input); } }
   class UpdatePinnedForumTopic { constructor(input) { Object.assign(this, input); } }
   class FakeTelegramClient {
+    constructor(_session, _id, _hash, { networkSocket }) {
+      this.socket = new networkSocket();
+    }
     setLogLevel() {}
-    async connect() {}
+    async connect() { await this.socket.connect(); }
     async disconnect() {}
     destroy = this.disconnect;
     async getDialogs() { return Object.assign([...groups.values()].map(entity => ({ entity })), { total: groups.size }); }
@@ -54,6 +57,7 @@ async function main() {
     }
     async invoke(request) {
       if (!(request instanceof CreateChannel)) return {};
+      this.socket.write(Buffer.alloc(0));
       if (telegram.failure === 'during') {
         telegram.failure = null;
         throw new Error('injected Telegram CreateChannel failure');
@@ -71,7 +75,7 @@ async function main() {
   }
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return { TelegramClient: FakeTelegramClient,
-      extensions: { PromisedNetSockets: class {} },
+      extensions: { PromisedNetSockets: class { connect() {} write() {} close() {} } },
       Api: { updates: { GetState: class {} }, channels: { CreateChannel, EditForumTopic, UpdatePinnedForumTopic } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
@@ -255,7 +259,13 @@ async function main() {
       else if (fault === 'after-telegram') telegram.failure = 'after-create';
       else activeFaults.set(signupId, fault);
       const first = coordinator(poolA, signupId);
-      await assert.rejects(first.activate({ signupId, continuationSecret: continuation }), /injected/);
+      await assert.rejects(first.activate({ signupId, continuationSecret: continuation }), error => {
+        assert.match(error.message, /injected/);
+        if (fault === 'during-telegram' || fault === 'after-telegram') {
+          assert.equal(error.creationOutcome, 'uncertain');
+        }
+        return true;
+      });
       const afterFailure = await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [signupId]);
       assert.equal(afterFailure.rows[0].status, fault === 'after-active' ? 'ACTIVE' : 'RETRYABLE');
       // A failed attempt releases its reservation. A link that was already committed stays.
