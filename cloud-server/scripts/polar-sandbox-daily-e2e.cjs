@@ -148,7 +148,7 @@ async function openRuntime({ pool, externalWaitPool, adapter, state, port, run }
   function processPending() {
     chain = chain.catch(() => {}).then(async () => {
       if (stopping || run.signal.aborted) return;
-      await drainPending({ inbox, actions, lifecycle, workerId, observe, shouldContinue: () => !stopping && !run.signal.aborted,
+      await drainPending({ inbox, actions, lifecycle, workerId, observe, shouldContinue: () => !run.signal.aborted,
         onError: e => console.error(`[daily] durable-worker-failure ${code(e)}`) });
     });
     return chain;

@@ -188,6 +188,28 @@ test('destruye cliente con consulta pendiente al vencer; tx queda cerrado', asyn
   assert.equal(await db.run(() => 'B'), 'B');
 });
 
+test('work que sigue tras el plazo no deja rechazos sin capturar', async t => {
+  const unhandled = [];
+  const onUnhandled = error => unhandled.push(error);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.removeListener('unhandledRejection', onUnhandled));
+  const gate = deferred();
+  const finished = deferred();
+  const db = fixture();
+  await assert.rejects(db.run(async tx => {
+    await gate.promise;
+    const first = tx.query('SELECT 1');
+    tx.query('SELECT 2');
+    await assert.rejects(first, ABORTED);
+    finished.resolve();
+  }, { timeoutMs: 30 }), TIMEOUT);
+  gate.resolve();
+  await finished.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(unhandled, []);
+  assert.equal(db.count('SELECT 1') + db.count('SELECT 2'), 0);
+});
+
 test('work que deja consulta pendiente no puede hacer COMMIT', async () => {
   const slow = deferred();
   const db = fixture({ queries: { 'SELECT slow': () => slow.promise } });

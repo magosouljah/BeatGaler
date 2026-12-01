@@ -4,6 +4,7 @@
 // para no quitar capacidad a la identidad. Orden único: pool de espera → pool principal.
 
 const DEFAULT_WAIT_MS = 15_000;
+const UNLOCK_WAIT_MS = 2_000;
 
 // Dentro de cada servicio, solo el primero de cada clave ocupa un cliente; el resto espera en memoria, con plazo.
 // El advisory lock de PostgreSQL sigue siendo la exclusión real entre procesos.
@@ -47,11 +48,17 @@ async function withExternalWaitClient(pool, action) {
 
 // Un cliente que no demuestra haber soltado el lock se destruye: PostgreSQL lo libera al cerrar la sesión.
 async function unlockExternalWaitClient(client, discard, sql, key) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('External wait unlock timed out.')), UNLOCK_WAIT_MS);
+  });
   try {
-    const result = await client.query(sql, [key]);
+    const result = await Promise.race([client.query(sql, [key]), expired]);
     if (result.rows?.[0]?.pg_advisory_unlock === false) discard();
   } catch (_) {
     discard();
+  } finally {
+    clearTimeout(timer);
   }
 }
 

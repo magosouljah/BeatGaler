@@ -164,6 +164,7 @@ const docs = read('cloud-server', 'TELEGRAM-DIRECT-V5-BOTAPI.md');
 const packageJson = JSON.parse(read('cloud-server', 'package.json'));
 const assignmentRuntime = parse('direct-persistent-assignment-runtime.js', read('cloud-server', 'direct-persistent-assignment-runtime.js'));
 const assignmentStore = parse('direct-vault-assignment.js', read('cloud-server', 'direct-vault-assignment.js'));
+const externalWait = parse('postgres-external-wait.js', read('cloud-server', 'postgres-external-wait.js'));
 const controlAst = parse('direct-transport-control.js', control);
 const serverAst = parse('server.js', serverEntry);
 const coreAst = parse('server-core.js', serverCore);
@@ -196,7 +197,7 @@ if (!envExample.includes('DIRECT_TOKEN_ROTATION_ENABLED=false')) fail('V5 test-m
 // returns before candidate selection even if the bot is unavailable/quarantined.
 const boot = block(serverAst, 'start');
 const configure = requireCall(boot, 'directPersistentAssignments.configure');
-if (compact(configure.arguments[0]) !== '{pool}') fail('Persistent assignment runtime must receive the PostgreSQL pool.');
+if (compact(configure.arguments[0]) !== '{pool,externalWaitPool}') fail('Persistent assignment runtime must receive the PostgreSQL pool and the external wait pool.');
 const requiredStore = block(assignmentRuntime, 'requiredStore');
 if (!requiredStore.getText().includes('TRANSPORT_ASSIGNMENT_POSTGRES_REQUIRED') || !nodes(branch(requiredStore, '!assignmentStore').thenStatement, ts.isThrowStatement).length) fail('Missing PostgreSQL must fail closed.');
 const resolve = block(assignmentRuntime, 'resolveForVault');
@@ -225,10 +226,26 @@ if (!expectedBotGuard.right.getText().includes('AND transport_bot_id=$') || !set
 if (!/ADD COLUMN transport_bot_id text REFERENCES transport_bots\(id\)\s*,/i.test(migration) || /UPDATE\s+vaults\s+SET\s+transport_bot_id/i.test(migration)) fail('Legacy ownership must stay nullable without a default or bulk assignment.');
 if (!migration.includes('DROP TRIGGER IF EXISTS direct_leases_active_cap_trigger') || !migration.includes('DROP FUNCTION IF EXISTS enforce_transport_bot_active_lease_cap()')) fail('The obsolete four-active-lease cap must remain retired.');
 
+// The session lock lives in postgres-external-wait.js: the store must delegate to it, and the callback runs under it.
 const membershipLock = block(assignmentStore, 'withMembershipLock');
-const lockSql = querySql(membershipLock, 'client');
-if (!lockSql.includes('pg_advisory_lock(') || !lockSql.includes('pg_advisory_unlock(') || /['"`]BEGIN['"`]|pg_advisory_xact_lock/.test(lockSql)) fail('Membership network work must use a session advisory lock without an open SQL transaction.');
+const membershipDelegate = requireCall(membershipLock, 'this.withExternalLock');
+requireCall(membershipDelegate.arguments[1], 'callback');
 requireCall(membershipLock, 'callback');
+const storeLock = one(nodes(assignmentStore, node => ts.isBinaryExpression(node) && node.left.getText() === 'this.withExternalLock'), 'membership lock binding');
+if (compact(storeLock.right) !== "createExternalWaitLock(requiredPool(externalWaitPool),'hashtext($1)')") fail('Membership lock must use the external wait pool.');
+const externalLock = block(externalWait, 'createExternalWaitLock');
+const acquireLock = requireCall(externalLock, 'client.query');
+if (compact(acquireLock.arguments[0]) !== "'SELECTpg_advisory_lock('+hash+')'") fail('Membership network work must use a session advisory lock without an open SQL transaction.');
+const lockedAction = requireCall(externalLock, 'action');
+before(acquireLock, lockedAction, 'The session lock must be held before the external action.');
+const releaseLock = requireCall(externalLock, 'unlockExternalWaitClient');
+before(lockedAction, releaseLock, 'The session lock must outlive the external action.');
+if (compact(releaseLock.arguments[2]) !== "'SELECTpg_advisory_unlock('+hash+')'") fail('Membership network work must release its session advisory lock.');
+const unlockQuery = requireCall(block(externalWait, 'unlockExternalWaitClient'), 'client.query');
+if (compact(unlockQuery.arguments[0]) !== 'sql' || compact(unlockQuery.arguments[1]) !== '[key]') fail('Membership network work must release its session advisory lock.');
+for (const literal of nodes(externalWait, ts.isStringLiteralLike)) {
+  if (/\bBEGIN\b|START\s+TRANSACTION|pg_advisory_xact_lock/i.test(literal.text)) fail('Membership network work must use a session advisory lock without an open SQL transaction.');
+}
 
 // Normal cleanup keeps membership. Walk local callees to catch indirect churn;
 // X1e retired the explicit decommission primitive (kick/unban) as dead code: it must not return unnoticed.
