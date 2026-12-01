@@ -427,15 +427,16 @@ test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno he
     const session = cookieSession(login, json(login, 200, null));
     assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
 
-    // Veneno X80 (hasta E6): falla el COMMIT de MFA. El proceso responde 503 o termina, pero las sesiones no cambian.
+    // Veneno X80 (hasta E6): falla el COMMIT de MFA. Responde 503, sigue vivo y bloqueado, y las sesiones no cambian.
     await pool.query("ALTER TABLE mfa_factors ADD CONSTRAINT golden_mfa_failure CHECK (user_id <> 'usr_golden-poison') NOT VALID");
     try {
       const setup = json(await cloud.request('mfa/setup', { headers: session.headers }), 200);
-      const failed = await cloud.request('mfa/enable', { headers: session.headers, body: { code: totp(setup.secret) } }).catch(() => null);
-      if (failed) assert.deepEqual(json(failed, 503), error);
-      const blocked = await cloud.request('login', { body: loginBody(account), headers: browser }).catch(() => null);
-      if (blocked) json(blocked, 503);
-      else assert.notEqual(await cloud.exited, 0);
+      const failed = await cloud.request('mfa/enable', { headers: session.headers, body: { code: totp(setup.secret) } });
+      assert.deepEqual(json(failed, 503), error);
+      const blocked = await cloud.request('login', { body: loginBody(account), headers: browser });
+      json(blocked, 503);
+      assert.equal(blocked.cookies.length, 0);
+      assert.equal(await Promise.race([cloud.exited, delay(500).then(() => 'vivo')]), 'vivo');
       assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
     } finally {
       await pool.query('ALTER TABLE mfa_factors DROP CONSTRAINT golden_mfa_failure');
@@ -533,14 +534,14 @@ test('M7.5n-n0 · R1 serializa por id: una colisión local de username (PG la ad
     // El índice PG usa lower(); el índice local además quita la @: localmente ambas son 'samegolden'.
     await pool.query("UPDATE users SET username='@samegolden' WHERE id=$1", [first.id]);
     await pool.query("UPDATE users SET username='samegolden' WHERE id=$1", [second.id]);
+    // Los casos anteriores dejan cambios de email confirmados, y su worker escribiría cuentas antes que este caso (X121).
+    await pool.query('DELETE FROM auth_email_changes');
     const cloud = await start('r1', { worker });
     // Con R1 se guardan ambos usuarios por id; el delta reescribe '@samegolden' -> 'samegolden' y viola el índice.
     // Sin R1 (índice por nombre) el primero no se serializaría y la escritura respondería 200.
     // E2: el login ya no escribe cuentas. La primera escritura heredada es la de MFA.
     const { token } = json(await cloud.request('login', { body: loginBody(first) }), 200);
-    const outcome = await cloud.request('mfa/setup', { headers: bearer(token) }).then(res => res.status, () => 'connection-lost');
-    assert.ok(outcome === 503 || outcome === 'connection-lost', String(outcome));
-    if (outcome === 'connection-lost') assert.notEqual(await cloud.exited, 0);
+    json(await cloud.request('mfa/setup', { headers: bearer(token) }), 503);
     await cloud.stop();
     assert.deepEqual(await sessionHashes(pool, first), [sha256(token)]);
     assert.equal((await userRow(pool, first.id)).username, '@samegolden');

@@ -15,6 +15,7 @@ const { digest, createPendingSignupRuntime } = require('../pending-signup-runtim
 const { createSignupActivationCoordinator, stableUserId } = require('../signup-activation-coordinator');
 const { statusForUser } = require('../email-verification-authority');
 const { createPostgresInstallationClaimCoordinator } = require('../postgres-installation-claim-coordinator');
+const { createPostgresSessionPort } = require('../identity-store');
 const execFileAsync = promisify(execFile);
 
 function databaseUrl(base, database) {
@@ -133,16 +134,16 @@ async function main() {
           counts.binds += 1;
           local.installationId = installationId;
         },
-        createSession(userId) {
+        async createSession(userId) {
           assert.equal(activeObserved, true, 'a session must never be created before durable ACTIVE');
           if (activeFaults.get(signupId) === 'after-active') {
             activeFaults.delete(signupId);
             throw new Error('injected crash after ACTIVE before session');
           }
           assert.equal(userId, local?.id, 'session requires adopted user');
+          const token = await createPostgresSessionPort({ pool, flush: flushAuthority }).issue({ userId });
           counts.sessions += 1;
-          local.sessionToken = `session_${signupId}`;
-          return local.sessionToken;
+          return token;
         },
         async publicPayload(_userId, token) { return { token }; },
       };
@@ -172,11 +173,6 @@ async function main() {
             activeFaults.delete(signupId);
             throw new Error('injected crash after installation persistence before ledger DONE');
           }
-        }
-        if (local.sessionToken) {
-          await pool.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
-            VALUES($1,$2,now(),now()+interval '30 days') ON CONFLICT DO NOTHING`,
-          [crypto.createHash('sha256').update(local.sessionToken).digest('hex'), local.id]);
         }
       }
       const wrappedService = { ...service,

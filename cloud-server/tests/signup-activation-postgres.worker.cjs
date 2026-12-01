@@ -1,6 +1,5 @@
 'use strict';
 
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -10,6 +9,7 @@ const { createPendingSignupRuntime } = require('../pending-signup-runtime');
 const { createPendingSignupService } = require('../pending-signup-service');
 const { createSignupActivationCoordinator } = require('../signup-activation-coordinator');
 const { createPostgresInstallationClaimCoordinator } = require('../postgres-installation-claim-coordinator');
+const { createPostgresSessionPort } = require('../identity-store');
 
 async function main() {
   const groups = JSON.parse(process.env.TEST_TELEGRAM_GROUPS || '[]');
@@ -63,7 +63,7 @@ async function main() {
       local.storageChatTitle = created.title;
     },
     bindInstallation(_userId, installationId) { local.installationId = installationId; },
-    createSession() { local.sessionToken = `session_restart_${process.env.TEST_SIGNUP_ID}`; return local.sessionToken; },
+    createSession: userId => createPostgresSessionPort({ pool, flush: flushAuthority }).issue({ userId }),
     async publicPayload(_userId, token) { return { token }; },
   };
   async function flushAuthority() {
@@ -78,9 +78,6 @@ async function main() {
       JSON.stringify({ linkedAccounts: { [local.installationId]: { beatgalerAccountId: local.id } } }),
       local.installationId, JSON.stringify({ beatgalerAccountId: local.id }),
     ]);
-    if (local.sessionToken) await pool.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
-      VALUES($1,$2,now(),now()+interval '30 days') ON CONFLICT DO NOTHING`,
-    [crypto.createHash('sha256').update(local.sessionToken).digest('hex'), local.id]);
   }
   try {
     const coordinator = createSignupActivationCoordinator({ pool, service, getBridge: () => bridge,
