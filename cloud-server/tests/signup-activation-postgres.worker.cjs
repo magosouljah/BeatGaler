@@ -18,16 +18,27 @@ async function main() {
   const originalLoad = Module._load;
   Module._load = function(request, parent, isMain) {
     if (request === 'telegram') return { TelegramClient: class {
+      constructor(_session, _id, _hash, { networkSocket }) {
+        this.socket = new networkSocket();
+      }
       setLogLevel() {}
-      async connect() {}
-      async checkAuthorization() { return true; }
+      async connect() { await this.socket.connect(); }
       async disconnect() {}
-      async getDialogs() { return groups.map(entity => ({ entity })); }
+      destroy = this.disconnect;
+      async getDialogs() { return Object.assign(groups.map(entity => ({ entity })), { total: groups.length }); }
+      iterDialogs() {
+        return {
+          total: groups.length,
+          async *[Symbol.asyncIterator]() { for (const entity of groups) yield { entity }; },
+        };
+      }
       async invoke(requestObject) {
         if (requestObject instanceof CreateChannel) {
+          this.socket.write(Buffer.alloc(0));
           createAttempts += 1;
           if (process.env.TEST_CRASH_AFTER_TELEGRAM === '1') {
-            const entity = { id: 900001, title: requestObject.title };
+            const entity = { id: 900001, title: requestObject.title, className: 'Channel', creator: true,
+              megagroup: true, forum: true };
             fs.writeFileSync(process.env.TEST_TELEGRAM_GROUP_FILE,
               JSON.stringify([...groups, entity]));
             process.exit(82); // Simulate process death after Telegram accepted CreateChannel.
@@ -36,7 +47,8 @@ async function main() {
         }
         return {};
       }
-    }, Api: { channels: { CreateChannel } } };
+    }, Api: { updates: { GetState: class {} }, channels: { CreateChannel } },
+    extensions: { PromisedNetSockets: class { connect() {} write() {} close() {} } } };
     if (request === 'telegram/sessions') return { StringSession: class {} };
     return originalLoad.call(this, request, parent, isMain);
   };

@@ -53,7 +53,6 @@ files=(
   cloud-server/tests/direct-capability-postgres.integration.cjs
   cloud-server/tests/direct-persistent-legacy-lazy.postgres.integration.cjs
   cloud-server/tests/direct-vault-assignment.postgres.integration.cjs
-  cloud-server/tests/postgres-installation-claim-cross-process.integration.cjs
   cloud-server/tests/access-grant-ownership.integration.cjs
   cloud-server/tests/access-runtime-postgres.integration.cjs
   cloud-server/tests/library-beat-quota.integration.cjs

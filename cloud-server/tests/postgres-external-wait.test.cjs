@@ -3,6 +3,8 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const Module = require('node:module');
+const os = require('node:os');
+const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
 const { Pool } = require('pg');
@@ -12,6 +14,10 @@ const { createBillingReconciliationService } = require('../billing-reconciliatio
 const { createDurableWebhookInbox } = require('../billing-webhook-durable');
 const { createLifecycleWorker } = require('../billing-lifecycle-runtime');
 const { createDirectVaultAssignmentStore } = require('../direct-vault-assignment');
+const { controlPlaneAuthorityConfig } = require('../control-plane-authority');
+const { createPostgresSessionPort } = require('../identity-store');
+const { createJsonSessionPort } = require('../identity-sessions-json');
+const { createSessionAuthority } = require('../session-authority');
 const { createNativeTransportProvisioner } = require('../catalog/native-transport-provisioning');
 const { createSandboxRunGuard, drainPending, waitForRunSignal } = require('../scripts/polar-sandbox-daily-e2e.cjs');
 
@@ -263,46 +269,70 @@ test('la pérdida del cerrojo sandbox cancela la espera y deja de iniciar trabaj
   assert.deepEqual([events, calls], [1, 1]);
 });
 
-test('server.js entrega los dos pools distintos a sus consumidores y los cierra', async t => {
+// Arranca el server.js real con dobles hasta que falla o termina de arrancar. La configuración, la autoridad, el pool y el
+// puerto de sesiones son los del caso, y los adaptadores de sesiones son los reales. `events` registra lo que sigue a la
+// comprobación de producción. Nada detiene el arranque antes, así que si faltara o llegara tarde, se vería ahí.
+async function startServer(t, { nodeEnv, authority, postgres, port }) {
   const serverPath = require.resolve('../server');
   const bootstrapPath = require.resolve('../postgres-bootstrap');
   const constructed = [];
   const configured = new Map();
-  const stop = new Error('final del arnés de composición');
-  let onStartupError;
-  const startupError = new Promise(resolve => { onStartupError = resolve; });
+  const events = [];
+  let sessions;
+  const outcome = Promise.withResolvers();
   const baseSignal = process.listeners('SIGTERM');
+  const baseInterrupt = process.listeners('SIGINT');
   class FakePool extends EventEmitter {
     constructor(options) { super(); this.options = options; constructed.push(this); }
     async end() { this.closed = true; }
   }
+  const settings = {
+    ...env, NODE_ENV: nodeEnv, BEATGALER_POSTGRES_ENABLED: String(postgres), BEATGALER_POSTGRES_POOL_MAX: '2',
+    BEATGALER_CONTROL_PLANE_AUTHORITY: authority, BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: 'a'.repeat(64),
+  };
+  // El puerto no llega a usar su pool. Así también se puede probar un arranque sin el pool principal.
+  const identitySessions = port === 'postgres' ? createPostgresSessionPort({ pool: {}, flush: async () => {} }) : undefined;
   const configure = name => options => { configured.set(name, options); return { ready: true }; };
+  const record = (name, result) => () => { events.push(name); return result; };
   const mocks = {
     dotenv: { config() {} },
-    './runtime-env': { getRuntimeEnv: () => ({ ...env, BEATGALER_POSTGRES_POOL_MAX: '2' }), serverEnv: { billingProviderEnvironment: () => 'sandbox', isProduction() { throw stop; } } },
-    './state-dir': { assertProductionStateDir() {} },
-    './account-route-guards': { createGuardContext: () => ({}) },
+    './runtime-env': { getRuntimeEnv: () => settings, serverEnv: {
+      billingProviderEnvironment: () => 'sandbox', isProduction: () => settings.NODE_ENV === 'production', pendingSignupEnabled: () => false,
+    } },
+    './state-dir': { STATE_DIR: path.join(os.tmpdir(), 'beatgaler-no-state'), assertProductionStateDir() {} },
+    './account-route-guards': { createGuardContext: () => ({ entries: { runtime: {} } }) },
     './runtime-operability': { installRuntimeOperability() {}, configureRuntimeDependencies: configure('operability') },
-    './security-headers': { installSecurityHeaders() {} },
-    './legacy-media-upload-disable': { installLegacyMediaUploadDisable() {} },
-    './control-plane-authority': { controlPlaneAuthorityConfig: () => ({ authority: 'json' }) },
-    './cloud-boot': { prepareCloudBoot() {}, prepareCloudCatalog() {} },
-    './session-authority': { createSessionAuthority() {} },
-    './identity-sessions-json': { createJsonSessionPort() {} },
+    // La guarda real rechaza antes las tres combinaciones no permitidas; cada caso lo comprueba.
+    './control-plane-authority': { controlPlaneAuthorityConfig: () => ({ authority }) },
+    './single-cloud-guard': { acquireSingleCloudGuard: async () => ({ assertHeld() {} }) },
+    './cloud-boot': { prepareCloudBoot: boot => { ({ sessions } = boot); }, prepareCloudCatalog() {} },
+    './session-authority': { createSessionAuthority },
+    './identity-sessions-json': { createJsonSessionPort },
     './catalog/config': { readCatalogConfig: () => ({}) },
-    './catalog-assembly': { prepareControlPlaneCutover: async () => ({ authority: 'postgres' }),
-      assembleServerCatalog: async ({ ctx }) => { configure('catalog')(ctx); return {}; } },
-    './access-grant-runtime': { configure() {} },
-    './access-runtime': { configure() {} },
+    './catalog-assembly': {
+      prepareControlPlaneCutover: async () => ({ authority, identitySessions }),
+      assembleServerCatalog: async ({ ctx }) => { configure('catalog')(ctx); return {}; },
+    },
     './operations-runtime': { operationsRuntime: { recordCondition() {} } },
     './direct-persistent-assignment-runtime': { configure: configure('direct') },
     './billing-web-runtime': { configure: configure('billing'), provider: () => provider },
     './billing-web-checkout-runtime': { configure: configure('checkout') },
     './billing-web-portal-runtime': { configure() { return { ready: true }; } },
     './billing-webhook-runtime': { configure: configure('webhook'), current() {} },
-    './billing-lifecycle-runtime': { configure() { return { ready: true }; }, async stop() {} },
-    './billing-reconciliation-runtime': { configure: configure('reconciliation'), async stop() {} },
+    './billing-lifecycle-runtime': { configure() { return { ready: true }; }, start() {}, async stop() {} },
+    './billing-reconciliation-runtime': {
+      configure: configure('reconciliation'), start: () => outcome.resolve('started'), async stop() {},
+    },
+    './provider-identity-authority': { createProviderIdentityAuthority: record('provider authority', {}) },
+    './account-email-ses': { createSesEmailNotifier: record('email notifier') },
+    './account-lifecycle': { installAccountLifecycle: () => ({ api: { state: { async syncAccountTombstones() {} } } }) },
+    get './server-core'() {
+      events.push('core loaded');
+      return { listenCloudServer: record('listening'), __beatgalerAuthBridge: {} };
+    },
   };
+  // Las funciones de los demás módulos no hacen nada.
+  const inert = new Proxy({}, { get: () => () => {} });
   const original = Module._load;
   const passthrough = new Set(['./postgres-bootstrap', './postgres-runtime-config']);
   t.mock.method(Module, '_load', (id, parent, isMain) => {
@@ -310,24 +340,65 @@ test('server.js entrega los dos pools distintos a sus consumidores y los cierra'
     if (parent?.filename === bootstrapPath && id === './postgres-migrations') {
       return { async applyMigrations() {}, async assertKnownMigrations() {} };
     }
-    if (parent?.filename === serverPath && !passthrough.has(id)) return mocks[id] || {};
+    if (parent?.filename === serverPath && !passthrough.has(id)) return mocks[id] ?? inert;
     return original(id, parent, isMain);
   });
   t.mock.method(console, 'error', (message, detail) => {
-    if (message.includes('startup failed')) onStartupError(detail);
+    if (message.includes('startup failed')) outcome.resolve(detail);
   });
   const originalExitCode = process.exitCode;
-  const baseInterrupt = process.listeners('SIGINT');
   t.after(() => {
     process.exitCode = originalExitCode;
+    delete require.cache[serverPath];
     for (const [signal, previous] of [['SIGTERM', baseSignal], ['SIGINT', baseInterrupt]]) {
       for (const listener of process.listeners(signal)) {
         if (!previous.includes(listener)) process.removeListener(signal, listener);
       }
     }
   });
+  delete require.cache[serverPath];
   require(serverPath);
-  assert.equal(await startupError, stop.message);
+  return {
+    result: await outcome.promise, events, sessions, constructed, configured, settings,
+    shutdown: () => process.listeners('SIGTERM').find(listener => !baseSignal.includes(listener))(),
+  };
+}
+
+const OWNER_AUTHORITY_REQUIRED = 'Production authorization requires PostgreSQL to decide the owner of each installation.';
+const jsonInProduction = /forbidden with NODE_ENV=production/;
+
+// `earlier`: en la aplicación real, `control-plane-authority` ya rechaza esa configuración al preparar la autoridad. No se
+// puede alcanzar esta comprobación con ella. Estos casos prueban que, si esa guarda fallara, la segunda barrera también lo impide.
+for (const { name, rejected = false, earlier, events = [], ...scenario } of [
+  { name: 'producción sin pool y con el puerto JSON', nodeEnv: 'production', authority: 'json', postgres: false, port: 'json',
+    rejected: true, earlier: jsonInProduction },
+  // Es el caso que depende solo de `!pool`: la autoridad y el puerto son de PostgreSQL.
+  { name: 'producción sin pool, aunque el puerto sea el de PG', nodeEnv: 'production', authority: 'postgres', postgres: false,
+    port: 'postgres', rejected: true, earlier: /requires BEATGALER_POSTGRES_ENABLED=true/ },
+  { name: 'producción con pool y el puerto JSON', nodeEnv: 'production', authority: 'json', postgres: true, port: 'json',
+    rejected: true, earlier: /not allowed with BEATGALER_POSTGRES_ENABLED=true/ },
+  { name: 'producción con pool y el puerto de PG', nodeEnv: 'production', authority: 'postgres', postgres: true, port: 'postgres',
+    events: ['provider authority', 'email notifier', 'core loaded', 'listening'] },
+  { name: 'desarrollo sin pool y con el puerto JSON', nodeEnv: 'development', authority: 'json', postgres: false, port: 'json',
+    events: ['email notifier', 'core loaded', 'listening'] },
+]) {
+  test(`server.js, dueños de las instalaciones: ${name} → ${rejected ? 'no arranca' : 'arranca'}`, async t => {
+    const server = await startServer(t, scenario);
+    assert.equal(server.constructed.length, scenario.postgres ? 2 : 0, 'pools');
+    assert.equal(Boolean(server.sessions.json), scenario.port === 'json', 'puerto');
+    // Primero, la siguiente barrera: un rechazo debe ocurrir antes de ella, de cargar el núcleo y de escuchar.
+    assert.deepEqual(server.events, events, `${name}: pasos posteriores a la comprobación`);
+    assert.equal(server.result, rejected ? OWNER_AUTHORITY_REQUIRED : 'started', name);
+    if (earlier) assert.throws(() => controlPlaneAuthorityConfig(server.settings), earlier);
+    else assert.equal(controlPlaneAuthorityConfig(server.settings).authority, scenario.authority);
+  });
+}
+
+test('server.js entrega los dos pools distintos a sus consumidores y los cierra', async t => {
+  const { result, constructed, configured, shutdown } = await startServer(t, {
+    nodeEnv: 'production', authority: 'postgres', postgres: true, port: 'postgres',
+  });
+  assert.equal(result, 'started');
   assert.equal(constructed.length, 2);
   const [principal, externalWaitPool] = constructed;
   assert.equal(principal.options.max, 2);
@@ -338,7 +409,6 @@ test('server.js entrega los dos pools distintos a sus consumidores y los cierra'
     assert.equal(configured.get(name).pool, principal, name);
     assert.equal(configured.get(name).externalWaitPool, externalWaitPool, name);
   }
-  const shutdown = process.listeners('SIGTERM').find(listener => !baseSignal.includes(listener));
   shutdown();
   await delay(0);
   assert.deepEqual(constructed.map(pool => pool.closed), [true, true]);

@@ -9,7 +9,7 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { emailHash } = require('../email-verification-authority');
 const { stableUserId } = require('../signup-activation-coordinator');
-const { password, seedAccount, sessionHashes, sha256, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { password, seedAccount, sessionHashes, settledDeliveries, sha256, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
 const otherAccount = 'This installation belongs to another BeatGaler account.';
 const busy = 'This installation is already being claimed by another authenticated flow. Try again.';
@@ -76,10 +76,9 @@ async function startBarriers() {
 }
 
 function withClouds(exercise) {
-  return withAccountsPostgres(async ({ pool, start }) => {
+  return withAccountsPostgres(async ({ pool, start, allMail }) => {
     earlierReservations ??= new Set(await reservations(pool));
     const barriers = await startBarriers();
-    const clouds = [];
     try {
       await exercise({
         pool, barriers,
@@ -87,10 +86,9 @@ function withClouds(exercise) {
           const worker = 'identity-installations.worker.cjs';
           chatBase += 1000;
           const child = await start(name, { worker, poolMax, args: [`--barrier=${barriers.port}`, `--chat-base=${chatBase}`] });
-          clouds.push(child);
           return Object.assign(child, {
-            // Los correos de alta salen de una tabla común: puede enviarlos cualquier proceso del caso, no solo este.
-            deliveries: () => clouds.flatMap(each => each.mail()),
+            allMail,
+            settledDeliveries: signupId => settledDeliveries(pool, signupId),
             stats: () => child.send({ stats: true }),
             async call(method, path, { token, body, signal = AbortSignal.timeout(30_000) } = {}) {
               const response = await fetch(`http://127.0.0.1:${child.port}${path}`, {
@@ -155,8 +153,9 @@ async function startSignup(cloud, name, installationId) {
   const registered = json(await cloud.call('POST', '/auth/register', {
     body: { email, username_base: name.replaceAll('-', '').slice(0, 20), password, beatgalerUserId: installationId },
   }), 202);
-  const received = () => cloud.deliveries().filter(mail => mail.kind === 'email_verification' && mail.to === email);
-  const messages = await until(() => received().length > 0 && received(), `no llegó el correo de ${email}`);
+  // Se cuentan al terminar las entregas, para que un segundo envío no pueda llegar después.
+  assert.deepEqual(await cloud.settledDeliveries(registered.signup_id), [{ state: 'SENT', attempt_count: 1 }], `entregas de ${email}`);
+  const messages = cloud.allMail().filter(mail => mail.kind === 'email_verification' && mail.to === email);
   assert.equal(messages.length, 1, `correos de ${email}`);
   const [message] = messages;
   const signup = { signup_id: registered.signup_id, continuation_secret: registered.continuation_secret };
