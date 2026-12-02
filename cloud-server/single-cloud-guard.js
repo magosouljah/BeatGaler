@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomBytes: systemRandom } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Client } = require('pg');
 
@@ -7,16 +8,21 @@ const { Client } = require('pg');
 // PostgreSQL acota este lock a la base que contiene la autoridad del Cloud.
 const LOCK_KEY = BigInt('0x424753434c4f5544').toString();
 const APPLICATION_NAME = 'beatgaler-single-cloud-guard';
+// E5 §1.5: each acquisition publishes a new 128-bit epoch in its application_name BEFORE taking the lock, so the epoch read
+// by identity-accounts (guardEpoch) is always the one of the live holder: `beatgaler-single-cloud-guard:<32 hex>` (61 bytes).
+const EPOCH = /^[0-9a-f]{32}$/;
 const AUTHORITY_HELD = 'STOP-ENV CLOUD_AUTHORITY_ALREADY_HELD: otro Cloud ya sirve esta autoridad PostgreSQL.';
 
-async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
+async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000, randomBytes = systemRandom }) {
   const deadline = performance.now() + retryMs;
+  const epoch = Buffer.from(randomBytes(16)).toString('hex');
+  if (!EPOCH.test(epoch)) throw new Error('STOP-ENV CLOUD_AUTHORITY_LOCK_UNAVAILABLE: no se pudo generar la época.');
   const client = new Client({
     connectionString: config.connectionString,
     ssl: config.ssl,
     connectionTimeoutMillis: Math.min(config.connectionTimeoutMillis, retryMs),
     statement_timeout: config.statementTimeoutMillis,
-    application_name: APPLICATION_NAME,
+    application_name: `${APPLICATION_NAME}:${epoch}`,
     keepAlive: true,
     keepAliveInitialDelayMillis: 5000,
   });
@@ -51,9 +57,13 @@ async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
         held = true;
         // Mantener el lock hasta la salida real, también mientras se drenan HTTP y workers.
         client.unref();
-        return { assertHeld() {
-          if (lost) throw new Error('STOP-ENV CLOUD_AUTHORITY_LOCK_LOST');
-        } };
+        return Object.freeze({
+          epoch,
+          held: () => !lost,
+          assertHeld() {
+            if (lost) throw new Error('STOP-ENV CLOUD_AUTHORITY_LOCK_LOST');
+          },
+        });
       }
       console.info(`[single-cloud-guard] lock busy; retry attempt=${attempts}`);
       const remaining = deadline - performance.now();
@@ -69,4 +79,4 @@ async function acquireSingleCloudGuard(config, { onLost, retryMs = 30_000 }) {
   }
 }
 
-module.exports = { acquireSingleCloudGuard };
+module.exports = { APPLICATION_NAME, acquireSingleCloudGuard };
