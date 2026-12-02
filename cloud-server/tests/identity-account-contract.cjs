@@ -6,7 +6,7 @@
 //
 // A fixture from `await create()` gives: `port` ({ sessions, accounts }), `reopen()` (another port over the same stored
 // data: restart or second writer), async `seed.{user,installation,vault,capability,provider,token}`, `capabilityStatus(id)`,
-// `tokenExists(hash)`, `epoch` (the live OAuth guard epoch) and `locks`. Each adapter declares what it leaves PENDING.
+// `tokenExists(hash)`, `epoch` (the live OAuth guard epoch), `vaults` (identity-vaults) and `locks`. Each adapter declares what it leaves PENDING.
 // The memory adapter has no locks (`locks: false`): this suite proves results, isolation, revocation, tombstones, secrets
 // and no loss, NOT lock order, waits or races. Those stay with the PostgreSQL probes and P9-B.
 
@@ -396,7 +396,17 @@ covers(['register', 'signupGate', 'verifySignup', 'resendSignup', 'signupStatus'
   await assert.rejects(f.port.accounts.resendSignup(input), error => typeof error?.code === 'string', 'cooldown');
   await f.port.accounts.verifySignup({ ...input, challenge: secret.manual_code });
   const activationId = randomUUID();
-  assert.ok(await f.port.accounts.claimSignup({ ...input, activationId }));
+  const claimed = await f.port.accounts.claimSignup({ ...input, activationId });
+  assert.equal(claimed.status, 'PROVISIONING');
+  // §4.3: the vault is created under the signup admission (begin + assign) before the signup may finish.
+  const attemptId = randomUUID();
+  const vaultAdmission = { kind: 'signup', signupId: input.signupId, activationId };
+  assert.equal((await f.vaults.begin({ userId: claimed.userId, attemptId, limit: 1_000,
+    admission: { ...vaultAdmission, activationId: randomUUID() } }).catch(error => error)).code, 'SIGNUP_CONCESSION_LOST');
+  assert.equal((await f.vaults.begin({ userId: claimed.userId, attemptId, limit: 1_000, admission: vaultAdmission })).status,
+    'create');
+  assert.equal((await f.vaults.assign({ userId: claimed.userId, chatId: `-100${Date.now()}`, title: 'Vault signup',
+    attemptId })).status, 'assigned');
   const sessionHash = freshHash();
   await f.port.accounts.finishSignup({ signupId: input.signupId, activationId, sessionHash,
     sessionExpiresAt: Date.now() + 3_600_000 });

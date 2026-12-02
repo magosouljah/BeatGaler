@@ -12,6 +12,7 @@ const { applyMigrations } = require('../postgres-migrations');
 const { sha256String } = require('../auth-helpers');
 const { createIdentityTransactions } = require('../identity-transaction');
 const { createPostgresAccounts } = require('../identity-accounts');
+const { createIdentityVaults } = require('../identity-vaults');
 const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
 const { POSTGRES_PENDING, defineAccountContract } = require('./identity-account-contract.cjs');
 
@@ -112,6 +113,8 @@ defineAccountContract({ name: 'postgres', pending: POSTGRES_PENDING, setup, tear
   reopen: open,
   seed,
   epoch: state.epoch,
+  vaults: createIdentityVaults({ pool: state.pool, transactions: createIdentityTransactions({ pool: state.pool }),
+    creationOpen: true }),
   capabilityStatus: async hash => (await q('SELECT status FROM direct_capabilities WHERE capability_hash = $1', [hash]))
     .rows[0]?.status ?? null,
   tokenExists: async hash => (await q('SELECT 1 FROM account_tokens WHERE token_hash = $1', [hash])).rowCount === 1,
