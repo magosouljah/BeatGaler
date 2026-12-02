@@ -138,8 +138,8 @@ async function addNotice(tx, { id, userId, type, details = {} }) {
     SELECT id FROM account_notices WHERE user_id = $1 ORDER BY created_at DESC, id DESC OFFSET 100)`, [userId]);
 }
 
+// A read: S without locking U, so it never competes with the FOR SHARE admissions of §8.
 async function listNotices(tx, actor) {
-  if (!await lockUser(tx, actor.userId)) throw failure('SESSION_INVALID');
   await requireSession(tx, actor);
   const { rows } = await tx.query(`SELECT id, type, details, created_at FROM account_notices WHERE user_id = $1
     ORDER BY created_at DESC, id DESC LIMIT 50`, [actor.userId]);
@@ -192,7 +192,8 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     if (isNotice) expiresAt = new Date(now + NOTICE_TTL_MS);
     return prepareDelivery({
       kind, userId, subjectRef, destinationHash: sha256String(email), expiresAt,
-      secretPayload: isNotice ? { to: email } : { to: email, token },
+      // identity-account-delivery.js reads secret.email (and secret.token) when claiming.
+      secretPayload: isNotice ? { email } : { email, token },
     });
   }
 
@@ -221,14 +222,15 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     return rows[0].generation;
   }
 
-  // U (and any installation needed by the caller) is already locked. Rotation keeps metadata and expiry.
+  // U (and any installation needed by the caller) is already locked. Rotation keeps metadata and expiry and records last_seen_at (§2.1).
   async function endSession(tx, { userId, sessionHash, replacementHash = null, reason }) {
     await cancelPendingChange(tx, userId, sessionHash);
     await tx.query("DELETE FROM account_tokens WHERE user_id = $1 AND kind = 'reauth' AND session_key_hash = $2",
       [userId, sessionHash]);
     const sql = replacementHash === null
       ? 'DELETE FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2 RETURNING installation_id'
-      : `UPDATE auth_sessions SET session_key_hash = $3 WHERE user_id = $1 AND session_key_hash = $2
+      : `UPDATE auth_sessions SET session_key_hash = $3, last_seen_at = statement_timestamp()
+          WHERE user_id = $1 AND session_key_hash = $2
           AND expires_at > statement_timestamp() RETURNING installation_id, expires_at`;
     const result = await tx.query(sql, replacementHash === null ? [userId, sessionHash] : [userId, sessionHash, replacementHash]);
     if (replacementHash !== null && result.rowCount !== 1) throw failure('SESSION_INVALID');

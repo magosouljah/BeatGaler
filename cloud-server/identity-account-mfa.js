@@ -231,6 +231,12 @@ function createIdentityAccountMfa({ bump, keyring: config, reauthTtlMs = 300_000
     return { ok: true, recovery_codes: codes };
   }
 
+  // Call only after enableMfa's COMMIT is confirmed: the TOTP secret then leaves RAM.
+  function forgetSetup({ userId, sessionHash }) {
+    if (setups.get(sessionHash)?.userId !== userId) return false;
+    return setups.delete(sessionHash);
+  }
+
   async function disableMfa(tx, { actor, proof, noticeId }) {
     await lockActor(tx, actor);
     const factorId = await activeFactor(tx, actor.userId);
@@ -276,7 +282,7 @@ function createIdentityAccountMfa({ bump, keyring: config, reauthTtlMs = 300_000
     return { ok: true, recovery_codes: codes };
   }
 
-  return { inspectMfa, setupMfa, clearExpiredSetups, factorProof, provePassword, issueReauth, enableMfa, disableMfa,
+  return { inspectMfa, setupMfa, clearExpiredSetups, factorProof, provePassword, issueReauth, enableMfa, forgetSetup, disableMfa,
     regenerateRecovery };
 }
 

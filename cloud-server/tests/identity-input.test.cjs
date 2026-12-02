@@ -21,11 +21,27 @@ test('pgText rejects excess length', () => {
   assert.throws(() => pgText('ab😀c', limits), invalid('payload'));
 });
 
-test('pgText and pgJson require an explicit nonnegative integral max', () => {
-  for (const options of [undefined, null, {}, { mx: 4 }, { max: -1 }, { max: 0.5 }, { max: Infinity }, { max: '4' }]) {
+// Each case is its own test, so a mutation is caught by the case that expresses its guarantee.
+function rejectsOptions(cases) {
+  for (const options of cases) {
     assert.throws(() => pgText('', options), invalid(undefined));
     assert.throws(() => pgJson(null, options), invalid(undefined));
   }
+}
+
+test('pgText and pgJson reject missing options with a coded error', () => {
+  rejectsOptions([undefined, null]);
+});
+
+test('pgText and pgJson reject options without max', () => {
+  rejectsOptions([{}, { mx: 4 }]);
+});
+
+test('pgText and pgJson reject a max that is not a nonnegative integer', () => {
+  rejectsOptions([{ max: -1 }, { max: 0.5 }, { max: Infinity }, { max: '4' }]);
+});
+
+test('pgText and pgJson accept an explicit max of zero', () => {
   assert.equal(pgText('', { max: 0 }), '');
   assert.equal(pgJson('', { max: 0 }), '');
   assert.throws(() => pgText('a', { max: 0 }), invalid(undefined));
