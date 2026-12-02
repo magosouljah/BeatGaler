@@ -22,17 +22,12 @@ function recover(authoritativeBeatIds: Set<string> | null, fetchImpl: any, purge
 
 describe("interrupted upload recovery (behavior)", () => {
   beforeEach(() => { localStorage.clear(); setActiveWebAccountId("user-A"); });
-  afterEach(() => { setActiveWebAccountId(null); delete (window as any).__TAURI_INTERNALS__; });
+  afterEach(() => { setActiveWebAccountId(null); });
 
-  it("keeps markers per account on Web and under the legacy single key on Desktop", () => {
+  it("keeps markers per account on Web", () => {
     markCloudUploadActive(beat("b1"));
     expect(localStorage.getItem(WEB_KEY)).toContain("b1");
     expect(localStorage.getItem("beatgaler:active-cloud-uploads:v1")).toBeNull();
-    localStorage.clear();
-    (window as any).__TAURI_INTERNALS__ = {};
-    markCloudUploadActive(beat("b2"));
-    expect(localStorage.getItem("beatgaler:active-cloud-uploads:v1")).toContain("b2");
-    expect(readActiveCloudUploads().map(item => item.beatId)).toEqual(["b2"]);
   });
 
   it("never purges a beat that is already committed in the authoritative catalog", async () => {

@@ -8,9 +8,7 @@ import { loginBeatGalerAccount } from "../../src/features/auth/webSignIn";
 import {
   getBeatGalerAuthToken,
   getBeatGalerCurrentPlan,
-  clearDesktopSignup,
   getBeatGalerInstallationId,
-  rememberedDesktopSignup,
   storeWebCookieSession,
   restoreBeatGalerSession,
 } from "../../src/features/auth/webSession";
@@ -212,31 +210,6 @@ describe("AccountGate Web adapter", () => {
 
     await expect(restoreBeatGalerSession()).rejects.toMatchObject({ code: "CLOUD_UNREACHABLE", kind: "network" });
     expect(localStorage.getItem(TOKEN_KEY)).toBe("legacy-web-token");
-  });
-});
-
-describe("Desktop pending signup cleanup (SIGNUP_NOT_FOUND/EXPIRED branch of AccountGate)", () => {
-  const PENDING_SIGNUP_KEY = "beatgaler:pending-signup:v1";
-  const pending = JSON.stringify({ signup_id: "su-1", continuation_secret: "sec-1" });
-
-  it("clearDesktopSignup removes the remembered signup on non-web platforms only", () => {
-    const original = platform.kind;
-    try {
-      (platform as { kind: string }).kind = "desktop";
-      localStorage.setItem(PENDING_SIGNUP_KEY, pending);
-      expect(rememberedDesktopSignup()).toEqual({ signup_id: "su-1", continuation_secret: "sec-1" });
-      clearDesktopSignup();
-      expect(localStorage.getItem(PENDING_SIGNUP_KEY)).toBeNull();
-      expect(rememberedDesktopSignup()).toBeNull();
-
-      (platform as { kind: string }).kind = "web";
-      localStorage.setItem(PENDING_SIGNUP_KEY, pending);
-      clearDesktopSignup();
-      expect(localStorage.getItem(PENDING_SIGNUP_KEY)).toBe(pending);
-    } finally {
-      (platform as { kind: string }).kind = original;
-      localStorage.removeItem(PENDING_SIGNUP_KEY);
-    }
   });
 });
 

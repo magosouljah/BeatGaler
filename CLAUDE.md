@@ -11,7 +11,7 @@ Aplicación Web para organizar beats (metadatos, tags, carátulas, reproducción
 - **Worker** separado (`catalog-worker.js` → `catalog/worker.js`): verificación/commit de transferencias, purga. Sin él las subidas no terminan.
 - **Autoridad por dato:** PostgreSQL = identidad, catálogo, versiones, permisos, operaciones, referencias, derechos. **Telegram = solo bytes** (audio, PROJECT, portada, MAIN). Polar = hechos comerciales. Navegador = UI y cachés (IndexedDB).
 - **Ningún byte de archivo pasa por el Cloud:** viajan navegador ↔ Telegram por **Direct B** (Worker `@mtcute/web`); el Cloud emite capacidades y confirma metadatos.
-- **Desktop/Tauri (`src-tauri/`) y `DESIGN/`** están fuera de alcance y aislados; no borrarlos sin decisión explícita.
+- La aplicación de escritorio y el Design Lab (`DESIGN/`) se retiraron por decisión del propietario (01–02-12-2026). El laboratorio visual vive ahora en el repositorio separado BeatGaler Studio.
 
 Mapas: [ARQUITECTURA.md](docs/plans/catalogo-postgresql/ARQUITECTURA.md) (módulos del catálogo) y la entrada única de conocimiento `E:\777\app\BeatGaler-arq\README.md` (sistemas, flujos, P01–P07, plan de limpieza, línea base de pruebas).
 
@@ -72,7 +72,7 @@ Ante contradicción material: registrarla, no elegir por intuición, no asumir P
 ## 8. Pruebas
 
 - Línea base y comandos aislados: `E:\777\app\BeatGaler-arq\linea-base-20261121\LINEA-BASE.md`. Reutilizarla; repetir solo las suites afectadas por un cambio.
-- `npm test` = `test:web` (typecheck, unit TS, component-dom, integration, `test:node`, `test:regressions:v1`) + `test:cloud` (`scripts/run-cloud-tests.mjs` + catálogo `unit`/`faults`). Sin Rust/Desktop ni guardas de release (`npm run test:regressions` completo las incluye).
+- `npm test` = `test:web` (typecheck, unit TS, component-dom, integration, `test:node`, `test:regressions:v1`) + `test:cloud` (`scripts/run-cloud-tests.mjs` + catálogo `unit`/`faults`). `npm run test:regressions` ejecuta las mismas guardas V1.
 - `scripts/run-cloud-tests.mjs` y `scripts/catalog-check.cjs` **se niegan** a ejecutarse si el checkout tiene credenciales/estado locales (hay módulos que los leen por ruta fija): usar un worktree limpio. Ambos dejan `dotenv` inerte y precargan el guard de red; el runner de Cloud bloquea además todo puerto PostgreSQL salvo la instancia verificada.
 - Integración Cloud: `--integration` exige `BEATGALER_CLOUD_TEST_ADMIN_URL` (PG efímero en loopback, nunca el 5432 local) **y** `BEATGALER_CLOUD_TEST_INSTANCE_ID` igual al centinela `bg_test_lab.lab_identity` de esa instancia; sin centinela no toca nada, también con `CI=true`.
 - CI: `.github/workflows/ci.yml` (Web + Cloud) y `catalog-checks.yml` (catálogo con PG efímero) en push a `main` y a ramas `local/**`.

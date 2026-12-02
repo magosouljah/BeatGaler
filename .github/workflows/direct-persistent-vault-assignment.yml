@@ -17,8 +17,6 @@ on:
       - cloud-server/.env.example
       - cloud-server/TELEGRAM-DIRECT-V5-BOTAPI.md
       - cloud-server/package.json
-      - src-tauri/direct-transport/transport-helper.source.mjs
-      - src-tauri/src/commands.rs
       - src/features/**
       - tests/**
       - cloud-server/atomic-library-index.js
@@ -148,7 +146,7 @@ jobs:
         run: |
           npm ci
           npm ci --prefix cloud-server --ignore-scripts --no-audit --no-fund
-      - name: Execute Desktop and Web Direct data-plane implementations
+      - name: Execute Web Direct data plane
         run: npm run test:direct:data-plane
       - name: TypeScript unit, component and integration suites
         run: |

@@ -8,9 +8,7 @@ function source(path: string): string {
 
 describe("Issue #97 production runtime follow-up", () => {
   it("keeps visible cloud cards playable while authority is still checking", () => {
-    const appShell = source("src/app/AppShell.tsx");
     const card = source("src/components/BeatCard.tsx");
-    expect(appShell).toContain('playbackInteractive={connectionState !== "offline" || Boolean(beat.offline_available)}');
     expect(card).toContain("if (!playbackInteractive || playbackBlocked) {");
     expect(card).toContain("onPlay(beat);");
   });

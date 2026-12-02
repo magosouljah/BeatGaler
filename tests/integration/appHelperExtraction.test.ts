@@ -72,16 +72,8 @@ describe("App 2.3 helper extraction", () => {
     clearUploadPreviewCache();
     expect(localStorage.getItem("beatvault:upload-cache:v1")).toBeNull();
 
-    // Desktop-shaped runtime keeps the unscoped keys.
-    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-    try {
-      saveCachedBeats(sample);
-      expect(Array.isArray(JSON.parse(localStorage.getItem("beatvault:library:v1")!))).toBe(true);
-      markCloudUploadActive(beat());
-      expect(JSON.parse(localStorage.getItem("beatgaler:active-cloud-uploads:v1")!)[0].beatId).toBe("beat-1");
-    } finally {
-      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
-    }
+    markCloudUploadActive(beat());
+    expect(JSON.parse(localStorage.getItem("beatgaler:active-cloud-uploads:v2:user-A")!)[0].beatId).toBe("beat-1");
   });
 
   it("settles artwork decoding on load, on decode(), and as failed after the 2.5 s timeout", async () => {

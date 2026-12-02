@@ -157,7 +157,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
       )}
       {scope.downloads.cloudFiles && (
         <CloudFilesModal beat={scope.downloads.cloudFiles.beat}
-          files={scope.downloads.cloudFiles.files.map((f) => ({ cloud_file_id: f.fileId, beat_id: scope.downloads.cloudFiles!.beat.id, file_type: f.role as never, filename: f.filename ?? "", original_size: Number(f.sizeBytes), part_count: f.partCount, status: f.status }))}
+          files={scope.downloads.cloudFiles.files.map((f) => ({ file_type: f.role }))}
           busyId={scope.downloads.busyId} downloadedIds={scope.downloads.downloaded} onDownload={scope.downloads.download} onClose={scope.downloads.close} />
       )}
       {scope.imports.showAdd && <AddBeatModal key={droppedFile ? "drop" : "pick"} initialFile={droppedFile ?? undefined} onClose={closeAdd} onAdd={scope.imports.addBeatsAndReview} existingBeats={[]} />}

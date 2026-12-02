@@ -83,28 +83,4 @@ describe("Web Cloud API origin policy", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  async function desktopProbes(dev: boolean): Promise<string[]> {
-    const urls: string[] = [];
-    window.localStorage.clear();
-    vi.stubEnv("DEV", dev);
-    vi.doMock("../../src/platform", () => ({ platform: { kind: "desktop", external: {}, account: {}, cloudAuth: {} } }));
-    window.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      urls.push(url);
-      return new Response(JSON.stringify({ account_auth: !url.startsWith(STALE_LOOPBACK_API) }), { status: 200, headers: { "Content-Type": "application/json" } });
-    }) as typeof window.fetch;
-    const session = await import("../../src/features/auth/webSession");
-    await session.resolveBeatGalerCloudApi();
-    vi.unstubAllEnvs();
-    return urls;
-  }
-
-  it("the development loopback Cloud is only discoverable in dev builds, never in a production build", async () => {
-    const prod = await desktopProbes(false);
-    expect(prod.length).toBeGreaterThan(0);
-    expect(prod.some(url => url.startsWith(STALE_LOOPBACK_API))).toBe(false);
-    vi.resetModules();
-    const dev = await desktopProbes(true);
-    expect(dev[0]?.startsWith(STALE_LOOPBACK_API)).toBe(true);
-  });
 });

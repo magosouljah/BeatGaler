@@ -155,12 +155,6 @@ function scheduleSample(reason: string): void {
   });
 }
 
-function runtimeKind(): string {
-  if (typeof window === "undefined") return "unknown";
-  const tauri = Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
-  return tauri ? "desktop" : "web";
-}
-
 export function installStartupTrace(): void {
   if (installed || typeof window === "undefined" || typeof document === "undefined") return;
   if (!diagEnabled()) return;
@@ -174,13 +168,13 @@ export function installStartupTrace(): void {
   let sessionMarker: boolean | null = null;
   try { sessionMarker = window.localStorage.getItem("beatgaler:web-session-present:v1") === "1"; } catch {}
   playTrace("APP_START", {
-    runtime: runtimeKind(), navigation_type: navigation?.type ?? "unknown",
+    runtime: "web", navigation_type: navigation?.type ?? "unknown",
     remembered_session_marker: sessionMarker,
   });
   record({
     kind: "lifecycle",
     reason: "app_entry",
-    detail: `runtime=${runtimeKind()} nav=${navigation?.type ?? "unknown"}`,
+    detail: `runtime=web nav=${navigation?.type ?? "unknown"}`,
   });
 
   if (document.readyState === "loading") {

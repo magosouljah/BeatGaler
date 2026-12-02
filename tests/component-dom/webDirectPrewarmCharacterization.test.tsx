@@ -161,7 +161,6 @@ beforeEach(() => {
   Object.defineProperty(document, "cookie", { configurable: true, get: () => cookieJar, set: () => {} });
   setCsrfCookie(null);
   setOnline(true);
-  delete (window as any).__TAURI_INTERNALS__;
   setActiveWebAccountId(null);
 });
 
@@ -179,7 +178,6 @@ afterEach(async () => {
   await discardPrewarmedDirectRuntime();
   await webAdapter.cloudData.disconnect();
   setActiveWebAccountId(null);
-  delete (window as any).__TAURI_INTERNALS__;
   delete (document as any).cookie;
   setOnline(true);
   vi.unstubAllGlobals();
@@ -437,17 +435,6 @@ describe("M1.B2a - precalentamiento Direct Web: caracterizacion con dobles", () 
     await flush();
     expect(workers()).toHaveLength(0);
     expect(paths()).toEqual(["/auth/session"]);
-  });
-
-  it("E7 entorno Tauri: el precalentamiento no crea Worker ni peticiones", async () => {
-    (window as any).__TAURI_INTERNALS__ = {};
-    rememberedSession(true);
-    routes["/auth/login"] = () => json({ user: user("usr_e7"), csrf_token: "c" });
-    await act(async () => { await loginBeatGalerAccount("owner@example.test", "pw"); });
-    await flush();
-    // COMPORTAMIENTO ACTUAL (M1.B2 debe conservar o justificar): 0 Workers; solo la peticion de login.
-    expect(workers()).toHaveLength(0);
-    expect(paths()).toEqual(["/auth/login"]);
   });
 
   describe("INV-DB", () => {

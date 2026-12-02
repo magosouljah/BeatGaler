@@ -5,16 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Beat } from "../../src/types";
 
 const start = vi.hoisted(() => vi.fn());
-const listCloudFilesForBeat = vi.hoisted(() => vi.fn(async () => []));
 
 vi.mock("../../src/platform", () => ({
   platform: { kind: "web", downloads: { start } },
 }));
-vi.mock("../../src/lib/tauri", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/lib/tauri")>()),
-  listCloudFilesForBeat,
-}));
-
 import { useBeatDownloads } from "../../src/features/downloads/useBeatDownloads";
 import CloudFilesModal from "../../src/features/downloads/components/CloudFilesModal";
 
@@ -37,8 +31,6 @@ let api!: Api;
 function Harness() {
   api = useBeatDownloads({
     connectionState: "online",
-    beatRuntimeStatesRef: { current: {} },
-    transitionRuntime: vi.fn(),
   } as never);
   return null;
 }
@@ -67,16 +59,14 @@ afterEach(async () => {
   host = null;
   document.body.innerHTML = "";
   start.mockReset();
-  listCloudFilesForBeat.mockClear();
 });
 
 describe("Web beat downloads (hook + modal)", () => {
-  it("starts a Web export through the downloads manager without touching the native file inventory", async () => {
+  it("starts a Web export through the downloads manager for the selected asset", async () => {
     await mountHook();
     const source = beat({ assets: { master: { object_id: "d:1" } } as never });
     await act(async () => { await api.handleCloudFiles(source); });
     expect(api.cloudFilesBeat).toBe(source);
-    expect(listCloudFilesForBeat).not.toHaveBeenCalled();
 
     const { task, finish } = deferredTask("t1");
     start.mockReturnValue(task);

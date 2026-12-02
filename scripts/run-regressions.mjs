@@ -41,27 +41,9 @@ try {
     cwd: root,
     stdio: "inherit",
   });
-  execFileSync(process.execPath, [path.join(root, "scripts", "regression-phase9cd.mjs"), "--v1"], {
-    cwd: root,
-    stdio: "inherit",
-  });
-
-  const appEntry = readFileSync(path.join(root, "src", "App.tsx"), "utf8");
-  const composition = readFileSync(path.join(root, "src", "app", "useBeatGalerComposition.ts"), "utf8").replaceAll("../", "./");
-  const rootDomainOwners = [
-    readFileSync(path.join(root, "src", "features", "session", "useMutationAvailability.ts"), "utf8"),
-    readFileSync(path.join(root, "src", "features", "startup", "useCloudLibraryRecovery.ts"), "utf8"),
-    readFileSync(path.join(root, "src", "features", "cloud", "useCloudBeatTransfer.ts"), "utf8"),
-    readFileSync(path.join(root, "src", "features", "import", "useImportEntry.ts"), "utf8"),
-    readFileSync(path.join(root, "src", "features", "edit", "useBeatEditing.ts"), "utf8"),
-    readFileSync(path.join(root, "src", "features", "dragdrop", "useBeatFileDropRouting.ts"), "utf8"),
-    readFileSync(path.join(root, "src", "features", "cloud", "beatCloudUpdateBusy.ts"), "utf8"),
-  ].join("\n").replaceAll("../", "./");
-  const app = `${appEntry}\n${composition}\n${rootDomainOwners}`;
   const beatCard = readFileSync(path.join(root, "src", "components", "BeatCard.tsx"), "utf8");
   const audioHook = readFileSync(path.join(root, "src", "hooks", "useAudio.ts"), "utf8");
-  const playbackController = readFileSync(path.join(root, "src", "features", "playback", "usePlaybackController.ts"), "utf8");
-  if (!audioHook.includes('beatgaler:audio-playing') || !playbackController.includes('window.addEventListener("beatgaler:audio-playing"')) fail("Playback runtime no longer waits for the real HTMLAudioElement playing event.");
+  if (!audioHook.includes('beatgaler:audio-playing')) fail("Playback runtime stopped publishing the real HTMLAudioElement playing event.");
   if (beatCard.includes("onDropArtwork")) fail("BeatCard reintroduced its own artwork drop pipeline.");
   const settingsPanel = readFileSync(path.join(root, "src", "components", "SettingsPanel.tsx"), "utf8");
   const cloudServer = [
@@ -69,7 +51,6 @@ try {
     readFileSync(path.join(root, "cloud-server", "server-core.js"), "utf8"),
   ].join("\n");
   // T25 (b52649f): el Cloud ya no sirve la papelera/INDEX legacy (library-index-publication.js eliminado). Las guardas de ese flujo
-  // en el servidor se sustituyen por guardas de retirada; las de Desktop (Rust) siguen vigilando su propio código fuente.
   const retiredCloudRoute = (route) => new RegExp(`app\\.(get|post|put|patch|delete)\\(\\s*["'\`]${route.replace(/[/.*+?^${}()|[\]\\]/g, "\\$&")}["'\`]`).test(cloudServer);
   if (!settingsPanel.includes("setTrashItems([]);")) fail("Settings Trash must disappear immediately after permanent-delete confirmation.");
   if (!settingsPanel.includes("Deleting ${requested} beat")) fail("Settings Trash lost its non-blocking background-delete status.");
@@ -85,7 +66,6 @@ try {
   if (!emptyTrashBlock) fail("Could not locate Settings emptyTrash implementation.");
   if (emptyTrashBlock[0].includes("confirm(")) fail("Beat Empty Trash reintroduced a blocking native confirmation dialog.");
   if (!emptyTrashBlock[0].includes("void (async () =>")) fail("Beat Empty Trash must enqueue/reconcile in background without blocking the click handler.");
-  if (!app.includes("Retry upload") && !beatCard.includes("Retry upload")) fail("Individual failed-upload Retry disappeared.");
   // T25/X1f: el INDEX de Telegram y la copia/verificación PROJECT por MASTER se retiraron de direct-transport-control.js; no deben volver.
   const directTransportControl = readFileSync(path.join(root, "cloud-server", "direct-transport-control.js"), "utf8");
   for (const retired of ['pinMasterIndexMessage', 'commitIndexCopyOnWriteWithMaster', 'verifyProjectMediaFromClient', 'copyLegacyProjectPartFromClient']) {

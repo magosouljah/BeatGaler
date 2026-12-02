@@ -14,45 +14,28 @@ const platformMock = vi.hoisted(() => ({
 }));
 vi.mock("../../src/platform", () => platformMock);
 
-import { flushOfflineTrashIntents, getSettings, getTelegramCloudStatus, pollTelegramCloudStatus } from "../../src/lib/tauri";
+
 import { getWebClientId } from "../../src/lib/webClientId";
 import { useBeatDownloads } from "../../src/features/downloads/useBeatDownloads";
 import { libraryStateManager } from "../../src/lib/libraryStateManager";
 
-function setOnline(value: boolean) {
-  vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(value);
-}
-
 beforeEach(() => {
   localStorage.clear();
-  delete (window as typeof window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
-  platformMock.platform.kind = "web";
   platformMock.platform.events.listen.mockClear();
 });
 
-describe("Web startup bridge without Tauri (M10: comportamiento)", () => {
-  it("answers the settings the Web shell needs with the stable installation id and a connected Cloud", async () => {
-    const settings = await getSettings();
-    expect(settings.beatgaler_user_id).toBe(getWebClientId());
-    expect(settings.beatgaler_user_id).toMatch(/^beatgaler-web-/);
-    expect(await getSettings()).toMatchObject({ beatgaler_user_id: settings.beatgaler_user_id, telegram_cloud_connected: true, telegram_cloud_username: null });
-  });
-
-  it("reports Cloud connectivity from the browser, never as disconnected", async () => {
-    setOnline(true);
-    expect(await pollTelegramCloudStatus()).toEqual({ connected: true, reachable: true, username: null });
-    expect(await getTelegramCloudStatus()).toEqual({ connected: true, reachable: true, username: null });
-    setOnline(false);
-    expect(await pollTelegramCloudStatus()).toEqual({ connected: true, reachable: false, username: null });
-    expect(await getTelegramCloudStatus()).toEqual({ connected: true, reachable: false, username: null });
-  });
-
-  it("does not throw through the Desktop offline-trash bridge during Web startup", async () => {
-    await expect(flushOfflineTrashIntents()).resolves.toBe(0);
+describe("Web startup platform behavior", () => {
+  it("uses a stable browser installation id", async () => {
+    const persisted = getWebClientId();
+    const { webAdapter } = await import("../../src/platform/webAdapter");
+    const id = await webAdapter.account.getInstallationId();
+    expect(id).toBe(persisted);
+    expect(id).toMatch(/^beatgaler-web-/);
+    expect(await webAdapter.account.getInstallationId()).toBe(id);
   });
 
   it("restores the authoritative library through the platform before loading it", async () => {
@@ -70,7 +53,7 @@ describe("Web startup bridge without Tauri (M10: comportamiento)", () => {
 
     async function mountDownloads() {
       function Probe() {
-        useBeatDownloads({ connectionState: "online", beatRuntimeStatesRef: { current: new Map() } as never, transitionRuntime: vi.fn() as never });
+        useBeatDownloads({ connectionState: "online" });
         return null;
       }
       host = document.createElement("div");
@@ -85,10 +68,5 @@ describe("Web startup bridge without Tauri (M10: comportamiento)", () => {
       expect(platformMock.platform.events.listen).not.toHaveBeenCalled();
     });
 
-    it("is attached on Desktop for the native download event", async () => {
-      platformMock.platform.kind = "desktop";
-      await mountDownloads();
-      expect(platformMock.platform.events.listen).toHaveBeenCalledExactlyOnceWith("beatgaler-download-event", expect.any(Function));
-    });
   });
 });

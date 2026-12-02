@@ -16,7 +16,6 @@ for (const hasTauri of [false, true]) {
       delete globalThis.document;
     });
 
-    let desktopLoads = 0;
     const vite = await createServer({
       mode: "web",
       envFile: false,
@@ -30,19 +29,13 @@ for (const hasTauri of [false, true]) {
           if (id.endsWith("/src/features/perf/startupTrace.ts")) {
             return "export function installStartupTrace() {}";
           }
-          if (id.endsWith("/src/app/DesktopExperience.tsx")) {
-            desktopLoads += 1;
-            return `
-              import { createElement } from "react";
-              export default function DesktopExperience() { return createElement("output", null, "desktop"); }
-            `;
-          }
+          assert.doesNotMatch(id, /(?:src-tauri|@tauri-apps|DesktopExperience|desktopAdapter)/i);
           if (id.endsWith("/src/app/WebExperience.tsx")) {
             return `
               import { createElement } from "react";
-              import { platform, isDesktopRuntime } from "../platform";
+              import { platform } from "../platform";
               export default function WebExperience() {
-                return createElement("output", null, platform.kind + ":" + isDesktopRuntime());
+                return createElement("output", null, platform.kind);
               }
             `;
           }
@@ -69,8 +62,7 @@ for (const hasTauri of [false, true]) {
         observer.observe(root, { childList: true, subtree: true });
         readOutput();
       });
-      assert.equal(desktopLoads, 0, "Web startup requested DesktopExperience");
-      assert.equal(output, "web:false");
+      assert.equal(output, "web");
     } finally {
       await vite.close();
     }

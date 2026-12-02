@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Beat } from "../../src/types";
 import { getActiveWebAccountId, setActiveWebAccountId } from "../../src/features/auth/activeWebAccount";
 import { mergeActiveUploads } from "../../src/features/library/mergeActiveUploads";
-import { upsertConfirmedBeat } from "../../src/features/cloud/useCloudUploadQueue";
+import { upsertConfirmedBeat } from "../../src/features/library/upsertConfirmedBeat";
 import {
   useWebLibraryReconciled,
   WEB_LIBRARY_RECONCILED_EVENT,
@@ -70,7 +70,7 @@ describe("Web reconciled library caller", () => {
     expect(onReconciled).toHaveBeenCalledTimes(1);
   });
 
-  it("does nothing on Desktop/disabled callers", async () => {
+  it("does nothing on disabled callers", async () => {
     const onReconciled = vi.fn();
     function Caller() {
       useWebLibraryReconciled(false, onReconciled);

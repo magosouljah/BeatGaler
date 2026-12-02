@@ -20,7 +20,6 @@ vi.mock("../../src/app/galleryLocation", () => ({ galleryLocation: () => "/galle
 vi.mock("../../src/features/perf/startupTrace", () => ({ installStartupTrace: calls.trace }));
 vi.mock("../../src/features/auth/webFetchBoundary", () => ({ installWebFetchBoundary: calls.fetchBoundary }));
 vi.mock("../../src/app/WebExperience", () => ({ default: () => createElement("main", { "data-web-experience": "yes" }) }));
-vi.mock("../../src/app/DesktopExperience", () => ({ default: () => createElement("main", { "data-desktop": "yes" }) }));
 vi.mock("../../src/platform", () => ({ platform: { kind: "web" } }));
 vi.mock("../../src/platform/react", () => ({ PlatformProvider: (p: { children: ReactNode }) => createElement("div", null, p.children) }));
 vi.mock("../../src/features/playback/playTrace", () => ({ playTrace: vi.fn() }));
@@ -63,6 +62,5 @@ describe("Web entry wiring", () => {
     expect(calls.trace).toHaveBeenCalledOnce();
     expect(calls.fetchBoundary).toHaveBeenCalledOnce();
     expect(document.querySelector("[data-web-experience=yes]")).not.toBeNull();
-    expect(document.querySelector("[data-desktop]")).toBeNull();
   });
 });

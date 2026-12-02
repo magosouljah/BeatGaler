@@ -1,7 +1,5 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { lazy, Suspense } from "react";
-import { platform } from "./platform";
 import WebExperience from "./app/WebExperience";
 import { installStartupTrace } from "./features/perf/startupTrace";
 import { installWebFetchBoundary } from "./features/auth/webFetchBoundary";
@@ -10,16 +8,6 @@ import { PlatformProvider } from "./platform/react";
 import "./styles/design-foundations.css";
 import "./styles/auth-ui.css";
 import "./styles/library-ux.css";
-
-const DesktopApp = lazy(async () => {
-  const [app, { browserId3Reader }] = await Promise.all([
-    import("./app/DesktopExperience"),
-    import("./lib/id3BrowserParser"),
-  ]);
-  // Keep the local reader available to the legacy Desktop folder picker fallback.
-  (window as any).jsmediatags = browserId3Reader;
-  return app;
-});
 
 playTrace("APP_ENTRY_EXECUTE");
 installStartupTrace();
@@ -130,7 +118,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
     <GlobalStyles />
     <PlatformProvider>
-      {platform.kind === "web" ? <WebExperience /> : <Suspense fallback={null}><DesktopApp /></Suspense>}
+      <WebExperience />
     </PlatformProvider>
   </ErrorBoundary>
 );

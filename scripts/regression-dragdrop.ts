@@ -9,12 +9,6 @@ import {
   PINTEREST_CLOSEUP_IMAGE_TYPE,
 } from "../src/features/dragdrop/browserArtwork.js";
 import { preferredExternalDropEffect } from "../src/features/dragdrop/externalDropEffect.js";
-import {
-  NATIVE_EXTERNAL_IMAGE_PENDING,
-  NATIVE_EXTERNAL_IMAGE_PREFIX,
-  nativeExternalImageSignalFromPaths,
-} from "../src/features/dragdrop/nativeExternalImage.js";
-
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -40,7 +34,7 @@ assert(pinterest?.kind === "file", "Compatibility regression: the primary Pinter
 const explicitFallbacks = chooseArtworkSources("https://i.pinimg.com/736x/a/b/c.jpg", virtualPinterestFile);
 assert(explicitFallbacks.length === 2, "Browser artwork regression: selecting a preferred source must never discard the alternate representation.");
 
-// Exact WebView2 regression we just observed: FileList/getData are empty even
+// Exact Chromium regression we just observed: FileList/getData are empty even
 // though DataTransfer.items still advertises a browser image + text URL.
 const itemOnlyPinterestDataTransfer = {
   files: [],
@@ -65,9 +59,9 @@ const itemOnlyPinterestDataTransfer = {
 } as unknown as DataTransfer;
 
 const itemOnlySources = await captureArtworkSourcesFromDataTransfer(itemOnlyPinterestDataTransfer);
-assert(itemOnlySources.length === 2, "WebView2 regression: DataTransfer.items must recover BOTH image File and pinimg URL when FileList/getData are empty.");
-assert(itemOnlySources[0]?.kind === "file", "WebView2 regression: getAsFile() image must be usable when dataTransfer.files is empty.");
-assert(itemOnlySources[1]?.kind === "remote" && itemOnlySources[1].url.includes("i.pinimg.com"), "WebView2 regression: getAsString() must recover Pinterest URL when getData() is empty.");
+assert(itemOnlySources.length === 2, "Chromium regression: DataTransfer.items must recover BOTH image File and pinimg URL when FileList/getData are empty.");
+assert(itemOnlySources[0]?.kind === "file", "Chromium regression: getAsFile() image must be usable when dataTransfer.files is empty.");
+assert(itemOnlySources[1]?.kind === "remote" && itemOnlySources[1].url.includes("i.pinimg.com"), "Chromium regression: getAsString() must recover Pinterest URL when getData() is empty.");
 
 const stringOnlyPinterestDataTransfer = {
   files: [],
@@ -83,10 +77,10 @@ const stringOnlyPinterestDataTransfer = {
   getData() { return ""; },
 } as unknown as DataTransfer;
 const stringOnlySources = await captureArtworkSourcesFromDataTransfer(stringOnlyPinterestDataTransfer);
-assert(stringOnlySources[0]?.kind === "remote", "WebView2 regression: string DataTransferItem alone must be enough to recover internet artwork.");
+assert(stringOnlySources[0]?.kind === "remote", "Chromium regression: string DataTransferItem alone must be enough to recover internet artwork.");
 
 
-// Exact Pinterest/WebView2 payload observed on Windows: no Files/text/plain at
+// Exact Pinterest/Chromium payload observed on Windows: no Files/text/plain at
 // all, only Pinterest's custom close-up MIME plus Chromium's private drag id.
 const pinterestCustomMimeUrl = {
   files: [],
@@ -136,7 +130,7 @@ const noMimeDataTransfer = {
   getData() { return ""; },
 } as unknown as DataTransfer;
 const noMime = artworkSourceFromDataTransfer(noMimeDataTransfer);
-assert(noMime?.kind === "file", "Local artwork regression: image extension must work even when WebView2 omits MIME type.");
+assert(noMime?.kind === "file", "Local artwork regression: image extension must work even when Chromium omits MIME type.");
 
 const localFile = { name: "cover.png", type: "image/png", size: 100 } as File;
 const localOnly = chooseArtworkSource(null, localFile);
@@ -152,28 +146,6 @@ assert(isDirectInternetArtworkUrl("https://i.pinimg.com/originals/aa/bb/cc/image
 assert(isDirectInternetArtworkUrl("https://example.com/cover.jpg?size=large"), "Direct image URLs with query strings must be recognized.");
 assert(!isDirectInternetArtworkUrl("https://www.pinterest.com/pin/123456/"), "Pinterest page URLs must not be treated as image bytes.");
 
-
-const nativePending = nativeExternalImageSignalFromPaths([NATIVE_EXTERNAL_IMAGE_PENDING]);
-assert(nativePending?.kind === "pending", "Native Option-2 regression: external browser Enter sentinel must stay separate from filesystem paths.");
-
-const nativePinterestUrl = "https://i.pinimg.com/736x/ab/cd/ef/native-option-2.webp";
-const nativePinterestMarker = `${NATIVE_EXTERNAL_IMAGE_PREFIX}${encodeURIComponent(nativePinterestUrl)}`;
-const nativePinterest = nativeExternalImageSignalFromPaths([nativePinterestMarker]);
-assert(
-  nativePinterest?.kind === "drop" && nativePinterest.url === nativePinterestUrl && nativePinterest.source === "pinterest",
-  "Native Option-2 regression: WRY browser-image marker must decode into a Pinterest artwork event.",
-);
-
-assert(
-  nativeExternalImageSignalFromPaths([String.raw`E:\\Beats\\native-local\\beat.mp3`]) === null,
-  "Native Option-2 regression: a real Windows path must never be classified as browser artwork.",
-);
-assert(
-  nativeExternalImageSignalFromPaths([String.raw`E:\\Beats\\cover.webp`]) === null,
-  "Native Option-2 regression: local artwork must remain on CF_HDROP/path routing.",
-);
-
-console.log("PASS native Option-2 bridge regressions: pending/url sentinels are isolated from real Windows paths");
 
 console.log("PASS drag/drop regressions: Pinterest FileList + DataTransferItem + custom-MIME fallbacks");
 

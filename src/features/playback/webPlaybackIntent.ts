@@ -44,8 +44,8 @@ export function supersededWebPlaybackUrl(intent: WebPlaybackIntent): string {
 }
 
 /**
- * Shared useAudio is also used by Desktop. Untracked URLs are therefore
- * accepted. A tracked Web URL is accepted only for the latest Play intent.
+ * Untracked URLs (for example, import previews) are accepted. A tracked Web URL
+ * is accepted only for the latest Play intent.
  */
 export function shouldAcceptWebPlaybackRequest(beatId: string, urls: readonly string[]): boolean {
   const tracked = urls.map(url => preparedByUrl.get(String(url || "").trim())).find(Boolean);
@@ -62,6 +62,6 @@ export function invalidateWebPlaybackIntentForBeat(beatId: string | null | undef
 export function invalidateAllWebPlaybackIntents(): void {
   // Keep the bounded URL -> intent records so late Web URLs remain identifiable
   // as stale. Clearing them would make shared useAudio treat those URLs as
-  // untracked/Desktop sources and accept them again after logout/invalidation.
+  // untracked sources and accept them again after logout/invalidation.
   latestIntent = { id: ++nextIntentId, beatId: "" };
 }

@@ -19,7 +19,7 @@ describe("artwork thumbnail cache contract", () => {
     setActiveWebAccountId(null);
   });
 
-  it("uses a stable local key when Desktop has no cloud artwork object id", () => {
+  it("uses a stable local key without a cloud artwork object id", () => {
     expect(artworkThumbnailCacheKey({ id: "beat-1", assets: undefined } as any)).toBe("beat-1:local");
   });
 });

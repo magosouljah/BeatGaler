@@ -17,7 +17,7 @@
 
 Antes de crear, rediseñar o modificar componentes, Landing, Gallery, MASTER, interacciones, animaciones o físicas:
 
-1. Leer [DESIGN-SYSTEM/README.md](DESIGN-SYSTEM/README.md) y examinar **el código que realmente se ejecuta** en `DESIGN/`.
+1. Leer [DESIGN-SYSTEM/README.md](DESIGN-SYSTEM/README.md) y examinar **el código que realmente se ejecuta** en el repositorio aparte BeatGaler Studio.
 2. **Leer y aplicar las skills relevantes** instaladas en [`.agents/skills/`](../.agents/skills/README.md); por ejemplo, `apple-design` / `emil-design-eng` para interfaz, `animate` / `animation-performance` para movimiento, `mobile-native` para táctil y `prototype` para alternativas.
 3. Diseñar primero en el prototipo interactivo, comparar allí y registrar solo lo realmente implementado o expresamente aprobado. **No convertir un texto de referencia en una regla obligatoria** ni agregar capas de tokens sin necesidad comprobada.
 
@@ -25,6 +25,6 @@ Para este trabajo, las reglas y precedencias específicas están exclusivamente 
 
 **Fuente de verdad:** código, migraciones, tests, runtime, PRs y CI. Un documento histórico o el plan de auditoría no certifican lo publicado. La documentación especializada que sigue vigente está en `docs/` y `cloud-server/`.
 
-**Producción protegida:** Web + Cloud `v0.9.0-beta.2`, release `a8418223527f88e9d34db8e05abb10216942013c`. No publicar `main` sin permiso. Desktop/Tauri, suspendido.
+**Producción protegida:** Web + Cloud `v0.9.0-beta.2`, release `a8418223527f88e9d34db8e05abb10216942013c`. No publicar `main` sin permiso.
 
 En lugar de otra carpeta de archivo, los expedientes eliminados se consultan en el [BLUEPRINT original fijado por commit](https://github.com/magosouljah/BeatGaler/tree/748c1de6a309162d2727e4e272098e7d007f3f49/BLUEPRINT).

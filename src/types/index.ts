@@ -36,7 +36,7 @@ export interface Beat {
   cloud_status?: string | null; // undefined/null == LOCAL, "SYNCED" once uploaded
   telegram_file_id?: string | null;
   telegram_message_id?: number | null;
-  /** Platform-neutral Cloud slot references used by the shared Web/Desktop model. */
+  /** Platform-neutral Cloud slot references used by the beat model. */
   assets?: BeatAssets;
   /** Local-only durable pin. Stored outside the temporary playback cache. */
   offline_available?: boolean;

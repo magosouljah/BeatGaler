@@ -8,7 +8,7 @@ vi.mock("../../src/lib/libraryStateManager", () => ({
 }));
 
 import { mergeActiveUploads, reloadStableLibrary } from "../../src/features/library/mergeActiveUploads";
-import { upsertConfirmedBeat } from "../../src/features/cloud/useCloudUploadQueue";
+import { upsertConfirmedBeat } from "../../src/features/library/upsertConfirmedBeat";
 import { getLibraryEventSourceId } from "../../src/features/cloud/useCloudLibraryEvents";
 import { getWebClientId } from "../../src/lib/webClientId";
 

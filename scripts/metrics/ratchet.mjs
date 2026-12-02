@@ -202,14 +202,11 @@ function readTextTests(summary, files) {
   if (observed.F.length !== counts.F || observed.M.length !== counts.M) {
     throw new Error('El resumen F/M y el listado del clasificador difieren');
   }
-  // 5.ª columna = sujeto derivado por el clasificador; ausente o desconocido => v1 (fail-closed)
-  const desktop = rows.filter(([kind, , , , subject]) => (kind === 'F' || kind === 'M') && subject === 'desktop').length;
-  // 7.ª columna = categoría (a|b|c) derivada por el clasificador; ausente o desconocida => a (fail-closed)
   const byGuard = { a: 0, b: 0, c: 0 };
-  for (const [kind, , , , , , guard] of rows) if (kind === 'F' || kind === 'M') byGuard[guard === 'b' || guard === 'c' ? guard : 'a']++;
+  for (const [kind, , , , , , guard] of rows) if (kind === "F" || kind === "M") byGuard[guard === "c" ? "c" : "a"]++;
   return {
     count: counts.F + counts.M,
-    bySubject: { desktop, v1: counts.F + counts.M - desktop },
+    bySubject: { v1: counts.F + counts.M },
     byGuard,
     files: textTestPaths([...observed.F, ...observed.M], 'Clasificador F/M'),
   };
@@ -255,7 +252,8 @@ function main() {
   const textTests = readTextTests(run('classify-tests.mjs', 'summary'), run('classify-tests.mjs', 'files'));
   measured.set(textMetric, textTests.count);
   measured.set(subjectMetrics.v1, textTests.bySubject.v1);
-  measured.set(subjectMetrics.desktop, textTests.bySubject.desktop);
+  // Umbral histórico retirado. Toda prueba de texto activa cuenta para V1.
+  measured.set(subjectMetrics.desktop, 0);
   // Un baseline anterior sin estas claves sigue siendo válido: solo se miden si el baseline las declara.
   for (const [guard, metric] of Object.entries(guardMetrics)) {
     if (Object.hasOwn(baseline.metrics, metric)) measured.set(metric, textTests.byGuard[guard]);
@@ -282,7 +280,7 @@ function main() {
     for (const error of errors) console.error(error);
     process.exitCode = 1;
   } else {
-    console.log(`PASS trinquete: ${measured.size} métricas, ${textTests.count} pruebas F/M (v1 ${textTests.bySubject.v1}, desktop ${textTests.bySubject.desktop}; por contenido a ${textTests.byGuard.a}, b ${textTests.byGuard.b}, c ${textTests.byGuard.c})`);
+    console.log(`PASS trinquete: ${measured.size} métricas, ${textTests.count} pruebas F/M (v1 ${textTests.bySubject.v1}; por contenido a ${textTests.byGuard.a}, c ${textTests.byGuard.c})`);
   }
 }
 

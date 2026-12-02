@@ -16,7 +16,7 @@ export function artworkThumbnailCacheKey(beat: ArtworkIdentity): string {
 
 function cacheSupported(): boolean {
   return typeof window !== "undefined" && typeof caches !== "undefined" && typeof URL?.createObjectURL === "function"
-    && (Boolean((window as any).__TAURI_INTERNALS__) || Boolean(getActiveWebAccountId()));
+    && Boolean(getActiveWebAccountId());
 }
 
 function requestForKey(key: string): Request {

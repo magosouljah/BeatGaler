@@ -2,8 +2,6 @@
 // (webSession: frontera con credenciales; webCsrfFetchCoordinator: coordinador CSRF) por uno, con una sola bandera.
 // Cadena interna, idéntica a la anterior pero SIN capas de window.fetch apiladas:
 //   coordinador CSRF (reintento CSRF_REQUIRED, degradado events/ticket) -> frontera de producción (Web) -> fetch nativo.
-// En Desktop (platform.kind !== "web") solo se aplica el coordinador, como antes.
-import { platform } from "../../platform";
 import { createWebCsrfCoordinatedFetch } from "./webCsrfFetchCoordinator";
 import { WEB_CSRF_SESSION_KEY } from "./webSessionBootstrap";
 
@@ -48,6 +46,6 @@ export function installWebFetchBoundary(): void {
   if (tagged.__beatgalerWebFetchBoundaryInstalled) return;
   tagged.__beatgalerWebFetchBoundaryInstalled = true;
   const nativeFetch = window.fetch.bind(window);
-  const inner = platform.kind === "web" ? createProductionBoundaryFetch(nativeFetch) : nativeFetch;
+  const inner = createProductionBoundaryFetch(nativeFetch);
   window.fetch = createWebCsrfCoordinatedFetch(inner);
 }

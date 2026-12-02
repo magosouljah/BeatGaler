@@ -14,14 +14,6 @@ vi.mock("../../src/features/auth/webSession", async importOriginal => ({
   resolveBeatGalerCloudApi: mocks.resolveApi,
   getResolvedCloudApiBase: mocks.getResolvedBase,
 }));
-vi.mock("../../src/lib/tauri", async importOriginal => ({
-  ...(await importOriginal<object>()),
-  flushOfflineTrashIntents: vi.fn(async () => 0),
-  getCloudClientId: () => "desktop-client",
-  isTauriAvailable: false,
-  pollTelegramCloudStatus: vi.fn(async () => ({ connected: false, reachable: true, username: null })),
-}));
-
 import { useCloudLibraryEvents } from "../../src/features/cloud/useCloudLibraryEvents";
 import { readWebCsrfToken, WEB_CSRF_SESSION_KEY } from "../../src/features/auth/webSessionBootstrap";
 

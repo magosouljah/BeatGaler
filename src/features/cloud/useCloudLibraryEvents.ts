@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AppSettings, Beat } from "../../types";
 import { getBeatGalerAuthToken, resolveBeatGalerCloudApi } from "../auth/webSession";
-import { flushOfflineTrashIntents, getCloudClientId, isTauriAvailable, pollTelegramCloudStatus } from "../../lib/tauri";
 import { getWebClientId } from "../../lib/webClientId";
 import { cloudBeatFingerprint, libraryViewFingerprint } from "../library/libraryFingerprints";
 import { mergeActiveUploads, reloadStableLibrary } from "../library/mergeActiveUploads";
@@ -24,14 +23,13 @@ interface UseCloudLibraryEventsOptions {
   startupPipelineStartedRef: MutableRefObject<boolean>;
   startupEnginePrimeReadyRef: MutableRefObject<boolean>;
   progressiveRevealRunRef: MutableRefObject<number>;
-  clearReconciledTrashRuntimeStates: () => void;
   clearArtworkHydration: () => void;
   clearPlaybackPreparation: () => void;
   setStartupCookingGate: Dispatch<SetStateAction<boolean>>;
 }
 
 export function getLibraryEventSourceId(): string {
-  return isTauriAvailable ? getCloudClientId() : getWebClientId();
+  return getWebClientId();
 }
 
 export function useCloudLibraryEvents({
@@ -50,7 +48,6 @@ export function useCloudLibraryEvents({
   startupPipelineStartedRef,
   startupEnginePrimeReadyRef,
   progressiveRevealRunRef,
-  clearReconciledTrashRuntimeStates,
   clearArtworkHydration,
   clearPlaybackPreparation,
   setStartupCookingGate,
@@ -78,8 +75,6 @@ export function useCloudLibraryEvents({
       }
       cloudPullInFlightRef.current = true;
       try {
-        const flushedTrashCount = await flushOfflineTrashIntents();
-        if (flushedTrashCount > 0) clearReconciledTrashRuntimeStates();
         const { beats: merged, revision } = await reloadStableLibrary(getUploadRevision);
         if (!cancelled) {
           const nextFingerprint = libraryViewFingerprint(merged);
@@ -117,7 +112,7 @@ export function useCloudLibraryEvents({
     const onLibraryChanged = () => {
       void (async () => {
         try {
-          const status = await pollTelegramCloudStatus();
+          const status = { connected: true, reachable: navigator.onLine, username: null };
           if (cancelled || !status.connected) return;
           if (!status.reachable) {
             setConnectionState(typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "poor");
@@ -133,7 +128,7 @@ export function useCloudLibraryEvents({
     const onReady = () => {
       void (async () => {
         try {
-          const status = await pollTelegramCloudStatus();
+          const status = { connected: true, reachable: navigator.onLine, username: null };
           if (cancelled) return;
           if (!status.reachable) {
             setCloudSessionVerified(false);
@@ -157,7 +152,7 @@ export function useCloudLibraryEvents({
     const onTelegramConnected = () => {
       void (async () => {
         try {
-          const status = await pollTelegramCloudStatus();
+          const status = { connected: true, reachable: navigator.onLine, username: null };
           if (cancelled || !status.connected) return;
           if (!status.reachable) {
             setConnectionState(typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "poor");

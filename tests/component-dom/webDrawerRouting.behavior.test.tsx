@@ -4,11 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Beat } from "../../src/types";
 
-const { editorCommit, listCloudFilesForBeat, saveBeatMeta } = vi.hoisted(() => ({
-  editorCommit: vi.fn(),
-  listCloudFilesForBeat: vi.fn(async () => []),
-  saveBeatMeta: vi.fn(async () => ({})),
-}));
+const editorCommit = vi.hoisted(() => vi.fn());
 
 vi.mock("../../src/platform", () => ({
   platform: {
@@ -18,13 +14,6 @@ vi.mock("../../src/platform", () => ({
     editor: { pickFile: vi.fn(async () => null), commit: editorCommit },
   },
 }));
-vi.mock("../../src/lib/tauri", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/lib/tauri")>()),
-  listCloudFilesForBeat,
-  saveBeatMeta,
-  diagnosticLog: vi.fn(async () => undefined),
-}));
-
 import Drawer from "../../src/components/Drawer";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,14 +67,11 @@ afterEach(async () => {
   host = null;
   document.body.innerHTML = "";
   editorCommit.mockReset();
-  listCloudFilesForBeat.mockClear();
-  saveBeatMeta.mockClear();
 });
 
 describe("Web Drawer routing", () => {
-  it("does not probe the Desktop cloud-file bridge when browser editing owns the Drawer", async () => {
+  it("shows the browser asset filename in the Drawer", async () => {
     await mount();
-    expect(listCloudFilesForBeat).not.toHaveBeenCalled();
     expect(host!.textContent).toContain("Before.mp3");
   });
 

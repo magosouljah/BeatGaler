@@ -1,13 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { sanitizeUserVisibleText } from "../lib/userVisibleError";
-import { platform } from "../platform";
 import { formatSignupVerificationCode } from "../features/auth/signupVerificationCode";
 import {
   getBeatGalerAccountInfo,
   oauthBeatGalerAccount,
   registerBeatGalerAccount,
-  clearDesktopSignup,
-  rememberedDesktopSignup,
   resendBeatGalerSignup,
   restoreBeatGalerSession,
   resumeBeatGalerSignup,
@@ -140,25 +137,9 @@ export default function AccountGate({ children }: { children: React.ReactNode })
     let cancelled = false;
     const restoreRun = ++authRunRef.current;
     void restoreBeatGalerSession()
-      .then(async value => {
+      .then(value => {
         if (cancelled || restoreRun !== authRunRef.current) return;
         setAccount(value);
-        if (!value) {
-          if (platform.kind !== "web" && rememberedDesktopSignup()) {
-            try {
-              const result = await resumeBeatGalerSignup();
-              if (cancelled) return;
-              if ("signup_pending" in result) {
-                if (result.status === "ACTIVE") setNotice("Your account is ready. Sign in with your email.");
-                else setPendingSignup(result);
-              } else setAccount(result);
-            } catch (error: any) {
-              if (["SIGNUP_NOT_FOUND", "SIGNUP_CONTINUATION_INVALID", "SIGNUP_EXPIRED"].includes(String(error?.code || ""))) {
-                clearDesktopSignup();
-              } else if (!cancelled) setError(String(error?.message || error));
-            }
-          }
-        }
       })
       .catch(e => { if (!cancelled && restoreRun === authRunRef.current) setError(String((e as Error)?.message || e)); })
       .finally(() => { if (!cancelled && restoreRun === authRunRef.current) setChecking(false); });

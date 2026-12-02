@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | **BeatGaler Producci�n** | Production / PROD | Aplicaci�n publicada en https://beatgaler.com. |
 | **BeatGaler Local** | Local development / LOCAL | Aplicaci�n real ejecutada en localhost para probar cambios antes de publicarlos. |
-| **BeatGaler Studio** | Design Lab / STUDIO | Laboratorio visual aislado ejecutado con `DESIGN/vite.config.ts`, normalmente en el puerto 4174. |
+| **BeatGaler Studio** | Design Lab / STUDIO | Laboratorio visual aislado, en el repositorio aparte `beatgaler-studio`. |
 
 Usar **Producci�n**, **Local** y **Studio** como abreviaturas en conversaciones e instrucciones. El puerto de Local puede variar; la URL localhost por s� sola no identifica Studio.
 

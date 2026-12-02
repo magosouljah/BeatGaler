@@ -7,17 +7,16 @@ import { repoArg, tracked, read, isText, lines, head } from './lib.mjs';
 import path from 'node:path';
 const repo = repoArg();
 const all = tracked(repo).filter(isText);
-const SKIP_REF = /^(package-lock\.json|cloud-server\/package-lock\.json|src-tauri\/Cargo\.lock)$|^scripts\/metrics\//;
+const SKIP_REF = /^(package-lock\.json|cloud-server\/package-lock\.json)$|^scripts\/metrics\//;
 const texts = new Map();
 for (const f of all) { if (SKIP_REF.test(f)) continue; texts.set(f, read(repo, f)); }
 const targets = tracked(repo, 'scripts', 'cloud-server/scripts', 'cloud-server/tools', 'cloud-server/operator', 'deploy', 'migration', 'release', 'supply-chain', 'patches', '*.ps1', 'wdio.*.conf.mjs')
-  .filter(f => !/^(DESIGN|src-tauri|docs|tests|cloud-server\/tests|scripts\/metrics)\//.test(f));
+  .filter(f => !/^(DESIGN|docs|tests|cloud-server\/tests|scripts\/metrics)\//.test(f));
 function group(f) {
   if (f.startsWith('scripts/catalog-lab/')) return 'catalog-lab';
   if (f.startsWith('scripts/catalog-bench/')) return 'catalog-bench';
   if (f.startsWith('scripts/backup/')) return 'backup';
   if (f.startsWith('scripts/aws/')) return 'aws-deploy';
-  if (f.startsWith('scripts/wry-patches/')) return 'desktop-wry';
   if (f.startsWith('cloud-server/scripts/')) return 'cloud-scripts';
   if (f.startsWith('cloud-server/tools/')) return 'cloud-tools';
   if (f.startsWith('cloud-server/operator/')) return 'cloud-operator';
@@ -42,7 +41,7 @@ function cls(f) {
   if (/\.(md|txt|log)$/i.test(f) || f.startsWith('docs/') || f.startsWith('BLUEPRINT/') || f.startsWith('.agents/')) return 'docs';
   if (f.startsWith('tests/') || f.startsWith('cloud-server/tests/')) return 'tests';
   if (f.startsWith('scripts/') || f.startsWith('cloud-server/scripts/') || f.startsWith('deploy/') || /\.ps1$/.test(f) || /^wdio\./.test(f)) return 'scripts';
-  if (f.startsWith('src/') || f.startsWith('cloud-server/') || f.startsWith('src-tauri/') || f === 'vite.config.ts') return 'code';
+  if (f.startsWith('src/') || f.startsWith('cloud-server/') || f === 'vite.config.ts') return 'code';
   return 'other';
 }
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
