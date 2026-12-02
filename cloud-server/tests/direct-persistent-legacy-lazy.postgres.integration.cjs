@@ -10,6 +10,7 @@ async function main() {
   if (!DATABASE_URL) throw new Error('DATABASE_URL is required for legacy lazy PostgreSQL integration.');
   const pool = new Pool({ connectionString: DATABASE_URL, max: 4 });
   const externalWaitPool = new Pool({ connectionString: DATABASE_URL, max: 3 });
+  const createdUsers = [];
   try {
     const store = createDirectVaultAssignmentStore(pool, externalWaitPool);
     const bots = [
@@ -23,8 +24,9 @@ async function main() {
       ['legacy-lazy-user-b', 'legacy-lazy-vault-b', '-1008800000002'],
     ];
     for (const [userId, vaultId, chatId] of fixtures) {
-      await pool.query('DELETE FROM users WHERE id=$1', [userId]);
+      assert.equal((await pool.query('DELETE FROM users WHERE id=$1', [userId])).rowCount, 0);
       await pool.query('INSERT INTO users(id) VALUES($1)', [userId]);
+      createdUsers.push(userId);
       await pool.query(
         'INSERT INTO vaults(id,user_id,telegram_chat_id,title) VALUES($1,$2,$3,$4)',
         [vaultId, userId, chatId, `Legacy Lazy ${vaultId}`],
@@ -65,10 +67,13 @@ async function main() {
 
     console.log('PASS PostgreSQL legacy lazy rollout: one NULL vault assigns on first access while unrelated legacy vault stays NULL');
   } finally {
-    for (const userId of ['legacy-lazy-user-a', 'legacy-lazy-user-b']) {
-      try { await pool.query('DELETE FROM users WHERE id=$1', [userId]); } catch (_) {}
+    try {
+      for (const userId of createdUsers) {
+        assert.equal((await pool.query('DELETE FROM users WHERE id=$1', [userId])).rowCount, 1);
+      }
+    } finally {
+      await Promise.all([pool.end(), externalWaitPool.end()]);
     }
-    await Promise.all([pool.end(), externalWaitPool.end()]);
   }
 }
 
