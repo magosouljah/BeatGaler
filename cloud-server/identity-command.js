@@ -39,7 +39,7 @@ function createUserCommand(transactions, unavailable, allowed = []) {
           AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = u.id)
           ${condition}`, values);
         // Only a caller without a credential check can handle a tombstone as work under this lock.
-        if (rowCount !== 1 && (!onTombstone || credential !== undefined)) return missingUser(tx);
+        if (rowCount !== 1 && (!onTombstone || credential !== undefined)) return missingUser();
 
         result = await (rowCount === 1 ? work : onTombstone)(tx);
         requireRowCount(await tx.query('UPDATE users SET identity_command_id = $2 WHERE id = $1',

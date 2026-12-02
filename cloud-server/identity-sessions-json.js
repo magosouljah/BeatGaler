@@ -140,8 +140,6 @@ function createJsonSessionPort({
     }),
     vaults: vaults.operations,
     json: Object.freeze({
-      clearInstallationStorage: installations.clearStorage,
-      rebindInstallationStorage: installations.rebindStorage,
       onAssignVault: vaults.onAssign,
       load(sessions) {
         for (const [hash, record] of Object.entries(sessions || {})) {

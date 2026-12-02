@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 const { createIdentityTransactions } = require('../identity-transaction');
+const { createUserCommand } = require('../identity-command');
 const { createIdentityVaults } = require('../identity-vaults');
 const { deterministicId } = require('../legacy-import-executor');
 
@@ -32,6 +33,7 @@ function poolDouble(options = {}) {
   const steps = [];
   const releases = [];
   const assignments = [];
+  const vaultInserts = [];
   const secretError = (code = 'XX000') => Object.assign(new Error('private SQL detail'), { code, detail: chatId });
   const rows = (...result) => ({ rows: result, rowCount: result.length });
   const noVault = { telegram_chat_id: null, title: null, created_at: null };
@@ -89,6 +91,7 @@ function poolDouble(options = {}) {
             result = rows({});
           } else if (text.startsWith('INSERT INTO vaults')) {
             step = 'insert-vault';
+            vaultInserts.push(text);
             assignments.push(values);
             if (state.vault || state.otherOwner) result = rows();
             else {
@@ -143,12 +146,28 @@ function poolDouble(options = {}) {
   // The legacy queue can fail for another user. It must never gate a confirmed vault chat.
   transactions.flush = async () => { throw new Error('unrelated legacy flush failure'); };
   const api = createIdentityVaults({ pool, transactions, creationOpen: options.creationOpen ?? true });
-  return { api, pool, steps, releases, assignments, saved: () => saved, reads: () => reads, held: () => held };
+  return { api, pool, steps, releases, assignments, vaultInserts, saved: () => saved, reads: () => reads, held: () => held };
 }
 
 const attempt = (id = attemptId, chat = null) => ({ attempt_id: id, created_chat_id: chat });
 const assigned = { status: 'assigned', vault };
 const conflict = { status: 'conflict' };
+
+test('missingUser recibe cero argumentos tanto sin fila como con una cuenta invalidada', async () => {
+  for (const locked of [false, true]) {
+    const sql = [];
+    const tx = {
+      async query(text) {
+        sql.push(text);
+        return { rowCount: sql.length === 1 && locked ? 1 : 0 };
+      },
+    };
+    const command = createUserCommand({ run: work => work(tx) }, unavailable.code);
+    const received = await command(userId, { missingUser: (...args) => args }, () => assert.fail('cuenta invalidada'));
+    assert.equal(received.length, 0, 'missingUser no recibe la transacción');
+    assert.equal(sql.length, locked ? 2 : 1);
+  }
+});
 
 test('read distingue vault, ausencia, lápida y error de PG sin exponer detalle', async () => {
   assert.deepEqual(await poolDouble({ vault }).api.read(userId), vault);
@@ -223,6 +242,8 @@ test('assign inserta los valores del escritor y lee en otra sentencia; conserva 
     assert.deepEqual(db.saved().attempt, attempt(attemptId, chatId));
     assert.deepEqual(db.saved().vault, options.vault ?? (options.otherOwner ? null : vault));
     assert.deepEqual(db.assignments[0], [deterministicId('vlt', userId, chatId), userId, chatId, 'Vault', at]);
+    assert.match(db.vaultInserts[0], /index_bootstrap_pending, updated_at\)\s+VALUES [^\n]+, true, now\(\)\)/);
+    assert.match(db.vaultInserts[0], /ON CONFLICT DO NOTHING/);
     assert.equal(db.held(), 0);
   }
 });

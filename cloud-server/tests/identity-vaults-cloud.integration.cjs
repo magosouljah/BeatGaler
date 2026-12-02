@@ -10,6 +10,7 @@ const { join } = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeCli } = require('../catalog/native-cli');
+const { RESERVATION_TTL_MS } = require('../identity-installations');
 const { deterministicId } = require('../legacy-import-executor');
 const { password, seedAccount, sessionHashes, sha256 } = require('./helpers/accounts-postgres.cjs');
 const {
@@ -492,9 +493,13 @@ test('si vence el plazo con la renovación en curso, el alta conserva su cerrojo
 
 test('una renovación en duda cierra una vez el cliente del alta, sin más SQL, antes de la cuenta y antes del grupo', { timeout: 420_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
-    const [a, b] = [await cloud('doubt-a'), await cloud('doubt-b')];
+    const staleMs = 90_000;
+    const ttlSeconds = Math.min(RESERVATION_TTL_MS, staleMs) / 1000;
+    const [a, b] = [await cloud('doubt-a', { env: { BEATGALER_SIGNUP_ACTIVATION_STALE_MS: String(staleMs) } }), await cloud('doubt-b')];
+    const pgTime = async () => (await pool.query('SELECT extract(epoch FROM clock_timestamp())::float8 AS ts')).rows[0].ts;
     const expiry = async name => (await pool.query(`SELECT extract(epoch FROM reserved_until)::float8 AS until
       FROM account_installations WHERE installation_id = $1`, [name])).rows[0]?.until ?? null;
+    const renewalSteps = new Set(['BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT', 'ROLLBACK']);
     let index = 0;
     for (const at of ['account', 'group']) {
       const number = at === 'account' ? 1 : 2;
@@ -517,10 +522,15 @@ test('una renovación en duda cierra una vez el cliente del alta, sin más SQL, 
           await renewing.reach(first);
         }
         const before = await expiry(name);
+        assert.ok(Number.isFinite(before), `${label}: existe un vencimiento inicial`);
+        const earliest = fault === 'lost-applied' ? await pgTime() : null;
+        let latest = null;
         const committing = /applied|rejected/.test(fault) && barriers.hold('commit:renew');
         if (committing) {
           renewing.release();
           await committing.reach(first);
+          // The UPDATE already set the expiry. Sample PG before letting the COMMIT finish.
+          if (fault === 'lost-applied') latest = await pgTime();
           committing.release(fault);
         } else if (fault !== 'held') renewing.release(fault);
         const response = await first;
@@ -530,9 +540,21 @@ test('una renovación en duda cierra una vez el cliente del alta, sin más SQL, 
         if (steps) assert.deepEqual(sent, steps, `${label}: un solo cierre y nada más`);
         else assert.deepEqual([ends, sent.at(-1)], [['released'], 'released'], `${label}: el cliente sirve y se libera una vez`);
         if (fault === 'rejected') assert.deepEqual(sent.slice(0, 4), ['renew lock', 'renew', 'COMMIT', 'ROLLBACK'], label);
+        const lastLock = async () => (await a.stats()).renewalLocks?.[name]?.at(-1);
+        if (fault === 'held') {
+          assert.deepEqual(await lastLock(), { sent: false, finished: false }, `${label}: la consulta original sigue retenida`);
+        }
         renewing.release();
+        if (fault === 'held') {
+          await until(async () => (await lastLock())?.finished, `${label}: no terminó la consulta retenida`);
+          assert.deepEqual(await lastLock(), { sent: false, finished: true }, `${label}: la consulta retenida terminó sin llegar al driver`);
+          assert.deepEqual(await sinceRenewal(a, signup, number), steps, `${label}: un solo cierre y nada más tras el acuse`);
+        }
         if (fault === 'deadlock') {
-          assert.deepEqual(sent.slice(0, 7), ['renew lock', 'ROLLBACK', 'BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT'],
+          // Después de la renovación inyectada, solo el caso account tiene la renovación normal del grupo.
+          const expected = ['renew lock', 'ROLLBACK', 'BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT'];
+          if (at === 'account') expected.push('BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT');
+          assert.deepEqual(sent.filter(step => renewalSteps.has(step)), expected,
             `${label}: 40P01 se reintenta con el mismo cliente`);
           assert.equal(json(response).status, 'ACTIVE', label);
         } else {
@@ -542,8 +564,10 @@ test('una renovación en duda cierra una vez el cliente del alta, sin más SQL, 
           assert.equal((await row(pool, name))?.reserved_by ?? null, steps ? signup.token : null, label);
           // PG ya cerró esa conexión. El vencimiento solo cambia si el COMMIT se aplicó.
           const after = await expiry(name);
-          if (fault === 'lost-applied') assert.ok(after > before, `${label}: el COMMIT aplicado prolonga la reserva`);
-          else assert.equal(after, steps ? before : null, `${label}: sin COMMIT, el vencimiento no cambia`);
+          if (fault === 'lost-applied') {
+            assert.ok(Number.isFinite(after) && after > before && after >= earliest + ttlSeconds && after <= latest + ttlSeconds,
+              `${label}: el COMMIT aplicado prolonga la reserva dentro del TTL (${after} vs ${earliest + ttlSeconds}–${latest + ttlSeconds})`);
+          } else assert.equal(after, steps ? before : null, `${label}: sin COMMIT, el vencimiento no cambia`);
           assert.deepEqual([await state(pool, account), barriers.sentTo(account)], [NOTHING, 0], label);
           assert.equal((await usersWithEmail(pool, signup.email)).length, at === 'group' ? 1 : 0, label);
           // Otra alta puede continuar en el mismo proceso, y la siguiente ejecución de esta termina en otro.

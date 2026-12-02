@@ -104,7 +104,7 @@ async function run({ install, makeRuntime, steps, script, awaitEach = true }) {
     STEPS[step](state);
     let op;
     try { op = Promise.resolve(runtime.saveAuthSnapshot(clone(state))); } catch (error) { op = Promise.reject(error); }
-    const settled = op.then(r => ({ step, ok: true, quarantined: r.quarantined }), e => ({ step, ok: false, error: String(e?.message || e) }));
+    const settled = op.then(result => ({ step, ok: true, result }), e => ({ step, ok: false, error: String(e?.message || e) }));
     const wait = typeof awaitEach === 'number' ? outcomes.length < awaitEach : awaitEach;
     if (wait) outcomes.push(await settled); else pending.push(settled);
   }
@@ -174,14 +174,15 @@ const mfaDeleteFails = () => ({ rules: [{ match: /^DELETE FROM mfa_factors/, thr
         forged.users[1][field] = '-2002';
         let providerWrites = 0;
         const statements = pool.log.length;
-        assert.throws(() => runtime.saveAuthSnapshot(forged, async () => { providerWrites += 1; }), { code: 'LEGACY_VAULT_WRITE_BLOCKED' });
+        assert.throws(() => runtime.saveAuthSnapshot(forged, async () => { providerWrites += 1; }),
+          { code: 'LEGACY_VAULT_WRITE_BLOCKED' }, 'el delta rechaza el vault antes de encolar');
         await runtime.flush();
         assert.deepEqual([pool.log.length, providerWrites], [statements, 0], 'no llega a SQL');
       }
       await runtime.saveAuthSnapshot(clone(state));
       runs.push(pool.log);
     }
-    assert.deepEqual(runs[0], runs[1]);
+    assert.deepEqual(runs[0], runs[1], 'el intento rechazado conserva la base del delta');
     assert.ok(runs[0].some(e => /^UPDATE users SET email=\$2/.test(e.sql) && e.params[1] === 'b2@example.test'));
     assert.ok(runs[0].every(e => !/vaults|quarantine/.test(e.sql)));
   }

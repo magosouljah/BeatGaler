@@ -126,8 +126,7 @@ async function start() {
     ctx: catalogContext, env: catalogEnv, cutover,
     onGatewayConfigured: (runtime) => { catalogGatewayRuntime = runtime; },
   });
-  const { assertVaultRebindAllowedIfConfigured } = require('./catalog-boot');
-  prepareCloudCatalog(catalogServices, input => assertVaultRebindAllowedIfConfigured(catalogServices.authority, input));
+  prepareCloudCatalog(catalogServices);
   // T25: INDEX retirado del runtime. PostgreSQL es la única autoridad del catálogo; el arranque ya no fija, recupera ni publica INDEX
   // (los mensajes INDEX históricos permanecen intactos en Telegram, solo como archivo).
   accessGrants.configure({ pool, authRuntime: cutover.runtime });

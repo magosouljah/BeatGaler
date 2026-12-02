@@ -131,6 +131,7 @@ globalThis.fetch = async (input, init) => {
 // liberarlo. Se anota al pedirlo, antes de cualquier espera. No se borra al liberar ni al reintentar: termina cuando el pool
 // vuelve a prestar ese cliente, y uno descartado no se presta más.
 const activations = {};
+const renewalLocks = {};
 const activationSteps = [
   [/^BEGIN/, 'BEGIN'], [/^SELECT set_config/, 'timeouts'], [/^COMMIT$/, 'COMMIT'], [/^ROLLBACK$/, 'ROLLBACK'],
   [/^SELECT 1 FROM account_installations/, 'renew lock'], [/^UPDATE account_installations/, 'renew'],
@@ -161,12 +162,18 @@ Client.prototype.query = function barrierQuery(input, ...rest) {
   // La prueba puede rechazarla con 40P01, o con otro error cuyo ROLLBACK tampoco llega.
   if (renews) {
     if (activating) this.watchedChange = 'renew';
-    return barrier(`renew-lock:${input.values[0]}`).then(answer => {
+    const loan = this.loan;
+    // El intento ya se anotó en activations. La entrega al driver y el fin se observan por separado.
+    const observation = { sent: false, finished: false };
+    if (activating) (renewalLocks[key] ??= []).push(observation);
+    return barrier(`renew-lock:${key}`).then(answer => {
       this.loseRollback = answer === 'lost-rollback';
       if (this.loseRollback) throw rejected('55P03');
       if (answer === 'deadlock') throw rejected('40P01');
+      if (loan?.discarded) throw Object.assign(new Error('fixture: renewal connection discarded'), { code: 'ECONNRESET' });
+      observation.sent = true;
       return query.call(this, input, ...rest);
-    });
+    }).finally(() => { observation.finished = true; });
   }
   if (text === 'ROLLBACK' && this.loseRollback) return Promise.reject(Object.assign(new Error('fixture: lost ROLLBACK'), { code: 'ECONNRESET' }));
   if (text !== 'COMMIT' || !this.watchedChange) return query.call(this, input, ...rest);
@@ -196,6 +203,7 @@ Pool.prototype.connect = function trackedConnect(...args) {
   return connected.then(client => {
     const { loan, release } = client;
     client.release = (...input) => {
+      if (input[0]) loan.discarded = true;
       loan.steps?.push(input[0] ? 'discarded' : 'released');
       return release(...input);
     };
@@ -218,7 +226,7 @@ diagnostics.subscribe('http.server.request.start', ({ response }) => {
 process.on('message', message => {
   if (!message?.stats) return;
   const [pool] = [...pools].filter(({ options }) => options.application_name === 'beatgaler-cloud');
-  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels, activations });
+  process.send({ borrowed: pool.totalCount - pool.idleCount, waiting: pool.waitingCount, max: pool.options.max, abandoned, cancels, activations, renewalLocks });
 });
 
 require('./accounts-postgres.worker.cjs');

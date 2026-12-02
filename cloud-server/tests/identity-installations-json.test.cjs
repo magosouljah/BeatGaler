@@ -96,19 +96,29 @@ test('vincular, reanudar, salir y desconectar escriben los mismos bytes y conser
   assert.equal(bindings(), before);
 });
 
-test('clear y rebind siguen cambiando solo las copias de esa cuenta', async t => {
-  const { sessions, port, state } = fixture(t);
-  port.json.clearInstallationStorage({ id: 'usr_a' });
+test('asignar un vault JSON actualiza solo las copias de esa cuenta y conserva sus bytes', async t => {
+  const { sessions, port, saveAccounts, state } = fixture(t);
+  const adopted = { userId: 'usr_a', chatId: '-1005', title: 'New', createdAt: START };
+  const unassigned = { ...users[0], username: 'renamed', storageChatId: null };
+  port.json.onAssignVault(({ chatId, title, createdAt }) => {
+    const assigned = { ...unassigned, storageChatId: chatId, storageChatTitle: title, storageCreatedAt: createdAt };
+    saveAccounts([assigned, users[1]]);
+    return assigned;
+  });
+  saveAccounts([unassigned, users[1]]);
+  assert.equal((await sessions.vaults.assign(adopted)).status, 'assigned');
   assert.throws(state, { code: 'ENOENT' }, 'sin vínculos no escribe');
+  saveAccounts();
   await sessions.issue({ userId: 'usr_a', installation: { installationId: 'one' } });
   await sessions.issue({ userId: 'usr_b', installation: { installationId: 'two' } });
   const [a, b] = users.map(user => link(user, START));
-  port.json.clearInstallationStorage(users[0]);
-  assert.equal(state(), bytes({ one: { ...a, telegramUserId: null, storageChatId: null, storageChatTitle: null }, two: b }));
-  port.json.rebindInstallationStorage({ ...users[0], username: 'renamed', storageChatId: '-1005', storageChatTitle: 'New' });
+  saveAccounts([unassigned, users[1]]);
+  assert.equal((await sessions.vaults.assign(adopted)).status, 'assigned');
   assert.equal(state(), bytes({
     one: { ...a, beatgalerUsername: 'renamed', telegramUserId: -1005, storageChatId: -1005, storageChatTitle: 'New' }, two: b,
   }));
+  assert.equal(port.json.clearInstallationStorage, undefined, 'clearInstallationStorage se retiró');
+  assert.equal(port.json.rebindInstallationStorage, undefined, 'rebindInstallationStorage se retiró');
 });
 
 test('un solo dueño: el conflicto no deja sesión ni cambia el vínculo; una cuenta borrada no es dueña', async t => {

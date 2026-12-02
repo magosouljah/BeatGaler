@@ -4,9 +4,7 @@
 process.env.DIRECT_DIAGNOSTICS_DIR ||= require('node:path').join(require('node:os').tmpdir(), 'diag');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { flushIdentityVaults } = require('../../identity-vault-writer');
 const authority = require('../../catalog/authority.js');
-const quarantine = require('../../catalog/flush-quarantine.js');
 const { mergeAuthSnapshotDelta } = require('../../postgres-auth-multiprocess-compat.js');
 const { PostgresControlPlaneRuntime } = require('../../postgres-control-plane-runtime');
 const { createUserStorageLifecycle } = require('../../user-storage-lifecycle.js');
@@ -147,77 +145,28 @@ test('guardas §12: json + pool con activación/bibliotecas no arranca; re-cutov
   assert.equal(statements.filter((s) => /^(INSERT|UPDATE|DELETE)/i.test(s.trim())).length, 0);
 });
 
-test('flush §6.2: cuarentena por usuario, los demás hacen COMMIT y el respaldo del trigger reintenta una sola vez (PASS 7c)', async () => {
-  const base = { users: [{ id: 'a', storageChatId: '-1001', storageCreatedAt: 1 }, { id: 'b', storageChatId: '-1002', storageCreatedAt: 1 }], sessions: {} };
-  const changed = JSON.parse(JSON.stringify(base));
-  changed.users[0].storageChatId = '-1009'; // a es nativo: conflicto
-  changed.users[1].storageChatId = '-1008'; // b no es nativo: se vuelca
+test('un error del delta revierte la transacción, libera una vez y envenena la cola', async () => {
+  const failure = new Error('fixture: account delta failed');
   const statements = [];
-  const client = { async query(sql, params) {
-    statements.push({ sql: String(sql), params });
-    if (/flush-quarantine/.test(sql)) return { rows: [{ user_id: 'a', id: 'a', telegram_chat_id: '-1001', native: true, open_rebind_to: null }, { user_id: 'b', id: 'b', telegram_chat_id: '-1002', native: false, open_rebind_to: null }] };
-    if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
-    return { rows: [], rowCount: 0 };
-  }, release() {} };
-  const result = await mergeAuthSnapshotDelta({ async connect() { return client; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
-  assert.deepEqual(result.quarantined, ['a']);
-  const vaultInserts = statements.filter((s) => /INSERT INTO vaults/.test(s.sql)).map((s) => s.params[1]);
-  assert.deepEqual(vaultInserts, ['b']);
-  const q = statements.find((s) => /INSERT INTO control_plane_flush_quarantine/.test(s.sql));
-  assert.deepEqual([q.params[0], q.params[1]], ['a', 'telegram_chat_id']);
-  assert.ok(statements.findIndex((s) => /INSERT INTO control_plane_flush_quarantine/.test(s.sql)) < statements.findIndex((s) => s.sql === 'BEGIN'), 'cuarentena antes de BEGIN');
-  assert.ok(statements.some((s) => s.sql === 'COMMIT'));
-
-  // Respaldo del trigger: la pre-comprobación no ve el conflicto, el trigger lo rechaza con BGR03 y DETAIL user_id.
-  let attempts = 0; const log = [];
-  const retryPool = poolWithStrictRelease(async (sql, params) => {
-    log.push({ sql: String(sql), params });
-    if (/flush-quarantine/.test(sql)) return { rows: [] };
-    if (/INSERT INTO vaults/.test(sql) && params[1] === 'a') { attempts += 1; throw Object.assign(new Error('CATALOG_VAULT_REBIND_FORBIDDEN'), { code: 'BGR03', detail: 'user_id=a' }); }
-    if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
-    return { rows: [], rowCount: 0 };
-  });
-  const r2 = await mergeAuthSnapshotDelta(retryPool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base, { flushVaults: flushIdentityVaults });
-  assert.equal(attempts, 1, 'un solo reintento sin el usuario');
-  assert.deepEqual(r2.quarantined, ['a']);
-  assert.equal(log.filter((s) => s.sql === 'ROLLBACK').length, 1);
-  assert.equal(log.filter((s) => s.sql === 'COMMIT').length, 1);
-  // El primer intento aborta en 'a' (primera fila); el reintento vuelca solo 'b'.
-  assert.deepEqual(log.filter((s) => /INSERT INTO vaults/.test(s.sql)).map((s) => s.params[1]), ['a', 'b']);
-  assert.equal(quarantine.triggerQuarantineUser({ code: 'BGR03', detail: 'user_id=zz' }), 'zz');
-  assert.equal(quarantine.triggerQuarantineUser({ code: '23505' }), null);
-});
-
-function poolWithStrictRelease(query) {
-  return {
-    async connect() {
-      let released = false;
-      return {
-        query,
-        release() {
-          if (released) throw new Error('Release called on client which has already been released');
-          released = true;
-        },
-      };
+  const client = {
+    async query(sql) {
+      statements.push(sql.split(/\s+/).slice(0, 2).join(' '));
+      if (sql.startsWith('INSERT INTO users')) throw failure;
+      return { rows: [], rowCount: 0 };
     },
+    release() { statements.push('release'); },
   };
-}
-
-test('flush §6.2: el fallo del reintento BGR03 llega al llamador a través de la cola de durabilidad', async () => {
-  const pool = poolWithStrictRelease(async (sql, params) => {
-    if (/flush-quarantine/.test(sql)) return { rows: [] };
-    if (/INSERT INTO vaults/.test(sql)) throw Object.assign(new Error('x'), { code: 'BGR03', detail: `user_id=${params[1]}` });
-    return { rows: [], rowCount: 0 };
-  });
+  const pool = { async connect() { return client; } };
   const runtime = new PostgresControlPlaneRuntime({ pool });
-  const changedVaults = [{ user_id: 'a' }, { user_id: 'b' }];
-  const write = runtime.enqueue('vault write', () => flushIdentityVaults(pool, changedVaults, async () => {}));
+  const current = { users: [{ id: 'a', username: 'alpha#0001' }] };
+  const write = runtime.enqueue('auth snapshot delta', () =>
+    mergeAuthSnapshotDelta(pool, current, { key: Buffer.alloc(32, 7), keyVersion: 1 }, { users: [] }));
   await assert.rejects(write, error => {
     assert.match(error.message, /PostgreSQL control-plane durability failed/);
-    assert.equal(error.cause.code, 'CONTROL_PLANE_FLUSH_HALTED');
-    assert.equal(error.cause.detail.userId, 'b');
+    assert.equal(error.cause, failure);
     return true;
   });
+  assert.deepEqual(statements, ['BEGIN', 'INSERT INTO', 'ROLLBACK', 'release']);
   await assert.rejects(runtime.flush(), error => error === runtime.poisoned);
 });
 
@@ -233,8 +182,21 @@ test('rechazo en origen §6.2.1: el núcleo nunca sustituye un vault ni toca Tel
   // E4c retiró `recoverMissing`: solo `rebind-chat` cambia el chat de un vault.
   assert.equal(lifecycle.recoverMissing, undefined);
   assert.equal(await lifecycle.ensureAssigned({ id: 'native', storageChatId: '-1009' }), vault);
-  const { assertVaultRebindAllowedIfConfigured } = require('../../catalog-boot');
-  assert.deepEqual(await assertVaultRebindAllowedIfConfigured(null, { userId: 'x' }), { native: false, configured: false });
+});
+
+test('la guarda del catálogo exige un rebind abierto para el chat de una biblioteca nativa', async () => {
+  const pool = fakePool({ onQuery(sql, params) {
+    if (/^SELECT 1 FROM catalog_libraries/.test(sql)) return { rows: params[0] === 'native' ? [{}] : [] };
+    assert.match(sql, /FROM catalog_chat_rebinds WHERE user_id = \$1 AND state = 'OPEN'/);
+    return { rows: params[1] === '-1001' && params[2] === '-1002' ? [{}] : [] };
+  } });
+  const catalog = authority.createCatalogAuthority({ pool, env: ENV_ON, controlPlaneAuthority: 'postgres' });
+  const input = { userId: 'native', fromChatId: '-1001', toChatId: '-1002' };
+  assert.deepEqual(await catalog.assertVaultRebindAllowed({ ...input, userId: 'legacy' }), { native: false });
+  await assert.rejects(catalog.assertVaultRebindAllowed({ ...input, toChatId: '-1009' }),
+    { code: 'CATALOG_VAULT_REBIND_FORBIDDEN', status: 409 });
+  assert.deepEqual(await catalog.assertVaultRebindAllowed(input), { native: true, rebind: true });
+  assert.deepEqual(pool.writes(), []);
 });
 
 test('§6.1 deshabilitado: la autoridad no expone ninguna ruta de borrado de cuenta', async () => {

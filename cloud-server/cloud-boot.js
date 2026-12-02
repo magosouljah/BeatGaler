@@ -26,12 +26,12 @@ function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders } 
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.
 // Without a prepared boot: in production an error; otherwise default (pass-through) guards and a warning.
-function prepareCloudCatalog(services, assertVaultRebindAllowed) {
+function prepareCloudCatalog(services) {
   if (!pending) {
     if (serverEnv.isProduction()) failClosed('catalog prepared without a prepared cloud boot');
     console.warn('[boot] catálogo preparado sin contexto de arranque');
   }
-  pending = { ...pending, guards: pending?.guards || createGuardContext(), catalog: { services, assertVaultRebindAllowed } };
+  pending = { ...pending, guards: pending?.guards || createGuardContext(), catalog: { services } };
 }
 
 // Consumed exactly once. Without a prepared boot (or, in production, without the required guard entries): in production

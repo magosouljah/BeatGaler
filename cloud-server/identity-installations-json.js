@@ -146,7 +146,6 @@ function createJsonInstallations({ dataDir, now }) {
         installation_linked_at: link?.ownerId === userId ? new Date(Number(link.connectedAt) || 0) : null,
       };
     },
-    clearStorage: user => updateLinks(user, { telegramUserId: null, storageChatId: null, storageChatTitle: null }),
     rebindStorage(user) {
       const storageChatId = Number(user.storageChatId);
       updateLinks(user, {

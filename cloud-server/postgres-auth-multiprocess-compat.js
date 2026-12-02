@@ -86,7 +86,7 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
     }
 
     // The identity store supplies provider writes explicitly. Sharing the transaction keeps
-    // the user FK, rollback and quarantine retry in their original order.
+    // the user FK and rollback in the same transaction.
     if (options.writeIdentityRows) await options.writeIdentityRows(client);
 
     await deleteIds(client, 'mfa_factors', 'id', delta.removed_mfa);
@@ -101,15 +101,12 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
     }
   }
 
-  const quarantined = options.flushVaults
-    ? await options.flushVaults(pool, changed(delta.previous.vaults, rows.vaults, 'user_id'), apply)
-    : await flushDelta(pool, apply);
+  await flushDelta(pool, apply);
   return {
     users: rows.users.length,
     mfa: rows.mfa.length,
     vaults: rows.vaults.length,
     removed_mfa: delta.removed_mfa.length,
-    quarantined,
   };
 }
 
@@ -119,7 +116,6 @@ async function flushDelta(pool, apply) {
     await client.query('BEGIN');
     await apply(client);
     await client.query('COMMIT');
-    return [];
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;

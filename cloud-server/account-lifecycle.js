@@ -190,6 +190,11 @@ function createAccountLifecycleRuntime({
 } = {}) {
   const stateFile = path.join(dataDir, STATE_FILE_NAME);
   const accountsFile = accountsDataPath(dataDir);
+  if (postgresAuthority && !isVirtualSave(fs, `${accountsFile}.tmp`)) {
+    throw Object.assign(new Error('PostgreSQL account lifecycle requires the virtual accounts JSON bridge.'), {
+      code: 'ACCOUNT_LIFECYCLE_VIRTUAL_IDENTITY_REQUIRED',
+    });
+  }
   const cloudDataFile = path.join(dataDir, CLOUD_DATA_FILE_NAME);
   const persisted = normalizeState(readJson(stateFile, {}));
   const deletedUserIds = new Set(Object.keys(persisted.tombstones || {}));
@@ -952,9 +957,8 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
   if (!ctx?.entries || ctx.entries.accountLifecycle) return ctx?.entries?.accountLifecycle?.runtime || null;
   assertIdentityReaderInjected('account-lifecycle', options);
   assertSessionAuthorityInjected('account-lifecycle', options.sessions);
-  const entry = ctx.entries.accountLifecycle = {};
   const runtime = createAccountLifecycleRuntime(options);
-  entry.runtime = runtime;
+  const entry = ctx.entries.accountLifecycle = { runtime };
   runtime.installPersistenceFilter();
   passwordKdf.setPasswordAuthorityResolver?.(userId => runtime.passwordOverrideForUser(userId));
 

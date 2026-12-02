@@ -98,16 +98,16 @@ if (process.argv[2] === '--child') {
   }));
 
   test('prepareCloudCatalog sin prepareCloudBoot: en producción lanza', withNodeEnv('production', () => {
-    assert.throws(() => prepareCloudCatalog({}, () => {}),
+    assert.throws(() => prepareCloudCatalog({}),
       { message: 'STOP: catalog prepared without a prepared cloud boot; refusing to start in production (server.js must prepare the boot).' });
   }));
 
   test('prepareCloudCatalog sin prepareCloudBoot fuera de producción: avisa y crea guardas por defecto', withNodeEnv(undefined, () => {
     const services = {};
-    const { lines } = captureWarnings(() => prepareCloudCatalog(services, () => {}));
+    const { lines } = captureWarnings(() => prepareCloudCatalog(services));
     assert.deepEqual(lines, ['[boot] catálogo preparado sin contexto de arranque']);
     const boot = captureWarnings(takeCloudBoot);
-    assert.equal(boot.result.catalog.services, services);
+    assert.deepEqual(boot.result.catalog, { services });
     assert.deepEqual(boot.result.guards.entries, {});
     assert.deepEqual(boot.lines, []);
   }));
