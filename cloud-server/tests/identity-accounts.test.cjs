@@ -66,6 +66,10 @@ test('module codes leave the port with the names of §10', async () => {
   const conflict = await codeOf({ code: '23505', constraint: 'users_email_lower_key' });
   assert.deepEqual({ code: conflict.code, field: conflict.field }, { code: 'IDENTITY_CONFLICT', field: 'email' });
   assert.equal((await codeOf({ code: 'IDENTITY_TX_TIMEOUT', retryAfterMs: 50 })).retryAfterMs, 50);
+  const wrapped = Object.assign(new Error('EMAIL_CHANGE_RESEND_COOLDOWN', { cause: Object.assign(
+    new Error('EMAIL_CHANGE_RESEND_COOLDOWN'), { code: 'EMAIL_CHANGE_RESEND_COOLDOWN', retryAfterMs: 60_000 }) }),
+  { code: 'EMAIL_CHANGE_RESEND_COOLDOWN' });
+  assert.equal((await codeOf(wrapped)).retryAfterMs, 60_000, 'the hint survives the executor wrapper');
   assert.equal((await codeOf({ code: 'IDENTITY_PROOF_INVALID', detail: 'secret' })).detail, undefined);
   assert.ok(Object.isFrozen(CONTRACT_CODES));
 });

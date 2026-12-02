@@ -368,7 +368,9 @@ covers(['permitProviderLink', 'disconnectProvider'], 'linking spends a permit un
   await assert.rejects(f.port.accounts.permitProviderLink({ actor: granted, epoch: f.epoch }), code('REAUTH_REQUIRED'));
   await f.seed.provider(userId, 'google', `sub-${randomBytes(4).toString('hex')}`);
   assert.ok((await f.port.accounts.profile(actor)).user.providers.google);
-  await f.port.accounts.disconnectProvider({ provider: 'google', actor });
+  // Disconnecting is sensitive (§10): without a permit it is refused, with one it removes only that provider.
+  await assert.rejects(f.port.accounts.disconnectProvider({ provider: 'google', actor }), code('REAUTH_REQUIRED'));
+  await f.port.accounts.disconnectProvider({ provider: 'google', actor: await permit(f.port, actor) });
   assert.equal((await f.port.accounts.profile(actor)).user.providers.google, undefined);
   assert.ok(await f.port.sessions.resolve(actor.sessionHash), 'the password keeps the account reachable');
 });

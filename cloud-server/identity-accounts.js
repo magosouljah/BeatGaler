@@ -440,7 +440,9 @@ async function contractError(error, permitElsewhere) {
   } else if (typeof next !== 'string' || !next || SQLSTATE.test(next)) next = 'SESSION_AUTHORITY_UNAVAILABLE';
   const translated = failure(next);
   if (field) translated.field = field;
-  if (error?.retryAfterMs !== undefined) translated.retryAfterMs = error.retryAfterMs;
+  // The executor wraps work errors (cause = the module error): keep the module's retry hint.
+  const retryAfterMs = error?.retryAfterMs ?? (error?.cause?.code === code ? error.cause.retryAfterMs : undefined);
+  if (retryAfterMs !== undefined) translated.retryAfterMs = retryAfterMs;
   throw translated;
 }
 
