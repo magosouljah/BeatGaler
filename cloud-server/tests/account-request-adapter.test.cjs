@@ -2,7 +2,42 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { asyncRoute } = require('../account-request-adapter');
+const { asyncRoute, createAccountRequestAdapter } = require('../account-request-adapter');
+const { pgText } = require('../identity-input');
+
+test('route phases use only their own inputs and publish a phase atomically', async () => {
+  const text = field => value => pgText(value, { max: 16, field });
+  const rejected = [];
+  const { phaseA, phaseB } = createAccountRequestAdapter({
+    early: {
+      sid: { read: req => req.cookies.sid, decode: text('sid') },
+      provider: { read: req => req.params.provider, decode: text('provider') },
+      q: { read: req => req.query.q, decode: text('q') },
+      origin: { read: req => req.headers.origin, decode: text('origin') },
+    },
+    body: {
+      email: { read: req => req.body.email, decode: text('email') },
+      password: { read: req => req.body.password, decode: text('password') },
+    },
+    reject: (req, res, error) => rejected.push(error.field),
+  });
+  let passed = 0;
+  const next = error => { assert.ifError(error); passed++; };
+  const req = { cookies: { sid: 's' }, params: { provider: 'x' }, query: { q: 'q' }, headers: { origin: 'o' } };
+  await phaseA(req, {}, next);
+  const early = req.accountInput;
+  assert.deepEqual(early, { sid: 's', provider: 'x', q: 'q', origin: 'o' });
+  req.body = { email: 'a@x.test', password: 'bad\0' };
+  await phaseB(req, {}, next);
+  assert.equal(req.accountInput, early);
+  assert.deepEqual(rejected, ['password']);
+  req.body.password = 'good';
+  await phaseB(req, {}, next);
+  assert.deepEqual(req.accountInput, { ...early, email: 'a@x.test', password: 'good' });
+  await phaseA({ ...req, cookies: { sid: decodeURIComponent('%00') } }, {}, next);
+  assert.deepEqual(rejected, ['password', 'sid']);
+  assert.equal(passed, 2);
+});
 
 test('asyncRoute returns the promise and waits for successful completion', async () => {
   const req = {};

@@ -6,7 +6,13 @@ function invalidInput(field) {
   return Object.assign(new TypeError('Invalid identity input.'), { code: 'IDENTITY_INPUT_INVALID', field });
 }
 
-function pgText(value, { max, field }) {
+function requireMax({ max, field } = {}) {
+  if (!Number.isInteger(max) || max < 0) throw invalidInput(field);
+}
+
+function pgText(value, options) {
+  requireMax(options ?? undefined);
+  const { max, field } = options;
   if (typeof value !== 'string' || value.length > max || value.includes('\0') || !value.isWellFormed()) {
     throw invalidInput(field);
   }
@@ -15,27 +21,31 @@ function pgText(value, { max, field }) {
 
 // Validate a decoded JSON value. The field limit applies to each key and string value.
 function pgJson(value, options) {
+  requireMax(options ?? undefined);
   const ancestors = new Set();
-  function visit(node) {
+  let nodes = 0;
+  function visit(node, depth) {
+    if (depth > 64 || ++nodes > 10_000) throw invalidInput(options.field);
     if (typeof node === 'string') return pgText(node, options);
     if (node === null || typeof node === 'boolean' || Number.isFinite(node)) return;
     if (typeof node !== 'object' || ancestors.has(node)) throw invalidInput(options.field);
 
     ancestors.add(node);
     if (Array.isArray(node)) {
-      for (const item of node) visit(item);
+      for (const item of node) visit(item, depth + 1);
     } else {
       const prototype = Object.getPrototypeOf(node);
       if (prototype !== Object.prototype && prototype !== null) throw invalidInput(options.field);
-      for (const [key, item] of Object.entries(node)) {
+      for (const key in node) {
+        if (!Object.hasOwn(node, key)) continue;
         pgText(key, options);
-        visit(item);
+        visit(node[key], depth + 1);
       }
     }
     ancestors.delete(node);
   }
 
-  visit(value);
+  visit(value, 0);
   return value;
 }
 
@@ -46,7 +56,7 @@ function providerObject(value, field) {
 
 function providerSubject(value, field) {
   const subject = pgText(value, { max: 255, field });
-  if (!subject.trim()) throw invalidInput(field);
+  if (!subject || subject !== subject.trim()) throw invalidInput(field);
   return subject;
 }
 
