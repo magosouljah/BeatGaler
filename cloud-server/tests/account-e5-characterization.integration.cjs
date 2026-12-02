@@ -38,11 +38,12 @@ if (process.argv.includes('--e5-worker')) {
 }
 
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const http = require('node:http');
 const test = require('node:test');
 const { markVerifiedEmail } = require('../email-verification-authority');
-const { login, password, seedAccount, settledDeliveries, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { login, password, seedAccount, settledDeliveries, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 const { json, startOAuth, until } = require('./helpers/identity-clouds.cjs');
 
 // Barreras: sin una pausa que coincida, cada paso continúa al momento. `found:` responde «sin grupo» (MASTER falso).
@@ -120,8 +121,7 @@ const completeReset = (cloud, token, newPassword) => cloud.request('password/res
 const otherSaves = (cloud, token) => cloud.post('mfa/setup', {}, token);
 
 test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave antigua y descarta la nueva', { timeout: 150_000 }, async () => {
-  await withCloud(async ({ barriers, cloud, seeded: [victim, other] }) => {
-    const otherToken = await signIn(cloud, other);
+  await withCloud(async ({ barriers, cloud, seeded: { victim, otherToken } }) => {
     const token = await resetToken(cloud, victim.email);
     const paused = barriers.hold(`revoke-read:${victim.id}`);
     const resetting = completeReset(cloud, token, 'e5-h1-reset-password');
@@ -132,7 +132,18 @@ test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave
     await login(cloud, victim, { secret: password, status: 200 });
     await login(cloud, victim, { secret: 'e5-h1-reset-password', status: 401 });
     // P10 INVIERTE (§2.2 reset/complete, §1.2): la clave nueva vale y la antigua no.
-  }, { seed: async pool => [await seedAccount(pool, 'e5-h1', 301), await seedAccount(pool, 'e5-h1-other', 302)] });
+  }, {
+    async seed(pool) {
+      const victim = await seedAccount(pool, 'e5-h1', 301);
+      const other = await seedAccount(pool, 'e5-h1-other', 302);
+      // H1 solo necesita una sesión viva para que la otra cuenta ejecute mfa/setup.
+      // Sembrarla evita que la KDF, el vínculo y el COMMIT del primer login formen parte de la preparación HTTP.
+      const otherToken = randomBytes(32).toString('base64url');
+      await pool.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at)
+        VALUES ($1, $2, now(), now() + interval '1 hour')`, [sha256(otherToken), other.id]);
+      return { victim, otherToken };
+    },
+  });
 });
 
 test('H2: dos resets con un guardado después de cada uno reviven la clave anterior a ambos', { timeout: 150_000 }, async () => {
