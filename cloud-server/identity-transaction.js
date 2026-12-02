@@ -213,19 +213,21 @@ function createIdentityTransactions({ pool }) {
   return {
     async run(work, {
       timeoutMs = 5000, lockTimeoutMs = 1000, statementTimeoutMs = 4000,
-      idleTimeoutMs = 5000, witnessTimeoutMs = 1500, witness,
+      idleTimeoutMs = 5000, witnessTimeoutMs = 1500, witness, maxAttempts = MAX_ATTEMPTS,
     } = {}) {
       const durations = [timeoutMs, lockTimeoutMs, statementTimeoutMs, idleTimeoutMs, witnessTimeoutMs];
-      if (durations.some(ms => !Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)) {
+      if (durations.some(ms => !Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)
+          || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > MAX_ATTEMPTS) {
         throw failure('IDENTITY_TX_ABORTED');
       }
       const timeouts = [lockTimeoutMs, statementTimeoutMs, idleTimeoutMs].map(ms => `${ms}ms`);
       let commandId;
       const outcome = await withDeadline(timeoutMs, async budget => {
-        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        // A caller that retries on its own (E5 §3.2: at most 3 attempts per command) passes maxAttempts: 1.
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           commandId = randomUUID();
           const result = await useTransaction(pool, budget, timeouts, commandId, work);
-          if (!result.retry || attempt === MAX_ATTEMPTS) return result;
+          if (!result.retry || attempt === maxAttempts) return result;
         }
       });
       if (outcome.error) throw outcome.error;

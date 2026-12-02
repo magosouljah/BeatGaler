@@ -3,11 +3,13 @@
 // E5 · P8-A. Memory adapter of the `sessions` + `sessions.accounts` port, for tests only. It follows the rules of
 // P2-A/P2-B as observable results: one command = one atomic change of the store (a failed command leaves nothing).
 // It has NO locks and NO concurrency: it does not prove lock order, waits, timeouts or races (only PostgreSQL does).
-// Methods listed in PENDING of identity-account-contract.cjs fail closed until their packages exist.
+// Methods it leaves PENDING (MEMORY_PENDING of identity-account-contract.cjs) fail closed. Errors leave through the same
+// contract translation as the PostgreSQL adapter (identity-accounts.contractError).
 
 const { randomBytes } = require('node:crypto');
 const { sha256String } = require('../../auth-helpers');
 const { failure } = require('../../identity-command');
+const { contractError } = require('../../identity-accounts');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const REAUTH_TTL_MS = 300_000;
@@ -108,11 +110,14 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
       .map(([hash, session]) => ({ session_key_hash: hash, created_at: new Date(session.createdAt),
         expires_at: new Date(session.expiresAt), installation_id: session.installationId,
         last_seen_at: new Date(session.lastSeenAt) }))),
+    // The login links a free installation or keeps its own link; another owner keeps it (§2.1/§2.5).
     issue: ({ userId, proof, installationId = null }) => command(s => {
       if (proof?.userId !== userId || proof.kind !== 'password') throw failure('IDENTITY_PROOF_INVALID');
       requireProof(s, proof);
-      if (installationId !== null && s.installations.get(installationId)?.userId !== userId) {
-        throw failure('INSTALLATION_NOT_AUTHORIZED');
+      if (installationId !== null) {
+        const owner = s.installations.get(installationId)?.userId;
+        if (owner && owner !== userId) throw failure('INSTALLATION_CONFLICT');
+        s.installations.set(installationId, { userId, linkedAt: now() });
       }
       const token = randomBytes(32).toString('base64url');
       const at = now();
@@ -230,12 +235,21 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
   for (const name of pending) {
     accounts[name] = async () => { throw failure('SESSION_AUTHORITY_UNAVAILABLE'); };
   }
-  return { sessions, accounts };
+  // A REAUTH_REQUIRED whose permit belongs to another live session of the same user is REAUTH_SCOPE_DENIED (§10).
+  const elsewhere = actor => async () => {
+    const permit = store.data.tokens.get(actor?.permitHash);
+    return permit?.kind === 'reauth' && permit.userId === actor.userId && permit.sessionHash !== actor.sessionHash &&
+      permit.expiresAt > now();
+  };
+  const translated = group => Object.fromEntries(Object.entries(group).map(([name, method]) => [name,
+    input => Promise.resolve().then(() => method(input))
+      .catch(error => contractError(error, elsewhere(input?.actor ?? input)))]));
+  return { sessions: translated(sessions), accounts: translated(accounts) };
 }
 
 // Fixture for identity-account-contract.cjs. `reopen` gives a new port over the same stored data (restart, or a second
 // writer when both are kept). `seed` writes what the port has no command for yet (P4 creates users).
-function createMemoryFixture({ pending }) {
+function createMemoryFixture({ pending = [] } = {}) {
   let clock = Date.UTC(2026, 11, 2);
   const now = () => clock;
   const store = { data: emptyStore() };
