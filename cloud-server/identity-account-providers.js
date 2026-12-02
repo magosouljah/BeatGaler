@@ -171,7 +171,10 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
       if (flow.clientKind !== 'web' || result.flowId !== flow.id || result.installationId !== flow.installationId) {
         throw failure('OAUTH_FLOW_INVALID');
       }
-      if (!await lockUser(tx, result.userId)) throw failure('IDENTITY_PROOF_INVALID');
+      // FINAL delivery writes nothing: U FOR SHARE, then fresh reads of G, session and association.
+      if ((await tx.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [result.userId])).rowCount !== 1) {
+        throw failure('IDENTITY_PROOF_INVALID');
+      }
       const installation = await store.lockInstallation(tx, flow.installationId);
       await requireOAuthEpoch(tx.query.bind(tx), flow.authorityEpoch);
       await requireProof(tx, { ...result, kind: 'provider' });

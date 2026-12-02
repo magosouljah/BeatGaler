@@ -19,6 +19,7 @@ function setup() {
   let seq = 0;
   let nextId = 0;
   let deliveryId = 0;
+  let commands = 0;
   const controls = { now: 1_000, failSession: false, failInsert: false };
   const state = { rows: new Map(), users: new Map(), tombstones: new Set(), vaults: new Map(),
     attempts: new Map(), ledger: new Map(), installs: new Map(), deliveries: new Map(),
@@ -34,9 +35,27 @@ function setup() {
     encrypt: text => ({ ciphertext: Buffer.from(text), nonce: Buffer.alloc(12), keyVersion: 1 }),
   });
   const store = {
-    async run(work) {
+    // controls.uncertain: the acknowledgement of the COMMIT is lost ('applied' or 'lost'); the
+    // witness then decides with a fresh transaction, as identity-transaction.js does.
+    async run(work, { witness } = {}) {
+      const previous = structuredClone(state);
+      const value = await store.attempt(work);
+      if (!controls.uncertain) return value;
+      if (controls.uncertain === 'lost') Object.assign(state, previous);
+      controls.uncertain = false;
+      let confirmed = false;
+      if (witness) {
+        await store.attempt(async tx => {
+          confirmed = await witness.lock(tx) === true && await witness.read(tx) === tx.commandId;
+          throw Object.assign(new Error('witness rollback'), { witnessRollback: true });
+        }).catch(error => { if (!error.witnessRollback) throw error; });
+      }
+      if (confirmed) return value;
+      throw Object.assign(new Error('IDENTITY_COMMIT_INDETERMINATE'), { code: 'IDENTITY_COMMIT_INDETERMINATE' });
+    },
+    async attempt(work) {
       const data = structuredClone(state);
-      const tx = { data, async query(sql, values) {
+      const tx = { data, commandId: `command-${++commands}`, async query(sql, values) {
         if (sql.includes('hashtext')) return result(values[0].map((_, hash) => ({ hash })));
         if (sql.includes('pg_advisory_xact_lock')) { events.push('key'); return result([{}]); }
         if (sql.includes('FOR NO KEY UPDATE') || sql.includes('FOR UPDATE')) {
@@ -103,6 +122,7 @@ function setup() {
       Object.assign(tx.data.users.get(userId), { username, email, password_hash: hash, password_salt: salt, provisional_id: null });
     },
     writeVerification: (tx, verification) => tx.data.verification.set(verification.userId, verification),
+    hasSession: (tx, { userId, sessionHash: hash }) => tx.data.sessions.get(hash)?.userId === userId,
     insertSession(tx, session) {
       if (controls.failSession) throw new Error('session rejected');
       tx.data.sessions.set(session.sessionHash, session);
@@ -172,8 +192,8 @@ test('archival retains ACTIVE ID, revokes secrets, and commits with the replacem
   await h.finish(signup);
   h.state.users.get(proof.userId).email = 'new@example.test';
   h.controls.failInsert = true;
-  await assert.rejects(h.register(), { code: '23505' });
-  assert.equal(row().archived_at, null);
+  await assert.rejects(h.register(), { code: '23505' }, 'P4 ACTIVE registers a new row and archives in its TX');
+  assert.equal(row().archived_at, null, 'P4 archive rolls back with the failed insert');
   h.controls.failInsert = false;
   const replacement = await h.register();
   assert.equal(h.state.rows.size, 2, 'P4 archive retains row');
@@ -271,7 +291,12 @@ test('expiry preserves the replacement installation reservation', async () => {
 test('finish and fail require live authorization beyond ID and UUID', async () => {
   for (const [message, alter, code] of [
     ['P4 activation verification', (h, p, row) => { row.verified_at = null; }, 'SIGNUP_ACTIVATION_INVALID'],
-    ['P4 activation lease deadline', (h, p) => { h.controls.now = p.until; }, 'SIGNUP_ACTIVATION_INVALID'],
+    ['P4 activation lease deadline', (h, p, row) => {
+      // Without an installation, only the grant deadline stands between the old UUID and activation.
+      row.installation_id = null;
+      h.state.installs.delete('install');
+      h.controls.now = p.until;
+    }, 'SIGNUP_ACTIVATION_INVALID'],
     ['P4 expiry independent of lease', (h, p, row) => { row.expires_at = h.controls.now; }, 'SIGNUP_EXPIRED'],
     ['P4 activation reservation', h => { h.state.installs.get('install').token = 'other'; }, 'SIGNUP_ACTIVATION_INVALID'],
     ['P4 exact provisional', (h, p) => { h.state.users.get(p.userId).provisional_id = 'signup:different'; }, 'SIGNUP_ACTIVATION_INVALID'],
@@ -337,4 +362,58 @@ test('resend rotates challenge only with quota, retaining the email failure budg
   assert.equal(h.state.failures.get(email).count, 8);
   assert.equal(h.state.deliveries.get('delivery-1').state, 'CANCELLED');
   assert.equal(h.state.rows.get(signup.signup_id).continuation_hash, digest(pepper, 'continuation', signup.continuation));
+});
+
+test('lost COMMIT acknowledgements are decided by the witness, never by rerunning the writer', async () => {
+  for (const [mode, expected] of [['applied', true], ['lost', false]]) {
+    const h = setup();
+    const { signup, row } = await h.granted();
+    h.controls.uncertain = mode;
+    if (expected) {
+      assert.equal((await h.finish(signup)).sessionHash, sessionHash, 'P4 finish witness accepts its session');
+      assert.equal(row().status, 'ACTIVE');
+    } else {
+      await assert.rejects(h.finish(signup), { code: 'IDENTITY_COMMIT_INDETERMINATE' }, 'P4 finish witness without effect');
+      assert.equal(row().status, 'PROVISIONING');
+      assert.equal(h.state.sessions.size, 0);
+    }
+    const counted = setup();
+    const pending = await counted.register();
+    counted.controls.uncertain = mode;
+    const verify = counted.verify(pending);
+    if (expected) assert.equal((await verify).verified, true, 'P4 verify witness');
+    else await assert.rejects(verify, { code: 'IDENTITY_COMMIT_INDETERMINATE' }, 'P4 verify witness without effect');
+    assert.equal(counted.state.rows.get(pending.signup_id).verified_at != null, expected);
+  }
+});
+
+test('a new signup interrupted at each step reopens without review unless an effect is uncertain', async () => {
+  const steps = [
+    ['claim', () => {}],
+    ['vault', (h, id, userId) => h.state.ledger.set(id, [
+      { step: 'user', state: 'DONE', idempotency_key: `signup:${id}:user`, external_ref: { user_id: userId } },
+      { step: 'vault', state: 'DONE', idempotency_key: `signup:${id}:vault`, external_ref: { user_id: userId, telegram_chat_id: '10' } }])],
+    ['pending ledger', (h, id) => h.state.ledger.set(id, [{ step: 'installation', state: 'PENDING', attempt_count: 0,
+      idempotency_key: `signup:${id}:installation`, external_ref: {} }])],
+  ];
+  for (const [name, seed] of steps) {
+    const h = setup();
+    const { signup, proof, row } = await h.granted();
+    seed(h, signup.signup_id, proof.userId);
+    h.controls.now = row().expires_at;
+    const reopened = await h.register();
+    assert.equal(reopened.signup_id, signup.signup_id, `P4 reopen after ${name}`);
+    assert.equal(row().status, 'DELIVERY_PENDING');
+    assert.equal(row().activation_id, null);
+    assert.equal(h.state.users.get(proof.userId).provisional_id, `signup:${signup.signup_id}`);
+    assert.equal(h.state.installs.has('install'), false, 'P4 expiry released only its own reservation');
+  }
+  const h = setup();
+  const { signup, proof, row } = await h.granted();
+  h.state.ledger.set(signup.signup_id, [{ step: 'vault', state: 'RUNNING', attempt_count: 1, started_at: 1,
+    idempotency_key: `signup:${signup.signup_id}:vault`, external_ref: { user_id: proof.userId, telegram_chat_id: '99' } }]);
+  h.controls.now = row().expires_at;
+  const before = structuredClone(h.state);
+  assert.deepEqual(await h.register(), { accepted: true, created: false }, 'P4 uncertain effect goes to review');
+  assert.deepEqual(h.state, before);
 });

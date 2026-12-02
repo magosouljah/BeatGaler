@@ -99,12 +99,17 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
   // A witness can confirm an observed effect, but never rerun the writer.
   function witnessed(work, confirm) {
     let decision;
+    let confirmed = false;
     return store.run(async tx => {
       decision = await work(tx);
       return decision;
     }, { witness: {
-      lock: async () => decision != null,
-      read: async tx => await confirm(tx, decision) ? tx.commandId : null,
+      // The confirmation takes the writer's locks in the witness transaction.
+      lock: async tx => {
+        confirmed = decision != null && await confirm(tx, decision) === true;
+        return true;
+      },
+      read: async tx => confirmed ? tx.commandId : null,
     } });
   }
 
@@ -235,8 +240,7 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
     }), writing) : run(writing)).then(outcome => {
       if (outcome.error) throw failure(outcome.error);
       return outcome;
-    }, (row, matched) => row.verified_at != null && row.link_token_hash === matched.link_token_hash &&
-      row.manual_code_hash === matched.manual_code_hash);
+    });
   }
 
   function verify(input) {
@@ -265,8 +269,8 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
       const fields = { status: 'VERIFIED', verified_at: now };
       await store.updateSignup(tx, row.id, fields);
       return pendingPublic({ ...row, ...fields });
-    }, row => row.link_token_hash === challenge.fields.link_token_hash &&
-      row.manual_code_hash === challenge.fields.manual_code_hash);
+    }, (row, matched) => row.verified_at != null && row.link_token_hash === matched.link_token_hash &&
+      row.manual_code_hash === matched.manual_code_hash);
   }
 
   async function resend(input) {
@@ -288,7 +292,8 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
       await writeDeliveryIntent(tx, { enqueue, delivery: challenge.delivery,
         writeSubject: subjectTx => store.updateSignup(subjectTx, row.id, fields) });
       return pendingPublic({ ...row, ...fields });
-    });
+    }, row => row.link_token_hash === challenge.fields.link_token_hash &&
+      row.manual_code_hash === challenge.fields.manual_code_hash);
   }
 
   async function status({ signupId, continuation }) {
@@ -375,7 +380,14 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
   async function finishSignup({ signupId, activationId, sessionHash, sessionExpiresAt }) {
     if (!UUID.test(activationId) || !HASH.test(sessionHash)) throw failure('IDENTITY_INPUT_INVALID');
     let offset = 0;
-    const result = await run(async tx => {
+    // ev = the session hash: the witness confirms ACTIVE and that session under the same user lock.
+    const confirmFinish = async (tx, decision) => {
+      if (decision.sessionHash !== sessionHash || !await lockUser(tx, decision.user_id)) return false;
+      const row = await store.readSignup(tx, signupId);
+      return row?.status === 'ACTIVE' && row.activated_user_id === decision.user_id &&
+        await store.hasSession(tx, { userId: decision.user_id, sessionHash }) === true;
+    };
+    const result = await retryIdentityCommand(callback => witnessed(callback, confirmFinish), async tx => {
       const before = await store.readSignup(tx, signupId);
       if (!before || before.archived_at != null) throw failure('SIGNUP_ACTIVATION_INVALID');
       if (before.status === 'ACTIVE') return activeResult(before);

@@ -36,15 +36,18 @@ function setup() {
       const tx = { data, async query(sql, values = []) {
         if (sql.includes('hashtext')) return result(values[0].map((_, hash) => ({ hash })));
         if (sql.includes('pg_advisory_xact_lock')) return result([{}]);
-        if (sql.includes('FOR NO KEY UPDATE') || sql.includes('FOR UPDATE')) {
-          events.push(`lock:${values[0]}`);
+        if (sql.includes('FOR NO KEY UPDATE') || sql.includes('FOR UPDATE') || sql.includes('FOR SHARE')) {
+          events.push(`${sql.includes('FOR SHARE') ? 'share' : 'lock'}:${values[0]}`);
           controls.onLock?.(data);
           return result(data.users[values[0]] ? [{}] : []);
         }
         if (sql.includes('pg_stat_clear_snapshot')) return result([{}]);
         if (sql.includes('pg_stat_activity')) {
+          // Possession is only checked by a statement that joins the exact, granted, exclusive lock by PID.
+          const checksPossession = ['JOIN pg_locks l ON l.pid = a.pid', "l.mode = 'ExclusiveLock'", 'l.granted']
+            .every(part => sql.includes(part));
           const valid = values[0] === `beatgaler-single-cloud-guard:${controls.epoch}`
-            && (!sql.includes('JOIN pg_locks') || controls.ownsLock);
+            && (!checksPossession || controls.ownsLock);
           return result([{ valid }]);
         }
         if (sql.includes('pg_visible_in_snapshot')) {
@@ -185,7 +188,7 @@ test('public provider completion checks snapshot, candidate generation and autho
   const stale = await h.candidate();
   h.state.users.target.generation = '2';
   await assert.rejects(h.complete(flow, stale), { code: 'IDENTITY_PROOF_INVALID' }, 'P3 candidate generation');
-  await assert.rejects(h.candidate({ ...flow, clientKind: 'desktop' }), { code: 'OAUTH_FLOW_INVALID' });
+  await assert.rejects(h.candidate({ ...flow, clientKind: 'desktop' }), { code: 'OAUTH_FLOW_INVALID' }, 'P3 web only');
   assert.equal(h.state.session, null);
   const result = await h.complete();
   assert.deepEqual(await h.service.confirmProviderDelivery({ result, flow }), result);
@@ -205,4 +208,33 @@ test('disconnect protects the last usable method and spends a permit only on suc
   assert.equal(h.state.link, null);
   assert.equal(h.state.users.target.generation, '2');
   assert.deepEqual(h.state.notices, ['provider_disconnected']);
+});
+
+test('linking requires the initiating live session and its generation, without a bump', async () => {
+  const h = setup();
+  h.state.link = null;
+  h.state.session = { sessionHash: 'initiator', userId: 'target', installationId: 'installation' };
+  const link = { ...flow, purpose: 'link', userId: 'target', generation: '1', sessionHash: 'initiator' };
+  const candidate = await h.candidate(link);
+  await assert.rejects(h.complete({ ...link, generation: '0' }, candidate), { code: 'IDENTITY_PROOF_INVALID' }, 'P3 link generation');
+  h.state.session = null;
+  await assert.rejects(h.complete(link, candidate), { code: 'SESSION_INVALID' }, 'P3 link session');
+  assert.equal(h.state.link, null);
+  h.state.session = { sessionHash: 'initiator', userId: 'target', installationId: 'installation' };
+  const result = await h.complete(link, candidate);
+  assert.equal(result.sessionHash, 'initiator');
+  assert.deepEqual([h.state.link.userId, h.state.link.subject], ['target', '123']);
+  assert.equal(h.state.users.target.generation, '1');
+  assert.match(h.state.users.former.username, /^recycled#\d{4}$/);
+});
+
+test('disconnect of a missing link spends the permit once', async () => {
+  const h = setup();
+  h.state.link = null;
+  h.state.session = { sessionHash: 'live', userId: 'target', installationId: 'installation' };
+  const actor = { userId: 'target', sessionHash: 'live', permitHash: 'permit' };
+  assert.deepEqual(await h.service.disconnect({ provider: 'x', actor, receiptId: 'notice' }), { ok: true, connected: false });
+  await assert.rejects(h.service.disconnect({ provider: 'x', actor, receiptId: 'notice' }), { code: 'REAUTH_REQUIRED' });
+  assert.equal(h.state.users.target.generation, '1');
+  assert.deepEqual(h.state.notices, []);
 });
