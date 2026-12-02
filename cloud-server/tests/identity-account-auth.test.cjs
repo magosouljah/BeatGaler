@@ -5,9 +5,10 @@ const { test } = require('node:test');
 const { sha256String } = require('../auth-helpers');
 const {
   createIdentityAccountAuth, loginCandidate, emailCandidate, tokenCandidate, requireProof, requireSession,
-  permitSensitive, spendRecoveryCode, oauthSnapshot, requireOAuthEpoch, requirePublicOAuthProof,
+  permitSensitive, spendRecoveryCode, oauthSnapshot, requireOAuthEpoch, requirePublicOAuthProof, listNotices,
 } = require('../identity-account-auth');
-const { createDeliveryPreparer } = require('../identity-account-delivery');
+const { createDeliveryPreparer, createDeliveryProcessor } = require('../identity-account-delivery');
+const { encryptSecretForStorage, decryptSecretFromStorage } = require('../secret-envelope');
 const { createDeliveryDouble } = require('./helpers/identity-delivery-double.cjs');
 
 const email = 'a@example.test';
@@ -118,7 +119,8 @@ test('password rotation bumps exactly once, keeps expiry and revokes only the ol
   const f = fixture();
   const result = await f.run([
     lockUser, readSession, currentEmail, [/u.auth_generation::text = \$2/, 1], expiry, clearPermits, bump, writePassword,
-    expiry, clearPermits, [/^UPDATE auth_sessions SET session_key_hash/, [live], [userId, sessionHash, replacementHash]],
+    expiry, clearPermits, [/^UPDATE auth_sessions SET session_key_hash = \$3, last_seen_at = statement_timestamp\(\) WHERE/,
+      [live], [userId, sessionHash, replacementHash]],
     [revoke[0], 1, [userId, sessionHash, 'password_change']], ...notices,
   ], tx => f.auth.changePassword(tx, { actor, proof, email, password, replacementHash, noticeId: 'notice' }));
   assert.deepEqual(result, { sessionHash: replacementHash, expiresAt: date });
@@ -363,6 +365,9 @@ test('deletion removes all auth tables, cancels mail and retains signup and vaul
         assert.equal(remaining.delete(deleted), true);
         return { rowCount: 1 };
       }
+      if (sql.includes('INSERT INTO account_tombstones')) {
+        assert.deepEqual([...remaining], [], 'the tombstone is written after the seven deletions');
+      }
       if (sql.includes('INSERT INTO account_tombstones') || sql.includes('UPDATE direct_capabilities')) {
         return after.query(sql, values);
       }
@@ -374,4 +379,44 @@ test('deletion removes all auth tables, cancels mail and retains signup and vaul
   assert.deepEqual(f.mail.snapshot().map(row => row.state), ['CANCELLED', 'CANCELLED', 'PENDING']);
   before.done();
   after.done();
+});
+
+test('notices are read with S alone, without locking U', async () => {
+  const f = fixture();
+  const rows = [{ id: 'n1', type: 'email_verified', details: {}, created_at: date }];
+  const result = await f.run([readSession,
+    [/^SELECT id, type, details, created_at FROM account_notices WHERE user_id = \$1/, rows, [userId]]],
+  tx => listNotices(tx, actor));
+  assert.deepEqual(result, [{ ...rows[0], created_at: date }]);
+});
+
+// Crosses P2-A and P2-C: the payload auth encrypts must be the one the worker claims.
+test('every account mail prepared by auth is claimed by the delivery worker after real decryption', async () => {
+  const key = Buffer.alloc(32, 5);
+  const expiresAt = new Date(date);
+  const at = Date.parse('2029-12-31T00:00:00.000Z');
+  let ids = 0;
+  const prepareDelivery = createDeliveryPreparer({
+    createId: () => `mail-${++ids}`,
+    encrypt: (plaintext, { aad }) => encryptSecretForStorage(plaintext, { aad, key, keyVersion: 2 }),
+  });
+  const decrypt = ({ ciphertext, nonce, keyVersion }, { aad }) => JSON.parse(decryptSecretFromStorage({
+    ciphertext: Buffer.from(ciphertext, 'base64'), nonce: Buffer.from(nonce, 'base64'), keyVersion,
+  }, { aad, resolveKey: version => (version === 2 ? key : undefined) }));
+  for (const [kind, subjectRef, address] of [['password_reset', tokenHash, email], ['email_verification', tokenHash, email],
+    ['email_change_confirmation', requestId, nextEmail], ['email_changed_notice', requestId, email]]) {
+    const auth = createIdentityAccountAuth({ prepareDelivery });
+    const delivery = auth.prepareMail({ kind, userId, subjectRef, email: address, token: 'raw-token', expiresAt, now: at });
+    const current = { userId, subjectRef, deleted: false, expiresAt, email: address, accountEmail: address,
+      status: 'PENDING', consumed: false };
+    const mail = createDeliveryDouble([], { now: () => at, readCurrent: () => current });
+    await mail.transact(tx => mail.enqueue(tx, delivery));
+    const alerts = [];
+    const processor = createDeliveryProcessor({ store: mail.store, decrypt, signupPepper: 'unused',
+      createClaimId: () => 'claim-1', alert: code => alerts.push(code), send: () => assert.fail('no send in claim') });
+    const claim = await processor.claim();
+    assert.equal(claim?.kind, kind, `${kind} is claimed, not cancelled`);
+    assert.deepEqual(claim.secret, kind === 'email_changed_notice' ? { email: address } : { email: address, token: 'raw-token' });
+    assert.deepEqual([mail.snapshot()[0].state, alerts], ['SENDING', []]);
+  }
 });

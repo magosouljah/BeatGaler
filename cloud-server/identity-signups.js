@@ -218,7 +218,8 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
     });
   }
 
-  function withContinuation(input, work, confirm) {
+  // prepare (only with confirm) runs detached before each attempt of the retry loop.
+  function withContinuation(input, work, confirm, prepare = async () => {}) {
     const hash = continuationHash(input.continuation);
     let matched;
     const writing = async tx => {
@@ -233,11 +234,14 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
       }
       return work(tx, row, now);
     };
-    return (confirm ? retryIdentityCommand(callback => witnessed(callback, async (tx, outcome) => {
-      if (outcome.error) return false;
-      const { row } = await witnessSignup(tx, input.signupId, matched.installation_id);
-      return row?.archived_at == null && sameHash(row?.continuation_hash, hash) && confirm(row, matched, outcome);
-    }), writing) : run(writing)).then(outcome => {
+    return (confirm ? retryIdentityCommand(async callback => {
+      await prepare();
+      return witnessed(callback, async (tx, outcome) => {
+        if (outcome.error) return false;
+        const { row } = await witnessSignup(tx, input.signupId, matched.installation_id);
+        return row?.archived_at == null && sameHash(row?.continuation_hash, hash) && confirm(row, matched, outcome);
+      });
+    }, writing) : run(writing)).then(outcome => {
       if (outcome.error) throw failure(outcome.error);
       return outcome;
     });
@@ -274,10 +278,16 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
   }
 
   async function resend(input) {
-    const before = await store.readSignup(null, input.signupId);
-    requireContinuation(before, continuationHash(input.continuation));
-    const now = await store.now(null);
-    const challenge = prepareChallenge(before.id, before.email_normalized, now, before.expires_at);
+    const hash = continuationHash(input.continuation);
+    let before;
+    let challenge;
+    // Each attempt rereads the detached row, so a concurrent change (CODE_SENT) does not exhaust the retries.
+    const prepare = async () => {
+      before = await store.readSignup(null, input.signupId);
+      requireContinuation(before, hash);
+      const now = await store.now(null);
+      challenge = prepareChallenge(before.id, before.email_normalized, now, before.expires_at);
+    };
     return withContinuation(input, async (tx, row, lockedAt) => {
       compareIdentitySet(before, row);
       if (row.verified_at != null || !['DELIVERY_PENDING', 'CODE_SENT', 'RETRYABLE'].includes(row.status)) {
@@ -293,7 +303,7 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
         writeSubject: subjectTx => store.updateSignup(subjectTx, row.id, fields) });
       return pendingPublic({ ...row, ...fields });
     }, row => row.link_token_hash === challenge.fields.link_token_hash &&
-      row.manual_code_hash === challenge.fields.manual_code_hash);
+      row.manual_code_hash === challenge.fields.manual_code_hash, prepare);
   }
 
   async function status({ signupId, continuation }) {
@@ -349,10 +359,10 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
         const until = Math.min(row.expires_at, now + leaseMs);
         if (row.installation_id && installation?.user_id !== userId) {
           if (installation?.user_id != null) throw failure('INSTALLATION_CONFLICT');
-          // §4.2 claimSignup: only an expired reservation with exactly the previous UUID's token is replaced.
-          // Any other reservation, live or expired, is not ours to take: pending, without changes.
-          if (installation?.token && (installation.until > now || !row.activation_id ||
-              installation.token !== tokenFor(row.id, row.activation_id))) {
+          // An expired reservation is free (§4.5 row 1, §1.5): its expiry is the release. §4.2 governs a
+          // live one: only the previous UUID's own token is replaced; any other is busy, without changes.
+          if (installation?.token && installation.until > now &&
+              (!row.activation_id || installation.token !== tokenFor(row.id, row.activation_id))) {
             throw failure('INSTALLATION_CLAIM_BUSY');
           }
           await store.reserveInstallation(tx, { installationId: row.installation_id, token: tokenFor(row.id, activationId), until });
