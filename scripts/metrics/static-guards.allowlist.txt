@@ -12,4 +12,3 @@ scripts/test-public-operations-pages.mjs
 tests/component-dom/designFoundations.test.tsx
 tests/component-dom/libraryUxBridge.test.ts
 tests/component-dom/startupRevealArchitecture.test.ts
-tests/integration/webStartupCloudResolutionRace.test.ts

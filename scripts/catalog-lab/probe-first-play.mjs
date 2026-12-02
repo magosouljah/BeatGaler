@@ -50,7 +50,7 @@ const PRELOAD = `() => {
   }, 4);
 }`;
 
-const KEY = /(webTransport\.worker|webTransportWorkerClient|webGalerCloudTransport|webStartupPlaybackCoordinator|webRememberedDirectPreconnect|webTempAuth|mtcute|catalogDirect|catalogLabDirectPort|AccountGate|AuthExperienceGate)/i;
+const KEY = /(webTransport\.worker|webTransportWorkerClient|webGalerCloudTransport|webStartupPlaybackCoordinator|webRememberedDirectPreconnect|webTempAuth|mtcute|catalogDirect|catalogLabDirectPort|AuthExperienceGate)/i;
 const isModule = (u) => /\.(m?[jt]sx?)(\?|$)/.test(u.replace(/^https?:\/\/[^/]+/, '')) || /\/node_modules\/\.vite\//.test(u) || /\/@(fs|id|vite)\//.test(u);
 const short = (u) => u.replace(/^https?:\/\/127\.0\.0\.1:\d+/, '');
 const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };

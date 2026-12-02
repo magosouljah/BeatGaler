@@ -7,7 +7,7 @@ async function portalRequest(path: string, method: "GET" | "POST"): Promise<any>
   const headers: Record<string, string> = { "X-BeatGaler-Client": "web" };
   if (method === "POST") {
     headers["Content-Type"] = "application/json";
-    // Match AccountGate's credentialed fetch boundary. A restored session may
+    // Use the same credentialed fetch boundary as webSession. A restored session may
     // have a newer token in storage than the value exposed by document.cookie.
     const csrf = sessionStorage.getItem("beatgaler:web-csrf:v1") || syncWebCsrfSessionFromCookie();
     if (csrf) headers["X-BeatGaler-CSRF"] = csrf;

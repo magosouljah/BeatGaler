@@ -176,7 +176,7 @@ function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, canUseLoc
 }
 
 export default function BeatCard({
-  beat, visible = true, interactive = true, playbackInteractive = interactive, cloudUploadErrorDetail, tagFrequency, showIncompleteWarnings, openableProject = false, playing, selected, selectedCount, selectMode,
+  beat, visible = true, interactive = true, playbackInteractive = interactive, cloudUploadErrorDetail, tagFrequency, openableProject = false, playing, selected, selectedCount, selectMode,
   onPlay, onWarm, onDetail, onEdit, onDelete, onAddToQueue, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, onOpenProject, onUpdateProject, onCloudFiles,
   onBulkEdit, onBulkUpload, onBulkDelete, onToggleSelect,
   animDelay = 0, dragEnabled, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, canInspectNativeProject, onToggleOffline, onRetryUpload
@@ -185,7 +185,6 @@ export default function BeatCard({
   const [hovered, setHovered] = useState(false);
   const [imageDragOver, setImageDragOver] = useState(false);
   const [folderUpdateDragOver, setFolderUpdateDragOver] = useState(false);
-  const [warningInfoOpen, setWarningInfoOpen] = useState(false);
   const [uploadErrorOpen, setUploadErrorOpen] = useState(false);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
   // Una tarjeta que se monta con el beat ya «ocupado» (p. ej. importación en segundo plano tras «Save and finish») nace con el overlay de carga.
@@ -288,8 +287,6 @@ export default function BeatCard({
   const cloudUploadError = beat.cloud_status === "ERROR";
   const playbackBlocked = beatCardPlaybackBlocked(beat, slotUpdating);
   const cloudBusy = cloudUploading || playbackPreparing || slotUpdating;
-  const incompleteReasons: string[] = [];
-  const showIncompleteWarning = false;
 
   // Ignore the tag order stored in ID3 metadata. Sort a display-only copy by
   // global usage (most used first), then alphabetically for stable ties.
@@ -349,7 +346,7 @@ export default function BeatCard({
         // This card uses transform, which creates its own stacking context.
         // Raise the whole card while a tooltip is open so neighboring artwork
         // can never paint over the diagnostic/warning panel.
-        zIndex: uploadErrorOpen || warningInfoOpen ? 1000 : undefined,
+        zIndex: uploadErrorOpen ? 1000 : undefined,
         cursor: visible && interactive && selectMode ? "pointer" : "default",
         visibility: visible ? "visible" : "hidden",
         pointerEvents: visible ? "auto" : "none",
@@ -432,8 +429,7 @@ export default function BeatCard({
           onPlay(beat);
         }}
       >
-        <div style={{ borderRadius: 10, overflow: "hidden", position: "relative", display: "inline-block",
-                      boxShadow: showIncompleteWarning ? "0 0 0 4px rgba(245,158,11,0.28)" : undefined }}>
+        <div style={{ borderRadius: 10, overflow: "hidden", position: "relative", display: "inline-block" }}>
           <Artwork beat={beat} size={160} playing={playing} gallery />
           {(cloudBusy || visualUploadComplete || offlineBusy) && (
             <div
@@ -504,44 +500,6 @@ export default function BeatCard({
             </div>
           )}
         </div>
-        {showIncompleteWarning && !selectMode && !cloudBusy && !visualUploadComplete && (
-          <div
-            onClick={e => e.stopPropagation()}
-            onMouseEnter={() => setWarningInfoOpen(true)}
-            onMouseLeave={() => setWarningInfoOpen(false)}
-            aria-label="Why this beat is highlighted"
-            style={{
-              position: "absolute", top: 7, right: 7, zIndex: 30,
-              width: 21, height: 21, borderRadius: "50%",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              background: "rgba(15,15,15,0.9)", border: "1px solid rgba(245,158,11,0.75)",
-              color: "#f5a623", fontSize: 12, fontWeight: 700,
-              cursor: "help", boxShadow: "0 2px 8px rgba(0,0,0,0.55)",
-            }}
-          >
-            i
-            {warningInfoOpen && (
-              <div style={{
-                position: "absolute", top: 27, right: 0, width: 245, zIndex: 50,
-                padding: "11px 12px", borderRadius: 9,
-                background: "#171717", border: "1px solid #34302a",
-                boxShadow: "0 12px 34px rgba(0,0,0,0.75)",
-                color: "#bbb", fontSize: 11, lineHeight: 1.55,
-                fontWeight: 400, textAlign: "left", pointerEvents: "none",
-              }}>
-                <div style={{ color: "#e8e8e8", fontWeight: 600, marginBottom: 6 }}>Project warning</div>
-                {incompleteReasons.map(reason => (
-                  <div key={reason} style={{ display: "flex", gap: 7, marginTop: 3 }}>
-                    <span style={{ color: "#f5a623" }}>•</span><span>{reason}</span>
-                  </div>
-                ))}
-                <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #292929", color: "#777" }}>
-                  You can turn off these yellow warnings in Settings → Preferences.
-                </div>
-              </div>
-            )}
-          </div>
-        )}
         {imageDragOver && (
           <div style={{
             position: "absolute", inset: 0, borderRadius: 10, background: "rgba(74,222,128,0.18)",
@@ -598,7 +556,7 @@ export default function BeatCard({
         )}
         {beat.has_wav && !selectMode && (
           <div style={{
-            position: "absolute", top: showIncompleteWarning && hovered ? 34 : 6, right: 6, zIndex: 5,
+            position: "absolute", top: 6, right: 6, zIndex: 5,
             background: "rgba(0,0,0,0.72)", border: "1px solid rgba(255,255,255,0.18)",
             borderRadius: 4, padding: "2px 5px",
             fontSize: 9, fontWeight: 600, color: "#e0e0e0", letterSpacing: 0.8,

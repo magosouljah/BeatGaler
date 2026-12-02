@@ -1,14 +1,9 @@
 // @vitest-environment jsdom
-import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const platformMock = vi.hoisted(() => ({
   platform: {
     kind: "web" as string,
-    events: { listen: vi.fn(async () => () => {}) },
     library: { restoreAuthoritative: vi.fn(), load: vi.fn(), commitSnapshot: vi.fn() },
   },
 }));
@@ -16,16 +11,10 @@ vi.mock("../../src/platform", () => platformMock);
 
 
 import { getWebClientId } from "../../src/lib/webClientId";
-import { useBeatDownloads } from "../../src/features/downloads/useBeatDownloads";
 import { libraryStateManager } from "../../src/lib/libraryStateManager";
 
 beforeEach(() => {
   localStorage.clear();
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  platformMock.platform.events.listen.mockClear();
 });
 
 describe("Web startup platform behavior", () => {
@@ -45,28 +34,5 @@ describe("Web startup platform behavior", () => {
     const beats = await libraryStateManager.reloadAuthoritative();
     expect(order).toEqual(["restore", "load"]);
     expect(beats.map(beat => beat.id)).toEqual(["b1"]);
-  });
-
-  describe("native background-download listener", () => {
-    let host: HTMLDivElement;
-    let root: Root;
-
-    async function mountDownloads() {
-      function Probe() {
-        useBeatDownloads({ connectionState: "online" });
-        return null;
-      }
-      host = document.createElement("div");
-      root = createRoot(host);
-      await act(async () => { root.render(<Probe />); });
-    }
-
-    afterEach(async () => { await act(async () => { root.unmount(); }); });
-
-    it("is never attached in the Web build", async () => {
-      await mountDownloads();
-      expect(platformMock.platform.events.listen).not.toHaveBeenCalled();
-    });
-
   });
 });

@@ -33,10 +33,15 @@ describe("F2 11.2 complete Auth UI", () => {
 
   it("exposes login, signup OTP and password recovery without the legacy verification flow", async () => {
     const { host, root } = await renderGate();
-    expect(host.querySelector("main.bg-auth-shell")).not.toBeNull();
+    const forbiddenPlanControl = /simulat|dev[- ]?switch|switch (to|plan)|plan_id/i;
+    expect(host.querySelector("main.bg-auth-shell .bg-auth-card form")).not.toBeNull();
+    expect(host.querySelector("button.bg-button--primary")).not.toBeNull();
+    expect(host.textContent).not.toMatch(forbiddenPlanControl);
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Welcome back");
     expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.autocomplete).toBe("email");
     expect(host.querySelector<HTMLInputElement>("#auth-login-password")?.autocomplete).toBe("current-password");
+    expect(host.querySelector('label[for="auth-login-identifier"]')?.textContent).toBe("Email");
+    expect(host.querySelector('label[for="auth-login-password"]')?.textContent).toBe("Password");
     expect(button(host, "Verify email")).toBeUndefined();
     expect(host.querySelector("#auth-verify-token")).toBeNull();
 
@@ -49,6 +54,10 @@ describe("F2 11.2 complete Auth UI", () => {
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Create your account");
     expect(host.querySelector<HTMLInputElement>("#auth-register-email")?.autocomplete).toBe("email");
     expect(host.querySelector<HTMLInputElement>("#auth-register-password")?.autocomplete).toBe("new-password");
+    expect(host.querySelector<HTMLInputElement>("#auth-register-confirm")?.autocomplete).toBe("new-password");
+    expect(host.querySelector<HTMLInputElement>("#auth-register-username")?.autocomplete).toBe("username");
+    expect(host.querySelector('label[for="auth-register-email"]')?.textContent).toBe("Email");
+    expect(host.textContent).not.toMatch(forbiddenPlanControl);
 
     await act(async () => root.unmount());
     host.remove();

@@ -15,7 +15,6 @@ describe("Issue #97 production runtime follow-up", () => {
 
   it("keeps a remembered cache hidden until the session confirms user.id", () => {
     const experienceGate = source("src/features/auth/AuthExperienceGate.tsx");
-    const accountGate = source("src/components/AccountGate.tsx");
 
     expect(experienceGate).not.toContain("optimisticRememberedSession");
     expect(experienceGate.indexOf("if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;")).toBeLessThan(
@@ -28,10 +27,6 @@ describe("Issue #97 production runtime follow-up", () => {
     expect(webSession).toContain("if (restoreBeatGalerSessionInFlight) return restoreBeatGalerSessionInFlight;");
     expect(webSession).toContain("restoreBeatGalerSessionInFlight = pending;");
     expect(webSession).toContain("pending.then(clear, clear);");
-    expect(accountGate.indexOf("if (account?.id) return <>{children}")).toBeLessThan(
-      accountGate.indexOf('if (checking) return <div className="bg-account-loading"'),
-    );
-    expect(accountGate).not.toContain("optimisticRememberedSession");
   });
 
   it("keeps Gallery behind authentication and preserves Direct startup ordering", () => {
@@ -63,7 +58,7 @@ describe("Issue #97 production runtime follow-up", () => {
 
     expect(webSignIn).toContain('import("../library/catalog/catalogDirectPort")');
     expect(webSignIn).not.toContain("webRememberedDirectPreconnect");
-    for (const file of ["src/features/auth/webSession.ts", "src/components/AccountGate.tsx"]) {
+    for (const file of ["src/features/auth/webSession.ts", "src/features/auth/AuthExperienceGate.tsx"]) {
       expect(source(file)).not.toContain("webRememberedDirectPreconnect");
       expect(source(file)).not.toContain("webStartupPlaybackCoordinator");
     }

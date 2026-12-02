@@ -38,7 +38,7 @@ interface Props {
   localCaches?: CatalogLocalCaches;
 }
 
-type Section = "account" | "plan" | "preferences" | "trash" | "tools" | "privacy" | "terms";
+type Section = "account" | "plan" | "preferences" | "trash" | "privacy" | "terms";
 
 type LegalSection = { heading: string; paragraphs?: string[]; bullets?: string[] };
 
@@ -132,7 +132,6 @@ export default function SettingsPanel(props: Props) {
     "plan",
     "preferences",
     ...(platform.capabilities.trashLifecycle ? ["trash" as const] : []),
-    ...(platform.capabilities.developerTools ? ["tools" as const] : []),
   ];
 
   const refreshAccount = async () => {
@@ -475,7 +474,7 @@ export default function SettingsPanel(props: Props) {
   return <div style={{ position: "fixed", inset: 0, zIndex: 310, background: "#0a0a0a", color: "#ddd", display: "flex", fontFamily: "Inter, system-ui, sans-serif" }}>
     <aside style={{ width: 220, flexShrink: 0, borderRight: "1px solid #191919", background: "#0d0d0d", padding: "24px 16px", display: "flex", flexDirection: "column" }}>
       <div style={{ padding: "0 10px 22px", fontSize: 17, fontWeight: 650 }}>Settings</div>
-      {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section === "tools" ? "Tools (Dev)" : section}</button>)}
+      {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section}</button>)}
       <div style={{ flex: 1 }}/>
       <div style={{ borderTop: "1px solid #191919", paddingTop: 10 }}>
         <button onClick={() => setActive("privacy")} style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", color: active === "privacy" ? "#bbb" : "#555", padding: "7px 12px", cursor: "pointer", fontSize: 10 }}>Privacy Policy</button>
@@ -607,7 +606,7 @@ export default function SettingsPanel(props: Props) {
 
           {currentPlan?.initial_checkout_allowed === false && portalAvailable === false && <div style={{ marginTop: 14, color: "#999", fontSize: 11 }}>Subscriber management is currently unavailable. Your current and scheduled access is shown above.</div>}
 
-          {<div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>}
+          <div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>
 
           {accountMessage && <div style={{ marginTop: 12, color: "#83a783", fontSize: 10 }}>{accountMessage}</div>}
           {accountError && <div style={{ marginTop: 12, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 10 }}>{sanitizeUserVisibleText(accountError)}</div>}

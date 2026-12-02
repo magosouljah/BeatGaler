@@ -36,7 +36,7 @@ function requiredCoreFile(...parts: string[]): string {
 }
 
 function productiveTrustBoundaryPlugin() {
-  // Cloud-origin policy intentionally lives in AccountGate source so Vite serve
+  // Cloud-origin policy intentionally lives in webSession so Vite serve
   // and Vite build execute the same resolver. This build-only plugin remains for
   // the unrelated ID3 JavaScript trust boundary.
   const legacyId3Cdn = ["https://cdn.jsdelivr.net/npm/", "jsmediatags@3.9.5/dist/jsmediatags.min.js"].join("");

@@ -59,6 +59,7 @@ patches/
 patches/*
 !patches/@fuman+io+0.0.21.patch
 .regression-build/
+src-tauri/
 
 # Local Phase 2 measurements (the reviewed summaries live in RESULTS.md)
 /tests/playback-c/traces/

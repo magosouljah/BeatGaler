@@ -60,9 +60,8 @@
 
         const dismissWhenSignedOutGateRenders = () => {
           const readyAuth = root.querySelector('.bg-auth-shell:not([aria-busy="true"])');
-          const legacyDesktopAuth = root.querySelector(".bg-account-gate");
           const readyPublicPage = root.querySelector('[data-public-page-ready="true"]');
-          if (!readyAuth && !legacyDesktopAuth && !readyPublicPage) return false;
+          if (!readyAuth && !readyPublicPage) return false;
           document.getElementById("beatgaler-startup-loader")?.remove();
           return true;
         };

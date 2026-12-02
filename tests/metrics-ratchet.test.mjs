@@ -235,54 +235,6 @@ test('copiar un script a una raíz temporal para ejecutarlo no es leer texto; co
   });
 });
 
-// D22-c: traslados Desktop (mutación M1 del revisor: archivo F/M nuevo declarado como traslado).
-const origin = 'tests/integration/appX.test.ts';
-const moved = 'tests/desktop/appX.test.ts';
-const originBody = 'import { it } from "vitest";\nit("a", () => {\n  expect(app).toContain("x");\n});\nit("b", () => {\n  expect(app).toContain("y");\n});\n';
-function relocationState(destinationBody, { frozenPairs = {}, pair = { [moved]: origin } } = {}) {
-  const previous = {
-    metrics: { 'F+M': 1, 'F+M:v1': 1, 'F+M:desktop': 0 },
-    sourceTextTests: new Set([origin]),
-    desktopRelocations: frozenPairs,
-  };
-  const current = {
-    metrics: { 'F+M': 2, 'F+M:v1': 1, 'F+M:desktop': 1 },
-    sourceTextTests: new Set([origin, moved]),
-    desktopRelocations: pair,
-  };
-  const content = {
-    readOrigin: file => (file === origin ? originBody : undefined),
-    readDestination: file => (file === moved ? destinationBody : undefined),
-  };
-  return { previous, current, content };
-}
-
-test('M1: un traslado Desktop con contenido ajeno al origen se rechaza', () => {
-  const { previous, current, content } = relocationState('import fs from "node:fs";\nit("nuevo", () => {\n  expect(1).toBe(1);\n});\n');
-  const errors = compareBaselines(current, previous, content);
-  assert.equal(errors.length, 1);
-  assert.match(errors[0], /contenido que no existía/);
-});
-
-test('un traslado Desktop cuyas líneas existían en el origen (salvo imports) se acepta', () => {
-  const { previous, current, content } = relocationState('import fs from "node:fs";\nit("b", () => {\n  expect(app).toContain("y");\n});\n');
-  assert.deepEqual(compareBaselines(current, previous, content), []);
-});
-
-test('un traslado sin contenido legible del origen no se acepta', () => {
-  const { previous, current } = relocationState('it("b", () => {});\n');
-  const errors = compareBaselines(current, previous, { readOrigin: () => undefined, readDestination: () => 'x' });
-  assert.match(errors[0], /sin contenido verificable/);
-});
-
-test('el mapa de traslados queda congelado: un par nuevo se rechaza', () => {
-  const frozenPairs = { 'tests/desktop/other.test.ts': 'tests/integration/other.test.ts' };
-  const { previous, current } = relocationState('it("b", () => {});\n', { frozenPairs });
-  previous.sourceTextTests.add('tests/integration/other.test.ts');
-  const errors = compareBaselines(current, previous);
-  assert.ok(errors.some(error => error.includes(`par de traslado Desktop nuevo tras D22: ${moved} <- ${origin}`)), errors.join('\n'));
-});
-
 // ---- E1: métricas honestas ----
 const metricsDir = fileURLToPath(new URL('../scripts/metrics/', import.meta.url));
 
@@ -311,8 +263,8 @@ const metricRows = out => Object.fromEntries(out.trim().split(/\r?\n/).slice(2).
 
 test('E1/O1: `vitest run <dir>` en un script de package.json selecciona las pruebas de ese directorio', t => {
   const repo = makeRepo(t, {
-    'package.json': JSON.stringify({ scripts: { 'test:integration': 'vitest run tests/desktop --environment jsdom && node x.mjs' } }),
-    'tests/integration/inside.test.ts': 'export {};\n',
+    'package.json': JSON.stringify({ scripts: { 'test:integration': 'vitest run tests/custom-vitest --environment jsdom && node x.mjs' } }),
+    'tests/custom-vitest/inside.test.ts': 'export {};\n',
     'tests/elsewhere/outside.test.ts': 'export {};\n',
   });
   const row = metricRows(runScript(repo, 'metrics.mjs', 'orphans')).O1;
@@ -411,40 +363,14 @@ test('E1/F+M: el trinquete mide F+M:a/c aparte; sin la 7.ª columna todo cuenta 
   assert.match(fail.stderr, /F\+M:a sube de 0 a 1/);
 });
 
-// X114: restitución de casos V1 devueltos desde tests/desktop.
-function restitutionState(restoredBody, { retirePair = true, newOrigin = origin } = {}) {
-  const previous = {
-    metrics: { 'F+M': 1, 'F+M:v1': 0, 'F+M:desktop': 1, 'F+M:a': 0, 'F+M:b': 1 },
-    sourceTextTests: new Set([moved]),
-    desktopRelocations: { [moved]: origin },
-  };
-  const current = {
-    metrics: { 'F+M': 2, 'F+M:v1': 1, 'F+M:desktop': 1, 'F+M:a': 1, 'F+M:b': 1 },
-    sourceTextTests: new Set([moved, newOrigin]),
-    desktopRelocations: retirePair ? {} : { [moved]: origin },
-  };
-  const content = {
-    readOrigin: file => (file === moved ? originBody : undefined),
-    readDestination: file => (file === newOrigin ? restoredBody : undefined),
-  };
-  return { previous, current, content };
-}
-
-test('X114 (1): una restitución válida (líneas ya presentes en el destino anterior) pasa', () => {
-  const { previous, current, content } = restitutionState('import fs from "node:fs";\nit("b", () => {\n  expect(app).toContain("y");\n});\n');
-  assert.deepEqual(compareBaselines(current, previous, content), []);
-});
-
-test('X114 (2): un archivo V1 con nombre de origen pero contenido distinto se rechaza', () => {
-  const { previous, current, content } = restitutionState('it("nuevo", () => {\n  expect(1).toBe(1);\n});\n');
-  const errors = compareBaselines(current, previous, content);
-  assert.ok(errors.some(error => /Restitución con contenido que no existía/.test(error)), errors.join('\n'));
-  assert.ok(errors.some(error => error.includes('F+M:v1 sube')), errors.join('\n'));
-});
-
-test('X114 (3): subir v1 sin restitución (archivo V1 nuevo, sin par previo) se rechaza', () => {
-  const { previous, current, content } = restitutionState('it("b", () => {});\n', { newOrigin: 'tests/integration/otro.test.ts' });
-  const errors = compareBaselines(current, previous, content);
-  assert.ok(errors.some(error => error.includes('F+M:v1 sube de 0 a 1')), errors.join('\n'));
-  assert.ok(errors.some(error => error.includes('archivo nuevo en el conjunto base')), errors.join('\n'));
+test('una guarda V1 adicional supera el techo aunque esté en la lista nominal', t => {
+  const result = runRatchet(t, {
+    baselineExtra: { 'F+M:v1': 1, 'F+M:a': 0, 'F+M:c': 1 },
+    files: [['F', originalGuard, undefined, 'c'], ['F', nextGuard, undefined, 'c']],
+    allowlist: [nextGuard],
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /F\+M:v1 sube de 1 a 2/);
+  assert.match(result.stderr, /F\+M:c sube de 1 a 2/);
+  assert.doesNotMatch(result.stderr, /fuera de la lista/);
 });

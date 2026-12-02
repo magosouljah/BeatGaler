@@ -2,7 +2,7 @@
 /**
  * M1.B2a - Caracterizacion (fakes) del precalentamiento Direct Web en login, sesion recordada y logout.
  *
- * Usa la plataforma Web, AccountGate/AuthExperienceGate y el puerto Direct B reales, con un constructor
+ * Usa la plataforma Web, AuthExperienceGate y el puerto Direct B reales, con un constructor
  * `Worker` falso, `fetch` falso del Cloud y orden logico de eventos
  * (no hay reloj de pared: "mismo instante" = misma posicion en el registro de eventos respecto a las peticiones del Cloud).
  *
