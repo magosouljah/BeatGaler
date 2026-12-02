@@ -1,20 +1,23 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const launcher = path.resolve(__dirname, '../../scripts/local-cloud-pg.cjs');
 const id = 'bgct-0123456789abcdef';
 const password = 'lab-password-must-stay-private';
 const dotenv = require.resolve('dotenv');
+const express = require.resolve('express');
 
-function fixture(t, { denyWrites = false } = {}) {
+function fixture(t, { denyWrites = false, gated = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-local-pg-test-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
   const root = path.join(tmp, 'checkout');
@@ -24,6 +27,7 @@ function fixture(t, { denyWrites = false } = {}) {
   fs.mkdirSync(pg, { recursive: true });
   fs.mkdirSync(state);
   const log = path.join(tmp, 'db-writes');
+  const startupGate = path.join(tmp, 'start');
 
   fs.writeFileSync(path.join(pg, 'index.js'), `
     const fs = require('node:fs');
@@ -63,13 +67,17 @@ function fixture(t, { denyWrites = false } = {}) {
   `);
   fs.writeFileSync(path.join(cloud, 'postgres-runtime-config.js'), 'exports.createPostgresPool = Pool => new Pool()');
   fs.writeFileSync(path.join(cloud, 'postgres-migrations.js'), `
-    exports.applyMigrations = async () => require('node:fs').appendFileSync(${JSON.stringify(log)}, 'migrations\\n');
+    const fs = require('node:fs');
+    const { setTimeout: delay } = require('node:timers/promises');
+    exports.applyMigrations = async () => {
+      fs.appendFileSync(${JSON.stringify(log)}, 'migrations\\n');
+      while (${gated} && !fs.existsSync(${JSON.stringify(startupGate)})) await delay(10);
+    };
   `);
   fs.writeFileSync(path.join(cloud, 'runtime-operability.js'), 'exports.listenWithRuntime = (app, ctx, ...args) => app.listen(...args)');
   fs.writeFileSync(path.join(cloud, 'server.js'), `
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
-    const http = require('node:http');
     const path = require('node:path');
     const env = process.env;
     const actualRead = fs.readFileSync;
@@ -91,10 +99,20 @@ function fixture(t, { denyWrites = false } = {}) {
     console.error(env.BEATGALER_SECRET_ENVELOPE_KEY_B64);
     (async () => {
       await assert.rejects(fetch('http://192.0.2.1:9'), { code: 'CATALOG_NET_BLOCKED' });
-      const server = require('./runtime-operability')
-        .listenWithRuntime(http.createServer((req, res) => res.end('local Cloud')), null, env.PORT, '0.0.0.0');
+      const app = require(${JSON.stringify(express)})();
+      app.get(['/', '/readyz', '/exit'], (req, res) => {
+        res.end('local Cloud');
+        if (req.url === '/exit') res.once('finish', () => server.close());
+      });
+      const server = require('./runtime-operability').listenWithRuntime(app, null, env.PORT, '0.0.0.0', error => {
+        if (error) setTimeout(() => process.exit(1), 9000); // Simula workers vivos tras el error de bind.
+      });
       server.once('listening', () => assert.equal(server.address().address, '127.0.0.1'));
-      process.once('SIGTERM', () => { server.close(); server.closeAllConnections(); });
+      process.once('SIGTERM', () => {
+        fs.appendFileSync(${JSON.stringify(log)}, 'shutdown\\n');
+        server.close();
+        server.closeAllConnections();
+      });
     })().catch(() => { process.exitCode = 1; });
   `);
 
@@ -103,27 +121,22 @@ function fixture(t, { denyWrites = false } = {}) {
     BEATGALER_CLOUD_TEST_INSTANCE_ID: id,
     BEATGALER_CLOUD_TEST_ADMIN_URL: `postgres://lab:${password}@127.0.0.1:55432/postgres`,
   };
-  const args = extra => ['-e', `
-    if (process.channel) {
-      process.once('message', () => process.emit('SIGTERM'));
-      process.channel.unref();
-    }
-    require(${JSON.stringify(launcher)}).main(process.argv.slice(1), { root: ${JSON.stringify(root)} });
-  `,
+  const args = extra => ['-e', `require(${JSON.stringify(launcher)}).main(process.argv.slice(1), { root: ${JSON.stringify(root)} });`,
     '--', '--state-parent', state, ...extra];
-  return { root, state, log, env, args };
+  return { root, state, log, env, args, startupGate };
 }
 
-function refused(t, { url, env, stateParent, message }) {
+async function refused(t, { url, env, stateParent, message, extra = [] }) {
   const f = fixture(t, { denyWrites: true });
-  const args = f.args([]);
+  const args = f.args(extra);
   if (stateParent) args[args.length - 1] = stateParent(f);
-  const result = spawnSync(process.execPath, args, {
-    env: { ...f.env, ...(url && { BEATGALER_CLOUD_TEST_ADMIN_URL: url.replace('PASSWORD', password) }), ...env },
-    encoding: 'utf8', timeout: 10_000,
-  });
-  assert.ifError(result.error);
+  const stateEvents = [];
+  const watcher = fs.watch(f.state, (_, name) => stateEvents.push(name));
+  t.after(() => watcher.close());
+  const run = launch(t, args, { ...f.env, ...(url && { BEATGALER_CLOUD_TEST_ADMIN_URL: url.replace('PASSWORD', password) }), ...env });
+  const result = await run.result();
   assert.equal(fs.existsSync(f.log), false, 'no hubo escritura en la base');
+  assert.deepEqual(stateEvents, [], 'no se creó ni eliminó estado temporal');
   assert.deepEqual(fs.readdirSync(f.state), [], 'no se creó estado temporal');
   assert.deepEqual(fs.readdirSync(f.root), ['cloud-server'], 'no se escribió en el checkout');
   assert.equal(result.status, 2, result.stderr);
@@ -165,74 +178,198 @@ test('rechaza la clave de administración heredada', t => refused(t, {
   env: { BEATGALER_ADMIN_KEY: 'inherited-admin-key' }, message: /variable sensible heredada/,
 }));
 
-async function exercise(t, { keep = false, ipv6 = false, port = 0, occupied = false } = {}) {
-  const f = fixture(t);
-  const env = {
-    ...f.env, UNRELATED_PARENT_SETTING: 'discard-me', BEATGALER_PUBLIC_REGISTRATION: '1',
-    ...(ipv6 && { BEATGALER_CLOUD_TEST_ADMIN_URL: `postgres://lab:${password}@[::1]:55432/postgres` }),
-  };
-  const args = f.args(['--port', String(port), ...(keep ? ['--keep'] : [])]);
-  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+function launch(t, args, env) {
+  const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const closed = once(child, 'close');
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
   });
+
   let stdout = '';
   let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-  if (!occupied) {
-    const cloudPort = await Promise.race([
-      closed.then(() => assert.fail(`no llegó a listen: ${stderr}`)),
-      new Promise(resolve => child.stdout.on('data', () => {
-        const match = /^cloud_port=(\d+)$/m.exec(stdout);
-        if (match) resolve(Number(match[1]));
-      })),
-    ]);
-    assert.ok(cloudPort > 0);
-    if (port) assert.equal(cloudPort, port);
-    const response = await fetch(`http://127.0.0.1:${cloudPort}`, { signal: AbortSignal.timeout(5000) });
-    assert.equal(await response.text(), 'local Cloud');
-    if (process.platform === 'win32') child.send('stop'); // Windows no entrega SIGTERM al proceso.
-    else child.kill('SIGTERM');
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+
+  return {
+    child,
+    output: () => stdout,
+    async result() {
+      const [status, signal] = await closed;
+      return { status, signal, stdout, stderr };
+    },
+    ready() {
+      const parseUrl = () => /^ready url=(http:\/\/127\.0\.0\.1:\d+)\r?\n/m.exec(stdout)?.[1];
+      const url = parseUrl();
+      if (url) return Promise.resolve(url);
+      return Promise.race([
+        closed.then(() => assert.fail(`no llegó a listen: ${stderr}`)),
+        new Promise(resolve => {
+          const onData = () => {
+            const url = parseUrl();
+            if (!url) return;
+            child.stdout.off('data', onData);
+            resolve(url);
+          };
+          child.stdout.on('data', onData);
+        }),
+      ]);
+    },
+  };
+}
+
+function start(t, { keep = false, ipv6 = false, port = 0, gated = false } = {}) {
+  const f = fixture(t, { gated });
+  const env = {
+    ...f.env, UNRELATED_PARENT_SETTING: 'discard-me', BEATGALER_PUBLIC_REGISTRATION: '1',
+    ...(ipv6 && { BEATGALER_CLOUD_TEST_ADMIN_URL: `postgres://lab:${password}@[::1]:55432/postgres` }),
+  };
+  const run = launch(t, f.args(['--port', String(port), ...(keep ? ['--keep'] : [])]), env);
+  return { ...f, ...run };
+}
+
+async function dbWrites(log) {
+  let writes = '';
+  for await (const chunk of fs.createReadStream(log, 'utf8')) writes += chunk;
+  return writes.trimEnd().split('\n');
+}
+
+async function checkCleanup(run, { keep = false, unexpectedExit = false, ready = true } = {}) {
+  const { status, signal, stdout, stderr } = await run.result();
+  assert.equal(signal, null);
+  if (unexpectedExit) {
+    assert.ok(status !== 0, 'la salida espontánea del hijo debe fallar');
+    assert.match(stderr, /falló la operación local/);
+  } else {
+    assert.equal(status, 0, stderr);
+    assert.equal(stderr, '');
   }
-  const [exit] = await closed;
-  assert.equal(exit, occupied ? 1 : 0, stderr);
-  if (occupied) assert.match(stderr, /falló la operación local/);
-  else assert.equal(stderr, '');
   assert.ok(!stdout.includes(password) && !stderr.includes(password));
   const lines = stdout.trimEnd().split(/\r?\n/);
   const db = /^pg_database_path=\/(bgct_[a-f0-9]{24})$/.exec(lines[1])?.[1];
   assert.ok(db);
   assert.equal(lines[0], 'pg_port=55432');
   assert.match(lines[2], /^state_dir=/);
-  assert.equal(lines.length, occupied ? 3 : 4);
+  assert.equal(lines.length, ready ? 4 : 3);
   const stateDir = lines[2].slice('state_dir='.length);
-  assert.equal(path.dirname(stateDir), f.state);
-  assert.equal(fs.existsSync(stateDir), keep);
-  let log = '';
-  for await (const chunk of fs.createReadStream(f.log, 'utf8')) log += chunk;
-  const writes = log.trim().split('\n');
+  assert.equal(path.dirname(stateDir), run.state);
+  assert.equal(fs.existsSync(stateDir), keep, 'el estado temporal debe eliminarse salvo --keep');
+  const writes = await dbWrites(run.log);
   assert.equal(writes[0], `CREATE DATABASE "${db}" TEMPLATE template0`);
   assert.equal(writes[1], 'migrations');
   assert.match(writes[2], /^INSERT INTO control_plane_cutovers/);
-  assert.deepEqual(writes.slice(3), keep ? [] : [`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`]);
+  const remaining = writes.slice(3);
+  if (!unexpectedExit) assert.equal(remaining.shift(), 'shutdown', 'el hijo debe recibir el cierre ordenado');
+  assert.deepEqual(remaining, keep ? [] : [`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`],
+    'la base debe eliminarse salvo --keep');
   return db;
 }
 
-test('escucha en loopback, usa puertos separados y limpia al terminar', { timeout: 20_000 }, async t => {
-  await exercise(t);
-});
-
-test('--keep conserva una segunda base aleatoria; acepta PostgreSQL IPv6', { timeout: 20_000 }, async t => {
-  assert.notEqual(await exercise(t, { ipv6: true, keep: true }), await exercise(t, { keep: true }));
-});
-
-test('puerto HTTP ocupado: arranque cerrado y limpieza', { timeout: 20_000 }, async t => {
-  const server = net.createServer();
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+async function listen(t, server, port = 0) {
+  server.listen(port, '127.0.0.1');
   t.after(() => server.close());
-  await exercise(t, { port: server.address().port, occupied: true });
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+async function waitForMigrations(run) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && run.child.exitCode === null) {
+    if (fs.existsSync(run.log) && (await dbWrites(run.log)).includes('migrations')) return;
+    await delay(10);
+  }
+  assert.fail('el hijo no alcanzó la barrera de migraciones');
+}
+
+for (const stop of ['EOF', 'stop']) {
+  test(`parada por ${stop}: código 0 y limpieza`, { timeout: 15_000 }, async t => {
+    const run = start(t);
+    const url = await run.ready();
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    assert.equal(await response.text(), 'local Cloud');
+    if (stop === 'EOF') run.child.stdin.end();
+    else {
+      run.child.stdin.write('st');
+      run.child.stdin.write('op\r\n');
+    }
+    const result = await Promise.race([run.result(), delay(7000, null, { ref: false })]);
+    if (!result) {
+      // Si falla la parada, provoca la salida del hijo para liberar la prueba.
+      const drain = await fetch(`${url}/exit`, { signal: AbortSignal.timeout(1000) });
+      await drain.text();
+      await run.result();
+      assert.fail(`el lanzador debe terminar por ${stop} con stdin ${stop === 'EOF' ? 'cerrado' : 'abierto'}`);
+    }
+    await checkCleanup(run);
+    await assert.rejects(fetch(url, { signal: AbortSignal.timeout(1000) }), error => error.cause?.code === 'ECONNREFUSED');
+  });
+}
+
+test('--keep conserva una segunda base aleatoria; acepta PostgreSQL IPv6', { timeout: 15_000 }, async t => {
+  const databases = [];
+  for (const ipv6 of [true, false]) {
+    const run = start(t, { ipv6, keep: true });
+    await run.ready();
+    run.child.stdin.end();
+    databases.push(await checkCleanup(run, { keep: true }));
+  }
+  assert.notEqual(...databases);
+});
+
+test('puerto HTTP ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
+  const port = await listen(t, net.createServer());
+  await refused(t, { extra: ['--port', String(port)], message: /puerto HTTP .*ocupado/ });
+});
+
+test('hijo con salida espontánea 0: falla y limpia aun con --keep', { timeout: 15_000 }, async t => {
+  const run = start(t, { keep: true });
+  const url = await run.ready();
+  const response = await fetch(`${url}/exit`, { signal: AbortSignal.timeout(5000) });
+  assert.equal(await response.text(), 'local Cloud');
+  await checkCleanup(run, { unexpectedExit: true });
+});
+
+test('listo solo tras escuchar el hijo, aunque otro servidor responda', { timeout: 15_000 }, async t => {
+  const probe = net.createServer();
+  const port = await listen(t, probe);
+  await new Promise(resolve => probe.close(resolve));
+  const run = start(t, { port, gated: true });
+  await waitForMigrations(run);
+
+  const other = http.createServer((_req, res) => res.end('otro servidor'));
+  await listen(t, other, port);
+  const url = `http://127.0.0.1:${port}`;
+  try {
+    const response = await fetch(`${url}/readyz`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(await response.text(), 'otro servidor');
+    assert.doesNotMatch(run.output(), /^ready url=/m, 'solo el hijo puede anunciar listo');
+    await new Promise(resolve => other.close(resolve));
+    fs.writeFileSync(run.startupGate, '');
+    assert.equal(await run.ready(), url);
+    const cloud = await fetch(`${url}/readyz`, { signal: AbortSignal.timeout(5000) });
+    assert.equal(await cloud.text(), 'local Cloud');
+  } finally {
+    if (other.listening) {
+      other.closeAllConnections();
+      await new Promise(resolve => other.close(resolve));
+    }
+    run.child.stdin.end();
+    await run.result();
+  }
+  await checkCleanup(run);
+});
+
+test('colisión de bind tras comprobar el puerto: falla pronto y limpia', { timeout: 15_000 }, async t => {
+  const probe = net.createServer();
+  const port = await listen(t, probe);
+  await new Promise(resolve => probe.close(resolve));
+  const run = start(t, { port, gated: true });
+  await waitForMigrations(run);
+  await listen(t, net.createServer(), port);
+  fs.writeFileSync(run.startupGate, '');
+
+  const result = await Promise.race([run.result(), delay(7000, null, { ref: false })]);
+  if (!result) await run.result();
+  assert.ok(result, 'el error de bind debe terminar el hijo aunque queden workers activos');
+  await checkCleanup(run, { unexpectedExit: true, ready: false });
 });

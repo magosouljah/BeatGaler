@@ -4,13 +4,16 @@
 const { fork } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { createInterface } = require('node:readline');
 const { parseArgs } = require('node:util');
 const { LabRefusal, adminTarget, requireCloud, verifySentinel, withAdmin } = require('./cloud-test-pg.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const HELPERS = path.join(ROOT, 'cloud-server', 'tests', 'helpers');
+const LOOPBACK = '127.0.0.1';
 const { findLocalSecretFiles } = require(path.join(HELPERS, 'local-secret-files.cjs'));
 const PRELOADS = ['catalog-net-guard.cjs', 'no-dotenv.cjs', 'pg-port-guard.cjs'];
 const PASS = ['PATH', 'SystemRoot', 'WINDIR', 'LANG', 'TZ'];
@@ -84,9 +87,24 @@ function cloudEnv(env, target, db, stateDir, port) {
   };
 }
 
+function checkHttpPort(port) {
+  if (!port) return;
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', error => {
+      reject(new LabRefusal(error.code === 'EADDRINUSE'
+        ? `el puerto HTTP ${port} está ocupado.`
+        : `no se pudo comprobar el puerto HTTP ${port}.`));
+    });
+    probe.listen(port, LOOPBACK, () => probe.close(resolve));
+  });
+}
+
 async function serveCloud(root) {
   process.once('disconnect', () => process.exit(1));
-  process.once('message', () => process.emit('SIGTERM'));
+  process.on('message', message => {
+    if (message === 'shutdown') process.emit('SIGTERM');
+  });
   process.channel.unref();
 
   const requireServer = requireCloud(root);
@@ -104,8 +122,10 @@ async function serveCloud(root) {
   const runtime = requireServer('./runtime-operability');
   const listen = runtime.listenWithRuntime;
   runtime.listenWithRuntime = (app, ctx, port, _host, callback) => {
-    const server = listen(app, ctx, Number(port), '127.0.0.1', callback);
-    server.once('listening', () => process.send({ port: server.address().port }));
+    const server = listen(app, ctx, Number(port), LOOPBACK, callback);
+    // Express puede entregar el error de bind al callback y dejar workers vivos.
+    server.once('error', () => process.exit(1));
+    server.once('listening', () => process.send({ type: 'listening', port: server.address().port }));
     return server;
   };
   requireServer('./server.js');
@@ -122,21 +142,26 @@ async function runCloud(root, env, stateDir, stop) {
   const onStop = () => {
     if (!ready || !child.connected) { child.kill(); return; }
     child.send('shutdown', error => { if (error) child.kill(); });
-    stopTimer = setTimeout(() => child.kill(), 10_000);
+    stopTimer = setTimeout(() => child.kill(), 16_000);
   };
   stop.signal.addEventListener('abort', onStop, { once: true });
   if (stop.signal.aborted) onStop();
-  child.once('message', ({ port }) => {
+  child.on('message', message => {
+    if (ready || stop.signal.aborted || message?.type !== 'listening') return;
+    const { port } = message;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return;
     ready = true;
     clearTimeout(startupTimer);
-    console.log(`cloud_port=${port}`);
+    console.log(`ready url=http://${LOOPBACK}:${port}`);
   });
   try {
-    const code = await new Promise((resolve, reject) => {
+    await new Promise((resolve, reject) => {
       child.once('error', reject);
-      child.once('exit', resolve);
+      child.once('exit', () => {
+        if (stop.signal.aborted) resolve();
+        else reject(new Error('Cloud terminó sin una orden de parada.'));
+      });
     });
-    if (!stop.signal.aborted && (!ready || code !== 0)) throw new Error('cloud');
     return ready;
   } finally {
     clearTimeout(startupTimer);
@@ -157,14 +182,19 @@ async function runLocalCloud(args, { root = ROOT, env = process.env } = {}) {
   });
   const db = `bgct_${randomBytes(12).toString('hex')}`;
   const stop = new AbortController();
-  const onSignal = () => stop.abort();
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  const requestStop = () => stop.abort();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  for (const signal of signals) process.on(signal, requestStop);
+  const input = createInterface({ input: process.stdin, terminal: false });
+  input.on('line', line => { if (line.trim() === 'stop') requestStop(); });
+  input.once('close', requestStop);
   let created = false;
   let stateDir;
   let retain = false;
   let phase = 'verificar el laboratorio o crear la base';
   try {
+    await checkHttpPort(settings.port);
+    if (stop.signal.aborted) return;
     await admin(async client => {
       if (stop.signal.aborted) return;
       await client.query(`CREATE DATABASE "${db}" TEMPLATE template0`);
@@ -191,8 +221,9 @@ async function runLocalCloud(args, { root = ROOT, env = process.env } = {}) {
     } catch {
       throw new Error('falló la limpieza de la base o el estado temporal.');
     } finally {
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
+      input.off('close', requestStop);
+      input.close();
+      for (const signal of signals) process.off(signal, requestStop);
     }
   }
 }
@@ -207,7 +238,7 @@ function main(args, options) {
 if (require.main === module) {
   const [mode, childRoot] = process.argv.slice(2);
   if (mode === '--cloud-child' && process.send) {
-    serveCloud(childRoot).catch(() => { process.exitCode = 1; });
+    serveCloud(childRoot).catch(() => process.exit(1));
   } else {
     void main(process.argv.slice(2));
   }
