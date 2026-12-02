@@ -84,8 +84,10 @@ async function startBarriers() {
 }
 
 let chatBase = 1_000_900_000;
-function withCloud(exercise) {
+// `seed` va antes de arrancar el Cloud: server.js carga las cuentas de PostgreSQL al arrancar y no ve las que se crean después.
+function withCloud(exercise, { seed = async () => null } = {}) {
   return withAccountsPostgres(async ({ pool, start }) => {
+    const seeded = await seed(pool);
     const barriers = await startBarriers();
     try {
       chatBase += 1000;
@@ -98,7 +100,7 @@ function withCloud(exercise) {
         });
         return { status: response.status, cookies: response.headers.getSetCookie(), text: await response.text() };
       };
-      await exercise({ pool, barriers, cloud });
+      await exercise({ pool, barriers, cloud, seeded });
     } finally {
       await barriers.close();
     }
@@ -118,9 +120,7 @@ const completeReset = (cloud, token, newPassword) => cloud.request('password/res
 const otherSaves = (cloud, token) => cloud.post('mfa/setup', {}, token);
 
 test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave antigua y descarta la nueva', { timeout: 150_000 }, async () => {
-  await withCloud(async ({ pool, barriers, cloud }) => {
-    const victim = await seedAccount(pool, 'e5-h1', 301);
-    const other = await seedAccount(pool, 'e5-h1-other', 302);
+  await withCloud(async ({ barriers, cloud, seeded: [victim, other] }) => {
     const otherToken = await signIn(cloud, other);
     const token = await resetToken(cloud, victim.email);
     const paused = barriers.hold(`revoke-read:${victim.id}`);
@@ -132,13 +132,11 @@ test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave
     await login(cloud, victim, { secret: password, status: 200 });
     await login(cloud, victim, { secret: 'e5-h1-reset-password', status: 401 });
     // P10 INVIERTE (§2.2 reset/complete, §1.2): la clave nueva vale y la antigua no.
-  });
+  }, { seed: async pool => [await seedAccount(pool, 'e5-h1', 301), await seedAccount(pool, 'e5-h1-other', 302)] });
 });
 
 test('H2: dos resets con un guardado después de cada uno reviven la clave anterior a ambos', { timeout: 150_000 }, async () => {
-  await withCloud(async ({ pool, cloud }) => {
-    const victim = await seedAccount(pool, 'e5-h2', 303);
-    const other = await seedAccount(pool, 'e5-h2-other', 304);
+  await withCloud(async ({ cloud, seeded: [victim, other] }) => {
     const otherToken = await signIn(cloud, other);
     for (const next of ['e5-h2-reset-one', 'e5-h2-reset-two']) {
       assert.equal((await completeReset(cloud, await resetToken(cloud, victim.email), next)).status, 200);
@@ -146,7 +144,7 @@ test('H2: dos resets con un guardado después de cada uno reviven la clave anter
     }
     // P10 INVIERTE (§1.4 «clave K1→K2→K1», §2.2 reset/complete): solo vale la última clave.
     await login(cloud, victim, { secret: password, status: 200 });
-  });
+  }, { seed: async pool => [await seedAccount(pool, 'e5-h2', 303), await seedAccount(pool, 'e5-h2-other', 304)] });
 });
 
 test('H4: quien inicia un OAuth de entrada recoge la sesión del callback que completó otro navegador', { timeout: 150_000 }, async () => {
@@ -162,10 +160,7 @@ test('H4: quien inicia un OAuth de entrada recoge la sesión del callback que co
 });
 
 test('H6: un cambio de clave detenido en su KDF deshace un reset que terminó mientras tanto', { timeout: 150_000 }, async () => {
-  await withCloud(async ({ pool, barriers, cloud }) => {
-    const victim = await seedAccount(pool, 'e5-h6', 305);
-    // Con el email verificado, el cambio de clave no pide permiso (protectPasswordChange).
-    await markVerifiedEmail(pool, victim.id, victim.email, { verifiedAt: new Date().toISOString() });
+  await withCloud(async ({ barriers, cloud, seeded: victim }) => {
     const session = await signIn(cloud, victim);
     const token = await resetToken(cloud, victim.email);
     const paused = barriers.hold('hash:e5-h6-change-password');
@@ -178,6 +173,13 @@ test('H6: un cambio de clave detenido en su KDF deshace un reset que terminó mi
     await login(cloud, victim, { secret: 'e5-h6-change-password', status: 200 });
     await login(cloud, victim, { secret: 'e5-h6-reset-password', status: 401 });
     // P10 INVIERTE (§1.4): gana el reset; la clave del cambio no vale.
+  }, {
+    // Con el email verificado, el cambio de clave no pide permiso (protectPasswordChange).
+    async seed(pool) {
+      const victim = await seedAccount(pool, 'e5-h6', 305);
+      await markVerifiedEmail(pool, victim.id, victim.email, { verifiedAt: new Date().toISOString() });
+      return victim;
+    },
   });
 });
 
