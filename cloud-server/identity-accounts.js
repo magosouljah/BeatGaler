@@ -206,6 +206,22 @@ async function readDeliveryEvidence(query, ticket) {
     sessionLive: Boolean(row?.session), installationId: row?.installation ?? null, associated: row?.associated === true };
 }
 
+// identity-installations turns an unexpected SQL error into INSTALLATION_AUTHORITY_UNAVAILABLE without its SQLSTATE.
+// The port keeps the raw error of the call and rethrows it, so 55P03 is IDENTITY_TX_UNAVAILABLE and the rest alerts.
+async function viaInstallations(tx, call) {
+  let raw = null;
+  const query = (sql, values) => tx.query(sql, values).catch(error => {
+    raw = error;
+    throw error;
+  });
+  try {
+    return await call(query);
+  } catch (error) {
+    if (error?.code === 'INSTALLATION_AUTHORITY_UNAVAILABLE' && raw) throw raw;
+    throw error;
+  }
+}
+
 async function hasSession(tx, { userId, sessionHash, installationId }) {
   const { rowCount } = await tx.query(`SELECT 1 FROM auth_sessions s JOIN users u ON u.id = s.user_id
     WHERE s.user_id = $1 AND s.session_key_hash = $2 AND s.expires_at > statement_timestamp() AND ${LIVE_USER}
@@ -496,7 +512,9 @@ const PASS_CODES = new Set(['ACCOUNT_PROOF_STALE', 'ACCOUNT_TOKEN_INVALID', 'ACC
   'IDENTITY_CONFLICT', 'IDENTITY_INPUT_INVALID', 'IDENTITY_TX_UNAVAILABLE', 'IDENTITY_TX_TIMEOUT',
   'IDENTITY_COMMIT_INDETERMINATE', 'LAST_SIGNIN_METHOD_REQUIRED', 'PASSWORD_VERIFIED_EMAIL_REQUIRED', 'PASSWORD_POLICY',
   'PUBLIC_REGISTRATION_CLOSED', 'REAUTH_REQUIRED', 'REAUTH_SCOPE_DENIED', 'SESSION_AUTHORITY_UNAVAILABLE',
-  'SESSION_INVALID', 'EMAIL_INVALID', 'USERNAME_BASE_INVALID']);
+  'SESSION_INVALID', 'EMAIL_INVALID', 'USERNAME_BASE_INVALID', 'X_HANDLE_NOT_RECLAIMABLE']);
+// Passes with its name but still alerts: identity-installations hides the SQLSTATE (the port rethrows it when it can).
+const ALERTED_CODES = new Set(['INSTALLATION_AUTHORITY_UNAVAILABLE']);
 const PASS_PREFIX = /^(?:INSTALLATION|SIGNUP|EMAIL_CHANGE|OAUTH|GOOGLE|PROVIDER|MFA)_[A-Z0-9_]+$/;
 // 23505 → IDENTITY_CONFLICT with the field of the natural key (§2 rule 3 and §10).
 const CONFLICT_FIELDS = [[/email/, 'email'], [/username|name/, 'name'], [/provider/, 'provider']];
@@ -509,8 +527,8 @@ async function contractError(error, permitElsewhere = async () => false, alert =
   else if (code === '23505') {
     next = 'IDENTITY_CONFLICT';
     field = CONFLICT_FIELDS.find(([pattern]) => pattern.test(String(error.constraint ?? '')))?.[1];
-  } else if (!PASS_CODES.has(next) && !PASS_PREFIX.test(next ?? '')) {
-    next = 'SESSION_AUTHORITY_UNAVAILABLE';
+  } else if (ALERTED_CODES.has(next) || (!PASS_CODES.has(next) && !PASS_PREFIX.test(next ?? ''))) {
+    if (!ALERTED_CODES.has(next)) next = 'SESSION_AUTHORITY_UNAVAILABLE';
     if (code !== 'SESSION_AUTHORITY_UNAVAILABLE') {
       try {
         const sqlState = [code, error?.sqlState].find(value => SQLSTATE.test(value ?? '')) ?? null; // COMMIT rejections
@@ -752,8 +770,10 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         if (!await auth.lockUser(tx, userId)) throw failure('IDENTITY_PROOF_INVALID');
         await auth.requireProof(tx, proof);
         if (installationId !== null) {
-          await lockInstallationRow(tx.query, installationId);
-          await bindInstallation(tx.query, { installationId, userId, token: reservationToken });
+          await viaInstallations(tx, async query => {
+            await lockInstallationRow(query, installationId);
+            await bindInstallation(query, { installationId, userId, token: reservationToken });
+          });
         }
         if (proof.recoveryHash) await auth.spendRecoveryCode(tx, userId, proof.recoveryHash);
         await store.insertSession(tx, { userId, sessionHash, installationId, clientKind });
@@ -769,14 +789,14 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         if (target !== actor.sessionHash) await auth.requireSession(tx, actor);
         if (installationId !== null) {
           if (target !== actor.sessionHash) throw failure('IDENTITY_INPUT_INVALID');
-          await lockInstallationRow(tx.query, installationId);
+          await viaInstallations(tx, query => lockInstallationRow(query, installationId));
         }
         const owned = await tx.query(`SELECT 1 FROM auth_sessions s JOIN users u ON u.id = s.user_id
           WHERE s.user_id = $1 AND s.session_key_hash = $2 AND ${LIVE_USER}`, [actor.userId, target]);
         if (owned.rowCount !== 1) return 0;
         const ended = await accountAuth.endSession(tx, { userId: actor.userId, sessionHash: target, reason: 'session_revoke_one' });
         if (installationId !== null && ended && (ended.installation_id ?? installationId) === installationId) {
-          await unbindInstallation(tx.query, { installationId, userId: actor.userId });
+          await viaInstallations(tx, query => unbindInstallation(query, { installationId, userId: actor.userId }));
         }
         return 1;
       }, actor);
@@ -786,8 +806,10 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     link({ actor, installationId, reservationToken = null }) {
       return command(actor?.userId, {}, async tx => {
         await lockActor(tx, actor);
-        await lockInstallationRow(tx.query, installationId);
-        await bindInstallation(tx.query, { installationId, userId: actor.userId, token: reservationToken });
+        await viaInstallations(tx, async query => {
+          await lockInstallationRow(query, installationId);
+          await bindInstallation(query, { installationId, userId: actor.userId, token: reservationToken });
+        });
         const { rowCount } = await tx.query(`UPDATE auth_sessions SET installation_id = $3, last_seen_at = statement_timestamp()
           WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()`,
         [actor.userId, actor.sessionHash, installationId]);
@@ -799,12 +821,12 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     unlink({ actor, installationId }) {
       return command(actor?.userId, {}, async tx => {
         await lockActor(tx, actor);
-        await lockInstallationRow(tx.query, installationId);
+        await viaInstallations(tx, query => lockInstallationRow(query, installationId));
         const { rows } = await tx.query(`SELECT installation_id FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2
           AND expires_at > statement_timestamp() FOR NO KEY UPDATE`, [actor.userId, actor.sessionHash]);
         if (rows.length !== 1) throw failure('SESSION_INVALID');
         if (rows[0].installation_id !== installationId) throw failure('INSTALLATION_NOT_AUTHORIZED');
-        return unbindInstallation(tx.query, { installationId, userId: actor.userId });
+        return viaInstallations(tx, query => unbindInstallation(query, { installationId, userId: actor.userId }));
       }, actor);
     },
     revokeAll({ actor }) {
@@ -889,15 +911,21 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       }),
     // FINAL delivery writes nothing: U FOR SHARE, the installation, fresh reads, then consume before the COMMIT.
     confirmProviderDelivery: ({ ticket } = {}) => guard(null, async () => {
-      if (!oauthFlows || typeof ticket?.flowId !== 'string' || typeof ticket.userId !== 'string') {
-        throw failure('OAUTH_FLOW_INVALID');
+      if (!oauthFlows || typeof ticket?.flowId !== 'string') throw failure('OAUTH_FLOW_INVALID');
+      // §5.1: a failed flow (finish ok:false) has no user; P5 answers its final RESTART without evidence.
+      if (typeof ticket.userId !== 'string') return oauthFlows.consume(ticket, {});
+      try {
+        return await transactions.run(async tx => {
+          await tx.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [ticket.userId]);
+          await viaInstallations(tx, query => lockInstallationRow(query, ticket.installationId));
+          const evidence = await readDeliveryEvidence(tx.query, ticket);
+          return oauthFlows.consume(ticket, evidence);
+        }, { ...commandOptions, maxAttempts: 1 });
+      } catch (error) {
+        // The ticket goes back: the next poll may try again instead of waiting for a ticket nobody holds.
+        oauthFlows.releasePoll(ticket);
+        throw error;
       }
-      return transactions.run(async tx => {
-        await tx.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [ticket.userId]);
-        await lockInstallationRow(tx.query, ticket.installationId);
-        const evidence = await readDeliveryEvidence(tx.query, ticket);
-        return oauthFlows.consume(ticket, evidence);
-      }, { ...commandOptions, maxAttempts: 1 });
     }),
     disconnectProvider: ({ provider, actor, receiptId }) => guard(actor, () => providers.disconnect({ provider, actor,
       receiptId: noticeOf(receiptId) }), { seal: true, user: actor?.userId }),

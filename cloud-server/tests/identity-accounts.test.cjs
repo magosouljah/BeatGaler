@@ -67,6 +67,8 @@ test('module codes leave the port with the names of §10', async () => {
     [{ code: 'IDENTITY_TX_ABORTED' }, 'SESSION_AUTHORITY_UNAVAILABLE'],
     [{ code: 'SIGNUP_RESEND_COOLDOWN' }, 'SIGNUP_RESEND_COOLDOWN'],
     [{ code: 'MFA_INVALID' }, 'MFA_INVALID'],
+    [{ code: 'X_HANDLE_NOT_RECLAIMABLE' }, 'X_HANDLE_NOT_RECLAIMABLE'],
+    [{ code: 'INSTALLATION_AUTHORITY_UNAVAILABLE' }, 'INSTALLATION_AUTHORITY_UNAVAILABLE'],
   ];
   for (const [error, expected] of cases) assert.equal((await codeOf(error)).code, expected, String(error.code));
   assert.equal((await codeOf({ code: 'REAUTH_REQUIRED' }, async () => true)).code, 'REAUTH_SCOPE_DENIED');
@@ -86,10 +88,12 @@ test('module codes leave the port with the names of §10', async () => {
     event => alerts.push(event));
   await codeOf({ code: 'ECONNRESET', message: 'secret' }, undefined, event => alerts.push(event));
   await codeOf({ code: 'SESSION_INVALID' }, undefined, event => alerts.push(event));
+  await codeOf({ code: 'INSTALLATION_AUTHORITY_UNAVAILABLE' }, undefined, event => alerts.push(event));
   // A COMMIT rejection arrives as IDENTITY_TX_ABORTED with the SQLSTATE beside it.
   await codeOf({ code: 'IDENTITY_TX_ABORTED', sqlState: '23503', constraint: 'fk_x' }, undefined, event => alerts.push(event));
   assert.deepEqual(alerts, [
     { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: '23514', constraint: 'users_email_check' },
+    { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: null, constraint: null },
     { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: null, constraint: null },
     { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: '23503', constraint: 'fk_x' },
   ]);
@@ -391,4 +395,53 @@ test('a saved email-change rejection is witnessed by ev and the seal together (�
 test('P5 readStart gives the epoch and the exact autocommit snapshot', async () => {
   const pool = scripted([[/pg_current_snapshot/, () => ({ rows: [{ snapshot: '10:20:' }] })]]);
   assert.deepEqual(await createOAuthStart(pool, EPOCH)({ purpose: 'login' }), { epoch: EPOCH, snapshot: '10:20:' });
+});
+
+test('an installation failure keeps its SQLSTATE: 55P03 is a busy transaction, the rest alerts', async () => {
+  const linkWith = async failing => {
+    const db = scripted([
+      [/FROM account_installations WHERE installation_id = \$1 FOR NO KEY UPDATE/, () => {
+        throw Object.assign(new Error('x'), { code: failing, constraint: undefined });
+      }],
+      [/SELECT id FROM users WHERE id = \$1 FOR/, () => ({ rows: [{ id: 'u1' }], rowCount: 1 })],
+      [/FROM auth_sessions s JOIN users u/, () => ({ rows: [{ session_key_hash: HASH }], rowCount: 1 })],
+    ]);
+    const alerts = [];
+    const { sessions } = createPostgresAccounts({ pool: scripted([]), transactions: transactionsOn(db), keyring: KEYRING,
+      signupPepper: 'pepper', alert: event => alerts.push(event) });
+    const error = await sessions.link({ actor: { userId: 'u1', sessionHash: HASH }, installationId: 'inst-1' })
+      .catch(caught => caught);
+    return { code: error.code, alerts };
+  };
+  assert.deepEqual(await linkWith('55P03'), { code: 'IDENTITY_TX_UNAVAILABLE', alerts: [] });
+  assert.deepEqual(await linkWith('42P01'), { code: 'SESSION_AUTHORITY_UNAVAILABLE',
+    alerts: [{ event: 'IDENTITY_PORT_UNEXPECTED', sqlState: '42P01', constraint: null }] });
+});
+
+test('§5.1: a failed flow reaches the poll as final; a delivery that fails gives its ticket back', async () => {
+  const failed = await realClaim();
+  assert.equal(failed.flows.finish(failed.claim, { ok: false }), true);
+  const untouched = { calls: [], async run() { throw new Error('no transaction for a failed flow'); } };
+  const port = createPostgresAccounts({ pool: scripted([]), transactions: untouched, keyring: KEYRING,
+    signupPepper: 'pepper', oauthFlows: failed.flows });
+  const reserved = failed.flows.reservePoll({ flowId: failed.claim.flowId, installationId: 'inst-1', proof: 'cookie' });
+  assert.equal(reserved.status, 'reserved');
+  assert.deepEqual(await port.accounts.confirmProviderDelivery({ ticket: reserved.ticket })
+    .catch(error => error.code), { status: 'final', ok: false }, 'final without a transaction');
+
+  const { flows, claim } = await realClaim();
+  const oauth = createOAuthFlow({ flows, claim, user: () => ({ userId: 'u1', subject: 's' }) });
+  assert.ok(flows.verified(claim, { userId: 'u1', g: '4', providerSubject: 's' },
+    await oauth.refresh(guardRows([EPOCH], userRow('4')).query)));
+  await oauth.begin(guardRows([EPOCH], userRow('4')).query);
+  oauth.complete();
+  await oauth.settle(guardRows([EPOCH], userRow('4')).query);
+  oauth.during(() => oauth.flow.assertCurrent());
+  assert.ok(flows.finish(claim, { ok: true, g: '4', sessionHash: HASH, sessionToken: 'tok' }));
+  const down = createPostgresAccounts({ pool: scripted([]), keyring: KEYRING, signupPepper: 'pepper', oauthFlows: flows,
+    transactions: { async run() { throw Object.assign(new Error('x'), { code: '40P01' }); } } });
+  const first = flows.reservePoll({ flowId: claim.flowId, installationId: 'inst-1', proof: 'cookie' });
+  await assert.rejects(down.accounts.confirmProviderDelivery({ ticket: first.ticket }), { code: 'IDENTITY_TX_UNAVAILABLE' });
+  assert.equal(flows.reservePoll({ flowId: claim.flowId, installationId: 'inst-1', proof: 'cookie' }).status, 'reserved',
+    'the ticket was released');
 });

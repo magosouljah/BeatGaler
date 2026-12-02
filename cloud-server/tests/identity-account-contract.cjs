@@ -547,6 +547,20 @@ covers(['providerCandidate', 'completeProvider', 'confirmProviderDelivery'], 'Go
     .status, 'pending', 'the result is consumed');
 }, ['oauth']);
 
+covers(['providerCandidate', 'completeProvider', 'confirmProviderDelivery'], 'a failed OAuth completion reaches the poll as a final result, not pending (§5.1)', async f => {
+  const { userId, email } = await account(f, 'gfail');
+  const subject = id('gfail');
+  await f.seed.provider(userId, 'google', subject);
+  const flow = await oauthStart(f, 'login');
+  // No reservation for this flow: P3 refuses the installation and the port finishes the flow with ok:false.
+  const candidate = await f.port.accounts.providerCandidate({ claim: flow.claim,
+    raw: { sub: subject, email, email_verified: true, name: 'Failed' } });
+  await assert.rejects(f.port.accounts.completeProvider({ claim: flow.claim, candidate }),
+    code('OAUTH_INSTALLATION_INVALID'));
+  assert.deepEqual(await deliver(f, flow), { status: 'final', ok: false });
+  assert.deepEqual(await f.port.sessions.list(userId), [], 'nothing was issued');
+}, ['oauth']);
+
 covers(['providerCandidate', 'prepareProvider', 'completeProvider', 'confirmProviderDelivery'], 'Google login of a new account: provisional, its vault under the provider admission, then the account', async f => {
   const subject = id('gnew');
   const email = `${subject}@example.test`;

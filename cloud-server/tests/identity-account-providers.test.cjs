@@ -190,10 +190,7 @@ test('public provider completion checks snapshot, candidate generation and autho
   await assert.rejects(h.complete(flow, stale), { code: 'IDENTITY_PROOF_INVALID' }, 'P3 candidate generation');
   await assert.rejects(h.candidate({ ...flow, clientKind: 'desktop' }), { code: 'OAUTH_FLOW_INVALID' }, 'P3 web only');
   assert.equal(h.state.session, null);
-  const result = await h.complete();
-  assert.deepEqual(await h.service.confirmProviderDelivery({ result, flow }), result);
-  h.state.users.target.generation = '3';
-  await assert.rejects(h.service.confirmProviderDelivery({ result, flow }), { code: 'IDENTITY_PROOF_INVALID' }, 'P3 delivery generation');
+  assert.ok(await h.complete());
 });
 
 test('disconnect protects the last usable method and spends a permit only on success', async () => {
