@@ -117,7 +117,7 @@ async function main() {
     assert.equal(raceRow.transport_membership_state, 'pending');
 
     // Remove the race fixture so the 80/160 distribution starts from a clean persistent count.
-    await poolA.query('DELETE FROM users WHERE id=$1', ['user-race-vault']);
+    assert.equal((await poolA.query('DELETE FROM users WHERE id=$1', ['user-race-vault'])).rowCount, 1);
 
     const balanceChatIds = [];
     for (let index = 0; index < 160; index += 1) {

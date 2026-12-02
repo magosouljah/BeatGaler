@@ -120,6 +120,17 @@ test('límite de reintentos y SQLSTATE final', async () => {
   assert.equal(db.count('COMMIT'), 0);
 });
 
+test('maxAttempts limita los intentos del ejecutor cuando el llamador reintenta (§3.2)', async () => {
+  const cause = sqlError('40P01');
+  const db = fixture();
+  await assert.rejects(db.run(() => { throw cause; }, { maxAttempts: 1 }), { code: '40P01', cause });
+  assert.equal(db.count('ROLLBACK'), 1);
+  for (const maxAttempts of [0, 4, 1.5]) {
+    await assert.rejects(db.run(() => 1, { maxAttempts }), ABORTED);
+  }
+  assert.equal(db.count('connect'), 1);
+});
+
 test('el plazo también limita el reintento después de rollback confirmado', async () => {
   const db = fixture({}, { connect: () => new Promise(() => {}) });
   await assert.rejects(db.run(() => { throw sqlError('40P01'); }, { timeoutMs: 30 }), TIMEOUT);

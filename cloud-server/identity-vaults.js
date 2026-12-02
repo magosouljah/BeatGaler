@@ -3,6 +3,7 @@
 const { createUserCommand, failure } = require('./identity-command');
 const { requireRowCount } = require('./identity-transaction');
 const { deterministicId } = require('./legacy-import-executor');
+const { ADMISSION_ERRORS, admitBegin } = require('./identity-admission');
 
 const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
@@ -55,7 +56,7 @@ async function recordChat(tx, { userId, attemptId, chatId }) {
 // Attempts can be lost when the database is restored, and an account without one could then get a second group. So
 // creating stays closed until an operator opens it. Reading and adopting always work.
 function createIdentityVaults({ pool, transactions, creationOpen = false }) {
-  const command = createUserCommand(transactions, UNAVAILABLE, [INVALID]);
+  const command = createUserCommand(transactions, UNAVAILABLE, [INVALID, ...ADMISSION_ERRORS]);
 
   async function read(userId) {
     checkUser(userId);
@@ -67,7 +68,7 @@ function createIdentityVaults({ pool, transactions, creationOpen = false }) {
   }
 
   async function begin(input) {
-    const { userId, attemptId, limit } = input ?? {};
+    const { userId, attemptId, limit, admission, leaseMs } = input ?? {};
     checkUser(userId);
     checkAttempt(attemptId);
     if (!Number.isSafeInteger(limit) || limit < 1) throw failure(ABORTED);
@@ -75,6 +76,8 @@ function createIdentityVaults({ pool, transactions, creationOpen = false }) {
     const confirm = async (tx, result) => result.status !== 'create'
       || (await readAttempt(tx, userId))?.attempt_id === attemptId;
     return command(userId, { missingUser: invalidSession, confirm }, async tx => {
+      // E5 §4.3 (P9-B, not wired until P10): a closed admission proves the actor before Telegram may be asked to create.
+      if (admission !== undefined) await admitBegin(tx, { userId, admission, leaseMs });
       // User lock and fresh tombstone check come first. Read capacity in a new statement after this wait.
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('beatgaler:vault-creation-capacity', 0))");
       const [state] = requireRowCount(await tx.query(BEGIN_STATE, [userId]), 1).rows;

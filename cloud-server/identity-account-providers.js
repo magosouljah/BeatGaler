@@ -165,27 +165,6 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
     });
   }
 
-  async function confirmProviderDelivery({ result, flow }) {
-    return retryIdentityCommand(work => store.run(work, { beforeCommit: () => flow.assertDeliverable() }), async tx => {
-      flow.assertDeliverable();
-      if (flow.clientKind !== 'web' || result.flowId !== flow.id || result.installationId !== flow.installationId) {
-        throw failure('OAUTH_FLOW_INVALID');
-      }
-      // FINAL delivery writes nothing: U FOR SHARE, then fresh reads of G, session and association.
-      if ((await tx.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [result.userId])).rowCount !== 1) {
-        throw failure('IDENTITY_PROOF_INVALID');
-      }
-      const installation = await store.lockInstallation(tx, flow.installationId);
-      await requireOAuthEpoch(tx.query.bind(tx), flow.authorityEpoch);
-      await requireProof(tx, { ...result, kind: 'provider' });
-      const session = await requireSession(tx, result);
-      if (session.installation_id !== flow.installationId || installation?.userId !== result.userId) {
-        throw failure('OAUTH_INSTALLATION_INVALID');
-      }
-      return result;
-    });
-  }
-
   async function disconnect({ provider, actor, receiptId }) {
     if (!['x', 'google'].includes(provider)) throw failure('OAUTH_PROVIDER_UNSUPPORTED');
     let offset = 0;
@@ -223,7 +202,7 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
     });
   }
 
-  return { providerCandidate, prepareProvider, completeProvider, confirmProviderDelivery, disconnect };
+  return { providerCandidate, prepareProvider, completeProvider, disconnect };
 }
 
 module.exports = { createIdentityAccountProviders };
