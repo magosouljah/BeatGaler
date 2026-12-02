@@ -242,3 +242,24 @@ test('inspectMfa reads only a live session of the user', async () => {
   await assert.rejects(f.inspect({ userId: 'someone-else', sessionHash: actor.sessionHash }), code('SESSION_INVALID'));
   assert.equal((await f.inspect()).factor_id, null);
 });
+
+test('after the confirmed COMMIT the setup secret can be forgotten; it no longer reaches the proof check', async () => {
+  const kept = fixture();
+  const forgotten = fixture();
+  for (const f of [kept, forgotten]) {
+    const { secret } = await enableWithSecret(f);
+    if (f === forgotten) {
+      assert.equal(f.mfa.forgetSetup({ userId: 'someone-else', sessionHash: actor.sessionHash }), false);
+      assert.equal(f.mfa.forgetSetup(actor), true);
+    }
+    const proof = f.mfa.factorProof(await f.inspect(), f.code(secret));
+    await f.run(tx => f.mfa.disableMfa(tx, { actor, proof, noticeId: f.notice() }));
+    f.secret = secret;
+  }
+  // Kept in RAM, the old setup still passes the TOTP check and is stopped only by G.
+  await assert.rejects(kept.run(tx => kept.mfa.enableMfa(tx, { actor, code: kept.code(kept.secret), noticeId: kept.notice() })),
+    code('IDENTITY_PROOF_INVALID'));
+  await assert.rejects(forgotten.run(tx => forgotten.mfa.enableMfa(tx,
+    { actor, code: forgotten.code(forgotten.secret), noticeId: forgotten.notice() })), code('MFA_INVALID'));
+  assert.equal(forgotten.state.factor, null);
+});

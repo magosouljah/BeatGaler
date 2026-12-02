@@ -418,19 +418,60 @@ test('a new signup interrupted at each step reopens without review unless an eff
   assert.deepEqual(h.state, before);
 });
 
-test('claim replaces only an expired reservation with exactly the previous UUID token (§4.2)', async () => {
+// §4.5 row 1 and §1.5: expiry is the release. §4.2 governs only a live reservation.
+// A rejection becomes its code, so each case fails by its own assertion.
+const claimStatus = promise => promise.then(result => result.status, error => error.code);
+const foreignToken = (index, id) => ['oauth:other-flow', `signup:${id}:${uuid(9)}`][index];
+
+async function verifiedWith(index, offset) {
+  const h = setup();
+  const pending = await h.register();
+  await h.verify(pending);
+  h.state.installs.set('install', { installation_id: 'install', token: foreignToken(index, pending.signup_id),
+    until: h.controls.now + offset, user_id: null });
+  return { h, pending };
+}
+
+test('claim replaces a live reservation only when it holds the previous UUID token (§4.2)', async () => {
   const h = setup();
   const { signup, proof } = await h.granted();
   h.controls.now = proof.until;
-  await h.claim(signup, 2);
-  assert.equal(h.state.installs.get('install').token, `signup:${signup.signup_id}:${uuid(2)}`, 'P4 previous UUID reservation replaced');
-  for (const token of ['oauth:other-flow', `signup:${signup.signup_id}:${uuid(9)}`]) {
-    const other = setup();
-    const pending = await other.register();
-    await other.verify(pending);
-    other.state.installs.set('install', { installation_id: 'install', token, until: other.controls.now - 1, user_id: null });
-    const before = structuredClone(other.state);
-    await assert.rejects(other.claim(pending, 3), { code: 'INSTALLATION_CLAIM_BUSY' }, 'P4 foreign expired reservation kept');
-    assert.deepEqual(other.state, before);
+  h.state.installs.get('install').until = h.controls.now + 1_000;
+  assert.equal(await claimStatus(h.claim(signup, 2)), 'PROVISIONING', 'P4 own live reservation replaced');
+  assert.equal(h.state.installs.get('install').token, `signup:${signup.signup_id}:${uuid(2)}`);
+});
+
+test('claim takes a foreign expired reservation (§4.5 row 1)', async () => {
+  for (const index of [0, 1]) {
+    const { h, pending } = await verifiedWith(index, -1);
+    assert.equal(await claimStatus(h.claim(pending, 3)), 'PROVISIONING', 'P4 foreign expired reservation taken');
+    assert.equal(h.state.installs.get('install').token, `signup:${pending.signup_id}:${uuid(3)}`);
   }
+});
+
+test('claim leaves a foreign live reservation untouched: INSTALLATION_CLAIM_BUSY', async () => {
+  for (const index of [0, 1]) {
+    const { h, pending } = await verifiedWith(index, 1);
+    const before = structuredClone(h.state);
+    assert.equal(await claimStatus(h.claim(pending, 3)), 'INSTALLATION_CLAIM_BUSY', 'P4 foreign live reservation kept');
+    assert.deepEqual(h.state, before);
+  }
+});
+
+test('resend rereads the detached row on each retry after a concurrent CODE_SENT', async () => {
+  const h = setup();
+  const signup = await h.register();
+  const challenge = h.challenge(signup);
+  let changes = 0;
+  h.controls.beforeLock = data => {
+    if (changes++ > 0) return;
+    // The worker commits CODE_SENT between the detached read and the lock.
+    h.state.rows.get(signup.signup_id).status = 'CODE_SENT';
+    data.rows.get(signup.signup_id).status = 'CODE_SENT';
+  };
+  const outcome = await h.service.resend({ ...h.credentials(signup), mailAllowed: true })
+    .then(() => 'resent', error => error.code);
+  assert.equal(outcome, 'resent', 'P4 resend completes within the retries');
+  assert.notEqual(h.challenge(signup), challenge);
+  assert.equal(h.state.rows.get(signup.signup_id).resend_count, 1);
 });

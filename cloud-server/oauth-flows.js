@@ -3,7 +3,7 @@
 const { randomBytes: systemRandom } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { types } = require('node:util');
-const { randomSecret, secretHash } = require('./oauth-flow-primitives');
+const { randomSecret, secretHash, sameHash } = require('./oauth-flow-primitives');
 
 const FLOW_MS = 600_000;
 const CLAIM_MS = 180_000;
@@ -142,7 +142,9 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
   function claimCallback({ state, provider, proof } = {}) {
     if (typeof state !== 'string' || state.length !== 87) return null;
     const flow = find(state.slice(0, 43));
-    if (flow?.phase !== 'PENDIENTE' || flow.state !== state || flow.provider !== provider || !proves(flow, proof)) return null;
+    // Constant-time: both sides hashed to 32 bytes before comparing.
+    if (flow?.phase !== 'PENDIENTE' || !sameHash(secretHash(flow.state), secretHash(state)) ||
+        flow.provider !== provider || !proves(flow, proof)) return null;
     const at = now();
     if (at >= flow.hardUntil) return null;
     flow.phase = 'RECLAMADO';
