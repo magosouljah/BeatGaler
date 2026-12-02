@@ -398,7 +398,7 @@ covers(['register', 'signupGate', 'verifySignup', 'resendSignup', 'signupStatus'
   assert.equal((await f.port.accounts.signupGate(email)).blocked, true);
   const secret = await mail(f.port, 'signup_verification');
   assert.equal(secret.email, email);
-  await assert.rejects(f.port.accounts.resendSignup(input),
+  await assert.rejects(f.port.accounts.resendSignup({ ...input, mailAllowed: true }),
     error => error?.code === 'SIGNUP_RESEND_COOLDOWN' && error.retryAfterMs > 0, 'cooldown');
   // A wrong code is a saved rejection: it counts once and the right code still works.
   const wrong = secret.manual_code.slice(0, 5) + String((Number(secret.manual_code.at(-1)) + 1) % 10);
@@ -472,11 +472,11 @@ covers(['issue'], 'a login turns only its own live reservation into the link (§
   const { userId, email } = await account(f, 'reserved');
   const actor = await signIn(f.port, email);
   const installationId = id('install-reserved');
-  await f.seed.reservation(installationId, 'login:tok-a');
+  await f.seed.reservation(installationId, 'oauth:tok-a');
   await assert.rejects(f.port.sessions.issue({ userId, proof: actor.proof, installationId }), code('INSTALLATION_CLAIM_BUSY'));
-  await assert.rejects(f.port.sessions.issue({ userId, proof: actor.proof, installationId, reservationToken: 'login:tok-b' }),
+  await assert.rejects(f.port.sessions.issue({ userId, proof: actor.proof, installationId, reservationToken: 'oauth:tok-b' }),
     code('INSTALLATION_RESERVATION_LOST'));
-  const token = await f.port.sessions.issue({ userId, proof: actor.proof, installationId, reservationToken: 'login:tok-a' });
+  const token = await f.port.sessions.issue({ userId, proof: actor.proof, installationId, reservationToken: 'oauth:tok-a' });
   assert.ok((await f.port.sessions.resolve(hashOf(token))).installation_linked_at);
 }, ['reservations']);
 
@@ -633,6 +633,7 @@ covers(['issue', 'changePassword', 'requestReset', 'resetPassword', 'issueReauth
   assert.equal(await f.emailChangeAttempts(userId), 1, 'the unapplied rejection did not count');
   f.loseNextCommit(true);
   assert.equal((await f.port.accounts.confirmEmailChange({ actor, token: secret.token })).email, newEmail);
+  assert.equal((await mail(f.port, 'email_changed_notice')).email, email, 'the old address is told');
   // Reset: ev = the token row, then the new password.
   f.loseNextCommit(true);
   assert.deepEqual(await f.port.accounts.requestReset({ email: newEmail }), { queued: true });
