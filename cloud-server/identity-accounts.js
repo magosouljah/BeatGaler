@@ -441,7 +441,7 @@ async function contractError(error, permitElsewhere) {
   const translated = failure(next);
   if (field) translated.field = field;
   // The executor wraps work errors (cause = the module error): keep the module's retry hint.
-  const retryAfterMs = error?.retryAfterMs ?? (error?.cause?.code === code ? error.cause.retryAfterMs : undefined);
+  const retryAfterMs = error?.retryAfterMs ?? (code && error?.cause?.code === code ? error.cause.retryAfterMs : undefined);
   if (retryAfterMs !== undefined) translated.retryAfterMs = retryAfterMs;
   throw translated;
 }
@@ -485,14 +485,10 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         AND ($4::text IS NULL OR subject_ref = $4)`, [userId, signupId, kind, subjectRef]);
     return rowCount;
   }
-  // P2-A's prepareMail writes `to`; the delivery worker (P2-C, auth-delivery-worker) reads `email`. FASE2 aligns P2-A.
-  function prepareMail({ kind, userId, subjectRef, email, token, expiresAt }) {
-    return prepareDelivery({ kind, userId, subjectRef, destinationHash: sha256String(email), expiresAt,
-      secretPayload: token === undefined ? { email } : { email, token } });
-  }
-
   const accountAuth = auth.createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     lockEmail: (tx, email) => lockIdentityKeys(tx, [emailKey(email)]) });
+  // P2-A prepares every account mail ({ email, token }, read by P2-C and the worker).
+  const prepareMail = input => accountAuth.prepareMail(input);
   const bump = (tx, userId, consumeProof) => accountAuth.bump(tx, userId, consumeProof);
   const mfa = createIdentityAccountMfa({ bump, keyring, reauthTtlMs, derivePassword });
   const providers = createIdentityAccountProviders({ store, bump });
@@ -786,8 +782,13 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     }, tx => mfa.issueReauth(tx, { actor, proof, epoch }), actor),
     setupMfa: actor => guard(actor, () => read(query => mfa.setupMfa(query, actor))),
     inspectMfa: actor => guard(actor, () => read(query => mfa.inspectMfa(query, actor))),
-    enableMfa: ({ actor, code, noticeId }) => command(actor?.userId, { evidence: codesEvidence(actor?.userId) },
-      tx => mfa.enableMfa(tx, { actor, code, noticeId: noticeOf(noticeId) }), actor),
+    // The TOTP setup leaves RAM only after the COMMIT is acknowledged or witnessed.
+    async enableMfa({ actor, code, noticeId }) {
+      const enabled = await command(actor?.userId, { evidence: codesEvidence(actor?.userId) },
+        tx => mfa.enableMfa(tx, { actor, code, noticeId: noticeOf(noticeId) }), actor);
+      mfa.forgetSetup(actor);
+      return enabled;
+    },
     disableMfa: ({ actor, proof, noticeId }) => command(actor?.userId, {},
       tx => mfa.disableMfa(tx, { actor, proof, noticeId: noticeOf(noticeId) }), actor),
     regenerateRecovery: ({ actor, noticeId }) => command(actor?.userId, { evidence: codesEvidence(actor?.userId) },
