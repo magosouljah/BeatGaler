@@ -8,6 +8,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { LabRefusal, adminTarget, requireCloud, verifySentinel, withAdmin } = require('./cloud-test-pg.cjs');
 
@@ -87,8 +88,30 @@ function cloudEnv(env, target, db, stateDir, port) {
   };
 }
 
-function checkHttpPort(port) {
+function probeHttpListener(host, port) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    socket.once('connect', () => {
+      socket.destroy();
+      reject(new LabRefusal(`el puerto HTTP ${port} está ocupado.`));
+    });
+    socket.once('error', error => {
+      const unavailable = host === '::1' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'ENETUNREACH'].includes(error.code);
+      if (error.code === 'ECONNREFUSED' || unavailable) resolve();
+      else reject(new LabRefusal(`no se pudo comprobar el puerto HTTP ${port}.`));
+    });
+    socket.setTimeout(1000, () => {
+      socket.destroy();
+      reject(new LabRefusal(`no se pudo comprobar el puerto HTTP ${port}.`));
+    });
+  });
+}
+
+async function checkHttpPort(port) {
   if (!port) return;
+  // Windows puede permitir un bind específico aunque ya haya un listener comodín.
+  await probeHttpListener(LOOPBACK, port);
+  await probeHttpListener('::1', port);
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once('error', error => {
@@ -182,18 +205,23 @@ async function runLocalCloud(args, { root = ROOT, env = process.env } = {}) {
   });
   const db = `bgct_${randomBytes(12).toString('hex')}`;
   const stop = new AbortController();
-  const requestStop = () => stop.abort();
+  let checkingStartup = true;
+  const onSignal = () => stop.abort('signal');
+  const onEof = () => stop.abort(checkingStartup ? 'stdin-closed' : 'eof');
   const signals = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
-  for (const signal of signals) process.on(signal, requestStop);
+  for (const signal of signals) process.on(signal, onSignal);
   const input = createInterface({ input: process.stdin, terminal: false });
-  input.on('line', line => { if (line.trim() === 'stop') requestStop(); });
-  input.once('close', requestStop);
+  input.on('line', line => { if (line.trim() === 'stop') stop.abort('stop'); });
+  input.once('close', onEof);
   let created = false;
   let stateDir;
   let retain = false;
   let phase = 'verificar el laboratorio o crear la base';
   try {
     await checkHttpPort(settings.port);
+    // Con puerto automático, cede un turno a stdin antes de iniciar la operación PG.
+    await nextTurn();
+    checkingStartup = false;
     if (stop.signal.aborted) return;
     await admin(async client => {
       if (stop.signal.aborted) return;
@@ -218,12 +246,13 @@ async function runLocalCloud(args, { root = ROOT, env = process.env } = {}) {
           if (stateDir) fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 3 });
         }
       }
+      if (stop.signal.aborted) console.log(`stopped reason=${stop.signal.reason}`);
     } catch {
       throw new Error('falló la limpieza de la base o el estado temporal.');
     } finally {
-      input.off('close', requestStop);
+      input.off('close', onEof);
       input.close();
-      for (const signal of signals) process.off(signal, requestStop);
+      for (const signal of signals) process.off(signal, onSignal);
     }
   }
 }

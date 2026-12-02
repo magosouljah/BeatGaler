@@ -178,8 +178,8 @@ test('rechaza la clave de administración heredada', t => refused(t, {
   env: { BEATGALER_ADMIN_KEY: 'inherited-admin-key' }, message: /variable sensible heredada/,
 }));
 
-function launch(t, args, env) {
-  const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+function launch(t, args, env, stdin = 'pipe') {
+  const child = spawn(process.execPath, args, { env, stdio: [stdin, 'pipe', 'pipe'], windowsHide: true });
   const closed = once(child, 'close');
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -234,7 +234,7 @@ async function dbWrites(log) {
   return writes.trimEnd().split('\n');
 }
 
-async function checkCleanup(run, { keep = false, unexpectedExit = false, ready = true } = {}) {
+async function checkCleanup(run, { keep = false, unexpectedExit = false, ready = true, reason = 'eof' } = {}) {
   const { status, signal, stdout, stderr } = await run.result();
   assert.equal(signal, null);
   if (unexpectedExit) {
@@ -243,6 +243,7 @@ async function checkCleanup(run, { keep = false, unexpectedExit = false, ready =
   } else {
     assert.equal(status, 0, stderr);
     assert.equal(stderr, '');
+    assert.equal(stdout.trimEnd().split(/\r?\n/).at(-1), `stopped reason=${reason}`, 'la parada debe indicar su motivo');
   }
   assert.ok(!stdout.includes(password) && !stderr.includes(password));
   const lines = stdout.trimEnd().split(/\r?\n/);
@@ -250,7 +251,7 @@ async function checkCleanup(run, { keep = false, unexpectedExit = false, ready =
   assert.ok(db);
   assert.equal(lines[0], 'pg_port=55432');
   assert.match(lines[2], /^state_dir=/);
-  assert.equal(lines.length, ready ? 4 : 3);
+  assert.equal(lines.length, 3 + Number(ready) + Number(!unexpectedExit));
   const stateDir = lines[2].slice('state_dir='.length);
   assert.equal(path.dirname(stateDir), run.state);
   assert.equal(fs.existsSync(stateDir), keep, 'el estado temporal debe eliminarse salvo --keep');
@@ -265,8 +266,8 @@ async function checkCleanup(run, { keep = false, unexpectedExit = false, ready =
   return db;
 }
 
-async function listen(t, server, port = 0) {
-  server.listen(port, '127.0.0.1');
+async function listen(t, server, port = 0, host = '127.0.0.1') {
+  server.listen({ port, host, ipv6Only: host === '::' });
   t.after(() => server.close());
   await once(server, 'listening');
   return server.address().port;
@@ -300,7 +301,7 @@ for (const stop of ['EOF', 'stop']) {
       await run.result();
       assert.fail(`el lanzador debe terminar por ${stop} con stdin ${stop === 'EOF' ? 'cerrado' : 'abierto'}`);
     }
-    await checkCleanup(run);
+    await checkCleanup(run, { reason: stop.toLowerCase() });
     await assert.rejects(fetch(url, { signal: AbortSignal.timeout(1000) }), error => error.cause?.code === 'ECONNREFUSED');
   });
 }
@@ -319,6 +320,33 @@ test('--keep conserva una segunda base aleatoria; acepta PostgreSQL IPv6', { tim
 test('puerto HTTP ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
   const port = await listen(t, net.createServer());
   await refused(t, { extra: ['--port', String(port)], message: /puerto HTTP .*ocupado/ });
+});
+
+test('puerto HTTP comodín IPv4 ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
+  const port = await listen(t, net.createServer(), 0, '0.0.0.0');
+  await refused(t, { extra: ['--port', String(port)], message: /puerto HTTP .*ocupado/ });
+});
+
+test('puerto HTTP comodín IPv6 ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
+  let port;
+  try {
+    port = await listen(t, net.createServer(), 0, '::');
+  } catch (error) {
+    if (!['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(error.code)) throw error;
+    return t.skip('IPv6 no disponible');
+  }
+  await refused(t, { extra: ['--port', String(port)], message: /puerto HTTP .*ocupado/ });
+});
+
+test('stdin cerrado al arrancar: informa la parada sin escribir', { timeout: 15_000 }, async t => {
+  const f = fixture(t, { denyWrites: true });
+  const run = launch(t, f.args([]), f.env, 'ignore');
+  const { status, stdout, stderr } = await run.result();
+  assert.equal(stdout, 'stopped reason=stdin-closed\n', 'stdin cerrado debe informar el motivo de parada');
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, '');
+  assert.equal(fs.existsSync(f.log), false, 'no hubo escritura en la base');
+  assert.deepEqual(fs.readdirSync(f.state), [], 'no se creó estado temporal');
 });
 
 test('hijo con salida espontánea 0: falla y limpia aun con --keep', { timeout: 15_000 }, async t => {
