@@ -137,16 +137,20 @@ if (!rust.includes('fn direct_move_beats_to_trash')) fail('Offline Trash no long
 if (!rust.includes('fn direct_permanently_delete_beats')) fail('Permanent Trash delete no longer mutates the current index through the transport bot.');
 }
 
+const listCloudFiles = (...flags) => execFileSync('git', ['--no-optional-locks', 'ls-files', '-z', ...flags, '--', 'cloud-server'],
+  { cwd: root, encoding: 'utf8' }).split('\0');
+
 // E15b · guarda de texto (a): otra instancia de servidor duplicaría la caché y el temporizador.
-export function verifyDirectFactoryReferences(read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8')) {
+export function verifyDirectFactoryReferences(read = (...parts) => readFileSync(path.join(root, ...parts), 'utf8'), list = listCloudFiles) {
   const control = 'cloud-server/direct-transport-control.js';
   const factory = 'createDirectTransportControl';
   requireCall(parse(control, read(...control.split('/'))), factory);
-  const files = execFileSync('git', ['ls-files', '-z', '--', 'cloud-server'], { cwd: root, encoding: 'utf8' });
+  const deleted = new Set(list('--deleted'));
+  const files = list('--cached', '--others', '--exclude-standard');
   const reference = new RegExp(`\\b${factory}\\b`);
-  for (const file of files.split('\0')) {
-    if (file === control || file.startsWith('cloud-server/tests/')
-      || /(?:^|\/)\.env(?:\.|$)/.test(file) || !/\.[cm]?[jt]s$/.test(file)) continue;
+  for (const file of files) {
+    if (deleted.has(file) || file === control || file.startsWith('cloud-server/tests/')
+      || /(?:^|\/)\.env[^/]*$/.test(file) || !/\.[cm]?[jt]s$/.test(file)) continue;
     if (reference.test(read(...file.split('/')))) fail(`${file} references ${factory} outside its module or tests.`);
   }
 }

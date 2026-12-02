@@ -12,6 +12,7 @@ const { setImmediate: turn } = require('node:timers/promises');
 const test = require('node:test');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 const { prepareSessionCutover } = require('./helpers/composition-postgres-bridge.cjs');
+const { createMasterDouble } = require('./helpers/master-double.cjs');
 const { createSessionPoolDouble } = require('./helpers/session-fixtures.cjs');
 
 const hashOf = token => createHash('sha256').update(token).digest('hex');
@@ -77,12 +78,21 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           release() { delete hooks[name]; released.resolve(); },
         };
       };
-      // El cliente deja la petición a mitad. Espera a que el servidor lo sepa.
+      // El cliente deja la petición cuando ya está en la pausa, por mucho que tarde en llegar. Espera a que el servidor lo
+      // sepa. Si no llega, la prueba falla con su plazo y libera la pausa, para no detener las peticiones siguientes.
       const abandon = async (slow, start) => {
         const before = responses.length;
-        const request = start({ timeoutMs: 300 });
-        const failed = assert.rejects(request, /Tiempo agotado/);
-        await slow.reach(request);
+        const client = new AbortController();
+        const request = start({ signal: client.signal });
+        const failed = assert.rejects(request, { name: 'AbortError' });
+        failed.catch(() => {});
+        try {
+          await slow.reach(request);
+        } catch (error) {
+          slow.release();
+          throw error;
+        }
+        client.abort();
         const [response] = responses.slice(before);
         await Promise.all([failed, response.destroyed || once(response, 'close')]);
       };
@@ -128,7 +138,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           logout: () => post('/auth/logout', {}, headers),
         })) [costs[name]] = await cost(request);
         assert.deepEqual(costs, {
-          login: 9, 'login con la propia': 9, 'restaurar la propia': 9, 'restaurar otra': 10,
+          login: 10, 'login con la propia': 10, 'restaurar la propia': 9, 'restaurar otra': 10,
           ticket: 1, start: 1, status: 1, disconnect: 9, logout: 11,
         });
       });
@@ -547,7 +557,8 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
       });
 
       await t.test('nadie guarda el estado heredado, y el archivo de guardas no contiene sesiones', () => {
-        assert.deepEqual(pool.statements.filter(sql => /runtime_compat_state|pg_(?:try_)?advisory/.test(sql)), []);
+        assert.deepEqual(pool.statements.filter(sql => /runtime_compat_state|pg_(?:try_)?advisory/.test(sql)
+          && !sql.includes("'beatgaler:vault-creation-capacity'")), []);
         const file = path.join(stateDir, 'cloud-data.json');
         const before = fs.readFileSync(file, 'utf8');
         for (const target of [file, `${file}.tmp`]) {
@@ -596,11 +607,12 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           onRuntime() {
             const master = require('../master-storage');
             master.masterStorageReady = () => true;
-            master.createPrivateUserStorageGroup = async ({ accountId }) => {
+            master.createPrivateUserStorageGroup = createMasterDouble({ async send(accountId) {
               groups.push(accountId);
+              const botApiChatId = -(1002000000000 + groups.length);
               await hooks.telegram?.();
-              return { botApiChatId: -(1000000000000 + groups.length), title: `Vault ${accountId}` };
-            };
+              return { botApiChatId };
+            } });
           },
         });
       },

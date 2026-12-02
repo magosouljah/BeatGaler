@@ -2,7 +2,7 @@
 
 const { getRuntimeEnv } = require('./runtime-env');
 const { controlPlaneAuthorityName } = require('./control-plane-authority');
-const { INSTALLATION_OPERATIONS, SESSION_OPERATIONS } = require('./session-authority');
+const { INSTALLATION_OPERATIONS, SESSION_OPERATIONS, VAULT_OPERATIONS } = require('./session-authority');
 
 // R1 (M7.5n-n3b): con autoridad PostgreSQL, los lectores de cuentas (http-containment, account-lifecycle) deben recibir el puerto `readIdentity` del cutover; sin él caerían EN SILENCIO a leer el JSON del
 // disco. Fallo cerrado al instalar. En modo json (sin PostgreSQL) no cambia nada: el lector sigue con su defecto.
@@ -25,12 +25,13 @@ function assertIdentityWriterInjected(component, writerName, writer, env = getRu
   throw error;
 }
 
-// E2/E3: con autoridad PostgreSQL, quien usa sesiones o instalaciones recibe el puerto de PostgreSQL, completo. Sin él, o
-// con el adaptador JSON, los archivos locales decidirían la sesión o el dueño sin avisar. Fallo cerrado.
+// E2-E4: con autoridad PostgreSQL, quien usa sesiones, instalaciones o vaults recibe el puerto de PostgreSQL, completo. Sin
+// él, o con el adaptador JSON, los archivos locales decidirían la sesión, el dueño o el vault sin avisar. Fallo cerrado.
 function assertSessionAuthorityInjected(component, sessions, env = getRuntimeEnv()) {
   if (controlPlaneAuthorityName(env) !== 'postgres') return;
-  if (!sessions?.json && SESSION_OPERATIONS.every(name => typeof sessions?.[name] === 'function')
-    && INSTALLATION_OPERATIONS.every(name => typeof sessions.installations?.[name] === 'function')) return;
+  const complete = (port, names) => names.every(name => typeof port?.[name] === 'function');
+  if (!sessions?.json && complete(sessions, SESSION_OPERATIONS) && complete(sessions.installations, INSTALLATION_OPERATIONS)
+    && complete(sessions.vaults, VAULT_OPERATIONS)) return;
   const error = new Error(`${component} requires the PostgreSQL session authority from the control-plane cutover (authority=postgres); refusing to use local sessions.`);
   error.code = 'SESSION_AUTHORITY_REQUIRED';
   throw error;

@@ -1,6 +1,7 @@
 'use strict';
 
 const { buildLegacyRows } = require('./legacy-import-executor');
+const { assertWithoutVaults } = require('./identity-store');
 const {
   loadAuthSnapshot,
   encryptionCallbacks,
@@ -85,7 +86,7 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
     }
 
     // The identity store supplies provider writes explicitly. Sharing the transaction keeps
-    // the user FK, rollback and quarantine retry in their original order.
+    // the user FK and rollback in the same transaction.
     if (options.writeIdentityRows) await options.writeIdentityRows(client);
 
     await deleteIds(client, 'mfa_factors', 'id', delta.removed_mfa);
@@ -100,15 +101,12 @@ async function mergeAuthSnapshotDelta(pool, currentAuth, cryptoConfig, previousA
     }
   }
 
-  const quarantined = options.flushVaults
-    ? await options.flushVaults(pool, changed(delta.previous.vaults, rows.vaults, 'user_id'), apply)
-    : await flushDelta(pool, apply);
+  await flushDelta(pool, apply);
   return {
     users: rows.users.length,
     mfa: rows.mfa.length,
     vaults: rows.vaults.length,
     removed_mfa: delta.removed_mfa.length,
-    quarantined,
   };
 }
 
@@ -118,7 +116,6 @@ async function flushDelta(pool, apply) {
     await client.query('BEGIN');
     await apply(client);
     await client.query('COMMIT');
-    return [];
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -127,7 +124,7 @@ async function flushDelta(pool, apply) {
   }
 }
 
-async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth = null, flushVaults } = {}) {
+async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth = null } = {}) {
   if (!runtime || typeof runtime.enqueue !== 'function' || typeof runtime.flush !== 'function') {
     throw new Error('PostgreSQL auth delta compatibility requires PostgresControlPlaneRuntime.');
   }
@@ -135,26 +132,15 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
   if (runtime.__beatgalerMultiprocessAuthDeltaInstalled) return runtime;
 
   let desired = clone(initialAuth || await loadAuthSnapshot(pool, runtime.cryptoConfig));
-  // §6.2.2 La base del delta no avanza para los usuarios en cuarentena: se conserva su vault "previo" hasta resolver.
-  const quarantinedBase = new Map(); // userId -> campos de vault del último estado volcado
-  const VAULT_FIELDS = ['storageChatId', 'storageChatTitle', 'storageCreatedAt'];
   runtime.__beatgalerMultiprocessAuthDeltaInstalled = true;
-  runtime.__beatgalerFlushQuarantine = quarantinedBase;
-  // M7.4c: filas `current` del último flush CONFIRMADO sin cuarentena, atadas a la identidad de su objeto base (`captured`,
-  // privado e inmutable). Solo sustituyen a buildLegacyRows(previous) cuando `previous` ES ese objeto; un fallo o una
-  // cuarentena lo anulan. Mismas filas que reconstruirlas: buildLegacyRows es función pura del objeto.
+  // M7.4c: filas `current` del último flush CONFIRMADO, atadas a la identidad de su objeto base (`captured`, privado e
+  // inmutable). Solo sustituyen a buildLegacyRows(previous) cuando `previous` ES ese objeto; un fallo las anula. Mismas
+  // filas que reconstruirlas: buildLegacyRows es función pura del objeto.
   let confirmedRows = null;
   runtime.saveAuthSnapshot = function saveAuthSnapshotDelta(snapshot, writeIdentityRows) {
+    assertWithoutVaults(snapshot);
     const captured = clone(snapshot);
-    // Sin cuarentena, `previous` es la base deseada sin modificar: se usa tal cual (nadie muta `desired`) en vez de clonarla.
-    let previous = desired;
-    if (quarantinedBase.size) {
-      previous = clone(desired);
-      for (const [userId, base] of quarantinedBase) {
-        const user = (previous.users || []).find(item => String(item?.id) === userId);
-        if (user) for (const field of VAULT_FIELDS) { if (base[field] === undefined) delete user[field]; else user[field] = base[field]; }
-      }
-    }
+    const previous = desired; // Nadie muta `desired`: no hace falta clonarla.
     desired = captured;
     return runtime.enqueue('auth snapshot delta', async () => {
       const memo = confirmedRows;
@@ -162,15 +148,8 @@ async function installMultiprocessAuthSnapshotCompatibility(runtime, pool, { ini
       // Mismo orden que authSnapshotDelta: previas y luego actuales (si ambas fallan, el error es el de las previas).
       const previousRows = memo && memo.base === previous ? memo.rows : legacyRows(previous);
       const currentRows = legacyRows(captured);
-      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeIdentityRows, flushVaults });
-      if (!(result.quarantined || []).length) confirmedRows = { base: captured, rows: currentRows };
-      for (const userId of result.quarantined || []) {
-        if (!quarantinedBase.has(userId)) {
-          const user = (previous.users || []).find(item => String(item?.id) === userId) || {};
-          quarantinedBase.set(userId, Object.fromEntries(VAULT_FIELDS.map(field => [field, user[field]])));
-        }
-      }
-      for (const userId of [...quarantinedBase.keys()]) if (!(result.quarantined || []).includes(userId)) quarantinedBase.delete(userId);
+      const result = await mergeAuthSnapshotDelta(pool, captured, runtime.cryptoConfig, previous, { previousRows, currentRows, writeIdentityRows });
+      confirmedRows = { base: captured, rows: currentRows };
       return result;
     });
   };

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyDesktopDirectArchitecture, verifyDirectArchitecture } from './regression-direct-manager-only.mjs';
+import { verifyDesktopDirectArchitecture, verifyDirectArchitecture, verifyDirectFactoryReferences } from './regression-direct-manager-only.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cache = new Map();
@@ -13,8 +13,25 @@ const read = (...parts) => {
 };
 const desktopOnly = process.argv.includes("--desktop");
 const v1Only = process.argv.includes("--v1");
-if (!desktopOnly) verifyDirectArchitecture(read);
+if (!desktopOnly) assert.doesNotThrow(() => verifyDirectArchitecture(read),
+  'la guarda Direct debe recorrer las fuentes presentes aunque haya borrados sin commit');
 if (!v1Only) verifyDesktopDirectArchitecture(read);
+
+if (!desktopOnly) {
+  const removed = 'cloud-server/borrado.js';
+  const added = 'cloud-server/nuevo.js';
+  const envExample = 'cloud-server/.env-fixture.js';
+  const inventory = (...flags) => flags.includes('--deleted') ? [removed] : [removed, envExample, ...(flags.includes('--others') ? [added] : [])];
+  const source = content => (...parts) => {
+    const name = parts.join('/');
+    assert.notEqual(name, removed, 'la guarda no intenta abrir un archivo borrado');
+    assert.notEqual(name, envExample, 'la guarda no abre archivos .env*');
+    return name === added ? content : read(...parts);
+  };
+  assert.doesNotThrow(() => verifyDirectFactoryReferences(source(''), inventory));
+  assert.throws(() => verifyDirectFactoryReferences(source('createDirectTransportControl({});'), inventory),
+    /nuevo\.js references createDirectTransportControl/, 'la guarda detecta referencias en fuentes nuevas sin commit');
+}
 
 // In-memory mutations: prove the guards reject plausible regressions without
 // ever modifying runtime sources or contacting Telegram/PostgreSQL.

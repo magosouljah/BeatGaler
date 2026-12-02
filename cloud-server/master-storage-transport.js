@@ -1,14 +1,17 @@
 const MASTER_TIMEOUTS = Object.freeze({
   connect: 15000,
   search: 30000,
-  callback: 10000,
+  // Covers renewing an installation (5 s) and `vaults.begin` with its witness (5 + 1.5 s).
+  callback: 15000,
   create: 15000,
   topic: 10000,
   close: 3000,
 });
 
+// `task` receives a signal that aborts when the deadline expires.
 async function withMasterDeadline(stage, timeouts, task) {
   const ms = timeouts[stage];
+  const expiry = new AbortController();
   let timer;
   try {
     return await Promise.race([
@@ -16,10 +19,11 @@ async function withMasterDeadline(stage, timeouts, task) {
         timer = setTimeout(() => {
           const error = new Error(`Telegram MASTER ${stage} deadline exceeded.`);
           error.code = "MASTER_DEADLINE_EXCEEDED";
+          expiry.abort(error);
           reject(error);
         }, ms);
       }),
-      Promise.resolve().then(task),
+      Promise.resolve(expiry.signal).then(task),
     ]);
   } finally {
     clearTimeout(timer);

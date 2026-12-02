@@ -20,18 +20,18 @@ function failClosed(message) {
   throw new Error(`STOP: ${message}; refusing to start in production (server.js must prepare the boot).`);
 }
 
-function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders, writeIdentityVault } = {}) {
-  pending = { guards: guards || createGuardContext(), catalog, sessions, writeIdentityProviders, writeIdentityVault };
+function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders } = {}) {
+  pending = { guards: guards || createGuardContext(), catalog, sessions, writeIdentityProviders };
 }
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.
 // Without a prepared boot: in production an error; otherwise default (pass-through) guards and a warning.
-function prepareCloudCatalog(services, assertVaultRebindAllowed) {
+function prepareCloudCatalog(services) {
   if (!pending) {
     if (serverEnv.isProduction()) failClosed('catalog prepared without a prepared cloud boot');
     console.warn('[boot] catálogo preparado sin contexto de arranque');
   }
-  pending = { ...pending, guards: pending?.guards || createGuardContext(), catalog: { services, assertVaultRebindAllowed } };
+  pending = { ...pending, guards: pending?.guards || createGuardContext(), catalog: { services } };
 }
 
 // Consumed exactly once. Without a prepared boot (or, in production, without the required guard entries): in production
@@ -47,7 +47,6 @@ function takeCloudBoot() {
   }
   assertSessionAuthorityInjected('server-core', boot?.sessions);
   assertIdentityWriterInjected('server-core', 'writeIdentityProviders', boot?.writeIdentityProviders);
-  assertIdentityWriterInjected('server-core', 'writeIdentityVault', boot?.writeIdentityVault);
   const sessions = boot?.sessions || createSessionAuthority(createJsonSessionPort());
   if (boot) return { ...boot, sessions };
   console.warn('[boot] server-core sin contexto de arranque');

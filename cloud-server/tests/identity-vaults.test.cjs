@@ -4,12 +4,14 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 const { createIdentityTransactions } = require('../identity-transaction');
+const { createUserCommand } = require('../identity-command');
 const { createIdentityVaults } = require('../identity-vaults');
+const { deterministicId } = require('../legacy-import-executor');
 
 const userId = 'unit-user';
 const attemptId = '12345678-abcd-4abc-8abc-123456789abc';
 const another = '22345678-abcd-4abc-8abc-123456789abc';
-const chatId = '-10090071992547409931234';
+const chatId = '-1001234567890';
 const at = new Date('2026-12-01T12:34:56.789Z');
 const vault = { telegram_chat_id: chatId, title: 'Vault', created_at: at };
 const base = { userId, attemptId };
@@ -31,6 +33,7 @@ function poolDouble(options = {}) {
   const steps = [];
   const releases = [];
   const assignments = [];
+  const vaultInserts = [];
   const secretError = (code = 'XX000') => Object.assign(new Error('private SQL detail'), { code, detail: chatId });
   const rows = (...result) => ({ rows: result, rowCount: result.length });
   const noVault = { telegram_chat_id: null, title: null, created_at: null };
@@ -44,7 +47,7 @@ function poolDouble(options = {}) {
     },
     async connect() {
       assert.equal(held++, 0, 'no checkout inside another transaction');
-      const witness = ++connections > 1;
+      const witness = ++connections > (options.witnessAfter ?? 1);
       const state = structuredClone(saved);
       const client = new EventEmitter();
       return Object.assign(client, {
@@ -88,6 +91,7 @@ function poolDouble(options = {}) {
             result = rows({});
           } else if (text.startsWith('INSERT INTO vaults')) {
             step = 'insert-vault';
+            vaultInserts.push(text);
             assignments.push(values);
             if (state.vault || state.otherOwner) result = rows();
             else {
@@ -125,6 +129,13 @@ function poolDouble(options = {}) {
 
           steps.push(witness ? 'w:' + step : step);
           if (options.fail === step) throw secretError(options.sqlCode);
+          const deadlock = options.deadlock;
+          if (step === deadlock?.step) {
+            delete options.deadlock;
+            deadlock.change(saved);
+            const { DatabaseError } = require('pg');
+            throw Object.assign(new DatabaseError('deadlock', 8, 'error'), { severity: 'ERROR', code: '40P01' });
+          }
           if (options.badCount?.[0] === step) result.rowCount = options.badCount[1];
           return result;
         },
@@ -134,13 +145,29 @@ function poolDouble(options = {}) {
   const transactions = createIdentityTransactions({ pool });
   // The legacy queue can fail for another user. It must never gate a confirmed vault chat.
   transactions.flush = async () => { throw new Error('unrelated legacy flush failure'); };
-  const api = createIdentityVaults({ pool, transactions });
-  return { api, steps, releases, assignments, saved: () => saved, reads: () => reads, held: () => held };
+  const api = createIdentityVaults({ pool, transactions, creationOpen: options.creationOpen ?? true });
+  return { api, pool, steps, releases, assignments, vaultInserts, saved: () => saved, reads: () => reads, held: () => held };
 }
 
 const attempt = (id = attemptId, chat = null) => ({ attempt_id: id, created_chat_id: chat });
 const assigned = { status: 'assigned', vault };
 const conflict = { status: 'conflict' };
+
+test('missingUser recibe cero argumentos tanto sin fila como con una cuenta invalidada', async () => {
+  for (const locked of [false, true]) {
+    const sql = [];
+    const tx = {
+      async query(text) {
+        sql.push(text);
+        return { rowCount: sql.length === 1 && locked ? 1 : 0 };
+      },
+    };
+    const command = createUserCommand({ run: work => work(tx) }, unavailable.code);
+    const received = await command(userId, { missingUser: (...args) => args }, () => assert.fail('cuenta invalidada'));
+    assert.equal(received.length, 0, 'missingUser no recibe la transacción');
+    assert.equal(sql.length, locked ? 2 : 1);
+  }
+});
 
 test('read distingue vault, ausencia, lápida y error de PG sin exponer detalle', async () => {
   assert.deepEqual(await poolDouble({ vault }).api.read(userId), vault);
@@ -164,6 +191,27 @@ test('begin bloquea usuario, comprueba lápida, bloquea capacidad y decide assig
     assert.equal(db.held(), 0);
     assert.deepEqual(db.releases, [false]);
   }
+});
+
+test('con la creación cerrada, begin no autoriza ni guarda nada; leer, adoptar y cancelar siguen funcionando', async () => {
+  for (const creationOpen of [false, 'true', 1]) {
+    for (const [options, status] of [
+      [{}, 'closed'], [{ occupied: 450 }, 'full'], [{ attempt: attempt(another) }, 'pending'], [{ vault, attempt: attempt() }, 'assigned'],
+    ]) {
+      const db = poolDouble({ ...options, creationOpen });
+      assert.equal((await db.api.begin(beginInput)).status, status);
+      assert.equal(db.steps.includes('insert-attempt'), false);
+      assert.deepEqual(db.saved().attempt, options.attempt ?? null);
+    }
+  }
+  const db = poolDouble({ creationOpen: false });
+  assert.deepEqual(await db.api.assign({ ...assignInput, attemptId: undefined }), assigned);
+  assert.deepEqual(await db.api.read(userId), vault);
+  assert.equal(await poolDouble({ attempt: attempt(), creationOpen: false }).api.cancel(base), true);
+  // Sin la opción, también está cerrada.
+  const { pool } = poolDouble();
+  const closed = createIdentityVaults({ pool, transactions: createIdentityTransactions({ pool }) });
+  assert.deepEqual(await closed.begin(beginInput), { status: 'closed' });
 });
 
 test('begin no llega a capacidad con lápida ni sin usuario y aborta cuando no inserta exactamente una fila', async () => {
@@ -193,7 +241,9 @@ test('assign inserta los valores del escritor y lee en otra sentencia; conserva 
     assert.deepEqual(db.steps, ['lock', 'live', 'insert-vault', 'assign-state', 'evidence', 'stamp', 'commit']);
     assert.deepEqual(db.saved().attempt, attempt(attemptId, chatId));
     assert.deepEqual(db.saved().vault, options.vault ?? (options.otherOwner ? null : vault));
-    assert.deepEqual(db.assignments[0], ['vlt_8a4cb8dcab7fde9dbdee4b2e', userId, chatId, 'Vault', at]);
+    assert.deepEqual(db.assignments[0], [deterministicId('vlt', userId, chatId), userId, chatId, 'Vault', at]);
+    assert.match(db.vaultInserts[0], /index_bootstrap_pending, updated_at\)\s+VALUES [^\n]+, true, now\(\)\)/);
+    assert.match(db.vaultInserts[0], /ON CONFLICT DO NOTHING/);
     assert.equal(db.held(), 0);
   }
 });
@@ -253,6 +303,12 @@ test('un acuse perdido usa un cliente nuevo y distingue los tres efectos aplicad
   for (const ack of ['applied', 'unapplied']) {
     for (const [method, input, options, expected, check] of [
       ['begin', beginInput, {}, { status: 'create' }, 'attempt-witness'],
+      ['begin', beginInput, { vault }, assigned, 'witness-id'],
+      ['begin', beginInput, { attempt: attempt(another) }, { status: 'pending' }, 'witness-id'],
+      ['begin', beginInput, { occupied: 450 }, { status: 'full' }, 'witness-id'],
+      ['begin', beginInput, { creationOpen: false }, { status: 'closed' }, 'witness-id'],
+      ['cancel', base, { attempt: attempt(), tombstone: true }, true, 'attempt-witness'],
+      ['cancel', base, { attempt: attempt(another), tombstone: true }, false, 'cancel-witness'],
       ['assign', assignInput, { attempt: attempt() }, assigned, 'assign-state'],
       ['assign', assignInput, { attempt: attempt(), otherOwner: 'other' }, conflict, 'assign-state'],
       ['cancel', base, { attempt: attempt() }, true, 'attempt-witness'],
@@ -266,8 +322,22 @@ test('un acuse perdido usa un cliente nuevo y distingue los tres efectos aplicad
       assert.equal(db.held(), 0);
       assert.equal(db.steps.filter(step => step === 'commit').length, 1);
       assert.deepEqual(db.steps.slice(db.steps.indexOf('w:lock'), db.steps.indexOf('w:lock') + 2), ['w:lock', 'w:witness-id']);
-      assert.equal(db.steps.includes('w:' + check), ack === 'applied');
+      assert.equal(db.steps.includes('w:' + check), ack === 'applied' || check === 'witness-id');
     }
+  }
+});
+
+test('si el reintento cambia el resultado y después se pierde el acuse, el testigo comprueba el último resultado', async () => {
+  for (const [method, input, options, change, expected] of [
+    ['begin', beginInput, {}, state => { state.vault = vault; }, assigned],
+    ['assign', assignInput, { attempt: attempt() }, state => { state.otherOwner = 'other'; }, conflict],
+    ['cancel', base, { attempt: attempt() }, state => { state.vault = vault; }, false],
+  ]) {
+    const db = poolDouble({ ...options, deadlock: { step: 'stamp', change }, ack: 'applied', witnessAfter: 2 });
+    assert.deepEqual(await db.api[method](input), expected);
+    assert.equal(db.steps.filter(step => step === 'stamp').length, 2);
+    assert.equal(db.steps.filter(step => step === 'commit').length, 1);
+    assert.equal(db.held(), 0);
   }
 });
 
@@ -279,6 +349,7 @@ test('el ID del COMMIT solo no confirma evidencia incorrecta, otro resultado ni 
     ['assign', assignInput, { attempt: attempt() }, state => { state.attempt.attempt_id = another; }],
     ['assign', assignInput, { attempt: attempt() }, state => { state.vault.telegram_chat_id = '-10042'; }],
     ['assign', assignInput, { attempt: attempt() }, state => { state.vault.title = 'different'; }],
+    ['assign', assignInput, { attempt: attempt() }, state => { state.vault.created_at = new Date(at.getTime() + 1); }],
     ['assign', assignInput, { attempt: attempt(), otherOwner: 'other' }, state => { state.otherOwner = null; }],
     ['assign', assignInput, { attempt: attempt(), tombstone: true }, state => { state.attempt.created_chat_id = null; }],
     ['cancel', base, { attempt: attempt() }, state => { state.attempt = attempt(); }],
@@ -302,7 +373,8 @@ test('errores de PG y validación usan códigos seguros; entradas inválidas no 
   }
   const db = poolDouble();
   for (const input of [{ chatId: '-10042\n' }, { chatId: ' -10042' }, { chatId: '-100' },
-    { chatId: -10042 }, { chatId: '42' }, { attemptId: null }, { createdAt: Infinity }, { title: 5 }]) {
+    { chatId: -10042 }, { chatId: '42' }, { chatId: '-1000123' }, { chatId: '-1000' }, { chatId: '-10090071992547409931234' },
+    { chatId: '-9007199254740993' }, { chatId: '-10' + '0'.repeat(20) + '1' }, { attemptId: null }, { createdAt: Infinity }, { title: 5 }]) {
     await assert.rejects(db.api.assign({ ...assignInput, ...input }), aborted);
   }
   for (const bad of ['', 'no-uuid', attemptId.toUpperCase(), '{' + attemptId + '}']) {

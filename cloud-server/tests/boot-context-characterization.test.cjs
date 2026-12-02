@@ -136,15 +136,14 @@ async function catalogScenario() {
   prepareCloudCatalog({
     authority: { resolveContext: async ({ userId }) => ({ library_id: `library-${userId}` }) },
     queries: {},
-  }, async () => ({ native: true }));
+  });
   const configuredApp = express();
-  const guard = mountCatalog(configuredApp, authenticate, takeCloudBoot().catalog);
+  mountCatalog(configuredApp, authenticate, takeCloudBoot().catalog);
   const configured = await context(configuredApp);
-  const guardResult = await guard({});
   // El traspaso se consume en el montaje: una segunda instancia vuelve a estar sin configurar.
   const consumed = await context((() => { const app = express(); mountCatalog(app, authenticate, takeCloudBoot().catalog); return app; })());
   console.warn = origWarn;
-  return { unconfigured, configured, guardResult, consumed };
+  return { unconfigured, configured, consumed };
 }
 
 const SCENARIOS = {
@@ -247,7 +246,6 @@ if (process.argv[2] === '--child') {
     assert.equal(r.unconfigured.body.code, 'CATALOG_UNAVAILABLE');
     assert.equal(r.configured.status, 200);
     assert.equal(r.configured.body.library_id, 'library-catalog-user');
-    assert.deepEqual(r.guardResult, { native: true });
     assert.equal(r.consumed.status, 503);
     assert.equal(r.consumed.body.code, 'CATALOG_UNAVAILABLE');
   });

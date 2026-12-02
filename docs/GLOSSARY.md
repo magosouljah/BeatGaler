@@ -16,8 +16,7 @@ Cada término indica dónde vive hoy en el código. Decisiones de arquitectura: 
 - **Transacción de biblioteca** — Envoltorio SQL que aplica la política correspondiente al módulo y a la intención (`cloud-server/catalog/library-tx.js`).
 - **Lápida (catálogo)** — Fila de `catalog_tombstones` que se escribe en la misma transacción que pasa un beat a PURGED, para que la salida definitiva del catálogo quede registrada (`cloud-server/catalog/purge.js`).
 - **Lápida (cuenta)** — Registro de cuenta eliminada con retención configurable (`BEATGALER_ACCOUNT_TOMBSTONE_RETENTION_DAYS`) que vive en el estado local del host, no en PostgreSQL (`cloud-server/account-lifecycle.js`).
-- **Cuarentena** — Estado que registra un conflicto de flush del control-plane y restringe accesos según la intención (`cloud-server/catalog/flush-quarantine.js`, `cloud-server/catalog/library-tx.js`).
-- **Cuarentena de flush** — Mecanismo concreto de la cuarentena: las filas de vault en conflicto salen de la transacción del flush y quedan en `control_plane_flush_quarantine`; si el reintento falla o se supera el umbral, el flush entero se detiene con `CONTROL_PLANE_FLUSH_HALTED` (`cloud-server/catalog/flush-quarantine.js`).
+- **Cuarentena de flush** — Fila histórica de `control_plane_flush_quarantine` que registra un conflicto de vault. Mientras esté abierta, sigue restringiendo las operaciones del catálogo según su intención. El CLI `rebind-chat` puede resolverla (`cloud-server/catalog/library-tx.js`, `cloud-server/catalog/native-cli.js`).
 
 ## Cliente del catálogo
 

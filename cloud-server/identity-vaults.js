@@ -7,6 +7,8 @@ const { deterministicId } = require('./legacy-import-executor');
 const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
 const ABORTED = 'IDENTITY_TX_ABORTED';
+// The only text of each chat that every reader accepts: PostgreSQL compares chats as text, and others as numbers.
+const CHAT = /^-100[1-9][0-9]*$/;
 const VAULT_FIELDS = 'v.telegram_chat_id, v.title, v.created_at';
 const LIVE_VAULT = `SELECT ${VAULT_FIELDS} FROM vaults AS v WHERE v.user_id = $1
   AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = v.user_id)`;
@@ -50,7 +52,9 @@ async function recordChat(tx, { userId, attemptId, chatId }) {
   [userId, attemptId, chatId]), 1);
 }
 
-function createIdentityVaults({ pool, transactions }) {
+// Attempts can be lost when the database is restored, and an account without one could then get a second group. So
+// creating stays closed until an operator opens it. Reading and adopting always work.
+function createIdentityVaults({ pool, transactions, creationOpen = false }) {
   const command = createUserCommand(transactions, UNAVAILABLE, [INVALID]);
 
   async function read(userId) {
@@ -78,6 +82,7 @@ function createIdentityVaults({ pool, transactions }) {
       // Elapsed time cannot prove that an uncertain send failed. Assignment preserves the attempt as evidence.
       if (state.attempt_id !== null) return { status: 'pending' };
       if (Number(state.occupied) >= limit) return { status: 'full' };
+      if (creationOpen !== true) return { status: 'closed' };
       requireRowCount(await tx.query('INSERT INTO vault_creations (user_id, attempt_id) VALUES ($1, $2)',
         [userId, attemptId]), 1);
       // Only this insertion, acknowledged or witnessed for this command AND UUID, grants permission to send.
@@ -89,9 +94,8 @@ function createIdentityVaults({ pool, transactions }) {
     const { userId, chatId, title = null, createdAt, attemptId } = input ?? {};
     checkUser(userId);
     if (attemptId !== undefined) checkAttempt(attemptId);
-    if (typeof chatId !== 'string' || !/^-100[0-9]+$/.test(chatId) || (title !== null && typeof title !== 'string')) {
-      throw failure(ABORTED);
-    }
+    if (typeof chatId !== 'string' || !CHAT.test(chatId) || !Number.isSafeInteger(Number(chatId))
+        || (title !== null && typeof title !== 'string')) throw failure(ABORTED);
     const date = typeof createdAt === 'number' ? new Date(createdAt) : createdAt;
     if (date !== undefined && (!(date instanceof Date) || !Number.isFinite(date.getTime()))) throw failure(ABORTED);
     const evidence = { userId, attemptId, chatId };
@@ -148,7 +152,7 @@ function createIdentityVaults({ pool, transactions }) {
       if (rowCount !== 0 && rowCount !== 1) throw failure(ABORTED);
       return rowCount === 1;
     };
-    // E4c (P2) must wait for begin to settle before calling cancel, even after a callback deadline.
+    // The caller proves that this attempt sent nothing, or that Telegram rejected it, and that its begin has settled.
     return command(userId, { missingUser: invalidSession, onTombstone: remove, confirm }, remove);
   }
 

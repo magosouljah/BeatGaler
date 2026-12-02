@@ -1,7 +1,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { flushIdentityVaults } = require('../identity-vault-writer');
 const { createPostgresProviderWriter } = require('../identity-store');
 const { deterministicId } = require('../legacy-import-executor');
 const {
@@ -96,7 +95,7 @@ const {
   assert.match(providerQueries[1].sql, /^DELETE FROM provider_identities/);
   assert.deepEqual(providerQueries[1].params, [[deterministicId('prv', 'u1', 'x', 'x-alpha')]]);
 
-  // A new storage chat must opt in to the first INDEX publication.
+  // A legacy chat in the input cannot reach SQL through the account delta.
   const previousAuth = { users: [{ id: 'u1', username: 'alpha#0001' }], sessions: {} };
   const currentAuth = {
     users: [...previousAuth.users, { id: 'u2', username: 'beta#0001', storageChatId: '-100200' }],
@@ -107,43 +106,15 @@ const {
     async query(sql, params) { queries.push({ sql: String(sql), params }); return { rows: [], rowCount: 0 }; },
     release() {},
   };
+  let legacyWriterCalls = 0;
   await mergeAuthSnapshotDelta({ async connect() { return vaultClient; } }, currentAuth,
-    { key: Buffer.alloc(32, 7), keyVersion: 1 }, previousAuth);
+    { key: Buffer.alloc(32, 7), keyVersion: 1 }, previousAuth, {
+      flushVaults: async () => { legacyWriterCalls += 1; return []; },
+    });
+  assert.equal(legacyWriterCalls, 0, 'el delta no delega en escritores de vaults heredados');
   assert.ok(queries.every(({ sql }) => !/\b(?:vaults|control_plane_flush_quarantine)\b/i.test(sql)),
     'el delta no consulta ni escribe vaults o cuarentena incluso si cambia el chat');
-  queries.length = 0;
-  await mergeAuthSnapshotDelta({ async connect() { return vaultClient; } }, currentAuth,
-    { key: Buffer.alloc(32, 7), keyVersion: 1 }, previousAuth, { flushVaults: flushIdentityVaults });
-  const newVault = queries.find(({ sql }) => /INSERT INTO vaults\s*\(/i.test(sql));
-  assert.ok(newVault, 'new u2 storage chat must insert a vault');
-  assert.equal(newVault.params[1], 'u2');
-  assert.equal(newVault.params[2], '-100200');
-  const insert = newVault.sql.match(/INSERT INTO vaults\s*\(([^)]*)\)\s*VALUES\s*\(([^)]*)\)/i);
-  assert.ok(insert, 'vault INSERT must have explicit columns and values');
-  const columns = insert[1].split(',').map(value => value.trim().toLowerCase());
-  const values = insert[2].split(',').map(value => value.trim().toLowerCase());
-  assert.equal(columns.length, values.length);
-  const bootstrapColumn = columns.indexOf('index_bootstrap_pending');
-  assert.notEqual(bootstrapColumn, -1, 'vault INSERT must specify index_bootstrap_pending');
-  assert.equal(values[bootstrapColumn], 'true', 'new vault must opt in to INDEX bootstrap');
-
-  // Updating an existing vault must preserve its persisted bootstrap state.
-  const existingAuth = {
-    users: [{ id: 'u2', username: 'beta#0001', storageChatId: '-100200', storageChatTitle: 'Old title' }],
-    sessions: {},
-  };
-  const renamedAuth = {
-    users: [{ ...existingAuth.users[0], storageChatTitle: 'New title' }],
-    sessions: {},
-  };
-  queries.length = 0;
-  await mergeAuthSnapshotDelta({ async connect() { return vaultClient; } }, renamedAuth,
-    { key: Buffer.alloc(32, 7), keyVersion: 1 }, existingAuth, { flushVaults: flushIdentityVaults });
-  const existingVault = queries.find(({ sql }) => /INSERT INTO vaults\s*\(/i.test(sql));
-  assert.ok(existingVault, 'changed existing vault must reach the upsert');
-  const update = existingVault.sql.match(/ON CONFLICT\s*\(user_id\)\s*DO UPDATE SET\s*([\s\S]*)/i);
-  assert.ok(update, 'existing vault must use the conflict update');
-  assert.doesNotMatch(update[1], /\bindex_bootstrap_pending\b/i,
-    'conflict update must preserve the existing bootstrap state');
+  assert.deepEqual(queries.map(({ sql }) => sql.split(/\s+/).slice(0, 2).join(' ')),
+    ['BEGIN', 'INSERT INTO', 'COMMIT'], 'el delta confirma las filas de cuenta');
   console.log('postgres-auth-multiprocess-compat tests: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

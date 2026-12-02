@@ -13,7 +13,7 @@ const { installSessionSecurity } = require('../session-security');
 const { installHttpContainment } = require('../http-containment');
 const { installAccountLifecycle } = require('../account-lifecycle');
 const { createJsonSessionPort } = require('../identity-sessions-json');
-const { INSTALLATION_OPERATIONS, SESSION_OPERATIONS, createSessionAuthority } = require('../session-authority');
+const { INSTALLATION_OPERATIONS, SESSION_OPERATIONS, VAULT_OPERATIONS, createSessionAuthority } = require('../session-authority');
 const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-identity-reader-guard-'));
@@ -46,6 +46,14 @@ for (const [consumer, entry, install] of CONSUMERS) test(`${consumer}: authority
     ...SESSION_OPERATIONS.map(name => ({ ...complete, [name]: undefined })),
     ...INSTALLATION_OPERATIONS.map(name => ({ ...complete, installations: { ...complete.installations, [name]: undefined } })),
     { ...complete, installations: undefined },
+    ...VAULT_OPERATIONS.map(name => ({ ...complete, vaults: { ...complete.vaults, [name]: undefined } })),
+    { ...complete, vaults: undefined },
+    // La autoridad no oculta que a su puerto le falta una operación del vault.
+    ...VAULT_OPERATIONS.map(name => {
+      const port = createMemorySessionPort();
+      return createSessionAuthority({ ...port, vaults: { ...port.vaults, [name]: undefined } });
+    }),
+    createSessionAuthority({ ...createMemorySessionPort(), vaults: undefined }),
   ];
   const json = createSessionAuthority(createJsonSessionPort({ dataDir: dir }));
   for (const authority of ['postgres', ' Postgres ']) {

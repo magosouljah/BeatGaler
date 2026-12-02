@@ -10,7 +10,8 @@ const {
   assertIdentityReaderInjected, assertIdentityWriterInjected, assertSessionAuthorityInjected,
 } = require('./identity-reader-guard');
 const { createJsonSessionPort } = require('./identity-sessions-json');
-const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable } = require('./session-authority');
+const { assertWithoutVaults, isVirtualSave } = require('./identity-store');
+const { createSessionAuthority, requestSession, sendSessionInvalid, sendSessionUnavailable, sessionVault } = require('./session-authority');
 
 const STATE_VERSION = 1;
 const STATE_FILE_NAME = 'account-lifecycle-state.json';
@@ -189,6 +190,11 @@ function createAccountLifecycleRuntime({
 } = {}) {
   const stateFile = path.join(dataDir, STATE_FILE_NAME);
   const accountsFile = accountsDataPath(dataDir);
+  if (postgresAuthority && !isVirtualSave(fs, `${accountsFile}.tmp`)) {
+    throw Object.assign(new Error('PostgreSQL account lifecycle requires the virtual accounts JSON bridge.'), {
+      code: 'ACCOUNT_LIFECYCLE_VIRTUAL_IDENTITY_REQUIRED',
+    });
+  }
   const cloudDataFile = path.join(dataDir, CLOUD_DATA_FILE_NAME);
   const persisted = normalizeState(readJson(stateFile, {}));
   const deletedUserIds = new Set(Object.keys(persisted.tombstones || {}));
@@ -562,6 +568,9 @@ function createAccountLifecycleRuntime({
         let parsed;
         try {
           parsed = JSON.parse(data);
+          // Check the whole save: the filters drop deleted accounts, and would hide a vault in one of them. Only the save
+          // of a PostgreSQL runtime is virtual: any other file keeps its own rules.
+          if (isAccounts && isVirtualSave(fs, file)) assertWithoutVaults(parsed);
           for (const runtime of state.runtimes) {
             parsed = isAccounts ? runtime.api.state.filterAccountsValue(parsed) : runtime.api.state.filterCloudValue(parsed);
           }
@@ -572,6 +581,7 @@ function createAccountLifecycleRuntime({
           if (registration && state.original === registration.wrapper && isCanonicalJsonTree(parsed)) handoff = registration;
           else nextData = JSON.stringify(parsed, null, 2);
         } catch (cause) {
+          if (cause?.code === 'LEGACY_VAULT_WRITE_BLOCKED') throw cause;
           const error = new Error('Account lifecycle persistence filter failed; write aborted.');
           error.code = 'ACCOUNT_LIFECYCLE_FILTER_FAILED';
           error.cause = cause;
@@ -728,11 +738,12 @@ function createAccountLifecycleRuntime({
     const result = consumeReauth(req, String(req?.body?.reauthToken || req?.headers?.['x-beatgaler-reauth'] || ''));
     if (!result.ok) return res.status(401).json({ error: 'Recent reauthentication is required.', code: result.code });
     const user = result.info.user;
+    const vault = sessionVault(requestSession(req).record);
     const providers = Object.entries(user.providers || {}).map(([provider, value]) => sanitizedProvider(provider, value)).filter(Boolean);
     const linkedInstallations = installationIds.map(installationId => ({
       installation_id: installationId,
-      storage_chat_id: user.storageChatId ? Number(user.storageChatId) : null,
-      storage_chat_title: user.storageChatTitle || user.username || null,
+      storage_chat_id: vault ? Number(vault.telegram_chat_id) : null,
+      storage_chat_title: vault?.title || user.username || null,
     }));
     const receiptId = `export_${randomBytes(12).toString('hex')}`;
     addNotification(result.info.userId, 'account_exported', { receipt_id: receiptId });
@@ -891,6 +902,7 @@ function createAccountLifecycleRuntime({
       confirmEmailVerification,
     }),
     state: Object.freeze({
+      postgresAuthority,
       stateSnapshot,
       accountsSnapshot,
       accountsUsersWhere,
@@ -945,9 +957,8 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
   if (!ctx?.entries || ctx.entries.accountLifecycle) return ctx?.entries?.accountLifecycle?.runtime || null;
   assertIdentityReaderInjected('account-lifecycle', options);
   assertSessionAuthorityInjected('account-lifecycle', options.sessions);
-  const entry = ctx.entries.accountLifecycle = {};
   const runtime = createAccountLifecycleRuntime(options);
-  entry.runtime = runtime;
+  const entry = ctx.entries.accountLifecycle = { runtime };
   runtime.installPersistenceFilter();
   passwordKdf.setPasswordAuthorityResolver?.(userId => runtime.passwordOverrideForUser(userId));
 

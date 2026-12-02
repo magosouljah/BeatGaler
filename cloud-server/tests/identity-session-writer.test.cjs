@@ -13,7 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { sha256String } = require('../auth-helpers');
 const { createJsonSessionPort } = require('../identity-sessions-json');
-const { createSessionAuthority, INSTALLATION_OPERATIONS, SESSION_OPERATIONS, SESSION_TTL_MS } = require('../session-authority');
+const { createSessionAuthority, INSTALLATION_OPERATIONS, SESSION_OPERATIONS, SESSION_TTL_MS, VAULT_OPERATIONS } = require('../session-authority');
 const { createMemorySessionPort } = require('./helpers/session-fixtures.cjs');
 
 const pgSessions = () => createSessionAuthority(createMemorySessionPort());
@@ -69,7 +69,7 @@ test('R1: authority=postgres con el puerto -> entrega el contexto con ese puerto
   const sessions = pgSessions();
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards, sessions, writeIdentityProviders: async () => {}, writeIdentityVault: async () => {} });
+    prepareCloudBoot({ guards, sessions, writeIdentityProviders: async () => {} });
     const boot = takeCloudBoot();
     assert.equal(boot.guards, guards);
     assert.equal(boot.sessions, sessions);
@@ -84,29 +84,28 @@ test('authority=postgres exige también el escritor de proveedores', () => {
     prepareCloudBoot({ guards, sessions });
     assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
       && /requires writeIdentityProviders .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, sessions, writeIdentityProviders, writeIdentityVault: async () => {} });
+    prepareCloudBoot({ guards, sessions, writeIdentityProviders });
     assert.equal(takeCloudBoot().writeIdentityProviders, writeIdentityProviders);
   });
 });
 
-test('authority=postgres exige también el escritor de vaults', () => {
-  const sessions = pgSessions();
-  const writeIdentityProviders = async () => {};
-  const writeIdentityVault = async () => {};
+test('authority=postgres exige también las operaciones del vault del puerto, que sustituyen al escritor', () => {
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
-    const guards = fullGuards();
-    prepareCloudBoot({ guards, sessions, writeIdentityProviders });
-    assert.throws(takeCloudBoot, error => error.code === 'IDENTITY_WRITER_REQUIRED'
-      && /requires writeIdentityVault .*authority=postgres/.test(error.message));
-    prepareCloudBoot({ guards, sessions, writeIdentityProviders, writeIdentityVault });
-    assert.equal(takeCloudBoot().writeIdentityVault, writeIdentityVault);
+    const boot = { guards: fullGuards(), writeIdentityProviders: async () => {} };
+    const complete = pgSessions();
+    for (const vaults of [undefined, {}, ...VAULT_OPERATIONS.map(name => ({ ...complete.vaults, [name]: undefined }))]) {
+      prepareCloudBoot({ ...boot, sessions: { ...complete, vaults } });
+      assert.throws(takeCloudBoot, PORT_REQUIRED);
+    }
+    prepareCloudBoot({ ...boot, sessions: complete });
+    assert.deepEqual(Object.keys(takeCloudBoot().sessions.vaults).sort(), [...VAULT_OPERATIONS].sort());
   });
 });
 
 test('authority=postgres exige también las operaciones de instalación del puerto, que sustituyen al escritor', () => {
   const write = async () => {};
   withEnv({ BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', NODE_ENV: 'production' }, () => {
-    const boot = { guards: fullGuards(), writeIdentityProviders: write, writeIdentityVault: write };
+    const boot = { guards: fullGuards(), writeIdentityProviders: write };
     const complete = pgSessions();
     for (const name of INSTALLATION_OPERATIONS) {
       prepareCloudBoot({ ...boot, sessions: { ...complete, installations: { ...complete.installations, [name]: undefined } } });

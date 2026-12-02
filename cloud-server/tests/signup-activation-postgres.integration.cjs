@@ -16,6 +16,8 @@ const { createSignupActivationCoordinator, stableUserId } = require('../signup-a
 const { statusForUser } = require('../email-verification-authority');
 const { createPostgresSessionPort } = require('../identity-store');
 const { createSessionAuthority } = require('../session-authority');
+const { createUserStorageLifecycle } = require('../user-storage-lifecycle');
+const { RPCError } = require('telegram/errors');
 const execFileAsync = promisify(execFile);
 
 function databaseUrl(base, database) {
@@ -34,8 +36,9 @@ async function main() {
   let poolC;
   const originalLoad = Module._load;
   const groups = new Map();
-  const telegram = { creates: 0, failure: null };
+  const telegram = { sends: 0, creates: 0, failure: null };
   let nextChannel = 200000;
+  let otherRenewals = 0;
 
   class CreateChannel { constructor(input) { Object.assign(this, input); } }
   class EditForumTopic { constructor(input) { Object.assign(this, input); } }
@@ -59,6 +62,11 @@ async function main() {
     async invoke(request) {
       if (!(request instanceof CreateChannel)) return {};
       this.socket.write(Buffer.alloc(0));
+      telegram.sends += 1;
+      if (telegram.failure === 'rejected') {
+        telegram.failure = null;
+        throw new RPCError('CHANNELS_TOO_MUCH', { className: 'channels.CreateChannel' }, 400);
+      }
       if (telegram.failure === 'during') {
         telegram.failure = null;
         throw new Error('injected Telegram CreateChannel failure');
@@ -84,7 +92,7 @@ async function main() {
   process.env.BEATGALER_MASTER_SESSION = 'activation-test-session';
   process.env.TELEGRAM_API_ID = '12345';
   process.env.TELEGRAM_API_HASH = 'activation-test-hash';
-  const { createPrivateUserStorageGroup } = require('../master-storage');
+  const masterStorage = require('../master-storage');
   const pepper = 'activation-integration-pepper-32-bytes';
   const continuation = 'sc_activation_test';
   const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-activation-pg-'));
@@ -119,6 +127,14 @@ async function main() {
       counters.set(signupId, counts);
       let local = null;
       let activeObserved = false;
+      async function assertReserved() {
+        const { installation_id: installationId } = (await poolA.query('SELECT installation_id FROM pending_signups WHERE id=$1',
+          [signupId])).rows[0];
+        const current = installationId && await installationRow(installationId);
+        assert.ok(!installationId || current?.user_id === stableUserId(signupId)
+          || (current?.reserved_by === `signup:${signupId}` && current.live),
+        'an activation must hold its reservation before it creates anything');
+      }
       const bridge = {
         adoptOrCreatePasswordUser(input) {
           local = { id: input.id, username: input.username, email: input.email,
@@ -126,23 +142,19 @@ async function main() {
         },
         adoptAuthoritativeUser(input) {
           local = { id: input.id, username: input.username, email: input.email,
-            passwordHash: input.passwordHash, passwordSalt: input.passwordSalt,
-            storageChatId: input.storageChatId || null, storageChatTitle: input.storageChatTitle || null };
+            passwordHash: input.passwordHash, passwordSalt: input.passwordSalt };
+          assert.deepEqual(Object.keys(input).filter(name => name.startsWith('storage')), []);
         },
-        async ensureStorage(_userId, { beforeCreate }) {
+        async ensureStorage(_userId, options) {
           assert.ok(local, 'user must be adopted before Telegram');
-          await beforeCreate();
-          if (activeFaults.get(signupId) === 'before-vault') {
-            activeFaults.delete(signupId);
-            throw new Error('injected crash after user before vault');
-          }
-          const created = await createPrivateUserStorageGroup({ username: local.username, accountId: local.id });
-          local.storageChatId = String(created.botApiChatId);
-          local.storageChatTitle = created.title;
-          if (activeFaults.get(signupId) === 'after-telegram') {
-            activeFaults.delete(signupId);
-            throw new Error('injected crash after Telegram before vault persistence');
-          }
+          return storage.ensureAssigned(local, { ...options, beforeCreate: async input => {
+            await options.beforeCreate(input);
+            await assertReserved(); // The coordinator renewed right before.
+            if (activeFaults.get(signupId) === 'before-vault') {
+              activeFaults.delete(signupId);
+              throw new Error('injected crash after user before vault');
+            }
+          } });
         },
         async createSession(userId) {
           assert.equal(activeObserved, true, 'a session must never be created before durable ACTIVE');
@@ -162,27 +174,26 @@ async function main() {
         await pool.query(`INSERT INTO users(id,username,username_source,email,password_hash,password_hash_algorithm,password_salt)
           VALUES($1,$2,'beatgaler',$3,$4,'scrypt',$5) ON CONFLICT(id) DO NOTHING`,
         [local.id, local.username, local.email, local.passwordHash, local.passwordSalt]);
-        if (local.storageChatId) {
-          await pool.query(`INSERT INTO vaults(id,user_id,telegram_chat_id,title)
-            VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING`,
-          [`vault_${local.id}`, local.id, local.storageChatId, local.storageChatTitle]);
-          if (activeFaults.get(signupId) === 'after-vault-flush') {
-            activeFaults.delete(signupId);
-            throw new Error('injected crash after vault persistence before ledger DONE');
-          }
+        if (activeFaults.get(signupId) === 'deleted' && await sessions.vaults.read(local.id)) {
+          activeFaults.delete(signupId);
+          await (pool === poolA ? poolB : poolA).query(`INSERT INTO account_tombstones(user_id, source, deleted_at)
+            VALUES ($1, 'ACCOUNT_DELETE', now())`, [local.id]);
+        }
+        if (activeFaults.get(signupId) === 'after-vault-flush' && await sessions.vaults.read(local.id)) {
+          activeFaults.delete(signupId);
+          throw new Error('injected crash after vault persistence before ledger DONE');
         }
       }
-      const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority }));
+      const sessions = createSessionAuthority(createPostgresSessionPort({ pool, flush: flushAuthority, vaultCreationOpen: true }));
+      const storage = createUserStorageLifecycle({
+        ...masterStorage, validateStoredChatId: Number, storageGroupLimit: 450, vaults: sessions.vaults,
+        ensureEmptyIndexForStorage: async () => null, logger: { warn() {} },
+      });
       const installations = { ...sessions.installations,
-        // The coordinator renews right before it creates the account and the Telegram group.
-        async renew(input) {
-          const current = await installationRow(input.installationId);
-          assert.ok(current?.user_id === input.userId || (current?.reserved_by === input.token && current.live),
-            'an activation must hold its reservation before it creates anything');
-          return sessions.installations.renew(input);
-        },
+        // Counted, so that this check cannot stop another case first. It is asserted at the end.
+        renew(input) { otherRenewals += 1; return sessions.installations.renew(input); },
         async linkNewAccount(input) {
-          assert.ok(local?.storageChatId);
+          assert.ok(await sessions.vaults.read(input.userId));
           counts.binds += 1;
           await sessions.installations.linkNewAccount(input);
           if (activeFaults.get(signupId) === 'after-installation') {
@@ -193,6 +204,7 @@ async function main() {
       };
       const wrappedService = { ...service,
         async setActivationState(id, status, options) {
+          if (status === 'PROVISIONING') await assertReserved(); // Right after the claim, before the account.
           if (status === 'ACTIVE' && activeFaults.get(signupId) === 'before-active') {
             activeFaults.delete(signupId);
             throw new Error('injected crash after provisioning before ACTIVE');
@@ -219,7 +231,10 @@ async function main() {
       assert.equal((await poolA.query('SELECT count(*)::int AS n FROM users WHERE lower(email)=lower($1)',
         [`${signupId}@example.com`])).rows[0].n, 1);
       assert.equal((await poolA.query('SELECT count(*)::int AS n FROM vaults WHERE user_id=$1', [id])).rows[0].n, 1);
-      assert.equal([...groups.values()].filter(group => group.title.endsWith(`[BG:${id}]`)).length, 1);
+      const own = [...groups.values()].filter(group => group.title.endsWith(`[BG:${id}]`));
+      assert.equal(own.length, 1);
+      assert.equal((await poolA.query('SELECT telegram_chat_id FROM vaults WHERE user_id=$1', [id])).rows[0].telegram_chat_id,
+        `-100${own[0].id}`);
       assert.equal((await poolA.query("SELECT count(*)::int AS n FROM entitlements WHERE user_id=$1 AND source='welcome'", [id])).rows[0].n, 0);
       assert.equal((await poolA.query('SELECT count(*)::int AS n FROM auth_sessions WHERE user_id=$1', [id])).rows[0].n, sessions);
       assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [signupId])).rows[0].status, 'ACTIVE');
@@ -255,6 +270,7 @@ async function main() {
     const cases = [
       ['psu_before_vault', 'before-vault'],
       ['psu_during_telegram', 'during-telegram'],
+      ['psu_rejected_telegram', 'rejected-telegram'],
       ['psu_after_telegram', 'after-telegram'],
       ['psu_after_vault_flush', 'after-vault-flush'],
       ['psu_after_installation', 'after-installation'],
@@ -263,17 +279,41 @@ async function main() {
     ];
     for (const [signupId, fault] of cases) {
       await seed(signupId);
+      const sendsBefore = telegram.sends;
       if (fault === 'during-telegram') telegram.failure = 'during';
+      else if (fault === 'rejected-telegram') telegram.failure = 'rejected';
       else if (fault === 'after-telegram') telegram.failure = 'after-create';
       else activeFaults.set(signupId, fault);
       const first = coordinator(poolA, signupId);
       await assert.rejects(first.activate({ signupId, continuationSecret: continuation }), error => {
-        assert.match(error.message, /injected/);
+        assert.match(error.message, fault === 'rejected-telegram' ? /CHANNELS_TOO_MUCH/ : /injected/);
         if (fault === 'during-telegram' || fault === 'after-telegram') {
           assert.equal(error.creationOutcome, 'uncertain');
         }
+        if (fault === 'rejected-telegram') assert.equal(error.creationOutcome, 'definitive_rejection');
         return true;
       });
+      const attempts = async () => (await poolA.query('SELECT attempt_id, created_chat_id FROM vault_creations WHERE user_id=$1',
+        [stableUserId(signupId)])).rows;
+      // A definitive rejection cancels its attempt, so the same signup can create. An uncertain send never does.
+      if (fault === 'rejected-telegram') assert.deepEqual(await attempts(), []);
+      if (fault === 'during-telegram') {
+        const before = await attempts();
+        assert.deepEqual(before.map(attempt => attempt.created_chat_id), [null]);
+        for (const pool of [poolA, poolB]) {
+          await assert.rejects(coordinator(pool, signupId).activate({ signupId, continuationSecret: continuation }), error => {
+            assert.match(error.message, /has not been confirmed yet/);
+            assert.equal(error.code, undefined);
+            return true;
+          });
+          assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [signupId])).rows[0].status, 'RETRYABLE');
+        }
+        assert.deepEqual(await attempts(), before);
+        assert.equal(telegram.sends, sendsBefore + 1, 'a generic failure must never send again');
+        // Telegram did create it: only finding the group resolves the attempt.
+        const id = ++nextChannel;
+        groups.set(id, { id, title: `late [BG:${stableUserId(signupId)}]`, className: 'Channel', creator: true, megagroup: true, forum: true });
+      }
       const afterFailure = await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [signupId]);
       assert.equal(afterFailure.rows[0].status, fault === 'after-active' ? 'ACTIVE' : 'RETRYABLE');
       // A failed attempt releases its reservation. A link that was already committed stays.
@@ -295,6 +335,7 @@ async function main() {
         })()
         : await coordinator(poolB, signupId).activate({ signupId, continuationSecret: continuation });
       assert.equal(recovered.status, 'ACTIVE');
+      assert.equal(telegram.sends, sendsBefore + (fault === 'rejected-telegram' ? 2 : 1), `${fault}: sends`);
       await assertDurable(signupId, { sessions: fault === 'after-active' ? 0 : 1 });
       if (fault === 'after-active') {
         assert.equal((await statusForUser(poolB, stableUserId(signupId))).email_verified, true,
@@ -356,6 +397,25 @@ async function main() {
     assert.equal(one.user_id, two.user_id);
     await assertDurable(concurrentId);
     assert.equal(counters.get(concurrentId).sessions, 1);
+
+    // Another process deletes the account after `assign` and before the durability read. The vault row still exists, but it
+    // is not the vault of a live account.
+    const deletedId = 'psu_deleted_vault';
+    await seed(deletedId);
+    activeFaults.set(deletedId, 'deleted');
+    const sendsBeforeDelete = telegram.sends;
+    for (const code of ['AUTH_VAULT_DURABILITY_FAILED', 'SESSION_INVALID']) {
+      await assert.rejects(coordinator(poolA, deletedId).activate({ signupId: deletedId, continuationSecret: continuation }),
+        error => error?.code === code, `a deleted account must fail with ${code}`);
+      assert.equal(activeFaults.has(deletedId), false);
+      assert.equal((await poolA.query("SELECT state FROM auth_provisioning_ledger WHERE signup_id=$1 AND step='vault'",
+        [deletedId])).rows[0].state, 'RETRYABLE', 'a deleted account is never DONE');
+      assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [deletedId])).rows[0].status, 'RETRYABLE');
+    }
+    assert.equal((await poolA.query('SELECT 1 FROM vaults WHERE user_id=$1', [stableUserId(deletedId)])).rowCount, 1);
+    assert.equal((await poolA.query('SELECT 1 FROM auth_sessions WHERE user_id=$1', [stableUserId(deletedId)])).rowCount, 0);
+    assert.equal(await installationRow(`install_${deletedId}`), null);
+    assert.equal(telegram.sends, sendsBeforeDelete + 1);
 
     const ownerId = 'psu_install_owner';
     const rejectedId = 'psu_install_conflict';
@@ -446,6 +506,7 @@ async function main() {
     assert.equal((await poolA.query('SELECT 1 FROM pg_stat_activity WHERE pid=$1', [lockPid])).rowCount, 1);
     await assertDurable(usernameId);
     assert.deepEqual((await poolA.query('SELECT state_key FROM runtime_compat_state')).rows, []);
+    assert.equal(otherRenewals, 0, 'the activation renews only with the connection that holds its lock');
     console.log('signup activation PostgreSQL fault injection: PASS');
   } finally {
     Module._load = originalLoad;

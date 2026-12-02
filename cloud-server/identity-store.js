@@ -7,8 +7,12 @@ const { encryptionCallbacks, providerProfile } = require('./postgres-control-pla
 const { createIdentityInstallations } = require('./identity-installations');
 const { createIdentitySessions } = require('./identity-sessions');
 const { createIdentityTransactions } = require('./identity-transaction');
+const { createIdentityVaults } = require('./identity-vaults');
 
 const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
+
+// How the JSON file and the legacy snapshots name the vault of a user.
+const VAULT_FIELDS = ['storageChatId', 'storageChatTitle', 'storageCreatedAt'];
 
 const virtualFiles = new WeakMap();
 const userIdKey = user => String(user?.id || '');
@@ -27,6 +31,23 @@ function indexUsers(users, keyFor) {
     // Retain the lazy lookup for legacy records whose fields cannot be coerced.
     return null;
   }
+}
+
+// Only `vaults` decides the chat of an account. The process never loads a copy that a later save could write back.
+function withoutVaults(auth) {
+  return {
+    ...auth,
+    users: auth.users.map(user => Object.fromEntries(Object.entries(user).filter(([name]) => !VAULT_FIELDS.includes(name)))),
+  };
+}
+
+// Call this before a save changes anything.
+function assertWithoutVaults(auth) {
+  const users = Array.isArray(auth?.users) ? auth.users : [];
+  if (!users.some(user => VAULT_FIELDS.some(name => user?.[name] != null))) return;
+  throw Object.assign(new Error('Refusing to save a vault outside its PostgreSQL authority.'), {
+    code: 'LEGACY_VAULT_WRITE_BLOCKED',
+  });
 }
 
 class IdentitySnapshot {
@@ -93,10 +114,17 @@ function virtualIdentity(fsModule, file) {
   return virtualFiles.get(fsModule)?.get(path.resolve(file))?.();
 }
 
-function createPostgresSessionPort({ pool, flush }) {
+// Whether `file` is the `.tmp` of accounts that are virtual. Their path was resolved when the layer was installed.
+function isVirtualSave(fsModule, file) {
+  const resolved = path.resolve(String(file));
+  return resolved.endsWith('.tmp') && virtualFiles.get(fsModule)?.has(resolved.slice(0, -'.tmp'.length)) === true;
+}
+
+function createPostgresSessionPort({ pool, flush, vaultCreationOpen }) {
   const transactions = createIdentityTransactions({ pool });
   const sessions = createIdentitySessions({ pool, transactions });
   const { owner, list, reserve, renew, release } = createIdentityInstallations({ pool, transactions });
+  const vaults = createIdentityVaults({ pool, transactions, creationOpen: vaultCreationOpen });
   // Legacy user creation must be durable before the command can acquire a client.
   async function flushed() {
     try {
@@ -143,6 +171,9 @@ function createPostgresSessionPort({ pool, flush }) {
       linkNewAccount: afterFlush(sessions.linkNewAccount),
       unlink: afterFlush(sessions.unlink),
     }),
+    // The caller waits for `flush` once, before Telegram. `assign` must not wait: the group may already exist, and an
+    // unrelated legacy failure must not prevent saving it.
+    vaults: Object.freeze({ ...vaults, flush: flushed }),
   });
 }
 
@@ -202,5 +233,6 @@ function createPostgresProviderWriter(cryptoConfig, initialAuth) {
 }
 
 module.exports = {
-  IdentitySnapshot, installVirtualIdentity, virtualIdentity, createPostgresProviderWriter, createPostgresSessionPort,
+  IdentitySnapshot, assertWithoutVaults, createPostgresProviderWriter, createPostgresSessionPort, installVirtualIdentity, isVirtualSave,
+  virtualIdentity, withoutVaults,
 };

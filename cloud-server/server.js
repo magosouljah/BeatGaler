@@ -119,7 +119,6 @@ async function start() {
     guards: guardContext,
     sessions,
     writeIdentityProviders: cutover.writeIdentityProviders,
-    writeIdentityVault: cutover.writeIdentityVault,
   });
   const catalogEnv = getRuntimeEnv();
   const catalogContext = Object.freeze({ pool, externalWaitPool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });
@@ -127,8 +126,7 @@ async function start() {
     ctx: catalogContext, env: catalogEnv, cutover,
     onGatewayConfigured: (runtime) => { catalogGatewayRuntime = runtime; },
   });
-  const { assertVaultRebindAllowedIfConfigured } = require('./catalog-boot');
-  prepareCloudCatalog(catalogServices, input => assertVaultRebindAllowedIfConfigured(catalogServices.authority, input));
+  prepareCloudCatalog(catalogServices);
   // T25: INDEX retirado del runtime. PostgreSQL es la única autoridad del catálogo; el arranque ya no fija, recupera ni publica INDEX
   // (los mensajes INDEX históricos permanecen intactos en Telegram, solo como archivo).
   accessGrants.configure({ pool, authRuntime: cutover.runtime });
@@ -284,7 +282,7 @@ async function start() {
   installDurableAuthAbuseControls(guardContext, { pool, runtime: accountLifecycle, env: getRuntimeEnv() });
   installAuthAbuseControls(guardContext, { express, env: getRuntimeEnv() });
   installProductiveTempAuthBoundary(guardContext);
-  console.log(`[control-plane] authority=${cutover.authority} installations=${sessions.json ? "json-dev" : "postgres"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
+  console.log(`[control-plane] authority=${cutover.authority} installations=${sessions.json ? "json-dev" : "postgres"} vault-creation=${sessions.json ? "json-dev" : cutover.vaultCreationOpen ? "open" : "closed"} direct-capabilities=${pool ? "postgres" : "process-local-dev"} pending-signup=${pendingSignupEnabled ? 'configured' : 'disabled'}`);
 
   singleCloudGuard?.assertHeld();
   if (singleCloudGuard && stopping) return;

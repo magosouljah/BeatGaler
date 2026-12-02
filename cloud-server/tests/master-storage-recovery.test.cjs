@@ -137,6 +137,7 @@ test('Storage assignment validates a stored vault locally and never replaces an 
     return Number(value);
   });
   const unexpected = t.mock.fn(() => { throw new Error('Unexpected storage operation'); });
+  const stored = { usr_valid: { telegram_chat_id: '-100123' }, usr_invalid: { telegram_chat_id: 'malformed' } };
   const lifecycle = createUserStorageLifecycle({
     validateStoredChatId,
     createPrivateUserStorageGroup: unexpected,
@@ -145,18 +146,13 @@ test('Storage assignment validates a stored vault locally and never replaces an 
     masterStorageReady: unexpected,
     managerBotUsername: 'FakeManagerBot',
     storageGroupLimit: 5,
-    getProvisionedStorageCount: unexpected,
-    saveAuthData: unexpected,
-    clearStorageBindingsForUser: unexpected,
-    rebindStorageBindingsForUser: unexpected,
+    vaults: { read: async id => stored[id], flush: unexpected, begin: unexpected, assign: unexpected, cancel: unexpected },
     ensureEmptyIndexForStorage: unexpected,
   });
-  const validUser = { id: 'usr_valid', storageChatId: '-100123' };
-  const invalidUser = { id: 'usr_invalid', storageChatId: 'malformed' };
 
-  assert.equal(await lifecycle.ensureAssigned(validUser), validUser);
-  await assert.rejects(() => lifecycle.ensureAssigned(invalidUser), error => error === invalid);
-  assert.deepEqual(validateStoredChatId.mock.calls.map(call => call.arguments), [['-100123'], ['malformed']]);
-  assert.equal(invalidUser.storageChatId, 'malformed');
+  assert.equal(await lifecycle.ensureAssigned({ id: 'usr_valid' }), stored.usr_valid);
+  await assert.rejects(() => lifecycle.ensureAssigned({ id: 'usr_invalid' }), error => error === invalid);
+  await assert.rejects(() => lifecycle.ensureAssigned({ id: 'usr_valid' }, { vault: stored.usr_invalid }), error => error === invalid);
+  assert.deepEqual(validateStoredChatId.mock.calls.map(call => call.arguments), [['-100123'], ['malformed'], ['malformed']]);
   assert.equal(unexpected.mock.callCount(), 0);
 });

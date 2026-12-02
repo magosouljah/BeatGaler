@@ -8,7 +8,8 @@ function createPlanMeHandler({ getUser, resolveUserPlan }) {
   };
 }
 
-async function accountPublicPayload(user, token, { resolveUserPlan, userProvider }) {
+// `vault` is what the authority returned for this request, or null.
+async function accountPublicPayload(user, token, { vault, resolveUserPlan, userProvider }) {
   const plan = await resolveUserPlan(user);
   const google = userProvider(user, 'google');
   const x = userProvider(user, 'x');
@@ -21,7 +22,7 @@ async function accountPublicPayload(user, token, { resolveUserPlan, userProvider
       username_source: user.usernameSource || 'beatgaler',
       official_username: user.usernameSource === 'x',
       email: user.email || null,
-      storage_ready: !!user.storageChatId,
+      storage_ready: !!vault,
       has_password: !!user.passwordHash,
       mfa_enabled: !!user.mfaSecret,
       plan,
@@ -33,12 +34,14 @@ async function accountPublicPayload(user, token, { resolveUserPlan, userProvider
   };
 }
 
-function createAccountHandler({ getUser, bearerToken, resolveUserPlan, userProvider, syncIdentity = async () => {} }) {
+function createAccountHandler({ getUser, getVault, bearerToken, resolveUserPlan, userProvider, syncIdentity = async () => {} }) {
   return async (req, res) => {
     const user = getUser(req);
     if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
     await syncIdentity(user).catch(() => false);
-    return res.json(await accountPublicPayload(user, bearerToken(req), { resolveUserPlan, userProvider }));
+    return res.json(await accountPublicPayload(user, bearerToken(req), {
+      vault: getVault(req), resolveUserPlan, userProvider,
+    }));
   };
 }
 

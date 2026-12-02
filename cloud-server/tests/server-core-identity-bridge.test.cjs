@@ -52,21 +52,46 @@ test('sin argumentos falla con AUTH_BRIDGE_CORE_INCOMPLETE', () => {
 
 test('ensureStorage entrega al núcleo la comprobación previa a crear el grupo', async () => {
   const core = completeCore();
-  const user = { id: 'u1', username: 'abc', storageChatId: '7' };
+  const user = { id: 'u1', username: 'abc' };
   core.beatGalerUsersById.set('u1', user);
   const calls = [];
-  core.ensureUserStorage = async (...args) => { calls.push(args); };
-  const options = { beforeCreate() {} };
-  await createIdentityBridge(core).ensureStorage('u1', options);
+  const vault = { telegram_chat_id: '-1001' };
+  core.ensureUserStorage = async (...args) => { calls.push(args); return vault; };
+  const options = { vault: null, beforeCreate() {} };
+  assert.equal(await createIdentityBridge(core).ensureStorage('u1', options), vault);
   assert.deepEqual(calls, [[user, options]]);
+});
+
+test('ninguna adopción ni estado del puente lleva el vault a la memoria o a un guardado', async () => {
+  const stale = { storageChatId: '-1009', storageChatTitle: 'Antiguo', storageCreatedAt: 9 };
+  const identity = { id: 'u1', username: 'alpha#0001', email: 'a@example.test', passwordHash: 'hash', passwordSalt: 'salt' };
+  for (const [name, existing] of [
+    ['adoptIdentityUser', false], ['adoptIdentityUser', true], ['adoptOrCreatePasswordUser', false],
+    ['adoptOrCreatePasswordUser', true], ['adoptAuthoritativeUser', false], ['adoptAuthoritativeUser', true],
+  ]) {
+    const core = completeCore();
+    core.normalizeEmail = value => value;
+    if (existing) {
+      const user = { ...identity };
+      core.beatGalerUsers.set(user.username, user);
+      core.beatGalerUsersById.set(user.id, user);
+    }
+    const saved = [];
+    core.saveAuthData = () => { saved.push(structuredClone([...core.beatGalerUsersById.values()])); };
+    const bridge = createIdentityBridge(core);
+    const result = await bridge[name]({ ...identity, ...stale });
+    for (const value of [core.beatGalerUsersById.get('u1'), core.beatGalerUsers.get('alpha#0001'), result, bridge.userState('u1'), ...saved.flat()]) {
+      assert.deepEqual(Object.keys(value).filter(key => key.startsWith('storage')), [], `${name} ${existing}`);
+    }
+  }
 });
 
 test('el puente opera sobre los Map entregados (referencias vivas)', () => {
   const core = completeCore();
-  const user = { id: 'u1', username: 'abc', storageChatId: '7' };
+  const user = { id: 'u1', username: 'abc' };
   core.beatGalerUsers.set('abc', user);
   core.beatGalerUsersById.set('u1', user);
   const bridge = createIdentityBridge(core);
   assert.equal(bridge.userIdByUsername('ABC'), 'u1');
-  assert.equal(bridge.userState('u1').storageReady, true);
+  assert.equal(bridge.userState('u1').username, 'abc');
 });
