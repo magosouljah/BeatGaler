@@ -90,7 +90,8 @@ test('X111: tras reiniciar (mismo directorio o host nuevo) la cuenta borrada sig
       const restarted = await start(dir, { worker });
       const old = await restarted.request('session', { headers: bearer(token), body: { beatgalerUserId: account.installation } });
       assert.equal(old.status, 401, old.text);
-      assert.deepEqual(old.cookies, []);
+      // Web (X125): un 401 solo puede BORRAR cookies (valor vacío y Max-Age=0); nunca emitir una sesión.
+      assert.deepEqual(old.cookies.filter(cookie => !/^[^=]+=;.*Max-Age=0/.test(cookie)), [], 'el 401 no emite cookies con valor');
       await assertBehavesDeleted(restarted, context, account, dir);
       await restarted.stop();
     }
