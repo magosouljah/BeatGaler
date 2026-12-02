@@ -293,7 +293,7 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
           }
           // El cupo es compartido con los logins previos: solo importa el orden.
           const accepted = statuses.filter(code => code === 202).length;
-          assert.ok(accepted >= 4 && accepted <= 10, String(statuses));
+          assert.ok(accepted >= 5 && accepted <= 9, String(statuses));
           assert.deepEqual(statuses, [403, ...Array(accepted).fill(202), ...Array(13 - accepted).fill(429)]);
           // La decoración de sesión ya precede al alta y no altera la respuesta pendiente.
           assert.deepEqual(decoratedRoutes.slice(0, 1), ['/auth/login']);

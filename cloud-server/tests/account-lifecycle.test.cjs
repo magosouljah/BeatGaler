@@ -516,6 +516,51 @@ async function main() {
     assert.equal(first.res.statusCode, 503, 'the earlier reset was superseded');
     assert.deepEqual([await signs('race-second'), await signs('race-first'), await signs('race-old')], [true, false, false]);
     assert.ok(stored());
+
+    // X131 (main 88122fb): an email change confirmed while the reset revokes sessions makes the reset link stale.
+    const writeAccounts = (email, token) => fs.writeFileSync(path.join(raceDir, 'accounts-data.json'), JSON.stringify({
+      users: [{ ...raceUser, email }],
+      sessions: { [sha256(token)]: { userId: raceUserId, createdAt: clock - 1, expiresAt: clock + 100000 } },
+    }));
+    writeAccounts(raceUser.email, 'race-live-one');
+    const moved = await reset('race-moved');
+    const movedGate = await nextGate();
+    writeAccounts('moved@example.com', 'race-live-one');
+    movedGate.resolve(1);
+    await moved.done;
+    assert.equal(moved.res.statusCode, 503, 'the reset belonged to the previous email');
+    assert.deepEqual([await signs('race-second'), await signs('race-moved')], [true, false]);
+
+    // Reauthentication (main 88122fb): a reset or a sign-out finished while hashing denies the grant.
+    // The KDF itself is held (crypto.scrypt), after the password to compare was read: as when it is slow.
+    const originalScrypt = crypto.scrypt;
+    const reauthDuring = async (token, during) => {
+      writeAccounts('moved@example.com', token);
+      const held = Promise.withResolvers();
+      const reached = Promise.withResolvers();
+      const res = makeRes();
+      const request = await resolveRequest(req({ token, body: { password: 'race-second' } }), { dataDir: raceDir, now: () => clock });
+      crypto.scrypt = (...args) => { crypto.scrypt = originalScrypt; reached.resolve(); held.promise.then(() => originalScrypt(...args)); };
+      const reauth = raceRuntime.api.session.reauthenticate(request, res);
+      await reached.promise;
+      const after = await during();
+      held.resolve();
+      await reauth;
+      await after?.();
+      return res;
+    };
+    const quiet = await reauthDuring('race-live-two', async () => {});
+    assert.equal(quiet.statusCode, 200, 'nothing changed: the grant is issued');
+    const signedOutMeanwhile = await reauthDuring('race-live-three', async () => { signedOut.add(sha256('race-live-three')); });
+    assert.deepEqual([signedOutMeanwhile.statusCode, signedOutMeanwhile.body.code], [401, 'SESSION_REQUIRED']);
+    const resetMeanwhile = await reauthDuring('race-live-four', async () => {
+      await raceRuntime.api.password.requestPasswordReset(req({ body: { email: 'moved@example.com' } }), makeRes());
+      const res = makeRes();
+      const done = raceRuntime.api.password.completePasswordReset(req({ body: { token: mailed.pop(), newPassword: 'race-latest' } }), res);
+      const gate = await nextGate(); // The reset is pending: only its password is current.
+      return async () => { gate.resolve(1); await done; assert.equal(res.statusCode, 200); };
+    });
+    assert.deepEqual([resetMeanwhile.statusCode, resetMeanwhile.body.code], [401, 'REAUTH_FAILED'], 'the verified password is no longer current');
     passwordKdf.setPasswordAuthorityResolver(null);
     fs.rmSync(raceDir, { recursive: true, force: true });
   }

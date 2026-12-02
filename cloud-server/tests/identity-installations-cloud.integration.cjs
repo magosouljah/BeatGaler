@@ -189,7 +189,8 @@ test('OAuth nuevo reserva entre procesos: ni un login ni otro OAuth ni un alta c
     assert.equal(json(await rival.callback(), 403).error, busy);
     assert.equal(json(await rival.poll(), 403).error, 'This BeatGaler installation changed ownership during sign-in. Start again.');
     assert.equal(json(await signup.verify(), 409).code, 'INSTALLATION_CLAIM_BUSY');
-    assert.equal(await signup.state(pool), 'RETRYABLE');
+    // H9 (main 88122fb): la reserva se rechaza antes de reclamar el alta, que sigue en VERIFIED y se puede reintentar.
+    assert.equal(await signup.state(pool), 'VERIFIED');
     for (const email of [rival.email, signup.email]) assert.deepEqual(await usersWithEmail(pool, email), []);
     assert.equal((await row(pool, 'reserve-installation')).reserved_by, winner.token, 'nadie libera la reserva ajena');
 

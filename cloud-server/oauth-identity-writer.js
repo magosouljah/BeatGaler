@@ -3,6 +3,8 @@
 const crypto = require("node:crypto");
 const { createIdentityClaim } = require("./identity-claims");
 
+const MAX_USERNAME_ATTEMPTS = 20;
+
 function createOAuthIdentityWriter({
   withIdentityClaim = createIdentityClaim({}), sessions, beatGalerUsers, beatGalerUsersById,
   normalizeEmail, findUserByProvider, uniqueUsername, normalizeBeatGalerUsername, ensurePlanState, setUserUsername,
@@ -21,9 +23,15 @@ function createOAuthIdentityWriter({
         user = findUserByProvider(provider, identity.id);
         if (!user) {
           const preferred = provider === "x" ? identity.username : (identity.email ? identity.email.split("@")[0] : identity.name);
-          const username = provider === "x" && identity.username ? normalizeBeatGalerUsername(identity.username) : uniqueUsername(preferred, provider);
           const id = `usr_${crypto.randomBytes(12).toString("hex")}`;
-          if (!(await claim.usernameAvailable(username, id))) throw new Error("This username belongs to another BeatGaler account.");
+          let username = provider === "x" && identity.username ? normalizeBeatGalerUsername(identity.username) : null;
+          if (username && !(await claim.usernameAvailable(username, id))) throw new Error("This username belongs to another BeatGaler account.");
+          // As in `main`: a generated name may be taken in PostgreSQL; try up to 20.
+          for (let attempt = 0; !username; attempt += 1) {
+            if (attempt === MAX_USERNAME_ATTEMPTS) throw new Error("Could not allocate a BeatGaler username. Try another name.");
+            const candidate = uniqueUsername(preferred, provider);
+            if (await claim.usernameAvailable(candidate, id)) username = candidate;
+          }
           if (normalizedEmail && !(await claim.emailAvailable(normalizedEmail, id))) throw new Error("That email is already attached to a BeatGaler account.");
           user = {
             id,

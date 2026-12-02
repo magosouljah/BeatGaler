@@ -1,8 +1,9 @@
 'use strict';
 
-// N3: activation holds one client across external waits. Installation writes have short native transactions.
-// Leave space for ordinary queries and the signup begin lock. The save queue has its own pool.
-const CLIENTS_OUTSIDE = 3;
+// N3: activation holds one client across external waits. Installation writes have short native transactions. The save
+// queue has its own pool. Four clients always stay outside, as in `main`: the identity turn's (identity-claims.js), the
+// new signups' (one at a time, pending-signup-service.js) and at least two for everything else.
+const CLIENTS_OUTSIDE = 4;
 // What one account or signup may hold at once: nobody can use up the limit alone.
 const UNITS_PER_OWNER = 2;
 
@@ -37,18 +38,4 @@ function createPoolReservations({ max = 10 } = {}) {
   return Object.freeze({ capacity, reserve, used: () => used });
 }
 
-function reserveInstallationWork(reservations, userId, isNew) {
-  if (!isNew || !reservations) return () => {};
-  const release = reservations.reserve(userId);
-  if (!release) throw poolLimitError();
-  return release;
-}
-
-function rejectInstallationWork(res, error) {
-  if (error?.code !== "POOL_RESERVATION_LIMIT") return false;
-  res.setHeader("Retry-After", "1");
-  res.status(503).json({ error: error.message, code: error.code });
-  return true;
-}
-
-module.exports = { reserveInstallationWork, rejectInstallationWork, createPoolReservations, poolLimitError, UNITS_PER_OWNER };
+module.exports = { createPoolReservations, poolLimitError, UNITS_PER_OWNER };

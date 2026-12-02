@@ -58,7 +58,7 @@ installRuntimeOperability(guardContext, { env: getRuntimeEnv() });
 installSecurityHeaders(guardContext);
 installLegacyMediaUploadDisable(guardContext);
 
-async function start() {
+async function start(boot) {
   assertProductionStateDir(getRuntimeEnv());
   const pgConfig = postgresConfig(getRuntimeEnv());
   let pool = null;
@@ -85,6 +85,7 @@ async function start() {
       await catalogGatewayRuntime?.close?.();
       await Promise.all([lifecycleRuntime.stop(), reconciliationRuntime.stop()]);
     } });
+    boot.closePools = closePostgres;
   }
   configureRuntimeDependencies({ pool, postgresRequired: pgConfig.enabled });
   directPersistentAssignments.configure({ pool, externalWaitPool });
@@ -110,7 +111,6 @@ async function start() {
     }
   }
   const reservations = pool ? require('./pool-reservations').createPoolReservations({ max: pgConfig.max }) : null;
-  guardContext.entries.poolReservations = reservations;
   const cutover = await prepareControlPlaneCutover({
     pool, env: getRuntimeEnv(), createQueuePool: () => {
       queuePool = createQueuePool(getRuntimeEnv());
@@ -299,6 +299,7 @@ async function start() {
 
   singleCloudGuard?.assertHeld();
   if (singleCloudGuard && stopping) return;
+  boot.serving = true;
   // Keep this literal require: regression tooling verifies contained core boot order.
   const { listenCloudServer, __beatgalerAuthBridge } = require("./server-core");
   authBridge = __beatgalerAuthBridge;
@@ -323,7 +324,10 @@ async function start() {
   emailChangeNoticeWorker?.start?.();
 }
 
-start().catch((error) => {
+const boot = { serving: false, closePools: null };
+start(boot).catch(async (error) => {
   console.error("[control-plane] startup failed; cloud-server will not start:", error?.message || String(error));
   process.exitCode = 1;
+  // As in `main`: until the core may answer requests, a failed start closes its pools; afterwards the usual shutdown does.
+  if (!boot.serving) await boot.closePools?.().catch(() => {});
 });

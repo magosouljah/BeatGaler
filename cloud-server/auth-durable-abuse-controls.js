@@ -1,5 +1,6 @@
 'use strict';
 
+const express = require('express');
 const { requiredEnv } = require('./runtime-env');
 const crypto = require('node:crypto');
 const { signupInput } = require('./pending-signup-boundary');
@@ -18,6 +19,8 @@ const SEND_ROUTES = new Set([
 // quota by email, which only stops new messages: the owner already has the ones that used it up, and they still work.
 const ANONYMOUS_EMAIL_ROUTES = new Set(['/auth/register', '/auth/password/reset/request', '/auth/email/verification/request']);
 const SIGNUP_ROUTES = new Set(['/auth/signup/verify', '/auth/signup/resend', '/auth/signup/status']);
+// The same parser and limit as the routes' own (account-lifecycle.js, server-core.js).
+const parseBody = express.json({ limit: '256kb' });
 
 const PROTECTED_ROUTES = new Set([
   '/auth/login',
@@ -238,7 +241,12 @@ function wrapDurableAuthAbusePost(routePath, handlers) {
   const pathName = String(routePath || '');
   if (!PROTECTED_ROUTES.has(pathName)) return next(routePath, ...handlers);
   return next(routePath, function enforceDurableAuthAbuse(req, res, next) {
-    return controls.middlewareFor(pathName, req, res, next);
+    // The signup routes answer their own body errors (X139) and read the signup from its cookie.
+    if (req._body || SIGNUP_ROUTES.has(pathName)) return controls.middlewareFor(pathName, req, res, next);
+    // Routes registered before the app-wide parser (account lifecycle, email change) parse their body after this guard,
+    // and N4 needs its email. Parse it here as they do; their parser then skips it. A body that cannot be parsed still
+    // counts by address before its error goes on (N4).
+    return parseBody(req, res, error => controls.middlewareFor(pathName, req, res, error ? () => next(error) : next));
   }, ...handlers);
 }
 

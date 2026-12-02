@@ -721,8 +721,9 @@ function createAccountLifecycleRuntime({
     pendingResets.set(userId, credential);
     try {
       await revokeUserSessions(userId, 'password_reset');
-      // X131: meanwhile a later reset may have replaced this one, or the account may have been deleted.
-      if (pendingResets.get(userId) !== credential || deletedUserIds.has(userId)) throw new Error('Password reset superseded.');
+      // X131: meanwhile a later reset may have replaced this one, or the account may have been deleted or changed email.
+      if (pendingResets.get(userId) !== credential || deletedUserIds.has(userId)
+        || sha256(normalizeEmail(userById(userId)?.email)) !== record.email_hash) throw new Error('Password reset superseded.');
       savePasswordOverride(userId, credential);
     } catch {
       return res.status(503).json({ error: 'Password reset could not safely revoke active sessions.', code: 'DIRECT_CAPABILITY_REVOKE_FAILED' });
@@ -742,7 +743,16 @@ function createAccountLifecycleRuntime({
     const mfaCode = String(req?.body?.mfaCode || req?.body?.recoveryCode || '');
     const hasPassword = Boolean(info.user?.passwordHash || passwordOverrideForUser(info.userId));
     if (!hasPassword) return res.status(409).json({ error: 'This account needs provider reauthentication before sensitive actions.', code: 'PROVIDER_REAUTH_REQUIRED' });
-    if (!(await verifyUserPassword(info.user, password))) return res.status(401).json({ error: 'Reauthentication failed.', code: 'REAUTH_FAILED' });
+    const { passwordHash: verifiedHash } = passwordKdf.currentCredential(info.user);
+    const verified = await verifyUserPassword(info.user, password);
+    // The password or the session may have changed while hashing. No await from here to the grant.
+    const live = sessionInfoFromRequest(req);
+    if (!live || sessions.rejects?.(live.sessionHash, live.userId) !== false) {
+      return res.status(401).json({ error: 'Session expired. Sign in again.', code: 'SESSION_REQUIRED' });
+    }
+    if (!verified || passwordKdf.currentCredential(info.user).passwordHash !== verifiedHash) {
+      return res.status(401).json({ error: 'Reauthentication failed.', code: 'REAUTH_FAILED' });
+    }
     const second = verifySecondFactor(info.user, mfaCode, { consumeRecovery: true });
     if (!second.ok) return res.status(401).json({ error: 'Reauthentication failed.', code: 'REAUTH_FAILED' });
     const grant = issueReauth(info.userId, info.sessionHash, info.user.mfaSecret ? `password+${second.method}` : 'password');
