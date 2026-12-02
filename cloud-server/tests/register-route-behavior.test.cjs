@@ -20,7 +20,7 @@ const NEW_EMAIL = 'newbie@example.test';
 const registerBody = { email: NEW_EMAIL, username: 'newbie', password: 'Sup3r-secret-pass!1', beatgalerUserId: 'register-route-installation' };
 
 async function shot(send, headers) {
-  const response = await send('POST', '/auth/register', { headers, body: registerBody });
+  const response = await send('POST', '/auth/register', { rawWeb: true, headers, body: registerBody });
   let body = null;
   try { body = JSON.parse(response.data); } catch { /* cuerpo no JSON */ }
   return { status: response.status, body, setCookie: response.headers['set-cookie'] || null };
@@ -52,7 +52,7 @@ async function childServerJs(mode) {
   await withCloud(async (_app, send) => {
     const web = { 'x-beatgaler-client': 'web', origin: 'http://127.0.0.1' };
     out.desktop = await shot(send, {});
-    if (mode === 'fake') out.web = await shot(send, web);
+    out.web = await shot(send, web);
     out.emails = readUsers(stateDir).map(user => user.email);
   }, { prepare });
   return out;
@@ -141,8 +141,10 @@ if (process.argv[2] === '--child') {
 } else {
   test('(1) server.js con alta pendiente apagada: 503 estable y ninguna cuenta nueva', () => {
     const r = runChild('flag0');
-    assert.equal(r.desktop.status, 503);
-    assert.equal(r.desktop.body.code, 'AUTH_SERVICE_UNAVAILABLE');
+    assert.equal(r.desktop.status, 403);
+    assert.equal(r.desktop.body.code, 'WEB_CLIENT_REQUIRED');
+    assert.equal(r.web.status, 503);
+    assert.equal(r.web.body.code, 'AUTH_SERVICE_UNAVAILABLE');
     assert.equal(r.desktop.body.token, undefined);
     assert.equal(r.desktop.setCookie, null);
     assert.deepEqual(r.emails, ['smoke@example.test'], 'solo el usuario sembrado: el registro no escribe cuentas');
@@ -151,8 +153,8 @@ if (process.argv[2] === '--child') {
   test('(2) server.js con servicio de alta pendiente falso: 202 sin token ni cookie de sesion', () => {
     const r = runChild('fake');
     assert.deepEqual(r.beginInput, { email: NEW_EMAIL, usernameBase: 'newbie', hasPassword: true }, 'el alta pendiente sustituye al handler clasico');
-    assert.equal(r.desktop.status, 202);
-    assert.equal(r.desktop.body.signup_pending, true);
+    assert.equal(r.desktop.status, 403);
+    assert.equal(r.desktop.body.code, 'WEB_CLIENT_REQUIRED');
     for (const key of ['token', 'csrf_token', 'user', 'account_created']) assert.equal(r.desktop.body[key], undefined, key);
     assert.equal(r.desktop.setCookie, null, 'escritorio: ninguna cookie');
     assert.equal(r.web.status, 202);

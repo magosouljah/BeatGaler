@@ -2,6 +2,7 @@
 
 const { requiredEnv } = require('./runtime-env');
 const { publicRegistrationOpen } = require('./auth-public-registration-hardening');
+const { MAX_NEW_INSTALLATION_ID_LENGTH, isStorableText } = require('./postgres-storable');
 const SIGNUP_COOKIE = '__Host-beatgaler_signup';
 
 function webSignupRequest(req) {
@@ -54,11 +55,16 @@ function statusForError(error) {
   if (code === 'EMAIL_INVALID' || code === 'USERNAME_BASE_INVALID' || code === 'PASSWORD_POLICY'
     || code === 'SIGNUP_CONTINUATION_INVALID' || code === 'SIGNUP_CHALLENGE_INVALID' || code === 'SIGNUP_CODE_FORMAT_INVALID'
     || code === 'SIGNUP_CHALLENGE_EXPIRED' || code === 'SIGNUP_NOT_ACTIVE' || code === 'SIGNUP_RESEND_NOT_ALLOWED'
-    || code === 'INSTALLATION_REQUIRED') return 400;
+    || code === 'INSTALLATION_REQUIRED' || code === 'INSTALLATION_ID_INVALID' || code === 'INSTALLATION_INVALID') return 400;
   if (code === 'INSTALLATION_CONFLICT' || code === 'INSTALLATION_CLAIM_BUSY'
-    || code === 'ACCOUNT_ACTIVATION_PENDING' || code === 'SIGNUP_ACTIVATION_PENDING') return 409;
+    || code === 'ACCOUNT_ACTIVATION_PENDING' || code === 'SIGNUP_ACTIVATION_PENDING' || code === 'SIGNUP_NOT_VERIFIED'
+    || code === 'EMAIL_CONFLICT_DURING_ACTIVATION' || code === 'AUTH_BRIDGE_EMAIL_CONFLICT') return 409;
   if (code === 'SIGNUP_EXPIRED') return 410;
   return 503;
+}
+
+function setRetryAfter(res, error) {
+  if (Number(error?.retryAfterMs) > 0) res.setHeader('Retry-After', String(Math.max(1, Math.ceil(Number(error.retryAfterMs) / 1000))));
 }
 
 function publicError(error) {
@@ -78,6 +84,7 @@ function publicError(error) {
     ['SIGNUP_EXPIRED', 'This signup expired. Start again.'],
     ['SIGNUP_NOT_ACTIVE', 'This signup is no longer active.'],
     ['INSTALLATION_REQUIRED', 'A BeatGaler installation id is required to finish signup.'],
+    ['INSTALLATION_INVALID', 'installationId is invalid.'],
     ['INSTALLATION_CONFLICT', 'This BeatGaler installation already belongs to another account.'],
     ['INSTALLATION_CLAIM_BUSY', 'This BeatGaler installation is already being claimed. Try again.'],
     ['ACCOUNT_ACTIVATION_PENDING', 'Account setup is still being completed.'],
@@ -128,12 +135,29 @@ function installPendingSignupBoundary(ctx, {
 
   async function register(req, res) {
     if (!registrationAllowed(res) || !runtimeReady(res)) return;
+    // C1: the limits already counted this request. An email that is not text would be turned into some other text.
+    if (typeof req?.body?.email !== 'string') return res.status(400).json(publicError({ code: 'EMAIL_INVALID' }));
     try {
+      const installationId = req?.body?.beatgalerUserId ?? req?.body?.installationId ?? req?.body?.installation_id ?? null;
+      // X140: activation could not link it, after creating the account.
+      if (installationId != null && (!isStorableText(installationId) || String(installationId).trim().length > MAX_NEW_INSTALLATION_ID_LENGTH)) {
+        throw Object.assign(new Error('Installation id is too long.'), { code: 'INSTALLATION_INVALID' });
+      }
+      // Hallazgo 9: the email, name and password are checked before anything looks the email up, so an invalid request
+      // gets the same 400 whether an account has that email or not.
+      const usernameBase = req?.body?.username_base ?? req?.body?.usernameBase ?? req?.body?.username;
+      // Loaded here: pending-signup-runtime requires auth-durable-abuse-controls, which requires this module.
+      const { normalizeBase, normalizeEmail, requirePassword, validBase, validEmail } = require('./pending-signup-runtime');
+      if (!validEmail(normalizeEmail(req.body.email))) throw Object.assign(new Error('Valid email is required.'), { code: 'EMAIL_INVALID' });
+      if (!validBase(normalizeBase(usernameBase))) throw Object.assign(new Error('Invalid username base.'), { code: 'USERNAME_BASE_INVALID' });
+      requirePassword(req?.body?.password);
       const result = await service.begin({
         email: req?.body?.email,
-        usernameBase: req?.body?.username_base ?? req?.body?.usernameBase ?? req?.body?.username,
+        usernameBase,
         password: req?.body?.password,
-        installationId: req?.body?.beatgalerUserId ?? req?.body?.installationId ?? req?.body?.installation_id ?? null,
+        installationId,
+        // Its limit counted this start in the quota of messages per email (auth-durable-abuse-controls.js).
+        replaceAllowed: req.beatgalerEmailQuotaUsedUp !== true,
       });
       if (!result.created) {
         return res.status(202).json({
@@ -163,6 +187,7 @@ function installPendingSignupBoundary(ctx, {
           message: 'If this address can be used, verification instructions will be sent.',
         });
       }
+      setRetryAfter(res, error);
       return res.status(statusForError(error)).json(publicError(error));
     }
   }
@@ -190,11 +215,8 @@ function installPendingSignupBoundary(ctx, {
         ...(activationResult?.account && typeof activationResult.account === 'object' ? activationResult.account : {}),
       });
     } catch (error) {
-      const status = statusForError(error);
-      if (status === 429 && Number(error?.retryAfterMs) > 0) {
-        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(Number(error.retryAfterMs) / 1000))));
-      }
-      return res.status(status).json(publicError(error));
+      setRetryAfter(res, error);
+      return res.status(statusForError(error)).json(publicError(error));
     }
   }
 
@@ -204,11 +226,8 @@ function installPendingSignupBoundary(ctx, {
       const result = await service.resend(signupInput(req));
       return res.status(202).json({ ok: true, signup_pending: true, ...result });
     } catch (error) {
-      const status = statusForError(error);
-      if (status === 429 && Number(error?.retryAfterMs) > 0) {
-        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(Number(error.retryAfterMs) / 1000))));
-      }
-      return res.status(status).json(publicError(error));
+      setRetryAfter(res, error);
+      return res.status(statusForError(error)).json(publicError(error));
     }
   }
 
@@ -220,7 +239,8 @@ function installPendingSignupBoundary(ctx, {
       if (!result) return res.status(404).json({ error: 'Signup session was not found.', code: 'SIGNUP_NOT_FOUND' });
       // The coordinator decides whether an in-progress claim is still fresh or
       // stale enough to recover. Polling must reach it after a process crash.
-      const retryable = ['VERIFIED', 'RETRYABLE', 'ACTIVATING', 'PROVISIONING'].includes(result.status);
+      // Without proof of the mailbox, the answer keeps the verification screen, where a new code can be requested.
+      const retryable = result.verified && ['VERIFIED', 'RETRYABLE', 'ACTIVATING', 'PROVISIONING'].includes(result.status);
       const activationResult = retryable && typeof activation === 'function'
         ? await activation({ signupId, continuationSecret })
         : null;
@@ -234,6 +254,7 @@ function installPendingSignupBoundary(ctx, {
         ...(activationResult?.account && typeof activationResult.account === 'object' ? activationResult.account : {}),
       });
     } catch (error) {
+      setRetryAfter(res, error);
       return res.status(statusForError(error)).json(publicError(error));
     }
   }
@@ -246,12 +267,20 @@ function installPendingSignupBoundary(ctx, {
       // before server-core installs its app-wide express.json() middleware.
       // Parse their bodies on the routes so the verification code reaches the
       // runtime regardless of that registration order.
-      const signupJson = express.json({ limit: '256kb' });
-      const signupJsonError = (error, _req, res, _next) => res.status(error?.type === 'entity.too.large' ? 413 : 400)
-        .json({ code: 'SIGNUP_BODY_INVALID', error: 'Signup request body is invalid.' });
-      app.post('/auth/signup/verify', signupJson, (req, res) => { void verify(req, res); }, signupJsonError);
-      app.post('/auth/signup/resend', signupJson, (req, res) => { void resend(req, res); }, signupJsonError);
-      app.post('/auth/signup/status', signupJson, (req, res) => { void signupStatus(req, res); }, signupJsonError);
+      const parseSignupJson = express.json({ limit: '256kb' });
+      // X139: only the body errors this parser reports get the signup answer. Any other error, with or without a type,
+      // belongs to the app's error handler.
+      const bodyErrors = new WeakSet();
+      const signupJson = (req, res, next) => parseSignupJson(req, res, error => {
+        if (error?.status >= 400 && error.status < 500) bodyErrors.add(error);
+        next(error);
+      });
+      const signupJsonError = (error, _req, res, next) => (bodyErrors.has(error)
+        ? res.status(error.type === 'entity.too.large' ? 413 : 400).json({ code: 'SIGNUP_BODY_INVALID', error: 'Signup request body is invalid.' })
+        : next(error));
+      app.post('/auth/signup/verify', signupJson, (req, res) => verify(req, res), signupJsonError);
+      app.post('/auth/signup/resend', signupJson, (req, res) => resend(req, res), signupJsonError);
+      app.post('/auth/signup/status', signupJson, (req, res) => signupStatus(req, res), signupJsonError);
       routesInstalled = true;
     } finally {
       routesInstalling = false;
@@ -272,11 +301,11 @@ function installPendingSignupBoundary(ctx, {
       // El alta pendiente ocupa siempre el lugar del último handler (el stub 503
       // de server-core): los guardas externos (antiabuso, contención) van antes.
       const chain = handlers.slice();
-      chain[chain.lastIndexOf(lastHandler)] = (req, res) => { void register(req, res); };
+      chain[chain.lastIndexOf(lastHandler)] = (req, res) => register(req, res);
       return next(routePath, ...chain);
     }
     if (pathName === '/auth/login' && service?.loginGate) {
-      return next(routePath, (req, res, next) => { void passwordLoginGate(req, res, next); }, ...handlers);
+      return next(routePath, (req, res, next) => passwordLoginGate(req, res, next), ...handlers);
     }
     return next(routePath, ...handlers);
   };
@@ -291,6 +320,7 @@ function wrapPendingSignupPost(routePath, handlers) {
 
 module.exports = {
   wrapPendingSignupPost,
+  signupInput,
   statusForError,
   publicError,
   installPendingSignupBoundary,

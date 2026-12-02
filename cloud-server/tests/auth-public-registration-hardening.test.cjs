@@ -276,7 +276,7 @@ const passwordChecks = (async () => {
     const res = { status() { reject(new Error('unlink unexpectedly rejected')); return this; }, json() {} };
     middleware(req, res, resolve);
   });
-  assert.deepEqual(calls, [{ provider: 'x', userId: 'usr_stable', usablePassword: false }]);
+  assert.deepEqual(calls, [{ provider: 'x', userId: 'usr_stable', sessionHash: undefined, usablePassword: false }]);
 
   const loginRoutes = new Map();
   const loginApp = { post(path, ...handlers) { loginRoutes.set(path, handlers); }, get() {} };

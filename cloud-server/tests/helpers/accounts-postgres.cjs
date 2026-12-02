@@ -11,6 +11,8 @@ const { Pool } = require('pg');
 const { applyMigrations } = require('../../postgres-migrations');
 const { hashPassword } = require('../../password-kdf');
 
+const { webHeaders, webAnswer } = require('./web-client.cjs');
+
 const password = 'accounts-postgres-fixture-password';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const snapshot = sha256('accounts-postgres-test-snapshot');
@@ -131,13 +133,13 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
     assert.ok(Number.isInteger(port) && port > 0, `Cloud ${name} no llegó a listen.\n${child.output()}`);
     const { stateDir } = child;
 
-    async function request(route, { method = 'POST', body = {}, headers = {} } = {}) {
+    async function request(route, { method = 'POST', body = {}, headers = {}, signal = AbortSignal.timeout(15_000) } = {}) {
       const res = await fetch(`http://127.0.0.1:${port}/auth/${route}`, {
-        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
-        headers: { 'content-type': 'application/json', ...headers },
+        method, redirect: 'error', signal,
+        headers: webHeaders('/auth/' + route, { 'content-type': 'application/json', ...headers }, body),
         ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
       });
-      return { status: res.status, cookies: res.headers.getSetCookie(), type: res.headers.get('content-type'), text: await res.text() };
+      return { path: '/auth/' + route, status: res.status, cookies: res.headers.getSetCookie(), type: res.headers.get('content-type'), text: await res.text() };
     }
 
     return {
@@ -149,7 +151,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
       async post(route, body = {}, token, status = 200) {
         const res = await request(route, { body, headers: token ? { authorization: `Bearer ${token}` } : {} });
         assert.equal(res.status, status, `${name} POST /auth/${route}: ${res.text}`);
-        return JSON.parse(res.text);
+        return webAnswer('/auth/' + route, res.cookies, JSON.parse(res.text));
       },
     };
   }

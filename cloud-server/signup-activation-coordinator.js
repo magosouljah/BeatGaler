@@ -2,6 +2,9 @@
 
 const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
+const { hasMailboxProof, activationLockKey } = require('./pending-signup-runtime');
+const { poolLimitError } = require('./pool-reservations');
+const { exclusiveIdentityWrite, emailKey, withIdentityKey } = require('./identity-claims');
 const { RESERVATION_TTL_MS, createIdentityInstallations, releaseInstallation } = require('./identity-installations');
 const { createSessionAuthority } = require('./session-authority');
 
@@ -172,6 +175,7 @@ function createSignupActivationCoordinator({
   getBridge,
   flushAuthority,
   installations,
+  reservations,
   now = () => Date.now(),
   staleMs = 5 * 60_000,
 } = {}) {
@@ -189,7 +193,7 @@ function createSignupActivationCoordinator({
     if (!initial) throw coded('Signup continuation is invalid.', 'SIGNUP_CONTINUATION_INVALID');
 
     const client = exclusiveClient(await pool.connect());
-    const lockKey = `signup-activation:${id}`;
+    const lockKey = activationLockKey(id);
     let activeCommitted = false;
     let reservation = null;
     // Set only when PostgreSQL confirms the lock, and cleared if this client may still have a transaction open.
@@ -236,6 +240,8 @@ function createSignupActivationCoordinator({
         };
       }
 
+      if (!hasMailboxProof(pending)) throw coded('Signup is not verified.', 'SIGNUP_NOT_VERIFIED');
+
       if (['ACTIVATING','PROVISIONING'].includes(String(pending.status))) {
         const updatedAt = pending.updated_at ? new Date(pending.updated_at).getTime() : 0;
         if (updatedAt && now() - updatedAt < activationStaleMs) {
@@ -269,7 +275,7 @@ function createSignupActivationCoordinator({
       if (!bridge) throw coded('Server-core activation bridge is unavailable.', 'AUTH_BRIDGE_UNAVAILABLE');
       const userId = String(pending.activated_user_id || stableUserId(id));
 
-      const userRef = await runLedgerStep(client, id, 'user', async () => {
+      const userRef = await runLedgerStep(client, id, 'user', () => exclusiveIdentityWrite(() => withIdentityKey(client, emailKey(pending.email_normalized), async () => {
         let authoritative = await loadAuthoritativeUser(client, userId);
         if (!authoritative) {
           const emailOwner = await loadEmailOwner(client, pending.email_normalized);
@@ -298,7 +304,7 @@ function createSignupActivationCoordinator({
           bridge.adoptAuthoritativeUser(authoritativeBridgeInput(authoritative));
         }
         return { user_id: userId, username: authoritative.username };
-      });
+      })));
 
       // A crash after the durable user ledger commit must not skip this
       // idempotent verification write on the next activation attempt.
@@ -387,7 +393,10 @@ function createSignupActivationCoordinator({
   // because `issue` waits for legacy writes and acquires its own client. If only session delivery fails, the account stays
   // ACTIVE and the user can retry verification or sign in with email and password.
   async function activate(input) {
-    const result = await activateAccount(input);
+    const release = reservations?.reserve('signup:' + input?.signupId, 1, Math.max(1, reservations.capacity - 1));
+    if (reservations && !release) throw poolLimitError();
+    let result;
+    try { result = await activateAccount(input); } finally { release?.(); }
     if (result.signup_pending !== false) return result; // This attempt did not activate the account.
     const bridge = getBridge();
     const token = await bridge.createSession(result.user_id);

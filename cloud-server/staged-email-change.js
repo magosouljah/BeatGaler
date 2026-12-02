@@ -4,6 +4,7 @@ const { requiredEnv } = require('./runtime-env');
 const { normalizeEmail, validEmailAfterNormalization: validEmail, sha256String: sha256 } = require('./auth-helpers');
 const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
+const { emailKey, exclusiveIdentityWrite, lockIdentityKey } = require('./identity-claims');
 
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
@@ -263,47 +264,7 @@ function createStagedEmailChange({
     await runtime.api.session.revokeUserSessions(String(info.userId), 'email_change');
     await flushAuthority();
 
-    const tokenHash = sha256(token);
-    const client = await pool.connect();
-    let row;
-    try {
-      await client.query('BEGIN');
-      const pending = await client.query('SELECT * FROM auth_email_changes WHERE user_id=$1 FOR UPDATE', [String(info.userId)]);
-      row = pending.rows[0];
-      if (!row || row.state !== 'PENDING' || !sameHash(row.token_hash, tokenHash) || new Date(row.expires_at).getTime() <= now()) {
-        throw coded('Email-change code is invalid or expired.', 'EMAIL_CHANGE_INVALID');
-      }
-      const user = await currentDbUser(client, info.userId, { lock: true });
-      if (!user || normalizeEmail(user.email) !== normalizeEmail(row.old_email)) {
-        throw coded('The account email changed while this request was pending. Start again.', 'EMAIL_CHANGE_STALE');
-      }
-      try {
-        await assertEmailAvailable(client, row.new_email, info.userId);
-      } catch (error) {
-        await client.query("UPDATE auth_email_changes SET state='CONFLICT',updated_at=now() WHERE user_id=$1", [String(info.userId)]);
-        throw error;
-      }
-      await client.query('UPDATE users SET email=$2,updated_at=now() WHERE id=$1', [String(info.userId), normalizeEmail(row.new_email)]);
-      await markVerifiedEmail(pool, String(info.userId), row.new_email, { verifiedAt: new Date(now()), client });
-      await client.query(`
-        UPDATE auth_email_changes
-        SET state='CONFIRMED',confirmed_at=now(),updated_at=now()
-        WHERE user_id=$1
-      `, [String(info.userId)]);
-      await client.query("UPDATE direct_capabilities SET status='REVOKED',revoked_at=now(),revoke_reason='email_change' WHERE user_id=$1 AND status IN ('ACTIVE','AUTHORIZED')", [String(info.userId)]);
-      await client.query('DELETE FROM auth_sessions WHERE user_id=$1', [String(info.userId)]);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
-
-    notifySessionsRevoked(String(info.userId));
-    // PostgreSQL committed the identity swap. Re-read its authoritative row so
-    // a crash here can be repaired by the worker without the original session.
-    await reconcileConfirmedUser(String(info.userId));
+    const row = await exclusiveIdentityWrite(() => commitEmailChange(info, sha256(token)));
 
     let oldEmailNotified = false;
     if (typeof emailNotifier === 'function' && row.old_email) {
@@ -332,7 +293,58 @@ function createStagedEmailChange({
     };
   }
 
-  async function reconcileConfirmedUser(userId) {
+  async function commitEmailChange(info, tokenHash) {
+    const client = await pool.connect();
+    let row;
+    try {
+      await client.query('BEGIN');
+      const pending = await client.query('SELECT * FROM auth_email_changes WHERE user_id=$1 FOR UPDATE', [String(info.userId)]);
+      row = pending.rows[0];
+      if (!row || row.state !== 'PENDING' || !sameHash(row.token_hash, tokenHash) || new Date(row.expires_at).getTime() <= now()) {
+        throw coded('Email-change code is invalid or expired.', 'EMAIL_CHANGE_INVALID');
+      }
+      const user = await currentDbUser(client, info.userId, { lock: true });
+      if (!user || normalizeEmail(user.email) !== normalizeEmail(row.old_email)) {
+        throw coded('The account email changed while this request was pending. Start again.', 'EMAIL_CHANGE_STALE');
+      }
+      await lockIdentityKey(client, emailKey(row.new_email));
+      try {
+        await assertEmailAvailable(client, row.new_email, info.userId);
+      } catch (error) {
+        await client.query("UPDATE auth_email_changes SET state='CONFLICT',updated_at=now() WHERE user_id=$1", [String(info.userId)]);
+        throw error;
+      }
+      await client.query('UPDATE users SET email=$2,updated_at=now() WHERE id=$1', [String(info.userId), normalizeEmail(row.new_email)]);
+      await markVerifiedEmail(pool, String(info.userId), row.new_email, { verifiedAt: new Date(now()), client });
+      await client.query(`
+        UPDATE auth_email_changes
+        SET state='CONFIRMED',confirmed_at=now(),updated_at=now()
+        WHERE user_id=$1
+      `, [String(info.userId)]);
+      await client.query("UPDATE direct_capabilities SET status='REVOKED',revoked_at=now(),revoke_reason='email_change' WHERE user_id=$1 AND status IN ('ACTIVE','AUTHORIZED')", [String(info.userId)]);
+      await client.query('DELETE FROM auth_sessions WHERE user_id=$1', [String(info.userId)]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      // Another process took the email first.
+      if (error?.code === '23505') throw coded('That email is already attached to another BeatGaler account.', 'EMAIL_CHANGE_CONFLICT');
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    notifySessionsRevoked(String(info.userId));
+    // PostgreSQL committed the identity swap. Re-read its authoritative row so
+    // a crash here can be repaired by the worker without the original session.
+    await adoptConfirmedUser(String(info.userId));
+    return row;
+  }
+
+  function reconcileConfirmedUser(userId) {
+    return exclusiveIdentityWrite(() => adoptConfirmedUser(userId));
+  }
+
+  async function adoptConfirmedUser(userId) {
     const result = await pool.query(`
       SELECT c.user_id,c.new_email,c.confirmed_at,u.username,u.username_source
       FROM auth_email_changes c JOIN users u ON u.id=c.user_id
@@ -342,6 +354,7 @@ function createStagedEmailChange({
     if (!row) return false;
     await markVerifiedEmail(pool, row.user_id, row.new_email, { verifiedAt: row.confirmed_at || new Date(now()) });
     await commitLocalEmail(String(row.user_id), normalizeEmail(row.new_email), row);
+    await flushAuthority();
     return true;
   }
 

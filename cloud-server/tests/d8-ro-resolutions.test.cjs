@@ -249,30 +249,18 @@ async function main() {
   }), googleCallback, () => { throw new Error('reauth callback must be handled'); });
   assert.equal(googleCallback.statusCode, 200);
 
-  const wrongSessionPoll = response();
+  let delegated = false;
   coordinator.poll(await signed({
     token: sessionTwo,
     body: { flowId: googleStart.body.flow_id },
-  }), wrongSessionPoll, () => { throw new Error('completed reauth poll must be handled'); });
-  assert.equal(wrongSessionPoll.statusCode, 401);
-  assert.equal(wrongSessionPoll.body.code, 'REAUTH_SCOPE_DENIED');
+  }), response(), () => { delegated = true; });
+  assert.equal(delegated, true, 'otra sesión no gasta el resultado');
 
-  const googleStart2 = response();
-  coordinator.start(await signed({
-    token: sessionOne,
-    body: { purpose: 'reauth', provider: 'google' },
-  }), googleStart2, () => {});
-  const googleState2 = new URL(googleStart2.body.authorization_url).searchParams.get('state');
-  const googleCallback2 = response();
-  await coordinator.callback(request({
-    query: { state: googleState2, code: 'google-code-2' },
-    params: { provider: 'google' },
-  }), googleCallback2, () => {});
   const googlePoll = response();
   coordinator.poll(await signed({
     token: sessionOne,
-    body: { flowId: googleStart2.body.flow_id },
-  }), googlePoll, () => {});
+    body: { flowId: googleStart.body.flow_id },
+  }), googlePoll, () => assert.fail('la sesión iniciadora conserva el resultado'));
   assert.equal(googlePoll.statusCode, 200);
   assert.match(googlePoll.body.reauth_token, /^reauth_/);
 

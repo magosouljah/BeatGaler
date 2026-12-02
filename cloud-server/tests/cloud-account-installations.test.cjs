@@ -138,7 +138,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           logout: () => post('/auth/logout', {}, headers),
         })) [costs[name]] = await cost(request);
         assert.deepEqual(costs, {
-          login: 10, 'login con la propia': 10, 'restaurar la propia': 9, 'restaurar otra': 10,
+          login: 15, 'login con la propia': 13, 'restaurar la propia': 11, 'restaurar otra': 14,
           ticket: 1, start: 1, status: 1, disconnect: 9, logout: 11,
         });
       });
@@ -467,21 +467,21 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(pool.rows.has(session.hash), true);
       });
 
-      await t.test('poll: rechaza un vínculo ajeno, no retiene clientes y decide el plazo una vez, justo antes de vincular', async () => {
+      await t.test('poll: rechaza un vínculo ajeno, no retiene clientes y comprueba el plazo sin volver a vincular', async () => {
         const flow = await startOAuth('poll-foreign', 'returning-subject');
         assert.equal((await flow.callback()).status, 200);
         assert.equal(ownerOf('poll-foreign'), other.id);
         // Su dueño la desconecta y otra cuenta la vincula antes del poll (defecto 2).
         linkTo('poll-foreign', account.id);
         const refused = await flow.poll();
-        assert.equal(json(refused, 403).error, otherAccount);
+        assert.match(json(refused, 403).error, /changed ownership/);
         assert.doesNotMatch(refused.data, /token/);
         assert.equal(ownerOf('poll-foreign'), account.id);
 
-        // Sin respuesta de PG al vincular, el resultado se conserva.
+        // Sin respuesta de PG al comprobar el dueño, el resultado se conserva.
         const retried = await startOAuth('poll-retried', 'returning-subject');
         assert.equal((await retried.callback()).status, 200);
-        pool.before.sessionCommit = down;
+        pool.before.owner = down;
         assert.equal(json(await retried.poll(), 503).code, unavailable);
         delete pool.before.sessionCommit;
         assert.equal(json(await retried.poll()).user.id, other.id);
@@ -506,16 +506,13 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.doesNotMatch(response.data, /token/);
         assert.equal(ownerOf('poll-late'), undefined);
 
-        // Vence durante el COMMIT del vínculo: ya se decidió, así que entrega el resultado.
+        // La recogida de un vínculo válido no escribe otro vínculo ni pide un cliente.
         const linked = await startOAuth('poll-linked', 'returning-subject');
         assert.equal((await linked.callback()).status, 200);
-        pool.before.sessionCommit = async () => {
-          delete pool.before.sessionCommit;
-          skew += 10 * 60_000;
-          for (const row of pool.rows.values()) row.expires_at = new Date(Date.now() + 60_000);
-        };
+        const queriesBefore = pool.statements.length;
         assert.equal(json(await linked.poll()).user.id, other.id);
         assert.equal(ownerOf('poll-linked'), other.id);
+        assert.ok(pool.statements.slice(queriesBefore).every(sql => sql.startsWith('SELECT')));
       });
 
       await t.test('conectar un proveedor exige la sesión iniciadora también al vincular la instalación', async () => {

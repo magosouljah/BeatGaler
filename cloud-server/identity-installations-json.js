@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { accountsDataPath } = require('./auth-helpers');
+const { MAX_INSTALLATIONS_PER_ACCOUNT, MAX_NEW_INSTALLATION_ID_LENGTH, isStorableText } = require('./postgres-storable');
 const { RESERVATION_TTL_MS } = require('./identity-installations');
 
 const STATE_FIELDS = ['linkedAccounts', 'uploadedFiles', 'beatTopics', 'pendingTopicDeletes', 'messageRedirects'];
@@ -63,8 +64,19 @@ function createJsonInstallations({ dataDir, now }) {
     return reservation?.until > now() ? reservation.token : null;
   }
 
+  function check(installationId, userId, state = readState()) {
+    if (!installationId || !isStorableText(installationId)) throw failure('INSTALLATION_ID_INVALID');
+    if (userId && currentLink(installationId, state)?.ownerId === userId) return false;
+    if (installationId.length > MAX_NEW_INSTALLATION_ID_LENGTH) throw failure('INSTALLATION_ID_INVALID');
+    if (userId && Object.values(state.linkedAccounts).filter(link => link?.beatgalerAccountId === userId).length >= MAX_INSTALLATIONS_PER_ACCOUNT) {
+      throw failure('INSTALLATION_LIMIT');
+    }
+    return true;
+  }
+
   function bind({ installationId, userId, token = null }) {
     const state = readState();
+    check(installationId, userId, state);
     const ownerId = currentLink(installationId, state)?.ownerId;
     if (ownerId && ownerId !== userId) throw failure('INSTALLATION_CONFLICT');
     if (!ownerId && token !== null && reservations.get(installationId)?.token !== token) throw failure('INSTALLATION_RESERVATION_LOST');
@@ -102,6 +114,7 @@ function createJsonInstallations({ dataDir, now }) {
   }
 
   return Object.freeze({
+    check: ({ installationId, userId }) => check(installationId, userId),
     async owner(installationId) {
       return currentLink(installationId)?.ownerId ?? null;
     },
@@ -110,6 +123,7 @@ function createJsonInstallations({ dataDir, now }) {
         .filter(([, link]) => String(link?.beatgalerAccountId || '') === userId).map(([installationId]) => installationId);
     },
     async reserve({ installationId, token, userId, ttlMs = RESERVATION_TTL_MS }) {
+      check(installationId, userId);
       const ownerId = currentLink(installationId)?.ownerId;
       if (ownerId) return ownerId === userId ? 'owned' : 'conflict';
       if (![null, token].includes(reservedBy(installationId))) return 'busy';

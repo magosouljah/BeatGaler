@@ -40,6 +40,7 @@ function fakeDatabase(now = () => Date.now()) {
 
   async function query(sql, params = []) {
     const text = String(sql).replace(/\s+/g, ' ').trim();
+    if (text.startsWith('SELECT pg_advisory_xact_lock')) return { rows: [] };
     if (text === 'BEGIN') {
       txSnapshot = clone(state);
       return { rows: [] };

@@ -8,6 +8,7 @@ const {
 const { requireRowCount } = require('./identity-transaction');
 const { createUserCommand, failure } = require('./identity-command');
 
+const MAX_SESSIONS_PER_ACCOUNT = 500;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
@@ -67,6 +68,20 @@ function createIdentitySessions({ pool, transactions }) {
     const confirm = tx => isLive(tx, userId, newHash, installationId);
     await command(userId, { credential, missingUser: invalidSession, confirm }, async tx => {
       if (installation) await bindInstallation(tx.query, { ...installation, userId });
+      // S1: close expired sessions and make room by closing the oldest active sessions for this account.
+      // The user lock already serializes issuers, rotations and revocations.
+      await tx.query(`WITH old AS (
+        SELECT session_key_hash FROM auth_sessions WHERE user_id=$1 AND expires_at <= statement_timestamp()
+        UNION ALL
+        (SELECT session_key_hash FROM auth_sessions WHERE user_id=$1 AND expires_at > statement_timestamp()
+         ORDER BY created_at DESC, session_key_hash DESC OFFSET $2)
+      ), closed AS (
+        DELETE FROM auth_sessions s USING old WHERE s.session_key_hash=old.session_key_hash
+        RETURNING s.session_key_hash
+      )
+      UPDATE direct_capabilities c SET status='REVOKED', revoked_at=now(), revoke_reason='session_limit'
+      FROM closed WHERE c.auth_session_hash=closed.session_key_hash AND c.user_id=$1 AND c.status IN ('ACTIVE', 'AUTHORIZED')`,
+      [userId, MAX_SESSIONS_PER_ACCOUNT - 1]);
       requireRowCount(await tx.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at, installation_id)
         VALUES ($1, $2, statement_timestamp(), statement_timestamp() + interval '1 millisecond' * $3::double precision, $4)`,
       [newHash, userId, SESSION_TTL_MS, installationId]), 1);

@@ -599,13 +599,22 @@ function createAccountLifecycleRuntime({
     return { ...payload, user: { ...payload.user, ...await publicStatusForUser(payload.user) } };
   }
 
+  function rejectInvalidEmail(req, res, fields) {
+    if (fields.some(field => req.body?.[field] != null && typeof req.body[field] !== 'string')) {
+      res.status(400).json({ error: 'Enter a valid email address.', code: 'EMAIL_INVALID' });
+      return true;
+    }
+    return false;
+  }
+
   async function requestEmailVerification(req, res) {
+    if (rejectInvalidEmail(req, res, ['email'])) return;
     const snapshot = accountsRead();
     const email = normalizeEmail(req?.body?.email);
     const session = sessionInfoFromRequest(req, snapshot);
     const user = session?.user || userByEmail(email, snapshot);
     try { if (user) await refreshDeletedUsers([user.id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
-    if (user && !deletedUserIds.has(String(user.id))) {
+    if (user && !deletedUserIds.has(String(user.id)) && !req.beatgalerEmailQuotaUsedUp) {
       await issueEmailToken({ kind: 'email_verification', user, email: user.email });
       addNotification(String(user.id), 'email_verification_requested', { delivery_configured: deliveryConfigured });
     }
@@ -642,10 +651,11 @@ function createAccountLifecycleRuntime({
   }
 
   async function requestPasswordReset(req, res) {
+    if (rejectInvalidEmail(req, res, ['email', 'identifier'])) return;
     const email = normalizeEmail(req?.body?.email || req?.body?.identifier);
     const user = userByEmail(email);
     try { if (user) await refreshDeletedUsers([user.id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
-    if (user && !deletedUserIds.has(String(user.id))) {
+    if (user && !deletedUserIds.has(String(user.id)) && !req.beatgalerEmailQuotaUsedUp) {
       await issueEmailToken({ kind: 'password_reset', user, email: user.email });
       addNotification(String(user.id), 'password_reset_requested', { delivery_configured: deliveryConfigured });
     }
@@ -865,7 +875,8 @@ function createAccountLifecycleRuntime({
           const info = sessionInfoFromRequest(req);
           if (info) {
             void issueEmailToken({ kind: 'email_verification', user: { ...info.user, email: req.body?.email }, email: req.body?.email })
-              .then(() => addNotification(info.userId, 'email_verification_requested', { delivery_configured: deliveryConfigured }));
+              .then(() => addNotification(info.userId, 'email_verification_requested', { delivery_configured: deliveryConfigured }))
+              .catch(error => console.error('[auth] background verification failed:', error?.code || error?.name || 'ERROR'));
           }
         }
         const notice = NOTIFICATION_ROUTES.get(routePath);
@@ -973,11 +984,11 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
       // Estas rutas se registran con el primer app.post(), que puede ocurrir antes del express.json() global:
       // sin su propio parser reciben el cuerpo vacío (reauth, reset de contraseña, export, borrado...).
       const bodyJson = express.json({ limit: '256kb' });
-      app.post('/auth/email/verification/request', bodyJson, (req, res) => { void runtime.api.email.requestEmailVerification(req, res); });
+      app.post('/auth/email/verification/request', bodyJson, (req, res) => runtime.api.email.requestEmailVerification(req, res));
       app.post('/auth/email/verification/confirm', bodyJson, (req, res, next) => { void runtime.api.email.confirmEmailVerification(req, res).catch(next); });
-      app.post('/auth/password/reset/request', bodyJson, (req, res) => { void runtime.api.password.requestPasswordReset(req, res); });
-      app.post('/auth/password/reset/complete', bodyJson, (req, res) => { void runtime.api.password.completePasswordReset(req, res); });
-      app.post('/auth/reauth', bodyJson, (req, res) => { void runtime.api.session.reauthenticate(req, res); });
+      app.post('/auth/password/reset/request', bodyJson, (req, res) => runtime.api.password.requestPasswordReset(req, res));
+      app.post('/auth/password/reset/complete', bodyJson, (req, res) => runtime.api.password.completePasswordReset(req, res));
+      app.post('/auth/reauth', bodyJson, (req, res) => runtime.api.session.reauthenticate(req, res));
       app.post('/auth/mfa/recovery/regenerate', bodyJson, runtime.api.session.regenerateRecovery);
       app.post('/auth/security/notifications', bodyJson, (req, res) => {
         const info = runtime.api.session.sessionInfoFromRequest(req);

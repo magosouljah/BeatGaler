@@ -6,12 +6,18 @@ const crypto = require("crypto");
 const AUTH_ROUTES = new Set([
   "/auth/login",
   "/auth/register",
+  "/auth/signup/verify",
+  "/auth/signup/resend",
   "/auth/password/change",
 ]);
 
+// Anything but text counts as missing: turning it into text could throw, and skip the limits.
 function normalized(value) {
-  return String(value || "").trim().toLowerCase().slice(0, 320);
+  return (typeof value === "string" ? value : "").trim().toLowerCase().slice(0, 320);
 }
+
+// Marks a field that was sent but is not text.
+const INVALID = Symbol("invalid");
 
 function requestIp(req) {
   // Use Express' resolved IP identity (or the socket fallback). Do not trust a
@@ -42,6 +48,11 @@ function createAuthAbuseControls(options = {}) {
     const stamp = now();
     let bucket = buckets.get(key);
     if (!bucket || stamp - bucket.startedAt >= windowMs) {
+      // Oldest first, so the expired ones do not pile up.
+      for (const [oldKey, old] of buckets) {
+        if (stamp - old.startedAt < windowMs) break;
+        buckets.delete(oldKey);
+      }
       bucket = { startedAt: stamp, count: 0 };
       buckets.set(key, bucket);
     }
@@ -51,12 +62,16 @@ function createAuthAbuseControls(options = {}) {
 
   function dimensions(req) {
     const body = req.body || {};
-    const account = normalized(body.identifier || body.email || body.username || body.beatgalerUserId);
-    const tenant = normalized(body.tenantId || body.tenant_id || body.beatgalerUserId || req.headers?.["x-beatgaler-installation-id"]);
+    // The first field that is text. If none is but one was sent, it shares one key: its attempts still count (X139).
+    const first = values => values.map(normalized).find(Boolean) || (values.some(value => value != null && value !== "" && typeof value !== "string") ? INVALID : "");
+    const account = first([body.identifier, body.email, body.username, body.beatgalerUserId]);
+    const tenant = first([body.tenantId, body.tenant_id, body.beatgalerUserId, req.headers?.["x-beatgaler-installation-id"]]);
+    // Anyone can sign up with someone else's email, so it must not be limited by email alone (N4).
+    const from = /^\/auth\/register\/?$/i.test(String(req.path || "")) ? `|ip:${requestIp(req)}` : "";
     return {
       ip: `ip:${opaque(requestIp(req))}`,
-      account: account ? `account:${opaque(account)}` : "",
-      tenant: tenant ? `tenant:${opaque(tenant)}` : "",
+      account: account === INVALID ? "account:invalid" : account ? `account:${opaque(account + from)}` : "",
+      tenant: tenant === INVALID ? "tenant:invalid" : tenant ? `tenant:${opaque(tenant)}` : "",
     };
   }
 
@@ -65,16 +80,23 @@ function createAuthAbuseControls(options = {}) {
     return dims.account || dims.ip;
   }
 
+  function tooMany(res) {
+    res.setHeader?.("Retry-After", String(Math.max(1, Math.ceil(windowMs / 1000))));
+    return res.status(429).json({ error: "Too many authentication attempts. Please retry later." });
+  }
+
+  // A body that cannot be read is answered before the limits of its route, so it counts here. Returns whether it answered.
+  function rejectInvalidBody(req, res) {
+    if (!/^\/auth\//i.test(String(req.originalUrl || "")) || consume(dimensions({ ip: req.ip, socket: req.socket }).ip, ipMax).allowed) return false;
+    tooMany(res);
+    return true;
+  }
+
   async function middleware(req, res, next) {
     const dims = dimensions(req);
-    const checks = [
-      consume(dims.ip, ipMax),
-      consume(dims.account, accountMax),
-      consume(dims.tenant, tenantMax),
-    ];
-    if (checks.some(check => !check.allowed)) {
-      res.setHeader?.("Retry-After", String(Math.max(1, Math.ceil(windowMs / 1000))));
-      return res.status(429).json({ error: "Too many authentication attempts. Please retry later." });
+    // In order: a request rejected by address must not use up the other limits or their memory.
+    if (![[dims.ip, ipMax], [dims.account, accountMax], [dims.tenant, tenantMax]].every(([key, limit]) => consume(key, limit).allowed)) {
+      return tooMany(res);
     }
 
     const key = failureKey(req);
@@ -99,6 +121,7 @@ function createAuthAbuseControls(options = {}) {
 
   return {
     middleware,
+    rejectInvalidBody,
     dimensions,
     constants: { windowMs, ipMax, accountMax, tenantMax, baseDelayMs, maxDelayMs },
   };
@@ -122,17 +145,26 @@ function installAuthAbuseControls(ctx, { express, ...options } = {}) {
   if (jsonPatchedModules.has(express)) return;
   jsonPatchedModules.add(express);
   const originalJson = express.json;
+  const limit = (req, res, next) => controls.middleware(req, res, next);
+  limit.beatgalerAuthLimit = true; // So the route's owner can run it first (pending-signup-boundary.js).
 
   express.json = function patchedJson(...args) {
     const parser = originalJson.apply(this, args);
     return function guardedJson(req, res, next) {
       parser(req, res, error => {
         if (!error) return next();
-        const status = Number(error.status || error.statusCode || 400);
-        if (status === 413 || error.type === "entity.too.large") {
-          return res.status(413).json({ error: "Request body is too large." });
+        // X139: this callback runs outside Express. If the answer itself fails, hand that failure over as an internal error,
+        // without the original's type or status.
+        try {
+          if (controls.rejectInvalidBody(req, res)) return undefined;
+          const status = Number(error.status || error.statusCode || 400);
+          if (status === 413 || error.type === "entity.too.large") {
+            return res.status(413).json({ error: "Request body is too large." });
+          }
+          return res.status(400).json({ error: "Malformed JSON body." });
+        } catch (cause) {
+          return next(new Error("The rejected body could not be answered.", { cause }));
         }
-        return res.status(400).json({ error: "Malformed JSON body." });
       });
     };
   };

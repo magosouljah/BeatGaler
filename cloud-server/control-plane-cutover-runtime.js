@@ -13,7 +13,7 @@ const { installLegacyJsonCompatibility, installExpressDurabilityBarrier } = requ
 const { createPostgresProviderWriter, createPostgresSessionPort, withoutVaults } = require('./identity-store');
 const { STATE_DIR, statePath } = require('./state-dir');
 
-async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretProviderOptions } = {}) {
+async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretProviderOptions, createQueuePool = () => pool } = {}) {
   const config = controlPlaneAuthorityConfig(env);
   // json solo sin PostgreSQL configurado (control-plane-authority.js): no hay pool ni marcador que comprobar.
   if (config.authority === 'json') return Object.freeze({ authority: 'json', runtime: null });
@@ -23,8 +23,10 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
   if (!pool) throw new Error('PostgreSQL authority requires an initialized PostgreSQL pool.');
 
   const cryptoConfig = await resolveSecretEnvelopeKeyring(env, secretProviderOptions);
+  const queuePool = createQueuePool();
   const runtime = new PostgresControlPlaneRuntime({
     pool,
+    queuePool,
     expectedSnapshotSha256: config.expectedSnapshotSha256,
     cryptoConfig,
   });
@@ -37,7 +39,7 @@ async function prepareControlPlaneCutover({ pool, env = requiredEnv(), secretPro
   // Multiple cloud processes share this authority. Install per-process auth
   // deltas before virtual JSON writes can reach saveAuthSnapshot(), so one
   // process never globally deletes another process's providers/MFA.
-  await installMultiprocessAuthSnapshotCompatibility(runtime, pool, { initialAuth });
+  await installMultiprocessAuthSnapshotCompatibility(runtime, queuePool, { initialAuth });
 
   const { readIdentity, commitAuth } = installLegacyJsonCompatibility({
     fsModule: fs,

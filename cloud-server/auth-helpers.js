@@ -1,5 +1,6 @@
 'use strict';
 
+const { hasPgTextCharacters } = require('./pg-text-characters');
 const crypto = require('node:crypto');
 const path = require('node:path');
 
@@ -15,7 +16,7 @@ function normalizeEmail(value) {
 
 function validEmailAfterNormalization(value) {
   const email = normalizeEmail(value);
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
+  return validEmailAsProvided(email);
 }
 
 function validEmailAsProvided(email) {

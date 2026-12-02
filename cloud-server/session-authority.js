@@ -4,7 +4,7 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVALID = 'SESSION_INVALID';
 const UNAVAILABLE = 'SESSION_AUTHORITY_UNAVAILABLE';
 const OPERATIONS = ['resolve', 'issue', 'revoke', 'revokeAll', 'list'];
-const INSTALLATION_OPERATIONS = ['owner', 'list', 'reserve', 'renew', 'release', 'link', 'linkNewAccount', 'unlink'];
+const INSTALLATION_OPERATIONS = ['owner', 'check', 'list', 'reserve', 'renew', 'release', 'link', 'linkNewAccount', 'unlink'];
 const VAULT_OPERATIONS = ['read', 'flush', 'begin', 'assign', 'cancel'];
 const INSTALLATION_REFUSALS = new Map([
   ['INSTALLATION_CONFLICT', { status: 403, message: 'This installation belongs to another BeatGaler account.' }],
@@ -14,6 +14,7 @@ const INSTALLATION_REFUSALS = new Map([
   ['INSTALLATION_NOT_AUTHORIZED', {
     status: 403, message: 'This installation is not authorized for the signed-in account.',
   }],
+  ['INSTALLATION_LIMIT', { status: 403, message: 'This account has reached its installation limit.' }],
   ['INSTALLATION_ID_INVALID', { status: 400, message: 'installationId is invalid.' }],
 ]);
 

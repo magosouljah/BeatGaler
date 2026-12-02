@@ -6,6 +6,13 @@ const crypto = require('node:crypto');
 const { hashPassword } = require('./password-kdf');
 const { encryptSecretForStorage, decryptSecretFromStorage } = require('./secret-envelope');
 const { normalizeSecretKeyring } = require('./secret-keyring');
+const { createDurableRateLimitStore, opaque } = require('./auth-durable-abuse-controls');
+
+// Wrong codes per email in an hour: five replacements (their quota) with five attempts each. An hour, not the 10 minutes a
+// code lasts: at most 600 a day (about 0.06 % of guessing one), not 3600. Someone who keeps sending 25 wrong codes an hour
+// blocks that email's signup (the right code is rejected too) for as long as the attack lasts.
+const MAX_CODE_FAILURES_PER_EMAIL = 25;
+const CODE_FAILURE_WINDOW_MS = 60 * 60_000;
 
 const ACTIVE_PENDING_STATES = new Set(['NEW','DELIVERY_PENDING','CODE_SENT','VERIFIED','ACTIVATING','PROVISIONING','RETRYABLE']);
 const FINAL_PENDING_STATES = new Set(['ACTIVE','EXPIRED','CANCELLED']);
@@ -79,6 +86,16 @@ function randomId(prefix, randomBytes = crypto.randomBytes) {
   return `${prefix}${randomBytes(18).toString('base64url')}`;
 }
 
+// The mailbox proof of the current challenge and password: creating the signup again or sending another code clears it.
+function hasMailboxProof(row) {
+  return Boolean(row?.verified_at) && Number.isFinite(new Date(row.verified_at).getTime());
+}
+
+// Held by the coordinator during the whole activation. If the process stops, PostgreSQL releases it.
+function activationLockKey(signupId) {
+  return `signup-activation:${signupId}`;
+}
+
 function pendingPublic(row) {
   if (!row) return null;
   return {
@@ -87,7 +104,7 @@ function pendingPublic(row) {
     expires_at: row.expires_at ? new Date(row.expires_at).toISOString() : null,
     challenge_expires_at: row.challenge_expires_at ? new Date(row.challenge_expires_at).toISOString() : null,
     resend_count: Number(row.resend_count || 0),
-    verified: Boolean(row.verified_at),
+    verified: hasMailboxProof(row),
     active: String(row.status) === 'ACTIVE',
   };
 }
@@ -155,7 +172,9 @@ function createPendingSignupRuntime({
     };
   }
 
-  async function create({ email, usernameBase, password, installationId = null } = {}) {
+  // `lockClient` already holds a pool client for this signup: use it instead of waiting for a second one (N3).
+  // `replaceUnverified`: only replace a pending signup that has no mailbox proof yet (N5).
+  async function create({ email, usernameBase, password, installationId = null } = {}, { lockClient = null, replaceUnverified = false } = {}) {
     const normalizedEmail = normalizeEmail(email);
     const base = normalizeBase(usernameBase);
     if (!validEmail(normalizedEmail)) throw Object.assign(new Error('Valid email is required.'), { code: 'EMAIL_INVALID' });
@@ -168,7 +187,7 @@ function createPendingSignupRuntime({
     const candidateId = randomId('psu_', randomBytes);
     const challenge = newChallenge(normalizedEmail, candidateId);
     const expiresAt = new Date(now() + pendingTtlMs);
-    const client = await pool.connect();
+    const client = lockClient || await pool.connect();
     try {
       await client.query('BEGIN');
       const existingUser = await client.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1', [normalizedEmail]);
@@ -179,8 +198,17 @@ function createPendingSignupRuntime({
       }
       const existing = await client.query('SELECT * FROM pending_signups WHERE email_normalized=$1 FOR UPDATE', [normalizedEmail]);
       const current = existing.rows[0] || null;
+      // Checked in the same transaction that replaces it: a verification, resend or activation may have come first.
+      if (replaceUnverified && !(current && ['NEW', 'DELIVERY_PENDING', 'CODE_SENT'].includes(String(current.status)) && !hasMailboxProof(current))) {
+        throw Object.assign(new Error('Signup can no longer be replaced.'), { code: 'SIGNUP_NOT_REPLACEABLE' });
+      }
       const signupId = current && ACTIVE_PENDING_STATES.has(String(current.status)) ? String(current.id) : candidateId;
       const actualChallenge = signupId === candidateId ? challenge : newChallenge(normalizedEmail, signupId);
+      if (current) {
+        // An activation in progress is using this row: replacing its data now would mix it with unverified data (H9).
+        const lock = await client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked', [activationLockKey(current.id)]);
+        if (lock.rows[0]?.locked !== true) throw Object.assign(new Error('Signup activation is in progress.'), { code: 'SIGNUP_ACTIVATION_PENDING' });
+      }
       if (current && signupId === candidateId) {
         await client.query('DELETE FROM pending_signups WHERE id=$1', [current.id]);
       }
@@ -199,7 +227,7 @@ function createPendingSignupRuntime({
           link_token_hash=EXCLUDED.link_token_hash,manual_code_hash=EXCLUDED.manual_code_hash,
           challenge_expires_at=EXCLUDED.challenge_expires_at,challenge_failures=0,resend_count=0,last_sent_at=NULL,
           status='DELIVERY_PENDING',verified_at=NULL,activated_user_id=NULL,expires_at=EXCLUDED.expires_at,updated_at=now()
-      `, [signupId, normalizedEmail, base, passwordHash, salt, installationId ? String(installationId) : null,
+      `, [signupId, normalizedEmail, base, passwordHash, salt, String(installationId || '').trim() || null,
         continuationHash, actualChallenge.linkHash, actualChallenge.codeHash, actualChallenge.expiresAt, expiresAt]);
       await client.query(`
         INSERT INTO auth_delivery_outbox(
@@ -220,7 +248,7 @@ function createPendingSignupRuntime({
       await client.query('ROLLBACK').catch(() => {});
       throw error;
     } finally {
-      client.release();
+      if (!lockClient) client.release();
     }
   }
 
@@ -248,6 +276,13 @@ function createPendingSignupRuntime({
       }
       if (Number(row.challenge_failures || 0) >= maxFailures || new Date(row.challenge_expires_at).getTime() <= now()) {
         throw Object.assign(new Error('Verification challenge expired.'), { code: 'SIGNUP_CHALLENGE_EXPIRED' });
+      }
+      // N5: replacing a signup gives new codes, so the attempts are also counted by email.
+      const codeAttempts = { scope: 'signup-code-failures:email', key: String(row.email_normalized) };
+      const spent = await client.query(`SELECT request_count FROM auth_rate_limit_buckets
+        WHERE scope=$1 AND key_hash=$2 AND expires_at>now()`, [codeAttempts.scope, opaque(codeAttempts.key)]);
+      if (Number(spent.rows[0]?.request_count || 0) >= MAX_CODE_FAILURES_PER_EMAIL) {
+        throw Object.assign(new Error('Verification challenge is invalid.'), { code: 'SIGNUP_CHALLENGE_LOCKED' });
       }
       const raw = String(challenge || '').trim();
       const canonicalManualCode = normalizeManualCode(raw);
@@ -283,6 +318,7 @@ function createPendingSignupRuntime({
         if (canonicalManualCode === null && !raw.startsWith('sv_')) {
           throw Object.assign(new Error('Verification code format is invalid.'), { code: 'SIGNUP_CODE_FORMAT_INVALID' });
         }
+        await createDurableRateLimitStore(client).consume(codeAttempts.scope, codeAttempts.key, MAX_CODE_FAILURES_PER_EMAIL, CODE_FAILURE_WINDOW_MS);
         const failures = Number(row.challenge_failures || 0) + 1;
         await client.query('UPDATE pending_signups SET challenge_failures=$2,updated_at=now() WHERE id=$1', [row.id, failures]);
         await client.query('COMMIT');
@@ -322,7 +358,7 @@ function createPendingSignupRuntime({
       await client.query("UPDATE auth_delivery_outbox SET state='CANCELLED',updated_at=now() WHERE signup_id=$1 AND state IN ('PENDING','SENDING','RETRYABLE')", [row.id]);
       const updated = await client.query(`UPDATE pending_signups SET
         link_token_hash=$2,manual_code_hash=$3,challenge_expires_at=$4,challenge_failures=0,
-        resend_count=resend_count+1,last_sent_at=NULL,status='DELIVERY_PENDING',updated_at=now()
+        resend_count=resend_count+1,last_sent_at=NULL,status='DELIVERY_PENDING',verified_at=NULL,updated_at=now()
         WHERE id=$1 RETURNING *`, [row.id, challenge.linkHash, challenge.codeHash, challenge.expiresAt]);
       await client.query(`INSERT INTO auth_delivery_outbox(
         id,idempotency_key,signup_id,kind,destination_hash,public_payload,secret_ciphertext,secret_nonce,secret_key_version,state
@@ -363,7 +399,8 @@ function createPendingSignupRuntime({
         await client.query('COMMIT');
         return { claimed: false, row };
       }
-      if (String(row.status) !== 'VERIFIED' && String(row.status) !== 'RETRYABLE') {
+      // H9: the status alone proves nothing. Without proof, the row stays as it is, and it can be verified again.
+      if (!['VERIFIED', 'RETRYABLE'].includes(String(row.status)) || !hasMailboxProof(row)) {
         throw Object.assign(new Error('Signup is not ready for activation.'), { code: 'SIGNUP_NOT_VERIFIED' });
       }
       const updated = await client.query("UPDATE pending_signups SET status='ACTIVATING',updated_at=now() WHERE id=$1 RETURNING *", [row.id]);
@@ -378,12 +415,12 @@ function createPendingSignupRuntime({
 
   async function setActivationState(signupId, status, { userId = null, errorCode = null, db } = {}) {
     requireLockClient(db);
-    const allowed = new Set(['PROVISIONING','ACTIVE','RETRYABLE']);
-    if (!allowed.has(String(status))) throw new Error('Invalid activation state.');
+    const previous = { PROVISIONING: ['ACTIVATING'], ACTIVE: ['PROVISIONING'], RETRYABLE: ['ACTIVATING', 'PROVISIONING'] }[String(status)];
+    if (!previous) throw new Error('Invalid activation state.');
     const result = await db.query(`UPDATE pending_signups SET status=$2,
       activated_user_id=CASE WHEN $2='ACTIVE' THEN COALESCE($3,activated_user_id) ELSE activated_user_id END,
-      updated_at=now() WHERE id=$1 RETURNING *`, [String(signupId), String(status), userId ? String(userId) : null]);
-    if (!result.rows.length) throw Object.assign(new Error('Pending signup not found.'), { code: 'SIGNUP_NOT_FOUND' });
+      updated_at=now() WHERE id=$1 AND status=ANY($4::text[]) RETURNING *`, [String(signupId), String(status), userId ? String(userId) : null, previous]);
+    if (!result.rows.length) throw Object.assign(new Error('Pending signup is not being activated.'), { code: 'SIGNUP_ACTIVATION_PENDING' });
     if (errorCode && status === 'RETRYABLE') {
       await db.query(`INSERT INTO auth_provisioning_ledger(signup_id,step,state,idempotency_key,last_error_code,updated_at)
         VALUES($1,'activation','RETRYABLE',$2,$3,now())
@@ -445,12 +482,17 @@ module.exports = {
   normalizeBase,
   validEmail,
   validBase,
+  requirePassword,
   requirePepper,
   digest,
   safeEqualHex,
   randomManualCode,
   normalizeManualCode,
   formatManualCode,
+  hasMailboxProof,
+  activationLockKey,
+  MAX_CODE_FAILURES_PER_EMAIL,
+  CODE_FAILURE_WINDOW_MS,
   pendingPublic,
   createPendingSignupRuntime,
 };

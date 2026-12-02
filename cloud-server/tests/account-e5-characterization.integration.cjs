@@ -94,13 +94,9 @@ function withCloud(exercise, { seed = async () => null } = {}) {
       chatBase += 1000;
       const cloud = await start('e5', { worker: '../account-e5-characterization.integration.cjs',
         args: [`--barrier=${barriers.port}`, `--chat-base=${chatBase}`, '--e5-worker'] });
-      cloud.call = async (method, path, { token, body, signal = AbortSignal.timeout(30_000) } = {}) => {
-        const response = await fetch(`http://127.0.0.1:${cloud.port}${path}`, {
-          method, signal, headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
-          ...(method !== 'GET' && { body: JSON.stringify(body ?? {}) }),
-        });
-        return { status: response.status, cookies: response.headers.getSetCookie(), text: await response.text() };
-      };
+      cloud.call = (method, path, { token, body, headers, signal } = {}) => cloud.request(path.slice('/auth/'.length), {
+        method, body, signal, headers: { ...headers, ...(token && { authorization: 'Bearer ' + token }) },
+      });
       await exercise({ pool, barriers, cloud, seeded });
     } finally {
       await barriers.close();
@@ -158,15 +154,13 @@ test('H2: dos resets con un guardado después de cada uno reviven la clave anter
   }, { seed: async pool => [await seedAccount(pool, 'e5-h2', 303), await seedAccount(pool, 'e5-h2-other', 304)] });
 });
 
-test('H4: quien inicia un OAuth de entrada recoge la sesión del callback que completó otro navegador', { timeout: 150_000 }, async () => {
+test('H4/X133: solo el navegador iniciador completa y recoge el OAuth', { timeout: 150_000 }, async () => {
   await withCloud(async ({ cloud }) => {
-    // El atacante inicia el flujo; la víctima abre la URL auténtica en su navegador (otra petición, sin cookies comunes).
-    const flow = await startOAuth(cloud, 'e5-h4-victim', 'e5-h4-attacker-installation');
-    const victimBrowser = await flow.callback();
-    assert.equal(victimBrowser.status, 200, 'P10 INVIERTE (§5.3 H4): sin la cookie del flujo, el callback rechaza sin consumir');
-    const collected = json(await flow.poll());
-    assert.match(collected.token, /^[A-Za-z0-9_-]{43}$/, 'P10 INVIERTE (§5.3 H4, §2.3 oauth/poll): el poll ajeno no recibe la sesión');
-    assert.equal(collected.user.email, 'e5-h4-victim@oauth.example.test');
+    const flow = await startOAuth(cloud, 'e5-h4-victim', 'e5-h4-installation');
+    assert.equal((await flow.callback({ foreignBrowser: true })).status, 400);
+    assert.equal((await flow.callback()).status, 200, 'la petición ajena no consume la vuelta');
+    assert.equal((await flow.poll({ foreignBrowser: true })).status, 400);
+    assert.match(json(await flow.poll()).token, /^[A-Za-z0-9_-]{43}$/);
   });
 });
 

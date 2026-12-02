@@ -25,18 +25,22 @@ async function startPostgresControlPlane({ env = requiredEnv(), PoolCtor, apply 
   }
 }
 
+function createQueuePool(env = requiredEnv()) {
+  return createPostgresPool(require('pg').Pool, env, { max: 1 });
+}
+
 async function closePostgresPools(...pools) {
   await Promise.allSettled(pools.filter(Boolean).map(async pool => pool.end()));
 }
 
-function installPostgresShutdown(pool, processLike = process, { externalWaitPool, beforeClose = async () => {} } = {}) {
+function installPostgresShutdown(pool, processLike = process, { externalWaitPool, getQueuePool = () => null, beforeClose = async () => {} } = {}) {
   if (!pool || typeof pool.end !== 'function') return () => {};
   let closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
     try { await beforeClose(); } catch (_) {}
-    await closePostgresPools(pool, externalWaitPool);
+    await closePostgresPools(pool, externalWaitPool, getQueuePool());
   };
   const onSignal = () => { void close(); };
   processLike.once('SIGINT', onSignal);
@@ -44,4 +48,4 @@ function installPostgresShutdown(pool, processLike = process, { externalWaitPool
   return close;
 }
 
-module.exports = { startPostgresControlPlane, installPostgresShutdown };
+module.exports = { createQueuePool, startPostgresControlPlane, installPostgresShutdown };

@@ -198,6 +198,10 @@ function createHttpContainment(options = {}) {
       ownerId = await ownerForSession(res, auth, installationId);
     } else ownerId = await readOwner(res, installationId);
     if (ownerId === undefined) return;
+    if (installationId) {
+      try { await installations.check({ installationId, userId: expectedOwnerId || ownerId }); }
+      catch (error) { return sendInstallationFailure(res, error); }
+    }
     if (expectedOwnerId) {
       if (ownerId && ownerId !== expectedOwnerId) return sendJson(res, 403, "This installation belongs to another BeatGaler account.");
     } else if (ownerId) {
@@ -291,7 +295,7 @@ function createHttpContainment(options = {}) {
     }
     req.body = req.body || {};
     req.body.beatgalerUserId = String(guard.installationId);
-    // The core decides once, right before it links. A poll that links in time is delivered.
+    // Collection checks the existing binding and consumes only a delivered result.
     req.beatgalerOAuthExpiresAt = Number(guard.expiresAt);
     let completed = false;
     const originalJson = res.json.bind(res);
@@ -301,7 +305,7 @@ function createHttpContainment(options = {}) {
     };
     // A 503 (session authority or durability barrier) did not deliver the result, so the client can poll again.
     res.once("finish", () => {
-      if (!completed || Number(res.statusCode || 200) >= 500) return;
+      if (!completed || Number(res.statusCode || 200) === 429 || Number(res.statusCode || 200) >= 500) return;
       // The response has already left. The guard expires on its own if this cleanup fails.
       try { const latest = authzData(); delete latest[key]; saveAuthz(latest); } catch {}
     });

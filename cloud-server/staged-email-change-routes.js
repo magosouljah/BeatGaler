@@ -54,20 +54,20 @@ function installStagedEmailChangeRoutes(ctx, service, { express } = {}) {
     try {
       // Se registran con el primer app.post(), antes del express.json() global: parser propio.
       const bodyJson = express.json({ limit: '16kb' });
-      app.post('/auth/email/change/start', bodyJson, (req, res) => {
-        void service.start(req, req?.body?.email)
+      app.post('/auth/email/change/start', bodyJson, (req, res, next) => {
+        return service.start(req, req?.body?.email)
           .then(result => res.status(202).json(result))
-          .catch(error => fail(res, error));
+          .then(undefined, error => res.headersSent ? next(error) : fail(res, error));
       });
-      app.post('/auth/email/change/resend', bodyJson, (req, res) => {
-        void service.resend(req)
+      app.post('/auth/email/change/resend', bodyJson, (req, res, next) => {
+        return service.resend(req)
           .then(result => res.status(202).json(result))
-          .catch(error => fail(res, error));
+          .then(undefined, error => res.headersSent ? next(error) : fail(res, error));
       });
-      app.post('/auth/email/change/confirm', bodyJson, (req, res) => {
-        void service.confirm(req, req?.body?.token || req?.body?.code)
+      app.post('/auth/email/change/confirm', bodyJson, (req, res, next) => {
+        return service.confirm(req, req?.body?.token || req?.body?.code)
           .then(result => res.json(result))
-          .catch(error => fail(res, error));
+          .then(undefined, error => res.headersSent ? next(error) : fail(res, error));
       });
       routesInstalled = true;
     } finally {
