@@ -41,6 +41,7 @@ function fixture(options = {}) {
   let noticeId = 0;
   let abortNotice = false;
   let validEpoch = true;
+  let failPrefix = null;
   let state = {
     generation: 1n, factor: null, codes: new Set(), tokens: new Map(), notices: [],
     sessions: new Set([actor.sessionHash, other.sessionHash]), emailPending: false, mailCancelled: false,
@@ -51,6 +52,7 @@ function fixture(options = {}) {
   const queryFor = s => async (statement, args = []) => {
     const sql = statement.replace(/\s+/g, ' ').trim();
     const [user, a, b] = args;
+    if (failPrefix && sql.startsWith(failPrefix)) throw new Error('injected statement failure');
     if (sql.startsWith('SELECT u.username, u.auth_generation')) {
       if (!live(s, user, a)) return rows();
       return rows({ username: 'mfa-fixture', generation: String(s.generation), hash: passwordHash,
@@ -168,6 +170,8 @@ function fixture(options = {}) {
     notice: () => `notice-${++noticeId}`,
     abortNotice: value => { abortNotice = value; },
     setEpoch: value => { validEpoch = value; },
+    // Fails the next statements that start with this prefix inside a transaction; the draft is discarded.
+    failOn: prefix => { failPrefix = prefix; },
     setup: (who = actor) => mfa.setupMfa(queryFor(state), who),
     inspect: (who = actor) => mfa.inspectMfa(queryFor(state), who),
     async proof(code, who = actor, supplied = password) {
