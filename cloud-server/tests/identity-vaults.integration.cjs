@@ -142,7 +142,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
       await a.query('INSERT INTO users (id) VALUES ($1)', [userId]);
       await a.query('INSERT INTO vaults (id, user_id, telegram_chat_id) VALUES ($1, $1, $2)', [userId, chatId]);
       const original = await A.read(userId);
-      assert.deepEqual((await applyMigrations(a)).applied, ['0046']);
+      assert.deepEqual((await applyMigrations(a)).applied, ['0046', '0047']);
       assert.deepEqual((await applyMigrations(a)).applied, []);
       assert.deepEqual(await A.read(userId), original);
       assert.equal((await a.query('SELECT 1 FROM vault_creations')).rowCount, 0);
@@ -162,7 +162,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
         { code: '23514' });
       await assert.rejects(a.query("INSERT INTO vault_creations(user_id) VALUES ('missing-attempt')"), { code: '23502' });
     } finally {
-      await a.query('DELETE FROM users WHERE id = $1', [userId]);
+      assert.equal((await a.query('DELETE FROM users WHERE id = $1', [userId])).rowCount, 1);
     }
   });
 
@@ -171,8 +171,8 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
       const ids = [];
       async function seed() {
         const userId = `vault-test-${randomUUID()}`;
-        ids.push(userId);
         await a.query('INSERT INTO users(id) VALUES ($1)', [userId]);
+        ids.push(userId);
         return { userId, attemptId: randomUUID() };
       }
       try {
@@ -184,7 +184,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
       } finally {
         await a.query('DELETE FROM vault_creations WHERE user_id = ANY($1)', [ids]);
         await a.query('DELETE FROM account_tombstones WHERE user_id = ANY($1)', [ids]);
-        await a.query('DELETE FROM users WHERE id = ANY($1)', [ids]);
+        assert.equal((await a.query('DELETE FROM users WHERE id = ANY($1)', [ids])).rowCount, ids.length);
       }
     });
   }
@@ -658,10 +658,11 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
     }
   });
 
-  await step('borrar la fila de usuario no borra el intento; sin fila que bloquear, cancel falla cerrado', async seed => {
+  await step('borrar la fila de usuario no borra el intento; sin fila que bloquear, cancel falla cerrado', async (seed, ids) => {
     const user = await seed();
     assert.deepEqual(await A.begin(begin(user)), create);
     assert.equal((await a.query('DELETE FROM users WHERE id = $1', [user.userId])).rowCount, 1);
+    ids.splice(ids.indexOf(user.userId), 1);
     assert.deepEqual(await attempt(user.userId), { attempt_id: user.attemptId, created_chat_id: null });
     await assert.rejects(B.cancel(user), INVALID);
   });
