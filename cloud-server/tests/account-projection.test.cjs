@@ -69,9 +69,28 @@ test('payload: golden against the current accountPublicPayload (fields, order, t
   }
 });
 
+const CLOCK = 1_800_000_000_000;
+const STATUS_TOKEN = 'projection-status-session';
+
 function lifecycleRuntime(dir, user, pool) {
-  fs.writeFileSync(path.join(dir, 'accounts-data.json'), JSON.stringify({ users: [user], sessions: {} }));
-  return createAccountLifecycleRuntime({ dataDir: dir, pool, now: () => 1_800_000_000_000, env: {} });
+  const sessionHash = crypto.createHash('sha256').update(STATUS_TOKEN).digest('hex');
+  fs.writeFileSync(path.join(dir, 'accounts-data.json'), JSON.stringify({
+    users: [user], sessions: { [sessionHash]: { userId: user.id, createdAt: CLOCK - 1000, expiresAt: CLOCK + 1_000_000 } },
+  }));
+  return createAccountLifecycleRuntime({ dataDir: dir, pool, now: () => CLOCK, env: {} });
+}
+
+// The current lifecycle status through its public handler (POST /auth/lifecycle/status), without `ok`.
+async function currentStatus(runtime, dir, token = STATUS_TOKEN) {
+  const res = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; },
+    json(value) { this.body = value; return this; }, setHeader() { return this; }, getHeader() {} };
+  const req = await resolveRequest({ method: 'POST', path: '/auth/lifecycle/status', url: '/auth/lifecycle/status',
+    headers: { authorization: `Bearer ${token}` }, body: {} }, { dataDir: dir, now: () => CLOCK });
+  await runtime.api.state.lifecycleStatus(req, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const { ok, ...status } = res.body;
+  assert.equal(ok, true);
+  return status;
 }
 
 test('payload with the lifecycle status: golden against the current status and its decoration', async () => {
@@ -79,7 +98,7 @@ test('payload with the lifecycle status: golden against the current status and i
   try {
     const user = currentUser();
     const runtime = lifecycleRuntime(dir, user, createEmailVerificationFakePool([{ id: user.id, email: user.email }]));
-    const status = await runtime._test.publicStatusForUser(user);
+    const status = await currentStatus(runtime, dir);
     const core = await accountPublicPayload(user, 'session-token', { vault: null, resolveUserPlan: async () => PLAN, userProvider });
     // account-lifecycle.js, decorateUserPayload: `{ ...payload, user: { ...payload.user, ...status } }`.
     const current = { ...core, user: { ...core.user, ...status } };
@@ -125,7 +144,7 @@ test('export: golden against the current /auth/account/export body', async () =>
     const current = exported.body;
     assert.ok(current.export.linked_installations.length > 0, 'the golden needs at least one installation');
 
-    const status = await runtime._test.publicStatusForUser(user);
+    const status = await currentStatus(runtime, dir, token);
     const source = sourceOf(user, {
       vault: null, status, receiptId: current.receipt_id, exportedAt: Date.parse(current.exported_at),
       installationIds: current.export.linked_installations.map(row => row.installation_id),
