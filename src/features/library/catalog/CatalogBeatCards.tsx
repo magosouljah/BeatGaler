@@ -1,5 +1,4 @@
-// Envoltorios de BeatCard del catalogo: fijan en un solo lugar las props inertes que la Gallery PostgreSQL no usa (sin Desktop, sin Telegram
-// legacy, sin proyecto nativo, sin offline package). BeatCard compartido no se toca: el DOM resultante es el mismo que con las props explicitas.
+// Envoltorios de BeatCard para los modos interactivo y provisional del catálogo.
 import type { ComponentProps } from "react";
 import BeatCard from "../../../components/BeatCard";
 

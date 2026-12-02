@@ -173,14 +173,14 @@ if (on('routes')) {
 }
 if (on('orphans')) {
   // test files that no runner selects: not under a directory-glob runner and not named in any package.json / workflow / suite manifest / script
-  // `vitest run <dir>` in a package.json script selects every *.test.ts(x) under <dir> (e.g. test:desktop -> tests/desktop).
+  // `vitest run <dir>` in a package.json script selects every *.test.ts(x) under <dir> (e.g. test:integration -> tests/integration).
   const vitestDirs = [];
   for (const pj of ['package.json', 'cloud-server/package.json']) {
     for (const cmd of Object.values(JSON.parse(read(repo, pj) || '{}').scripts || {})) {
       for (const m of cmd.matchAll(/\bvitest(?:\.mjs)?\s+run\s+((?:tests|src)\/[\w./-]+)/g)) vitestDirs.push(m[1].replace(/\/$/, '') + '/');
     }
   }
-  const globRun = f => vitestDirs.some(d => f.startsWith(d) && /\.test\.tsx?$/.test(f)) || /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(f) || /^tests\/e2e\/[^/]+\.e2e\.mjs$/.test(f) /* wdio.e2e.conf.mjs glob (Desktop) */ ||/^cloud-server\/tests\/[^/]+\.(test\.(cjs|mjs)|runner\.cjs|integration\.cjs)$/.test(f);
+  const globRun = f => vitestDirs.some(d => f.startsWith(d) && /\.test\.tsx?$/.test(f)) || /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(f) ||/^cloud-server\/tests\/[^/]+\.(test\.(cjs|mjs)|runner\.cjs|integration\.cjs)$/.test(f);
   const cfg = ['package.json', 'cloud-server/package.json', 'scripts/catalog-suites.json', ...all.filter(f => /^\.github\/workflows\//.test(f)), ...all.filter(f => /^scripts\/[^/]+\.(mjs|cjs)$/.test(f)), ...all.filter(f => /^wdio\./.test(f)), 'tests/catalog-harness/wdio.catalog-harness.conf.mjs'].map(f => read(repo, f)).join('\n');
   const cand = all.filter(f => /^(tests|cloud-server\/tests)\/.*\.(test|integration|e2e|runner)\.(cjs|mjs|tsx?)$/.test(f));
   const orphans = cand.filter(f => !globRun(f) && !cfg.includes(f.split('/').pop()) && !cfg.includes(f.split('/').pop().replace(/\.tsx?$/, '.js')));

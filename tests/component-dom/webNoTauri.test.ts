@@ -69,8 +69,6 @@ describe("BeatGaler Web no-Tauri contract", () => {
     expect(await webAdapter.system.getLogDirectory()).toBe("");
     expect(await webAdapter.system.getTemplatesDirectory()).toBe("");
     await expect(webAdapter.system.revealPath("ignored")).rejects.toThrow("not available in BeatGaler Web yet");
-    await expect(webAdapter.system.checkForUpdate()).rejects.toThrow("not available in BeatGaler Web yet");
-    await expect(webAdapter.system.installUpdate()).rejects.toThrow("not available in BeatGaler Web yet");
     await webAdapter.cloudAuth.syncSession("web-token", "https://galer-cloud.test");
     await webAdapter.diagnostics.audioEvent("test", null, null, "web contract");
 

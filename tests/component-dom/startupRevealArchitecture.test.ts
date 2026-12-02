@@ -10,7 +10,7 @@ describe("Issue #97 startup reveal architecture", () => {
   it("keeps productive Web auth on the same-origin proxy and clears remembered legacy endpoints", () => {
     expect(webSession).toContain('if (!sameOriginProxy) throw new Error("Could not resolve BeatGaler Cloud API.");');
     expect(webSession).toContain('if (remembered && remembered !== sameOriginProxy) localStorage.removeItem(API_KEY);');
-    expect(webSession).toContain('if (platform.kind === "web") return sameOriginProxyApi() || "";');
+    expect(webSession).toContain('return sameOriginProxyApi() || "";');
     expect(viteConfig).not.toContain('code.replace(unsafeCloudResolver');
   });
 

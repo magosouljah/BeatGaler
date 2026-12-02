@@ -57,18 +57,10 @@ export interface PlatformPlaybackCachePort {
   clear(): Promise<PlatformPlaybackCacheStatus>;
 }
 
-export interface PlatformUpdateInfo {
-  available: boolean;
-  version: string | null;
-  notes: string | null;
-}
-
 export interface PlatformSystemPort {
   getLogDirectory(): Promise<string>;
   getTemplatesDirectory(): Promise<string>;
   revealPath(path: string): Promise<void>;
-  checkForUpdate(): Promise<PlatformUpdateInfo>;
-  installUpdate(): Promise<void>;
 }
 
 export interface PlatformMediaPort {

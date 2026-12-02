@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | **BeatGaler Producci�n** | Production / PROD | Aplicaci�n publicada en https://beatgaler.com. |
 | **BeatGaler Local** | Local development / LOCAL | Aplicaci�n real ejecutada en localhost para probar cambios antes de publicarlos. |
-| **BeatGaler Studio** | Design Lab / STUDIO | Laboratorio visual aislado ejecutado con `DESIGN/vite.config.ts`, normalmente en el puerto 4174. |
+| **BeatGaler Studio** | Design Lab / STUDIO | Laboratorio visual aislado, en el repositorio aparte `beatgaler-studio`. |
 
 Usar **Producci�n**, **Local** y **Studio** como abreviaturas en conversaciones e instrucciones. El puerto de Local puede variar; la URL localhost por s� sola no identifica Studio.
 
@@ -14,7 +14,7 @@ La rama de integraci�n actual de Local es `codex/landing-gallery-integration-2
 
 ## Playbar de Studio en Local
 
-`src/components/Player.tsx` conserva el contrato real de reproducci�n y las capacidades de la plataforma. Su presentaci�n incorpora el comportamiento de `DESIGN/MASTER/Player.tsx` en el commit `59ca3f0`: altura de 68 px, portada de 48 px que pasa a 36 px al compactarse, espacio de 12 px entre portada y texto, seek bajo la portada en modo compacto y transici�n FLIP de 180 ms solo al cruzar el umbral de 760 px del dock. Se mide el ancho del dock, como hace Gallery de Studio con su contenedor.
+`src/components/Player.tsx` conserva el contrato real de reproducci�n y las capacidades de la plataforma. Su presentaci�n incorpora el comportamiento de `E:\777\app\beatgaler-studio\DESIGN\MASTER\Player.tsx` (BeatGaler Studio) en el commit `59ca3f0`: altura de 68 px, portada de 48 px que pasa a 36 px al compactarse, espacio de 12 px entre portada y texto, seek bajo la portada en modo compacto y transici�n FLIP de 180 ms solo al cruzar el umbral de 760 px del dock. Se mide el ancho del dock, como hace Gallery de Studio con su contenedor.
 
 Los estilos est�n acotados a `.bg-playbar-frame` en `src/components/player.css`, con los mismos tiempos y curva de Studio. El movimiento reducido desactiva las transformaciones animadas. La integraci�n no importa fixtures, audio simulado ni servicios del laboratorio.
 

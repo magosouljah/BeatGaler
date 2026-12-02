@@ -38,6 +38,6 @@ Probar la experiencia completa en entornos seguros: **carga real, aislamiento y 
 - **Código legible y mantenible:** responsabilidades claras, módulos comprensibles y regresiones verificables; no borrar componentes a ciegas.
 - **Marketing en paralelo:** conceptos, guiones, assets y videos piloto en [MarketingBeatGaler](https://github.com/magosouljah/MarketingBeatGaler), con mensajes fieles a funciones validadas; grandes campañas según la madurez de landing/experiencia.
 
-**Exclusiones actuales:** prioridad exclusiva Web + Cloud. Desktop/Tauri está suspendido, no eliminado. Offline, Desktop y YouTube son parte de visiones históricas, no promesas ni gates de esta estabilización Web. El incidente EC2 del 27-10-2026 permanece documentado y en observación; no es una investigación activa de este plan.
+**Exclusiones actuales:** prioridad exclusiva Web + Cloud. La aplicación de escritorio se retiró por decisión del 01-12-2026. Offline y YouTube son parte de visiones históricas, no promesas ni gates de esta estabilización Web. El incidente EC2 del 27-10-2026 permanece documentado y en observación; no es una investigación activa de este plan.
 
 **Método:** investigar hechos y límites → proponer intervención local con criterios de validación → implementar con pruebas/PR → decidir publicación **por separado**. No guardar aquí cronogramas ni tareas de cada sesión.

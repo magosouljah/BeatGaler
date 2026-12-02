@@ -1,5 +1,4 @@
 import { cleanTags, normalizeBeatMetadata, normalizeTag, validateBpm, validateMusicKey, validateTag } from "../../src/lib/metadataValidation.js";
-import { NATIVE_EXTERNAL_IMAGE_PREFIX, nativeExternalImageSignalFromPaths } from "../../src/features/dragdrop/nativeExternalImage.js";
 import { assert, deepEqual, equal, runSuite } from "../helpers/testHarness.js";
 
 function rng(seed = 0x5eed1234): () => number {
@@ -83,27 +82,6 @@ runSuite("Security/property fuzz", [
       const once = normalizeBeatMetadata(beat);
       const twice = normalizeBeatMetadata(once);
       deepEqual(twice, once, "normalizeBeatMetadata stopped being idempotent");
-    }
-  }],
-  ["dangerous URL schemes can never enter the native external-image router", () => {
-    for (const url of [
-      "javascript:alert(1)",
-      "file:///C:/Windows/System32/calc.exe",
-      "data:text/html,<script>alert(1)</script>",
-      "ftp://example.com/a.jpg",
-      "blob:https://example.com/123",
-    ]) {
-      const signal = nativeExternalImageSignalFromPaths([`${NATIVE_EXTERNAL_IMAGE_PREFIX}${encodeURIComponent(url)}`]);
-      equal(signal, null, `Dangerous URL scheme was accepted: ${url}`);
-    }
-  }],
-  ["5000 malformed native image sentinels never crash or yield a non-http URL", () => {
-    for (let i = 0; i < 5000; i += 1) {
-      const payload = randomString(25);
-      const signal = nativeExternalImageSignalFromPaths([`${NATIVE_EXTERNAL_IMAGE_PREFIX}${payload}`]);
-      if (!signal || signal.kind !== "drop") continue;
-      const protocol = new URL(signal.url).protocol;
-      assert(protocol === "http:" || protocol === "https:", `Unsafe protocol escaped router: ${protocol}`);
     }
   }],
 ]);

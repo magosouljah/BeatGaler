@@ -6,14 +6,10 @@ import { WEB_SESSION_MARKER_KEY, WEB_CSRF_SESSION_KEY as CSRF_KEY } from "./webS
 
 const TOKEN_KEY = "beatgaler:account-session:v1";
 const BROWSER_SESSION_SENTINEL = "browser-cookie-session";
-const PENDING_SIGNUP_KEY = "beatgaler:pending-signup:v1";
 export function getBeatGalerAuthToken(): string | null {
-  if (platform.kind === "web") return localStorage.getItem(WEB_SESSION_MARKER_KEY) === "1" ? BROWSER_SESSION_SENTINEL : null;
-  return localStorage.getItem(TOKEN_KEY);
+  return localStorage.getItem(WEB_SESSION_MARKER_KEY) === "1" ? BROWSER_SESSION_SENTINEL : null;
 }
 const API_KEY = "beatgaler:cloud-api:v1";
-const LOCAL_API = import.meta.env.DEV ? "http://127.0.0.1:4000" : null;
-const REMOTE_API = "https://desktop-7l93a0j.tailabe8ff.ts.net";
 
 function sameOriginProxyApi(): string | null {
   if (typeof window === "undefined") return null;
@@ -21,15 +17,8 @@ function sameOriginProxyApi(): string | null {
 }
 
 function currentWebCsrfToken(): string {
-  if (platform.kind !== "web" || typeof sessionStorage === "undefined") return "";
+  if (typeof sessionStorage === "undefined") return "";
   return sessionStorage.getItem(CSRF_KEY) || "";
-}
-
-function trustedRememberedApi(value: string | null): value is string {
-  if (!value) return false;
-  const sameOriginProxy = sameOriginProxyApi();
-  if (platform.kind === "web") return !!sameOriginProxy && value === sameOriginProxy;
-  return value === REMOTE_API || (!!LOCAL_API && value === LOCAL_API);
 }
 
 // El parche del fetch global vive en webFetchBoundary (único). Se instala al importar para que ninguna petición de
@@ -152,36 +141,17 @@ async function fetchJson(url: string, init?: RequestInit, timeoutMs = 10000): Pr
   } finally { window.clearTimeout(timeout); }
 }
 
-async function probe(base: string, timeoutMs: number): Promise<boolean> {
-  try { return (await fetchJson(`${base}/auth/health`, undefined, timeoutMs))?.account_auth === true; }
-  catch { return false; }
-}
-
 export async function resolveBeatGalerCloudApi(): Promise<string> {
   const remembered = localStorage.getItem(API_KEY);
   const sameOriginProxy = sameOriginProxyApi();
-  if (platform.kind === "web") {
-    if (!sameOriginProxy) throw new Error("Could not resolve BeatGaler Cloud API.");
-    if (remembered && remembered !== sameOriginProxy) localStorage.removeItem(API_KEY);
-    localStorage.setItem(API_KEY, sameOriginProxy);
-    return sameOriginProxy;
-  }
-  if (trustedRememberedApi(remembered) && await probe(remembered, 1200)) return remembered;
-  if (LOCAL_API && await probe(LOCAL_API, 900)) {
-    localStorage.setItem(API_KEY, LOCAL_API);
-    return LOCAL_API;
-  }
-  if (await probe(REMOTE_API, 2500)) {
-    localStorage.setItem(API_KEY, REMOTE_API);
-    return REMOTE_API;
-  }
-  throw new Error("Could not reach BeatGaler Cloud.");
+  if (!sameOriginProxy) throw new Error("Could not resolve BeatGaler Cloud API.");
+  if (remembered && remembered !== sameOriginProxy) localStorage.removeItem(API_KEY);
+  localStorage.setItem(API_KEY, sameOriginProxy);
+  return sameOriginProxy;
 }
 
 export function getResolvedCloudApiBase(): string {
-  const remembered = localStorage.getItem(API_KEY);
-  if (platform.kind === "web") return sameOriginProxyApi() || "";
-  return trustedRememberedApi(remembered) ? remembered : REMOTE_API;
+  return sameOriginProxyApi() || "";
 }
 
 export async function getBeatGalerInstallationId(): Promise<string> {
@@ -199,21 +169,19 @@ async function authRequest(path: string, body: Record<string, unknown> = {}, tok
   try { base = await resolveBeatGalerCloudApi(); }
   catch (error) { throw networkFailure(error); }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (platform.kind === "web") {
-    headers["X-BeatGaler-Client"] = "web";
-    const csrf = currentWebCsrfToken();
-    if (csrf) headers["X-BeatGaler-CSRF"] = csrf;
-  }
-  if (token && !(platform.kind === "web" && token === BROWSER_SESSION_SENTINEL)) headers.Authorization = `Bearer ${token}`;
+  headers["X-BeatGaler-Client"] = "web";
+  const csrf = currentWebCsrfToken();
+  if (csrf) headers["X-BeatGaler-CSRF"] = csrf;
+  if (token && token !== BROWSER_SESSION_SENTINEL) headers.Authorization = `Bearer ${token}`;
   const pending = fetchJson(`${base}${path}`, {
     method: "POST",
     headers,
-    credentials: platform.kind === "web" ? "include" : "same-origin",
+    credentials: "include",
     body: JSON.stringify(body),
   }, path === "/auth/register" ? 45000 : 20000);
   onDispatched?.();
   const result = await pending;
-  if (platform.kind === "web" && result?.csrf_token) sessionStorage.setItem(CSRF_KEY, String(result.csrf_token));
+  if (result?.csrf_token) sessionStorage.setItem(CSRF_KEY, String(result.csrf_token));
   return result;
 }
 
@@ -257,17 +225,9 @@ export async function storeWebCookieSession(result: AuthResponse): Promise<BeatG
 }
 
 async function storeSession(result: AuthResponse): Promise<BeatGalerAccount> {
-  if (platform.kind === "web") {
-    const confirmation = prepareWebSessionConfirmation(result, "account");
-    await confirmation.sync();
-    confirmation.finish();
-  } else {
-    if (result.token) {
-      localStorage.setItem(TOKEN_KEY, result.token);
-      await platform.cloudAuth.syncSession(result.token, getResolvedCloudApiBase());
-    }
-    publishAccountUpdate(result.user);
-  }
+  const confirmation = prepareWebSessionConfirmation(result, "account");
+  await confirmation.sync();
+  confirmation.finish();
   return result.user;
 }
 
@@ -280,42 +240,15 @@ export type PendingBeatGalerSignup = {
   expires_at?: string;
 };
 
-function rememberDesktopSignup(result: PendingBeatGalerSignup): void {
-  if (platform.kind === "web" || !result.signup_id || !result.continuation_secret) return;
-  localStorage.setItem(PENDING_SIGNUP_KEY, JSON.stringify({
-    signup_id: result.signup_id,
-    continuation_secret: result.continuation_secret,
-    expires_at: result.expires_at,
-  }));
-}
-
-export function clearDesktopSignup(): void {
-  if (platform.kind !== "web") localStorage.removeItem(PENDING_SIGNUP_KEY);
-}
-
-export function rememberedDesktopSignup(): { signup_id: string; continuation_secret: string } | null {
-  if (platform.kind === "web") return null;
-  try {
-    const value = JSON.parse(localStorage.getItem(PENDING_SIGNUP_KEY) || "null");
-    if (!value?.signup_id || !value?.continuation_secret || (value.expires_at && Date.parse(value.expires_at) <= Date.now())) {
-      clearDesktopSignup();
-      return null;
-    }
-    return value;
-  } catch { clearDesktopSignup(); return null; }
-}
-
 export async function registerBeatGalerAccount(usernameBase: string, email: string, password: string): Promise<BeatGalerAccount | PendingBeatGalerSignup> {
   const result = await authRequest("/auth/register", { usernameBase, email, password, beatgalerUserId: await getBeatGalerInstallationId() });
-  if (result?.signup_pending) { rememberDesktopSignup(result); return result as PendingBeatGalerSignup; }
-  clearDesktopSignup();
+  if (result?.signup_pending) return result as PendingBeatGalerSignup;
   return await storeSession(result);
 }
 
 export async function verifyBeatGalerSignup(signupId: string, code: string, continuationSecret = ""): Promise<BeatGalerAccount | PendingBeatGalerSignup> {
   const result = await authRequest("/auth/signup/verify", { signup_id: signupId, continuation_secret: continuationSecret, code });
-  if (result?.user) { clearDesktopSignup(); return await storeSession(result); }
-  if (result?.status === "ACTIVE") clearDesktopSignup();
+  if (result?.user) return await storeSession(result);
   return result as PendingBeatGalerSignup;
 }
 
@@ -324,16 +257,8 @@ export async function resendBeatGalerSignup(signupId: string, continuationSecret
 }
 
 export async function resumeBeatGalerSignup(signupId = "", continuationSecret = ""): Promise<PendingBeatGalerSignup | BeatGalerAccount> {
-  const remembered = !signupId ? rememberedDesktopSignup() : null;
-  const result = await authRequest("/auth/signup/status", {
-    signup_id: signupId || remembered?.signup_id || "",
-    continuation_secret: continuationSecret || remembered?.continuation_secret || "",
-  });
-  if (result?.user) { clearDesktopSignup(); return await storeSession(result); }
-  if (result?.status === "ACTIVE") clearDesktopSignup();
-  if (platform.kind !== "web" && result?.signup_pending) {
-    return { ...result, continuation_secret: continuationSecret || remembered?.continuation_secret || "" } as PendingBeatGalerSignup;
-  }
+  const result = await authRequest("/auth/signup/status", { signup_id: signupId, continuation_secret: continuationSecret });
+  if (result?.user) return await storeSession(result);
   return result as PendingBeatGalerSignup;
 }
 
@@ -362,8 +287,8 @@ export async function loginBeatGalerAccount(
   signInPrewarmOptions?: SignInPrewarm,
 ): Promise<BeatGalerAccount> {
   if (logoutBeatGalerAccountInFlight) await logoutBeatGalerAccountInFlight;
-  const prewarm = platform.kind === "web" && signInPrewarmOptions?.enabled() && typeof window !== "undefined"
-    && !(window as any).__TAURI_INTERNALS__ && (typeof navigator === "undefined" || navigator.onLine !== false)
+  const prewarm = signInPrewarmOptions?.enabled() && typeof window !== "undefined"
+    && (typeof navigator === "undefined" || navigator.onLine !== false)
     ? signInPrewarmOptions : null;
   const owner: { accountId: string | null } | null = prewarm ? { accountId: null } : null;
   if (owner) signInPrewarm = owner;
@@ -379,7 +304,7 @@ export async function loginBeatGalerAccount(
   } : undefined;
   const generation = getWebAccountGeneration();
   const result = await authRequest("/auth/login", { email, password, mfaCode, beatgalerUserId: await getBeatGalerInstallationId() }, undefined, onDispatched);
-  if (platform.kind === "web" && generation !== getWebAccountGeneration()) throw new Error("Sign-in was cancelled by an account change.");
+  if (generation !== getWebAccountGeneration()) throw new Error("Sign-in was cancelled by an account change.");
   if (owner && typeof result.user?.id === "string") owner.accountId = result.user.id.trim() || null;
   return await storeSession(result);
 }
@@ -387,39 +312,29 @@ export async function loginBeatGalerAccount(
 let restoreBeatGalerSessionInFlight: Promise<BeatGalerAccount | null> | null = null;
 
 export function restoreBeatGalerSession(): Promise<BeatGalerAccount | null> {
-  // AuthExperienceGate and the legacy AccountGate can mount in the same Web
-  // tree. Share one restore request so optimistic cache reveal does not turn
-  // into duplicate /auth/session round trips.
+  // Share concurrent restore requests so startup does not duplicate /auth/session round trips.
   if (restoreBeatGalerSessionInFlight) return restoreBeatGalerSessionInFlight;
 
   const pending = (async (): Promise<BeatGalerAccount | null> => {
     const generation = getWebAccountGeneration();
     const legacyToken = localStorage.getItem(TOKEN_KEY);
-    const hasWebMarker = platform.kind === "web" && localStorage.getItem(WEB_SESSION_MARKER_KEY) === "1";
-    const token = platform.kind === "web" ? (legacyToken || (hasWebMarker ? BROWSER_SESSION_SENTINEL : null)) : legacyToken;
+    const hasWebMarker = localStorage.getItem(WEB_SESSION_MARKER_KEY) === "1";
+    const token = legacyToken || (hasWebMarker ? BROWSER_SESSION_SENTINEL : null);
     if (!token) return null;
     try {
       const result = await authRequest("/auth/session", { beatgalerUserId: await getBeatGalerInstallationId() }, token);
-      if (platform.kind === "web" && generation !== getWebAccountGeneration()) return null;
-      if (platform.kind === "web") {
-        const confirmation = prepareWebSessionConfirmation(result, "restore");
-        await confirmation.sync();
-        if (!confirmation.finish()) return null;
-      } else {
-        const activeToken = result?.token || token;
-        if (result?.token) localStorage.setItem(TOKEN_KEY, result.token);
-        await platform.cloudAuth.syncSession(activeToken, getResolvedCloudApiBase());
-      }
+      if (generation !== getWebAccountGeneration()) return null;
+      const confirmation = prepareWebSessionConfirmation(result, "restore");
+      await confirmation.sync();
+      if (!confirmation.finish()) return null;
       return result.user;
     } catch (error) {
-      if (platform.kind === "web" && generation !== getWebAccountGeneration()) return null;
+      if (generation !== getWebAccountGeneration()) return null;
       if (!isBeatGalerSessionExpiryError(error)) throw error;
       clearLocalSessionState();
-      if (platform.kind === "web") setActiveWebAccountId(null);
-      if (platform.kind === "web") {
-        void discardSignInPrewarm()?.catch(() => {});
-        void platform.cloudData.disconnect().catch(() => {});
-      }
+      setActiveWebAccountId(null);
+      void discardSignInPrewarm()?.catch(() => {});
+      void platform.cloudData.disconnect().catch(() => {});
       try { await platform.cloudAuth.syncSession(null, getResolvedCloudApiBase()); } catch {}
       return null;
     }
@@ -444,8 +359,8 @@ export async function getBeatGalerCurrentPlan(): Promise<NonNullable<BeatGalerAc
   if (!token) throw new Error("Session expired. Sign in again.");
   const base = await resolveBeatGalerCloudApi();
   const headers: Record<string, string> = {};
-  if (!(platform.kind === "web" && token === BROWSER_SESSION_SENTINEL)) headers.Authorization = `Bearer ${token}`;
-  const result = await fetchJson(`${base}/plans/me`, { headers, credentials: platform.kind === "web" ? "include" : "same-origin" });
+  if (!(token === BROWSER_SESSION_SENTINEL)) headers.Authorization = `Bearer ${token}`;
+  const result = await fetchJson(`${base}/plans/me`, { headers, credentials: "include" });
   if (!result?.plan?.effective_plan_id) throw new Error("Current plan is unavailable.");
   return result.plan;
 }
@@ -543,11 +458,7 @@ export async function confirmBeatGalerEmailChange(code: string): Promise<void> {
 export async function changeBeatGalerPassword(currentPassword: string, newPassword: string, reauthToken = ""): Promise<void> {
   const token = getBeatGalerAuthToken();
   if (!token) throw new Error("Session expired. Sign in again.");
-  const result = await authRequest("/auth/password/change", { currentPassword, newPassword, reauthToken }, token);
-  if (platform.kind !== "web" && result?.token) {
-    localStorage.setItem(TOKEN_KEY, result.token);
-    await platform.cloudAuth.syncSession(result.token, getResolvedCloudApiBase());
-  }
+  await authRequest("/auth/password/change", { currentPassword, newPassword, reauthToken }, token);
 }
 
 export async function beginMfaSetup(): Promise<{ secret: string; otpauth_url: string }> {

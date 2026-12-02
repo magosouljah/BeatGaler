@@ -39,7 +39,7 @@ describe("BeatGaler Web platform shell", () => {
     expect(settings.custom_cursor_enabled).toBe(false);
   });
 
-  it("renders shared Settings and hides unfinished Desktop sections", async () => {
+  it("renders shared Settings and hides unsupported settings sections", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);

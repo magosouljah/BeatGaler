@@ -8,7 +8,7 @@ const baselinePath = 'scripts/metrics/ratchet-baseline.json';
 const allowlistPath = 'scripts/metrics/static-guards.allowlist.txt';
 const textMetric = 'F+M';
 const subjectMetrics = { v1: 'F+M:v1', desktop: 'F+M:desktop' };
-// E1: la misma población F/M por CONTENIDO (no por ruta): a = guarda de texto con sujeto V1, b = Desktop, c = guarda estática intencional.
+// E1: la misma población F/M por CONTENIDO (no por ruta): a = guarda de texto V1, c = guarda estática intencional. b conserva el umbral histórico en cero.
 const guardMetrics = { a: 'F+M:a', b: 'F+M:b', c: 'F+M:c' };
 const metricHeader = 'metric\tvalue\tdetail';
 const summaryHeader = 'directory\tfiles\tC_behaviour\tF_source_text\tM_mixed\tO_other';
@@ -56,88 +56,23 @@ function textTestPaths(paths, label) {
 }
 
 function parseBaseline(json) {
-  const { metrics, sourceTextTests, desktopRelocations = {}, justifiedRaises = [] } = JSON.parse(json);
+  const { metrics, sourceTextTests, justifiedRaises = [] } = JSON.parse(json);
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)
     || !Object.hasOwn(metrics, textMetric) || Object.values(metrics).some(value => !isCount(value))) {
     throw new Error(`${baselinePath}: se esperan umbrales enteros, incluido ${textMetric}`);
   }
   const files = textTestPaths(sourceTextTests, baselinePath);
-  for (const [destination, origin] of Object.entries(desktopRelocations)) {
-    const regressionSplit = destination === 'scripts/run-regressions-desktop.mjs'
-      && origin === 'scripts/run-regressions.mjs';
-    const vitestMove = typeof origin === 'string'
-      && /^tests\/(component-dom|integration)\/[^/]+\.test\.tsx?$/.test(origin)
-      && destination === `tests/desktop/${path.posix.basename(origin)}`;
-    if (!regressionSplit && !vitestMove) throw new Error(`Traslado Desktop inválido: ${destination}`);
-  }
   if (!Array.isArray(justifiedRaises)) throw new Error(`${baselinePath}: justifiedRaises debe ser un arreglo`);
-  return { metrics, sourceTextTests: files, desktopRelocations, justifiedRaises };
+  return { metrics, sourceTextTests: files, justifiedRaises };
 }
 
-const importLine = /^import\s/;
-const normalizedLines = text => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-
-// D22-c: un traslado Vitest solo es válido si cada línea del destino (salvo imports) ya existía en el origen del ref.
-function relocationContentErrors(destination, origin, content) {
-  if (destination === 'scripts/run-regressions-desktop.mjs') return [];
-  const originText = content.readOrigin(origin);
-  const destinationText = content.readDestination(destination);
-  if (originText === undefined || destinationText === undefined) {
-    return [`Traslado Desktop sin contenido verificable: ${destination}`];
-  }
-  const known = new Set(normalizedLines(originText));
-  const foreign = normalizedLines(destinationText).filter(line => !importLine.test(line) && !known.has(line));
-  return foreign.length
-    ? [`Traslado Desktop con contenido que no existía en ${origin}: ${destination} (${foreign.length} línea(s), p. ej. ${foreign[0]})`]
-    : [];
-}
-
-export function compareBaselines(current, previous, content) {
+export function compareBaselines(current, previous, { reportRaise } = {}) {
   const errors = [];
-  // D22-c: el mapa de traslados queda congelado: si el baseline anterior ya lo declara, no admite pares nuevos.
-  const frozen = Object.keys(previous.desktopRelocations ?? {});
-  if (frozen.length) {
-    for (const [destination, origin] of Object.entries(current.desktopRelocations ?? {})) {
-      if (previous.desktopRelocations[destination] !== origin) {
-        errors.push(`Baseline: par de traslado Desktop nuevo tras D22: ${destination} <- ${origin}`);
-      }
-    }
-  }
-  // D22: only named paths already present in the historical baseline can migrate.
-  const relocations = new Map(Object.entries(current.desktopRelocations ?? {})
-    .filter(([destination, origin]) => current.sourceTextTests.has(destination)
-      && !previous.sourceTextTests.has(destination) && previous.sourceTextTests.has(origin)));
-  if (content) {
-    for (const [destination, origin] of relocations) errors.push(...relocationContentErrors(destination, origin, content));
-  }
-  // X114: RESTITUCIÓN. Un origen V1 de un par del baseline anterior que vuelve a existir (no estaba en el conjunto anterior)
-  // admite subir F+M, v1 (y a/b) en 1 si cada línea no-import del origen actual ya estaba en su destino Desktop del ref anterior.
-  const restituted = new Set();
-  const previousPairs = previous.desktopRelocations ?? {};
-  for (const [destination, origin] of Object.entries(previousPairs)) {
-    if (!current.sourceTextTests.has(origin) || previous.sourceTextTests.has(origin)) continue;
-    if (!content) continue;
-    const previousDestination = content.readOrigin(destination);
-    const restoredText = content.readDestination(origin);
-    if (previousDestination === undefined || restoredText === undefined) {
-      errors.push(`Restitución sin contenido verificable: ${origin}`);
-      continue;
-    }
-    const known = new Set(normalizedLines(previousDestination));
-    const foreign = normalizedLines(restoredText).filter(line => !importLine.test(line) && !known.has(line));
-    if (foreign.length) errors.push(`Restitución con contenido que no existía en ${destination}: ${origin} (${foreign.length} línea(s), p. ej. ${foreign[0]})`);
-    else restituted.add(origin);
-  }
-  const splits = [...relocations.values()].filter(origin => current.sourceTextTests.has(origin)).length;
-  const v1Decrease = Math.max(0, (previous.metrics[subjectMetrics.v1] ?? 0) - (current.metrics[subjectMetrics.v1] ?? 0));
   const inheritedRaises = new Set((previous.justifiedRaises ?? []).map(entry => entry?.metric));
   for (const [metric, limit] of Object.entries(previous.metrics)) {
-    const restitution = [textMetric, subjectMetrics.v1, guardMetrics.a, guardMetrics.b].includes(metric) ? restituted.size : 0;
-    const extra = metric === textMetric ? splits + restitution
-      : metric === subjectMetrics.desktop ? Math.min(relocations.size, splits + v1Decrease) : restitution;
     if (!Object.hasOwn(current.metrics, metric)) {
       errors.push(`Baseline: falta el umbral anterior de ${metric}`);
-    } else if (current.metrics[metric] > limit + extra) {
+    } else if (current.metrics[metric] > limit) {
       const value = current.metrics[metric];
       const justification = (current.justifiedRaises ?? []).find(entry => entry?.metric === metric
         && entry.to === value
@@ -145,14 +80,14 @@ export function compareBaselines(current, previous, content) {
         && typeof entry.review === 'string' && entry.review.trim());
       if (justification && !inheritedRaises.has(metric) && value - limit <= 1) {
         const reason = justification.reason.trim().replace(/\s+/g, ' ');
-        content?.reportRaise?.(`AUMENTO JUSTIFICADO: ${metric} ${limit}→${value} — ${reason}`);
+        reportRaise?.(`AUMENTO JUSTIFICADO: ${metric} ${limit}→${value} — ${reason}`);
       } else {
-        errors.push(`Baseline: ${metric} sube de ${limit + extra} a ${value}`);
+        errors.push(`Baseline: ${metric} sube de ${limit} a ${value}`);
       }
     }
   }
   for (const file of current.sourceTextTests) {
-    if (!previous.sourceTextTests.has(file) && !relocations.has(file) && !restituted.has(file)) {
+    if (!previous.sourceTextTests.has(file)) {
       errors.push(`Baseline: archivo nuevo en el conjunto base de pruebas de texto: ${file}`);
     }
   }
@@ -202,14 +137,11 @@ function readTextTests(summary, files) {
   if (observed.F.length !== counts.F || observed.M.length !== counts.M) {
     throw new Error('El resumen F/M y el listado del clasificador difieren');
   }
-  // 5.ª columna = sujeto derivado por el clasificador; ausente o desconocido => v1 (fail-closed)
-  const desktop = rows.filter(([kind, , , , subject]) => (kind === 'F' || kind === 'M') && subject === 'desktop').length;
-  // 7.ª columna = categoría (a|b|c) derivada por el clasificador; ausente o desconocida => a (fail-closed)
   const byGuard = { a: 0, b: 0, c: 0 };
-  for (const [kind, , , , , , guard] of rows) if (kind === 'F' || kind === 'M') byGuard[guard === 'b' || guard === 'c' ? guard : 'a']++;
+  for (const [kind, , , , , , guard] of rows) if (kind === "F" || kind === "M") byGuard[guard === "c" ? "c" : "a"]++;
   return {
     count: counts.F + counts.M,
-    bySubject: { desktop, v1: counts.F + counts.M - desktop },
+    bySubject: { v1: counts.F + counts.M },
     byGuard,
     files: textTestPaths([...observed.F, ...observed.M], 'Clasificador F/M'),
   };
@@ -234,18 +166,7 @@ function main() {
   const errors = [];
   if (values.against !== undefined) {
     const previous = readPreviousBaseline(repo, values.against);
-    if (previous) {
-      const commit = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${values.against}^{commit}`], { encoding: 'utf8' }).trim();
-      const readOrigin = origin => {
-        try {
-          return execFileSync('git', ['-C', repo, 'show', `${commit}:${origin}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-        } catch { return undefined; }
-      };
-      const readDestination = destination => {
-        try { return read(destination); } catch { return undefined; }
-      };
-      errors.push(...compareBaselines(baseline, previous, { readOrigin, readDestination, reportRaise: console.log }));
-    }
+    if (previous) errors.push(...compareBaselines(baseline, previous, { reportRaise: console.log }));
   }
   const measured = readMetrics(run('metrics.mjs'), baseline.metrics, errors);
   // Métrica 7: ciclos de importación del grafo de ejecución de src (src-reach cycles): nº de ciclos y archivos dentro de ciclos.
@@ -255,7 +176,8 @@ function main() {
   const textTests = readTextTests(run('classify-tests.mjs', 'summary'), run('classify-tests.mjs', 'files'));
   measured.set(textMetric, textTests.count);
   measured.set(subjectMetrics.v1, textTests.bySubject.v1);
-  measured.set(subjectMetrics.desktop, textTests.bySubject.desktop);
+  // Umbral histórico retirado. Toda prueba de texto activa cuenta para V1.
+  measured.set(subjectMetrics.desktop, 0);
   // Un baseline anterior sin estas claves sigue siendo válido: solo se miden si el baseline las declara.
   for (const [guard, metric] of Object.entries(guardMetrics)) {
     if (Object.hasOwn(baseline.metrics, metric)) measured.set(metric, textTests.byGuard[guard]);
@@ -282,7 +204,7 @@ function main() {
     for (const error of errors) console.error(error);
     process.exitCode = 1;
   } else {
-    console.log(`PASS trinquete: ${measured.size} métricas, ${textTests.count} pruebas F/M (v1 ${textTests.bySubject.v1}, desktop ${textTests.bySubject.desktop}; por contenido a ${textTests.byGuard.a}, b ${textTests.byGuard.b}, c ${textTests.byGuard.c})`);
+    console.log(`PASS trinquete: ${measured.size} métricas, ${textTests.count} pruebas F/M (v1 ${textTests.bySubject.v1}; por contenido a ${textTests.byGuard.a}, c ${textTests.byGuard.c})`);
   }
 }
 

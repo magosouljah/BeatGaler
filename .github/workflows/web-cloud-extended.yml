@@ -1,8 +1,6 @@
-name: Test - Desktop Portability
+name: Web and Cloud - Extended Validation
 
 on:
-  # Desktop/Tauri paused: run this historical, cross-platform suite only on demand.
-  # Web and Cloud pull requests continue through separate focused workflows.
   workflow_dispatch:
 
 permissions:
@@ -20,6 +18,8 @@ jobs:
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up pinned Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -51,17 +51,11 @@ jobs:
       - name: Run shared integration contract
         run: npm run test:integration
 
-      - name: Run Desktop source guards
-        run: npx --no-install vitest run tests/desktop --environment jsdom
-
       - name: Run backend unit contract
         run: npm run test:unit:cloud
 
       - name: Run regression guards
         run: npm run test:regressions
-
-      - name: Run static packaging and portability guards
-        run: npm run test:packaging:static
 
   postgres_integration:
     name: PostgreSQL live integration + recovery gate
@@ -100,6 +94,8 @@ jobs:
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up pinned Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -167,26 +163,14 @@ jobs:
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up pinned Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .node-version
           cache: npm
-
-      - name: Set up pinned Rust
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        with:
-          toolchain: 1.98.0
-
-      - name: Restore pinned security-tool cache
-        id: security-tools-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: |
-            ~/.cargo/bin/cargo-audit
-            ~/.cargo/bin/cargo-cyclonedx
-          key: supply-tools-cargo-audit-0.22.2-cyclonedx-0.5.9-rust-1.98.0
 
       - name: Install locked npm graphs
         run: |
@@ -247,31 +231,6 @@ jobs:
           node scripts/check-npm-licenses.mjs
           node scripts/check-pg-licenses.mjs cloud-server/package-lock.json artifacts/supply-chain/postgres-npm-licenses.json
 
-      - name: Install pinned Rust security/SBOM tools
-        if: steps.security-tools-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo install cargo-audit --version 0.22.2 --locked
-          cargo install cargo-cyclonedx --version 0.5.9 --locked
-
-      - name: Reject RustSec advisories
-        shell: bash
-        run: |
-          set +e
-          cargo audit --file src-tauri/Cargo.lock --json > artifacts/supply-chain/cargo-audit.json
-          STATUS=$?
-          set -e
-          cat artifacts/supply-chain/cargo-audit.json
-          exit "$STATUS"
-
-      - name: Verify Cargo dependency licenses
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo metadata --locked --manifest-path src-tauri/Cargo.toml --format-version 1 > artifacts/supply-chain/cargo-metadata.json
-          node scripts/check-cargo-licenses.mjs artifacts/supply-chain/cargo-metadata.json
-
       - name: Verify every external GitHub Action is immutable
         run: node scripts/check-workflow-action-pins.mjs
 
@@ -289,22 +248,15 @@ jobs:
           : > artifacts/supply-chain/gitleaks.json
           /tmp/gitleaks dir --no-banner --redact --config .gitleaks.toml --report-format json --report-path artifacts/supply-chain/gitleaks.json .
 
-      - name: Generate npm and Rust CycloneDX SBOMs
+      - name: Generate npm CycloneDX SBOMs
         shell: bash
         run: |
           set -euo pipefail
           npm sbom --sbom-format cyclonedx > artifacts/supply-chain/npm.cdx.json
           npm --prefix cloud-server sbom --sbom-format cyclonedx > artifacts/supply-chain/cloud-npm.cdx.json
-          cargo cyclonedx --manifest-path src-tauri/Cargo.toml --format json --override-filename beatgaler-rust.cdx
-          test -f src-tauri/beatgaler-rust.cdx.json
-          mv src-tauri/beatgaler-rust.cdx.json artifacts/supply-chain/rust.cdx.json
 
-      - name: Record source-lock checksums and runtime source pins
-        shell: bash
-        run: |
-          set -euo pipefail
-          sha256sum package-lock.json cloud-server/package-lock.json src-tauri/Cargo.lock supply-chain/runtime-sources.json > artifacts/supply-chain/source-locks.sha256
-          cp supply-chain/runtime-sources.json artifacts/supply-chain/runtime-sources.json
+      - name: Record source-lock checksums
+        run: sha256sum package-lock.json cloud-server/package-lock.json > artifacts/supply-chain/source-locks.sha256
 
       - name: Upload supply-chain evidence
         if: always()
@@ -315,12 +267,14 @@ jobs:
           if-no-files-found: warn
 
   windows_portability:
-    name: Portable gate on Windows
+    name: Web and Cloud gate on Windows
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up pinned Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -328,37 +282,16 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
-      - name: Set up pinned Rust
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        with:
-          toolchain: 1.98.0
-
       - name: Install locked npm graph
         run: npm ci
 
-      - name: Prepare compile-only frontend placeholder
-        shell: pwsh
+      - name: Run Windows Web and Cloud checks
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Set-Content -Path dist/index.html -Value '<!doctype html><html><body>CI compile placeholder</body></html>'
-
-      - name: Run locked portability gate on Windows
-        run: npm run test:mac-portability:locked
-
-      - name: Verify Cargo.lock is committed exactly as tested
-        shell: pwsh
-        run: git diff --exit-code -- src-tauri/Cargo.lock
-
-      - name: Upload regenerated Cargo.lock when the lock is stale
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: regenerated-Cargo-lock
-          path: src-tauri/Cargo.lock
-          if-no-files-found: ignore
+          npm run test:typecheck
+          npm run test:fast
 
   macos-native-smoke:
-    name: Native macOS smoke (${{ matrix.arch }})
+    name: Web and Cloud gate on macOS (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -369,11 +302,11 @@ jobs:
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up pinned Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -381,31 +314,13 @@ jobs:
           node-version-file: .node-version
           cache: npm
 
-      - name: Set up pinned Rust
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        with:
-          toolchain: 1.98.0
-
       - name: Install locked npm graph
         run: npm ci
 
-      - name: Prepare compile-only frontend placeholder
-        shell: bash
+      - name: Run macOS Web and Cloud checks
         run: |
-          mkdir -p dist
-          printf '%s\n' '<!doctype html><html><body>CI compile placeholder</body></html>' > dist/index.html
-
-      - name: Prepare compile-only Mac resource placeholders
-        shell: bash
-        run: |
-          mkdir -p src-tauri/resources
-          printf '#!/bin/sh\nexit 0\n' > src-tauri/resources/ffmpeg
-          printf '#!/bin/sh\nexit 0\n' > src-tauri/resources/node
-          printf '#!/bin/sh\nexit 0\n' > src-tauri/resources/telegram-bot-api
-          chmod +x src-tauri/resources/ffmpeg src-tauri/resources/node src-tauri/resources/telegram-bot-api
-
-      - name: Compile and run locked portable Rust/TS regressions natively on macOS
-        run: npm run test:mac-portability:locked
+          npm run test:typecheck
+          npm run test:fast
 
   required_ci:
     name: Required CI
@@ -436,4 +351,4 @@ jobs:
             echo "Required CI failed because at least one gate did not succeed."
             exit 1
           fi
-          echo "Required CI PASS: Web/shared, live PostgreSQL + isolated recovery, supply-chain security, packaging/portability, Windows, and macOS all succeeded."
+          echo "Required CI PASS: Web/shared, live PostgreSQL + isolated recovery, supply-chain security, Windows, and macOS all succeeded."

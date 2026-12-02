@@ -1,5 +1,7 @@
 # Updater recovery / rollback — F4 24.2
 
+> **Archivo histórico.** Procedimiento retirado el 01-12-2026 con la aplicación de escritorio.
+
 This runbook is the fail-closed recovery surface for Beat Galer desktop updates. It reuses the existing immutable release flow, updater manifest validation, upgrade matrix, provenance/checksums, and release controls. It does not authorize signing, notarization, a public release, or movement of stable/latest.
 
 ## Acceptance invariant

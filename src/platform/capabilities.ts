@@ -1,4 +1,4 @@
-export type PlatformKind = "desktop" | "web";
+export type PlatformKind = "web";
 
 export interface PlatformCapabilities {
   browserFileImport: boolean;
@@ -24,31 +24,6 @@ export interface PlatformCapabilities {
   localHelper: boolean;
   manualLibraryReorder: boolean;
 }
-
-export const DESKTOP_CAPABILITIES: Readonly<PlatformCapabilities> = Object.freeze({
-  browserFileImport: false,
-  singleBeatDrop: false,
-  browserObjectPlayback: false,
-  authorizedCloudPlayback: false,
-  reviewBeatCloudCommit: false,
-  browserCloudDownloads: false,
-  browserCloudEditing: false,
-  nativeFilesystemDrop: true,
-  nativeExternalArtworkDrop: true,
-  directGalerCloudTransport: true,
-  offlinePackage: true,
-  youtubePublishing: true,
-  openProjectInDaw: true,
-  revealLocalFile: true,
-  watchFolders: true,
-  installAppUpdates: true,
-  trashLifecycle: true,
-  cloudTrashTransactions: false,
-  playbackCache: true,
-  developerTools: true,
-  localHelper: true,
-  manualLibraryReorder: true,
-});
 
 /**
  * Runtime truth for the current Web implementation, not the product roadmap.

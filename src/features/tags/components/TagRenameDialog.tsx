@@ -1,8 +1,8 @@
 import ReactDOM from "react-dom";
-import type { TagRenameState } from "../useTagRename";
+
 
 type Props = {
-  rename: TagRenameState;
+  rename: { oldTag: string; newTag: string; stage: "name" | "confirm" };
   busy: boolean;
   error: string | null;
   affectedCount: number;

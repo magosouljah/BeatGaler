@@ -42,7 +42,7 @@ export const webAdapter: PlatformAdapter = {
     async setLimitMb(limitMb) { return { used_bytes: 0, limit_mb: Math.max(0, Math.round(limitMb)) }; },
     async clear() { return { used_bytes: 0, limit_mb: 100 }; },
   },
-  system: { async getLogDirectory() { return ""; }, async getTemplatesDirectory() { return ""; }, async revealPath(path) { void path; return unavailable("Local file reveal"); }, async checkForUpdate() { return unavailable("Native app updates"); }, async installUpdate() { return unavailable("Native app updates"); } },
+  system: { async getLogDirectory() { return ""; }, async getTemplatesDirectory() { return ""; }, async revealPath(path) { void path; return unavailable("Local file reveal"); } },
   media: {
     resolveUrl(source) { return source; },
     async preparePlayback(beat) {

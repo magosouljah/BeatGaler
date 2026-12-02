@@ -1,16 +1,11 @@
-import React, { act } from "react";
-import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getActiveWebAccountId, setActiveWebAccountId } from "../../src/features/auth/activeWebAccount";
 import { platform } from "../../src/platform";
-import AccountGate from "../../src/components/AccountGate";
 import { loginBeatGalerAccount } from "../../src/features/auth/webSignIn";
 import {
   getBeatGalerAuthToken,
   getBeatGalerCurrentPlan,
-  clearDesktopSignup,
   getBeatGalerInstallationId,
-  rememberedDesktopSignup,
   storeWebCookieSession,
   restoreBeatGalerSession,
 } from "../../src/features/auth/webSession";
@@ -18,26 +13,13 @@ import {
 const playTraceCalls = vi.hoisted(() => [] as string[]);
 vi.mock("../../src/features/playback/playTrace", () => ({ playTrace: (stage: string) => { playTraceCalls.push(stage); } }));
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 const API_KEY = "beatgaler:cloud-api:v1";
 const TOKEN_KEY = "beatgaler:account-session:v1";
 const WEB_SESSION_MARKER_KEY = "beatgaler:web-session-present:v1";
 const CSRF_KEY = "beatgaler:web-csrf:v1";
 const SAME_ORIGIN_API = `${window.location.origin}/beatgaler-api`;
 
-async function renderSignedOutGate() {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  await act(async () => {
-    root.render(<AccountGate><div>Authenticated application</div></AccountGate>);
-    await Promise.resolve();
-  });
-  return { host, root };
-}
-
-describe("AccountGate Web adapter", () => {
+describe("Web session", () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
@@ -45,63 +27,11 @@ describe("AccountGate Web adapter", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses a stable browser installation id without invoking Tauri", async () => {
+  it("uses a stable browser installation id", async () => {
     const first = await getBeatGalerInstallationId();
     const second = await getBeatGalerInstallationId();
     expect(first).toBe(second);
     expect(first).toMatch(/^beatgaler-web-/);
-  });
-
-  it("renders the real signed-out browser shell on shared foundation classes", async () => {
-    const { host, root } = await renderSignedOutGate();
-    expect(host.textContent).toContain("Sign in to your BeatGaler account");
-    expect(host.querySelector(".bg-account-gate")).not.toBeNull();
-    expect(host.querySelector("form.bg-account-card")).not.toBeNull();
-    expect(host.querySelector("button.bg-button--primary")).not.toBeNull();
-    expect(host.querySelectorAll("button.bg-button--secondary")).toHaveLength(2);
-    await act(async () => root.unmount());
-    host.remove();
-  });
-
-  it("uses labelled login fields and browser autocomplete semantics", async () => {
-    const { host, root } = await renderSignedOutGate();
-    const identifier = host.querySelector<HTMLInputElement>("#beatgaler-login-identifier");
-    const password = host.querySelector<HTMLInputElement>("#beatgaler-login-password");
-    expect(identifier?.getAttribute("autocomplete")).toBe("email");
-    expect(password?.getAttribute("autocomplete")).toBe("current-password");
-    expect(host.querySelector('label[for="beatgaler-login-identifier"]')?.textContent).toBe("EMAIL");
-    expect(host.querySelector('label[for="beatgaler-login-password"]')?.textContent).toBe("PASSWORD");
-    await act(async () => root.unmount());
-    host.remove();
-  });
-
-  it("offers no plan simulation in the rendered sign-in or registration shell", async () => {
-    const { host, root } = await renderSignedOutGate();
-    const forbidden = /simulat|dev[- ]?switch|switch (to|plan)|plan_id/i;
-    expect(host.textContent).toContain("Sign in to your BeatGaler account");
-    expect(host.textContent).not.toMatch(forbidden);
-    const switchButton = Array.from(host.querySelectorAll("button")).find(button => button.textContent?.includes("Create account"));
-    await act(async () => switchButton?.click());
-    expect(host.querySelector("#beatgaler-register-email")).not.toBeNull();
-    expect(host.textContent).not.toMatch(forbidden);
-    await act(async () => root.unmount());
-    host.remove();
-  });
-
-  it("uses email/new-password autofill semantics in registration mode", async () => {
-    const { host, root } = await renderSignedOutGate();
-    const switchButton = Array.from(host.querySelectorAll("button")).find(button => button.textContent?.includes("Create account"));
-    expect(switchButton).toBeTruthy();
-    await act(async () => switchButton?.click());
-
-    expect(host.querySelector<HTMLInputElement>("#beatgaler-register-username")?.getAttribute("autocomplete")).toBe("username");
-    expect(host.querySelector<HTMLInputElement>("#beatgaler-register-email")?.getAttribute("autocomplete")).toBe("email");
-    expect(host.querySelector<HTMLInputElement>("#beatgaler-register-password")?.getAttribute("autocomplete")).toBe("new-password");
-    expect(host.querySelector<HTMLInputElement>("#beatgaler-register-password-confirm")?.getAttribute("autocomplete")).toBe("new-password");
-    expect(host.querySelector('label[for="beatgaler-register-email"]')?.textContent).toBe("EMAIL");
-
-    await act(async () => root.unmount());
-    host.remove();
   });
 
   it("uses credentialed cookie transport and never persists the Web bearer", async () => {
@@ -212,31 +142,6 @@ describe("AccountGate Web adapter", () => {
 
     await expect(restoreBeatGalerSession()).rejects.toMatchObject({ code: "CLOUD_UNREACHABLE", kind: "network" });
     expect(localStorage.getItem(TOKEN_KEY)).toBe("legacy-web-token");
-  });
-});
-
-describe("Desktop pending signup cleanup (SIGNUP_NOT_FOUND/EXPIRED branch of AccountGate)", () => {
-  const PENDING_SIGNUP_KEY = "beatgaler:pending-signup:v1";
-  const pending = JSON.stringify({ signup_id: "su-1", continuation_secret: "sec-1" });
-
-  it("clearDesktopSignup removes the remembered signup on non-web platforms only", () => {
-    const original = platform.kind;
-    try {
-      (platform as { kind: string }).kind = "desktop";
-      localStorage.setItem(PENDING_SIGNUP_KEY, pending);
-      expect(rememberedDesktopSignup()).toEqual({ signup_id: "su-1", continuation_secret: "sec-1" });
-      clearDesktopSignup();
-      expect(localStorage.getItem(PENDING_SIGNUP_KEY)).toBeNull();
-      expect(rememberedDesktopSignup()).toBeNull();
-
-      (platform as { kind: string }).kind = "web";
-      localStorage.setItem(PENDING_SIGNUP_KEY, pending);
-      clearDesktopSignup();
-      expect(localStorage.getItem(PENDING_SIGNUP_KEY)).toBe(pending);
-    } finally {
-      (platform as { kind: string }).kind = original;
-      localStorage.removeItem(PENDING_SIGNUP_KEY);
-    }
   });
 });
 

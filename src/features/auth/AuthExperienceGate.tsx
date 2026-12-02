@@ -80,7 +80,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
 }) {
   const [account, setAccount] = useState<BeatGalerAccount | null>(null);
   const authRunRef = useRef(0);
-  const [checking, setChecking] = useState(platform.kind === "web");
+  const [checking, setChecking] = useState(true);
   const [phase, setPhase] = useState<Phase>(initialPhase);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +106,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    if (platform.kind !== "web") return;
     let cancelled = false;
     const run = ++authRunRef.current;
     playTrace("AUTH_SESSION_START");
@@ -134,7 +133,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   }, []);
 
   useEffect(() => {
-    if (platform.kind !== "web" || checking || account || phase !== "login" || signupResumeChecked.current) return;
+    if (checking || account || phase !== "login" || signupResumeChecked.current) return;
     signupResumeChecked.current = true;
     void resumeBeatGalerSignup().then(result => {
       if ('signup_pending' in result) {
@@ -148,7 +147,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   }, [checking, account, phase]);
 
   useEffect(() => {
-    if (platform.kind !== "web") return;
     const handleLoggedOut = () => {
       authRunRef.current += 1;
       setActiveWebAccountId(null);
@@ -204,7 +202,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
 
   useEffect(() => { if (account?.id) onAuthenticated?.(); }, [account?.id, onAuthenticated]);
 
-  if (platform.kind !== "web") return <>{children}</>;
   if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;
   if (checking) return <main className="bg-auth-shell" aria-busy="true"><div className="bg-auth-card bg-auth-card--loading"><UiSpinner label="Loading account"/><span>Loading your account…</span></div></main>;
 

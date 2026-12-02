@@ -6,65 +6,42 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = rel => readFileSync(path.join(root, rel), "utf8");
 const fail = message => { throw new Error(`Task 5.1 hardening regression: ${message}`); };
 
-if (!process.argv.includes("--v1")) {
-  // LOCAL_API solo en dev: comportamiento en tests/integration/webCloudApiOriginPolicy.test.ts.
-  const tauri = JSON.parse(read("src-tauri/tauri.conf.json"));
-  const capabilities = JSON.parse(read("src-tauri/capabilities/default.json"));
-  const csp = String(tauri?.app?.security?.csp || "");
-  if (!csp) fail("Tauri CSP is disabled");
-  if (!csp.includes("script-src 'self'")) fail("Tauri CSP permits non-self scripts");
-  if (!csp.includes("object-src 'none'")) fail("Tauri CSP does not disable object embedding");
-  if (!csp.includes("frame-ancestors 'none'")) fail("Tauri CSP does not deny framing");
+const vite = read("vite.config.ts");
+const browserImport = read("src/features/import/webId3Metadata.ts");
+const tempAuthBoundary = read("cloud-server/productive-temp-auth-boundary.js");
 
-  const permissions = new Set(capabilities.permissions || []);
-  for (const required of ["fs:allow-write-file", "fs:allow-read-dir", "fs:allow-remove", "fs:allow-mkdir", "fs:scope-app-recursive"]) {
-    if (!permissions.has(required)) fail(`drop-staging permission disappeared: ${required}`);
-  }
-  for (const forbidden of ["fs:default", "fs:allow-create", "fs:allow-rename", "fs:allow-exists", "fs:allow-stat", "fs:allow-app-write-recursive"]) {
-    if (permissions.has(forbidden)) fail(`unnecessary filesystem permission returned: ${forbidden}`);
-  }
-  console.log("PASS Task 5.1 Desktop hardening: CSP and reduced Tauri FS scopes");
-}
-if (!process.argv.includes("--desktop")) {
-  const vite = read("vite.config.ts");
-  const main = read("src/main.tsx");
-  const tempAuthBoundary = read("cloud-server/productive-temp-auth-boundary.js");
+if (!vite.includes("beatgaler-productive-trust-boundary")) fail("productive Vite trust-boundary transform is missing");
+if (vite.includes("unsafeCloudConstants") || vite.includes("safeCloudConstants") || vite.includes("unsafeResolver") || vite.includes("safeResolver")) fail("Cloud-origin policy drifted back into a build-only Vite source rewrite");
+if (!vite.includes('"/beatgaler-api": {') || !vite.includes('target: process.env.STAGE1_CLOUD_URL || "http://127.0.0.1:4000"')) fail("development same-origin Cloud proxy is missing");
+if (!vite.includes("about:blank#beatgaler-local-id3")) fail("compiled remote ID3 loader stripping is missing");
+if (!browserImport.includes("id3BrowserParser")) fail("Web metadata import stopped using the local ID3 parser");
 
-  if (!vite.includes("beatgaler-productive-trust-boundary")) fail("productive Vite trust-boundary transform is missing");
-  if (vite.includes("unsafeCloudConstants") || vite.includes("safeCloudConstants") || vite.includes("unsafeResolver") || vite.includes("safeResolver")) fail("Cloud-origin policy drifted back into a build-only Vite source rewrite");
-  if (!vite.includes('"/beatgaler-api": {') || !vite.includes('target: process.env.STAGE1_CLOUD_URL || "http://127.0.0.1:4000"')) fail("development same-origin Cloud proxy is missing");
-  if (!vite.includes("safeId3Loader") || !vite.includes("unsafeId3Loader")) fail("remote ID3 loader stripping is missing");
-  if (!main.includes('browserId3Reader') || !main.includes('(window as any).jsmediatags = browserId3Reader')) fail("local browser ID3 parser is not installed before app render");
+// CORS allow-list and API security headers: behaviour test cloud-server/tests/cloud-cors-security-headers.test.cjs (runs the real Cloud).
 
-  // Origen Cloud Web (proxy mismo origen, sin descubrir remoto/desktop): comportamiento en tests/integration/webCloudApiOriginPolicy.test.ts.
+if (!tempAuthBoundary.includes('const cacheKey = `${transportId}:${credentialVersion}`') ||
+    !tempAuthBoundary.includes('permanentByTransport.set(cacheKey, promise)')) fail("per-bot permanent authorization coalescing is missing");
+if (!tempAuthBoundary.includes("const { credential_refresh: refresh, ...safeBody } = body")) fail("credential refresh is no longer stripped before safe reconstruction");
+const noMetadataBranch = tempAuthBoundary.slice(
+  tempAuthBoundary.indexOf("if (!metadata) {", tempAuthBoundary.indexOf("async function transformTransportBody")),
+  tempAuthBoundary.indexOf("return {", tempAuthBoundary.indexOf("if (!metadata) {", tempAuthBoundary.indexOf("async function transformTransportBody")) + 20),
+);
+if (noMetadataBranch.includes("credential_refresh")) fail("refresh without temp metadata can expose a nullable/unsafe credential_refresh field");
 
-  // CORS allow-list and API security headers: behaviour test cloud-server/tests/cloud-cors-security-headers.test.cjs (runs the real Cloud).
-
-  if (!tempAuthBoundary.includes('const cacheKey = `${transportId}:${credentialVersion}`') ||
-      !tempAuthBoundary.includes('permanentByTransport.set(cacheKey, promise)')) fail("per-bot permanent authorization coalescing is missing");
-  if (!tempAuthBoundary.includes("const { credential_refresh: refresh, ...safeBody } = body")) fail("credential refresh is no longer stripped before safe reconstruction");
-  const noMetadataBranch = tempAuthBoundary.slice(
-    tempAuthBoundary.indexOf("if (!metadata) {", tempAuthBoundary.indexOf("async function transformTransportBody")),
-    tempAuthBoundary.indexOf("return {", tempAuthBoundary.indexOf("if (!metadata) {", tempAuthBoundary.indexOf("async function transformTransportBody")) + 20),
-  );
-  if (noMetadataBranch.includes("credential_refresh")) fail("refresh without temp metadata can expose a nullable/unsafe credential_refresh field");
-
-  const dist = path.join(root, "dist");
-  if (existsSync(dist)) {
-    const pending = [dist];
-    while (pending.length) {
-      const current = pending.pop();
-      for (const entry of readdirSync(current, { withFileTypes: true })) {
-        const full = path.join(current, entry.name);
-        if (entry.isDirectory()) pending.push(full);
-        else if (/\.(?:js|html)$/i.test(entry.name)) {
-          const built = readFileSync(full, "utf8");
-          if (built.includes("http://127.0.0.1:4000")) fail(`compiled frontend still discovers local Cloud at ${entry.name}`);
-          if (built.includes("cdn.jsdelivr.net/npm/jsmediatags")) fail(`compiled frontend still contains remote ID3 JavaScript loader at ${entry.name}`);
-        }
+const dist = path.join(root, "dist");
+if (existsSync(dist)) {
+  const pending = [dist];
+  while (pending.length) {
+    const current = pending.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) pending.push(full);
+      else if (/\.(?:js|html)$/i.test(entry.name)) {
+        const built = readFileSync(full, "utf8");
+        if (built.includes("http://127.0.0.1:4000")) fail(`compiled frontend still discovers local Cloud at ${entry.name}`);
+        if (built.includes("cdn.jsdelivr.net/npm/jsmediatags")) fail(`compiled frontend still contains remote ID3 JavaScript loader at ${entry.name}`);
       }
     }
   }
-
-  console.log("PASS Task 5.1 hardening: source-level Web Cloud origin, local ID3, safe refresh, and per-bot permanent auth coalescing");
 }
+
+console.log("PASS Task 5.1 hardening: source-level Web Cloud origin, local ID3, safe refresh, and per-bot permanent auth coalescing");

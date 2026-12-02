@@ -10,12 +10,8 @@ npm-debug.log*
 .vs/
 .vscode/
 
-# Tauri / Rust build outputs
-src-tauri/target/
-src-tauri/target_alt/
-beatvault/target/
+# Local runtime outputs
 /runtime/
-/src-tauri/resources/windows/
 
 # OS files
 .DS_Store
@@ -30,9 +26,6 @@ youtube-client.json
 temp/
 tmp/
 ZIP/
-
-# Local Rust installer/helper files
-rustup
 
 # BeatGaler local/runtime data
 .env
@@ -66,6 +59,7 @@ patches/
 patches/*
 !patches/@fuman+io+0.0.21.patch
 .regression-build/
+src-tauri/
 
 # Local Phase 2 measurements (the reviewed summaries live in RESULTS.md)
 /tests/playback-c/traces/

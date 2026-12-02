@@ -38,7 +38,7 @@ interface Props {
   localCaches?: CatalogLocalCaches;
 }
 
-type Section = "account" | "plan" | "preferences" | "trash" | "tools" | "privacy" | "terms";
+type Section = "account" | "plan" | "preferences" | "trash" | "privacy" | "terms";
 
 type LegalSection = { heading: string; paragraphs?: string[]; bullets?: string[] };
 
@@ -127,14 +127,11 @@ export default function SettingsPanel(props: Props) {
   const [customCacheMb, setCustomCacheMb] = useState("2048");
   const [localUsage, setLocalUsage] = useState<CatalogLocalCacheUsage[] | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
-  const [updateBusy, setUpdateBusy] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const navigationSections: Section[] = [
     "account",
     "plan",
     "preferences",
     ...(platform.capabilities.trashLifecycle ? ["trash" as const] : []),
-    ...(platform.capabilities.developerTools ? ["tools" as const] : []),
   ];
 
   const refreshAccount = async () => {
@@ -157,7 +154,6 @@ export default function SettingsPanel(props: Props) {
   };
 
   const refreshPortal = async () => {
-    if (platform.kind !== "web") return;
     try { setPortalAvailable(await beatGalerPortalAvailable()); }
     catch { setPortalAvailable(false); }
   };
@@ -168,7 +164,7 @@ export default function SettingsPanel(props: Props) {
     void refreshPlan();
     void refreshCatalog();
     void refreshPortal();
-    const billingQuery = platform.kind === "web" ? new URLSearchParams(window.location.search).get("billing") : null;
+    const billingQuery = new URLSearchParams(window.location.search).get("billing");
     if (billingQuery === "success" || billingQuery === "portal-return") {
       setBillingReturn(billingQuery === "success" ? "checkout" : "portal");
       const url = new URL(window.location.href);
@@ -332,7 +328,7 @@ export default function SettingsPanel(props: Props) {
     }
   };
   const openPortal = async () => {
-    if (platform.kind !== "web" || !portalAvailable || portalBusy) return;
+    if (!portalAvailable || portalBusy) return;
     setPortalBusy(true); setAccountStatus(null);
     try { window.location.assign(await openBeatGalerPortal()); }
     catch { setAccountStatus(null, "Subscriber management could not be opened. Please try again later."); setPortalBusy(false); }
@@ -478,7 +474,7 @@ export default function SettingsPanel(props: Props) {
   return <div style={{ position: "fixed", inset: 0, zIndex: 310, background: "#0a0a0a", color: "#ddd", display: "flex", fontFamily: "Inter, system-ui, sans-serif" }}>
     <aside style={{ width: 220, flexShrink: 0, borderRight: "1px solid #191919", background: "#0d0d0d", padding: "24px 16px", display: "flex", flexDirection: "column" }}>
       <div style={{ padding: "0 10px 22px", fontSize: 17, fontWeight: 650 }}>Settings</div>
-      {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section === "tools" ? "Tools (Dev)" : section}</button>)}
+      {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section}</button>)}
       <div style={{ flex: 1 }}/>
       <div style={{ borderTop: "1px solid #191919", paddingTop: 10 }}>
         <button onClick={() => setActive("privacy")} style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", color: active === "privacy" ? "#bbb" : "#555", padding: "7px 12px", cursor: "pointer", fontSize: 10 }}>Privacy Policy</button>
@@ -572,7 +568,7 @@ export default function SettingsPanel(props: Props) {
             </div>
           </div>
 
-          {platform.kind === "web" && currentPlan?.initial_checkout_allowed === false && portalAvailable && !planError && <div style={{ marginBottom: 18, padding: "14px 16px", border: "1px solid #30302a", borderRadius: 10, color: "#aaa", fontSize: 11 }}>
+          {currentPlan?.initial_checkout_allowed === false && portalAvailable && !planError && <div style={{ marginBottom: 18, padding: "14px 16px", border: "1px solid #30302a", borderRadius: 10, color: "#aaa", fontSize: 11 }}>
             Manage your existing subscription in Polar. Any plan or cancellation change appears here after the server confirms it.
             <button disabled={portalBusy} onClick={() => void openPortal()} style={{ ...buttonStyle, marginLeft: 12 }}>{portalBusy ? "Opening…" : "Manage subscription"}</button>
           </div>}
@@ -608,9 +604,9 @@ export default function SettingsPanel(props: Props) {
 
           {planCatalog.length === 0 && <div role={catalogError ? "alert" : undefined} style={{ padding: 18, border: "1px solid #232323", borderRadius: 12, color: "#aaa", fontSize: 11 }}>{catalogLoading ? "Loading plans…" : "Plan catalog unavailable. Prices and checkout cannot be shown."}{catalogError && <button onClick={() => void refreshCatalog()} style={{ ...buttonStyle, marginLeft: 10 }}>Retry</button>}</div>}
 
-          {platform.kind === "web" && currentPlan?.initial_checkout_allowed === false && portalAvailable === false && <div style={{ marginTop: 14, color: "#999", fontSize: 11 }}>Subscriber management is currently unavailable. Your current and scheduled access is shown above.</div>}
+          {currentPlan?.initial_checkout_allowed === false && portalAvailable === false && <div style={{ marginTop: 14, color: "#999", fontSize: 11 }}>Subscriber management is currently unavailable. Your current and scheduled access is shown above.</div>}
 
-          {platform.kind === "web" && <div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>}
+          <div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>
 
           {accountMessage && <div style={{ marginTop: 12, color: "#83a783", fontSize: 10 }}>{accountMessage}</div>}
           {accountError && <div style={{ marginTop: 12, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 10 }}>{sanitizeUserVisibleText(accountError)}</div>}
@@ -662,90 +658,6 @@ export default function SettingsPanel(props: Props) {
           {renderLegalSections(TERMS_SECTIONS)}
         </>}
 
-        {active === "tools" && platform.capabilities.developerTools && <>
-          {title("Tools", "Development, diagnostics, and application updates.")}
-
-          {card(<>
-            <div style={{ color: "#9b7f54", fontSize: 10, marginBottom: 12 }}>DEVELOPMENT ONLY</div>
-            <button
-              onClick={async () => {
-                const dir = await platform.system.getLogDirectory();
-                if (dir) await platform.system.revealPath(dir);
-              }}
-              style={{ ...buttonStyle, width: "100%" }}
-            >
-              Open log folder
-            </button>
-            <button
-              onClick={async () => {
-                const dir = await platform.system.getTemplatesDirectory();
-                if (dir) await platform.system.revealPath(dir);
-              }}
-              style={{ ...buttonStyle, width: "100%", marginTop: 8 }}
-            >
-              Open templates folder
-            </button>
-          </>)}
-
-          {card(<>
-            <div style={{ fontSize: 13, color: "#eee", marginBottom: 6 }}>App updates</div>
-            <div style={{ fontSize: 11, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>
-              Updates are verified before installation.
-            </div>
-
-            <button
-              disabled={updateBusy}
-              onClick={async () => {
-                setUpdateBusy(true);
-                setUpdateMessage(null);
-                try {
-                  const result = await platform.system.checkForUpdate();
-                  if (!result?.available) {
-                    setUpdateMessage("Beat Galer is up to date.");
-                    return;
-                  }
-                  setUpdateMessage(
-                    result.version
-                      ? `Beat Galer ${result.version} is available.`
-                      : "An update is available."
-                  );
-                } catch (error: any) {
-                  setUpdateMessage(sanitizeUserVisibleText(String(error?.message || error), "Update operation failed."));
-                } finally {
-                  setUpdateBusy(false);
-                }
-              }}
-              style={{ ...buttonStyle, width: "100%", opacity: updateBusy ? 0.6 : 1 }}
-            >
-              {updateBusy ? "Checking…" : "Check for updates"}
-            </button>
-
-            <button
-              disabled={updateBusy}
-              onClick={async () => {
-                setUpdateBusy(true);
-                setUpdateMessage("Installing update…");
-                try {
-                  await platform.system.installUpdate();
-                  setUpdateMessage("Update installed. Restart Beat Galer to finish.");
-                } catch (error: any) {
-                  setUpdateMessage(sanitizeUserVisibleText(String(error?.message || error), "Update operation failed."));
-                } finally {
-                  setUpdateBusy(false);
-                }
-              }}
-              style={{ ...buttonStyle, width: "100%", marginTop: 8, opacity: updateBusy ? 0.6 : 1 }}
-            >
-              Install update
-            </button>
-
-            {updateMessage && (
-              <div style={{ marginTop: 10, fontSize: 11, color: "#aaa", lineHeight: 1.4 }}>
-                {sanitizeUserVisibleText(updateMessage, "Update operation failed.")}
-              </div>
-            )}
-          </>)}
-        </>}
       </div>
     </main>
   </div>;

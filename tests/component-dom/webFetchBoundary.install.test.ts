@@ -1,4 +1,4 @@
-// M7.7b: propiedades que introduce el módulo único webFetchBoundary (bandera única, Desktop solo-coordinador,
+// M7.7b: el módulo instala un único límite de fetch por ventana.
 // un único nivel de envoltorio sobre el fetch nativo).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,15 +52,4 @@ describe("installWebFetchBoundary", () => {
     expect(native.mock.calls[0][1]).toEqual({ method: "POST" });
   });
 
-  it("desktop: solo coordinador; no añade Client ni credentials", async () => {
-    vi.doMock("../../src/platform", () => ({ platform: { kind: "desktop" } }));
-    const { installWebFetchBoundary } = await import("../../src/features/auth/webFetchBoundary");
-    installWebFetchBoundary();
-    expect(window.fetch).not.toBe(native);
-    await window.fetch(`${window.location.origin}/beatgaler-api/x`);
-    expect(native).toHaveBeenCalledTimes(1);
-    const init = native.mock.calls[0][1] as RequestInit | undefined;
-    expect(new Headers(init?.headers).get("X-BeatGaler-Client")).toBeNull();
-    expect(init?.credentials).toBeUndefined();
-  });
 });
