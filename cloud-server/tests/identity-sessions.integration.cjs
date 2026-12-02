@@ -577,4 +577,28 @@ test('autoridad de sesiones entre dos pools de PostgreSQL efímero', { timeout: 
       }
     }
   });
+
+  await t.test('S1 (main 7acbd44): la sesión 500 no cierra ninguna; la 501 cierra la más antigua; antes, las caducadas', async () => {
+    const userId = await seedUser(a);
+    const hashOf = minutes => b.query("SELECT encode(sha256(('s1-' || $1::text)::bytea), 'hex') AS hash", [minutes])
+      .then(({ rows }) => rows[0].hash);
+    const has = async minutes => (await b.query('SELECT 1 FROM auth_sessions WHERE session_key_hash = $1', [await hashOf(minutes)])).rowCount === 1;
+    const count = async () => (await b.query('SELECT count(*)::int AS n FROM auth_sessions WHERE user_id = $1', [userId])).rows[0].n;
+    // 499 vigentes; la de 499 minutos es la más antigua.
+    await a.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at)
+      SELECT encode(sha256(('s1-' || g)::bytea), 'hex'), $1, now() - g * interval '1 minute', now() + interval '1 day'
+      FROM generate_series(1, 499) AS g`, [userId]);
+    const first = sha256String(await A.issue({ userId }));
+    assert.equal(await count(), 500);
+    assert.equal(await has(499), true, 'la 500 no cierra ninguna');
+    const second = sha256String(await A.issue({ userId }));
+    assert.equal(await count(), 500);
+    assert.deepEqual([await has(499), await has(498)], [false, true], 'la 501 cierra solo la más antigua');
+    // Una caducada, aunque sea reciente, sale antes que la más antigua vigente.
+    await a.query("UPDATE auth_sessions SET expires_at = now() - interval '1 second' WHERE session_key_hash = $1", [await hashOf(1)]);
+    await A.issue({ userId });
+    assert.equal(await count(), 500);
+    assert.deepEqual([await has(1), await has(498)], [false, true]);
+    assert.ok(await B.resolve(first) && await B.resolve(second), 'las nuevas siguen vivas');
+  });
 });

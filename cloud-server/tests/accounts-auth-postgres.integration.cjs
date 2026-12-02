@@ -167,6 +167,8 @@ test('E2b: dos Cloud ven al instante emisi√≥n, logout y revoke-all; reinicio, l√
       /^INSERT INTO auth_sessions \(session_key_hash, user_id, created_at, expires_at, installation_id\)\s+VALUES \(\$1, \$2, statement_timestamp\(\)/,
       /^DELETE FROM auth_sessions WHERE user_id = \$1 AND session_key_hash = \$2\s+RETURNING installation_id$/,
       /^DELETE FROM auth_sessions\s+WHERE user_id = \$1 AND session_key_hash IS DISTINCT FROM \$2$/,
+      // S1 (main 7acbd44): al emitir, las caducadas y las que pasan de 500 de esa cuenta se cierran con sus capacidades.
+      /^WITH old AS \(\s+SELECT session_key_hash FROM auth_sessions WHERE user_id=\$1 AND expires_at <= statement_timestamp\(\)\s+UNION ALL\s+\(SELECT session_key_hash FROM auth_sessions WHERE user_id=\$1 AND expires_at > statement_timestamp\(\)\s+ORDER BY created_at DESC, session_key_hash DESC OFFSET \$2\)\s+\), closed AS \(\s+DELETE FROM auth_sessions s USING old WHERE s\.session_key_hash=old\.session_key_hash\s+RETURNING s\.session_key_hash\s+\)\s+UPDATE direct_capabilities c SET status='REVOKED', revoked_at=now\(\), revoke_reason='session_limit'\s+FROM closed WHERE c\.auth_session_hash=closed\.session_key_hash AND c\.user_id=\$1 AND c\.status IN \('ACTIVE', 'AUTHORIZED'\)$/,
       // Borrado de cuenta, reset y correo: flujo heredado hasta E5.
       /^DELETE FROM auth_sessions WHERE user_id=\$1$/,
       // Escrituras de esta prueba.

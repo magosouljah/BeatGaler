@@ -42,6 +42,7 @@ const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const http = require('node:http');
 const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { markVerifiedEmail } = require('../email-verification-authority');
 const { login, password, seedAccount, settledDeliveries, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 const { json, startOAuth, until } = require('./helpers/identity-clouds.cjs');
@@ -232,11 +233,12 @@ test('§3.2: el registro toma el cerrojo `pending-signup:<email>` durante la KDF
     const [holder] = await advisory(pool, key);
     assert.deepEqual([holder?.granted, holder?.application_name], [true, 'beatgaler-cloud'], 'la KDF corre con el cerrojo de sesión');
     const second = register(cloud, name, 'e5-lock-install-2').then(({ response }) => response);
-    const waiting = await until(async () => {
-      const rows = await advisory(pool, key);
-      return rows.length === 2 && rows[1].granted === false && rows[1].wait_event_type === 'Lock' && rows;
-    }, 'el segundo registro no esperó por el cerrojo del email');
-    assert.notEqual(waiting[0].pid, waiting[1].pid);
+    // N3 (main 88122fb, pending-signup-service.js `begin`): las altas nuevas empiezan de una en una y las demás esperan en
+    // el proceso, sin cliente de PostgreSQL. El segundo registro ya no espera en pg_locks: solo está el del primero.
+    for (let i = 0; i < 20; i++) {
+      assert.deepEqual((await advisory(pool, key)).map(row => row.pid), [holder.pid], 'el segundo registro espera sin cliente de PG');
+      await delay(25);
+    }
     paused.release();
     assert.equal((await first).status, 202);
     await second;

@@ -43,7 +43,6 @@ const { installationRefusal, renewRequestInstallation, requestSession, sendAutho
 const { hashPassword, verifyPassword, verifyPasswordCredential, currentCredential } = require("./password-kdf");
 const { enterSignIn, markBusy, rejectBusy } = require("./save-slots");
 const { isStorableIdentity, isStorableToken } = require("./postgres-storable");
-const { reserveInstallationWork, rejectInstallationWork } = require("./pool-reservations");
 const { webSessionGate } = require("./oauth-browser-binding");
 const { createUserStorageLifecycle } = require("./user-storage-lifecycle");
 
@@ -732,16 +731,15 @@ app.post("/auth/login", async (req, res) => {
     return res.status(400).json({ error: "beatgalerUserId is required." });
   }
 
-  let release;
   try {
     if (!enterSignIn(req, user.id)) return rejectBusy(res);
-    const isNew = await sessions.installations.check({ userId: user.id, installationId });
+    await sessions.installations.check({ userId: user.id, installationId });
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     const vault = await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
     if (res.destroyed) return; // Nobody would receive the session.
-    release = reserveInstallationWork(bootGuards.entries.poolReservations, user.id, isNew);
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     // The link and the session share one COMMIT, which decides the owner if another sign-in wants the same installation.
+    // A short transaction that waits for nothing outside PostgreSQL, so it waits for the pool without a reservation (E3b).
     const token = await sessions.issue({ userId: user.id, ...verified, installation: { installationId } });
     criticalPathTrace.write(req, "auth_bind_installation_done");
     criticalPathTrace.write(req, "cloud_handler_finished");
@@ -749,9 +747,9 @@ app.post("/auth/login", async (req, res) => {
   } catch (error) {
     // The account or password changed after verification.
     if (error?.code === "SESSION_INVALID") return res.status(401).json({ error: "Invalid username/email or password." });
-    if (rejectInstallationWork(res, error) || sendAuthorityFailure(res, error)) return;
+    if (sendAuthorityFailure(res, error)) return;
     res.status(503).json({ error: `Private cloud storage is not ready: ${error?.message || error}` });
-  } finally { release?.(); }
+  }
 });
 
 app.post("/auth/session", async (req, res) => {
@@ -763,23 +761,21 @@ app.post("/auth/session", async (req, res) => {
   if (!user) return res.status(401).json({ error: "Session expired. Sign in again." });
   if (!installationId) return res.status(400).json({ error: "beatgalerUserId is required." });
 
-  let release;
   try {
-    const isNew = await sessions.installations.check({ userId: user.id, installationId });
+    await sessions.installations.check({ userId: user.id, installationId });
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     const vault = await criticalPathTrace.step(req, "auth_ensure_storage",
       () => ensureUserStorage(user, { vault: requestVault(req) }));
     if (res.destroyed) return;
-    release = reserveInstallationWork(bootGuards.entries.poolReservations, user.id, isNew);
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     await sessions.installations.link({ userId: user.id, sessionHash: own.innerHash, installation: { installationId } });
     criticalPathTrace.write(req, "auth_bind_installation_done");
     criticalPathTrace.write(req, "cloud_handler_finished");
     res.json(await accountPublicPayload(user, own.presentedToken, vault));
   } catch (error) {
-    if (rejectInstallationWork(res, error) || sendAuthorityFailure(res, error)) return;
+    if (sendAuthorityFailure(res, error)) return;
     res.status(503).json({ error: `Private cloud storage is not ready: ${error?.message || error}` });
-  } finally { release?.(); }
+  }
 });
 
 app.post("/auth/account", createAccountHandler({

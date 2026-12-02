@@ -9,6 +9,7 @@ const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { deterministicId } = require('../legacy-import-executor');
 const { password, seedAccount, sessionHashes, settledDeliveries, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { oauthCookie, webAnswer } = require('./helpers/web-client.cjs');
 
 const worker = 'identity-golden.worker.cjs';
 const invalid = { error: 'Invalid email or password.' };
@@ -20,6 +21,9 @@ function json(response, status) {
   assert.equal(response.status, status, response.text);
   return JSON.parse(response.text);
 }
+
+// Solo la Web abre sesiones (main 97c18dc, X125): el token llega en la cookie de sesión, no en el cuerpo.
+const web = (response, status) => webAnswer(response.path, response.cookies, json(response, status));
 
 async function seedWithGoogle(pool, name, number) {
   const account = await seedAccount(pool, name, number);
@@ -39,12 +43,16 @@ async function deleteAccount(cloud, token) {
 async function assertBehavesDeleted(cloud, { pool, allMail }, account, label) {
   assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), invalid, label + ' login');
 
-  const started = json(await cloud.request('oauth/start', { body: { provider: 'google', beatgalerUserId: 'install_tomb_g_' + label } }), 200);
+  const start = await cloud.request('oauth/start', { body: { provider: 'google', beatgalerUserId: 'install_tomb_g_' + label } });
+  const started = json(start, 200);
+  // X133: el flujo lo termina y recoge el navegador que lo empezó; sin su cookie lo rechazaría la vinculación, no la lápida.
+  const headers = { cookie: oauthCookie(start.cookies) };
+  assert.ok(headers.cookie);
   const state = new URL(started.authorization_url).searchParams.get('state');
-  const callback = await cloud.request('oauth/google/callback?' + new URLSearchParams({ state, code: 'google' }), { method: 'GET' });
+  const callback = await cloud.request('oauth/google/callback?' + new URLSearchParams({ state, code: 'google' }), { method: 'GET', headers });
   assert.ok([200, 400].includes(callback.status), callback.text);
-  const polled = await cloud.request('oauth/poll', { body: { flowId: started.flow_id } });
-  const body = JSON.parse(polled.text);
+  const polled = await cloud.request('oauth/poll', { body: { flowId: started.flow_id }, headers });
+  const body = webAnswer(polled.path, polled.cookies, JSON.parse(polled.text));
   if (body.token && body.user?.id === account.id) {
     // Hecho previo al reinicio (se conserva): oauth/poll entrega un token sin fila en PG, que no abre sesión.
     assert.equal((await cloud.request('session', { headers: bearer(body.token), body: { beatgalerUserId: 'install_tomb_g_' + label } })).status, 401, label + ' oauth');
@@ -71,7 +79,7 @@ test('X111: tras reiniciar (mismo directorio o host nuevo) la cuenta borrada sig
     const { pool, start } = context;
     const account = await seedWithGoogle(pool, 'tomb-restart', 61);
     const cloud = await start('restart', { worker });
-    const { token } = json(await cloud.request('login', { body: loginBody(account) }), 200);
+    const { token } = web(await cloud.request('login', { body: loginBody(account) }), 200);
     const deleted = json(await deleteAccount(cloud, token), 200);
     assert.equal(deleted.deleted, true);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM account_tombstones WHERE user_id=$1', [account.id])).rows[0].n, 1);
@@ -97,7 +105,7 @@ test('X111: dos procesos: A borra y B (que ya conocía la cuenta) la rechaza; le
     const other = await seedAccount(pool, 'tomb-cross-other', 63);
     const a = await start('a', { worker, args: ['--chat-base=1000000520'] });
     const b = await start('b', { worker, args: ['--chat-base=1000000620'] });
-    const tokenA = json(await a.request('login', { body: loginBody(account) }), 200).token;
+    const tokenA = web(await a.request('login', { body: loginBody(account) }), 200).token;
     json(await b.request('login', { body: loginBody(account) }), 200);
     json(await deleteAccount(a, tokenA), 200);
 
@@ -122,7 +130,7 @@ test('X111: si el COMMIT de la lápida falla, el borrado responde error y la cue
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'tomb-commit', 64);
     const cloud = await start('commit', { worker });
-    const { token } = json(await cloud.request('login', { body: loginBody(account) }), 200);
+    const { token } = web(await cloud.request('login', { body: loginBody(account) }), 200);
     // Falla en el COMMIT (restricción diferida), no en el INSERT.
     await pool.query(`CREATE FUNCTION x111_reject_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'x111 commit failure'; END $$`);

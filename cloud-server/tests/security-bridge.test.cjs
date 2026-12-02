@@ -37,6 +37,12 @@ test('S2 retiene cuatro turnos de entrada hasta el flush, con cupo independiente
 
 test('N3 devuelve las reservas una sola vez y limita a dos operaciones por cuenta', () => {
   const reservations = createPoolReservations({ max: 10 });
+  // Cuatro clientes quedan siempre fuera (turno de identidad, altas nuevas y dos más), como en main.
+  assert.equal(reservations.capacity, 6);
+  const fill = ['a', 'a', 'b', 'b', 'c', 'c'].map(owner => reservations.reserve(owner));
+  assert.ok(fill.every(Boolean));
+  assert.equal(reservations.reserve('d'), null, 'el séptimo no entra');
+  for (const release of fill) release();
   const first = reservations.reserve('same');
   const second = reservations.reserve('same');
   assert.equal(reservations.reserve('same'), null);

@@ -439,7 +439,9 @@ async function main() {
     await assert.rejects(coordinator(poolA, busyId).activate({ signupId: busyId,
       continuationSecret: continuation }), error => error?.code === 'INSTALLATION_CLAIM_BUSY');
     assert.equal((await poolA.query('SELECT count(*)::int AS n FROM users WHERE id=$1', [stableUserId(busyId)])).rows[0].n, 0);
-    assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [busyId])).rows[0].status, 'RETRYABLE');
+    // H9 (main 88122fb): solo la activación que reclamó la fila la devuelve a RETRYABLE. La reserva se rechaza antes del
+    // reclamo, así que el alta sigue en VERIFIED, que también se puede activar (abajo).
+    assert.equal((await poolA.query('SELECT status FROM pending_signups WHERE id=$1', [busyId])).rows[0].status, 'VERIFIED');
     assert.equal((await installationRow(`install_${busyId}`)).reserved_by, reservation.token);
     assert.equal(await authority.release(reservation), true);
     assert.equal((await coordinator(poolA, busyId).activate({ signupId: busyId,
@@ -495,7 +497,7 @@ async function main() {
     // If only the username unlock fails, the last unlock also frees that lock and the client is reused.
     const usernameId = 'psu_dirty_username';
     await seed(usernameId);
-    refuse = (sql, key) => sql.includes('pg_advisory_unlock') && key.startsWith('username-base:') && 'not sent';
+    refuse = (sql, key) => sql.includes('pg_advisory_unlock') && key.startsWith('identity-username:') && 'not sent';
     lockPid = null;
     assert.equal((await coordinator(poolC, usernameId).activate({ signupId: usernameId,
       continuationSecret: continuation })).status, 'ACTIVE');

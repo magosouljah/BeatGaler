@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
 const { hasMailboxProof, activationLockKey } = require('./pending-signup-runtime');
 const { poolLimitError } = require('./pool-reservations');
-const { exclusiveIdentityWrite, emailKey, withIdentityKey } = require('./identity-claims');
+const { exclusiveIdentityWrite, emailKey, usernameKey, withIdentityKey } = require('./identity-claims');
 const { RESERVATION_TTL_MS, createIdentityInstallations, releaseInstallation } = require('./identity-installations');
 const { createSessionAuthority } = require('./session-authority');
 
@@ -30,21 +30,18 @@ function usernameSeed(userId) {
 
 async function withCasefoldUsernameClaim(client, rawBase, userId, work) {
   const base = normalizeUsernameBase(rawBase);
-  const lockKey = `username-base:${base}`;
-  await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockKey]);
-  try {
-    const seed = usernameSeed(userId);
-    for (let offset = 0; offset < 10_000; offset += 1) {
-      const suffix = String((seed + offset) % 10_000).padStart(4, '0');
-      const candidate = `${base}#${suffix}`;
+  const seed = usernameSeed(userId);
+  for (let offset = 0; offset < 10_000; offset += 1) {
+    const suffix = String((seed + offset) % 10_000).padStart(4, '0');
+    const candidate = `${base}#${suffix}`;
+    // X137: the same key as OAuth/X and the core's username changes, per candidate.
+    const claimed = await withIdentityKey(client, usernameKey(candidate), async () => {
       const occupied = await client.query('SELECT id FROM users WHERE lower(username)=lower($1) LIMIT 1', [candidate]);
-      if (occupied.rows.length) continue;
-      return await work(candidate);
-    }
-    throw coded('No BeatGaler username discriminator is available.', 'USERNAME_SPACE_EXHAUSTED');
-  } finally {
-    try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]); } catch {}
+      return occupied.rows.length ? null : { result: await work(candidate) };
+    });
+    if (claimed) return claimed.result;
   }
+  throw coded('No BeatGaler username discriminator is available.', 'USERNAME_SPACE_EXHAUSTED');
 }
 
 function errorCode(error) {

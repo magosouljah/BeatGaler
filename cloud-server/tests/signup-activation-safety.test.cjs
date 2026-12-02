@@ -66,8 +66,10 @@ async function main() {
   });
 
   {
+    // X137 (main 88122fb): each candidate is checked and claimed under the same key OAuth/X and the core use for it.
     const heldLocks = new Set();
-    const lockKey = 'username-base:pepito';
+    const lockKeyFor = username => `identity-username:${username.toLowerCase()}`;
+    let lockKey = null;
     const userId = 'usr_casefold';
     const seed = usernameSeed(userId);
     const usernameAt = offset => `pepito#${String((seed + offset) % 10_000).padStart(4, '0')}`;
@@ -84,7 +86,8 @@ async function main() {
           return { rows: [] };
         }
         if (sql === 'SELECT id FROM users WHERE lower(username)=lower($1) LIMIT 1') {
-          assert.ok(heldLocks.has(lockKey), 'availability check requires the normalized username lock');
+          lockKey = lockKeyFor(value);
+          assert.ok(heldLocks.has(lockKey), 'availability check requires the lock of that username');
           const occupied = [...users].some(username => username.toLowerCase() === value.toLowerCase());
           return { rows: occupied ? [{ id: 'busy' }] : [] };
         }
@@ -93,7 +96,7 @@ async function main() {
     };
     const candidate = await withCasefoldUsernameClaim(client, ' PePiTo ', userId, async username => {
       await Promise.resolve();
-      assert.ok(heldLocks.has(lockKey), 'the lock must survive until async claim work completes');
+      assert.ok(heldLocks.has(lockKeyFor(username)), 'the lock must survive until async claim work completes');
       users.add(username);
       return username;
     });
@@ -103,7 +106,7 @@ async function main() {
     const failure = new Error('synthetic claim failure');
     await assert.rejects(withCasefoldUsernameClaim(client, 'pepito', userId, async username => {
       assert.equal(username, usernameAt(3));
-      assert.ok(heldLocks.has(lockKey));
+      assert.ok(heldLocks.has(lockKeyFor(username)));
       throw failure;
     }), error => error === failure);
     assert.equal(heldLocks.size, 0, 'a rejected claim releases the username lock');
