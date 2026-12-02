@@ -20,6 +20,9 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pgLab from "./cloud-test-pg.cjs";
+
+const { LabRefusal, adminTarget, withAdmin, verifySentinel } = pgLab;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const testsDir = path.join(root, "cloud-server", "tests");
@@ -47,7 +50,6 @@ const ADMIN_URL_VARS = ["BEATGALER_STEP1_TEST_ADMIN_URL", "BEATGALER_STEP2_TEST_
 const ENV_ALLOW = ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "windir", "WINDIR", "ComSpec", "COMSPEC", "PATHEXT", "TEMP", "TMP",
   "TMPDIR", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "LANG", "TZ",
   "CI", "GITHUB_ACTIONS"];
-const INSTANCE_ID_RE = /^bgct-[a-z0-9-]{16,}$/;
 
 function select() {
   const files = readdirSync(testsDir).filter((f) => !NEVER.has(f)).sort();
@@ -90,41 +92,6 @@ function fail(message) {
   process.exit(2);
 }
 
-function adminTarget() {
-  const raw = process.env.BEATGALER_CLOUD_TEST_ADMIN_URL || "";
-  if (!raw) fail("--integration requiere BEATGALER_CLOUD_TEST_ADMIN_URL (PostgreSQL efímero y desechable; ver la línea base en BeatGaler-arq).");
-  let u;
-  try { u = new URL(raw); } catch { fail("BEATGALER_CLOUD_TEST_ADMIN_URL no es una URL válida."); }
-  if (!/^postgres(ql)?:$/.test(u.protocol)) fail("BEATGALER_CLOUD_TEST_ADMIN_URL debe ser postgres://.");
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(u.hostname)) fail("solo se admite un PostgreSQL efímero en loopback.");
-  const port = Number(u.port || 5432);
-  // En una máquina de desarrollo el 5432 es el clúster de trabajo: nunca se usa. En CI el 5432 es el service container desechable
-  // (y aun así el centinela es obligatorio).
-  if (port === 5432 && process.env.CI !== "true") fail("el puerto 5432 local es el clúster de desarrollo; usa un clúster efímero propio en otro puerto.");
-  const instanceId = String(process.env.BEATGALER_CLOUD_TEST_INSTANCE_ID || "");
-  if (!INSTANCE_ID_RE.test(instanceId)) fail("--integration requiere BEATGALER_CLOUD_TEST_INSTANCE_ID (^bgct-[a-z0-9-]{16,}$) escrito en el centinela de la instancia efímera.");
-  return { url: u, port, instanceId };
-}
-
-async function withAdmin(adminUrl, fn) {
-  const requireCloud = createRequire(path.join(root, "cloud-server", "package.json"));
-  const { Client } = requireCloud("pg");
-  const client = new Client({ connectionString: adminUrl.toString() });
-  await client.connect();
-  try { return await fn(client); } finally { await client.end(); }
-}
-
-// Antes de crear nada: la base de administración debe contener EXACTAMENTE el centinela de esta instancia efímera.
-async function verifySentinel(target) {
-  const rows = await withAdmin(target.url, async (c) => {
-    const exists = await c.query("SELECT to_regclass('bg_test_lab.lab_identity') AS t");
-    if (!exists.rows[0].t) return null;
-    return (await c.query("SELECT instance_id FROM bg_test_lab.lab_identity")).rows.map((r) => r.instance_id);
-  });
-  if (!rows) fail("la base de administración no tiene el centinela bg_test_lab.lab_identity: no es una instancia efímera de pruebas.");
-  if (rows.length !== 1 || rows[0] !== target.instanceId) fail("el centinela de la instancia no coincide con BEATGALER_CLOUD_TEST_INSTANCE_ID.");
-}
-
 function runFile(file, env, timeoutMs) {
   const started = Date.now();
   const r = spawnSync(process.execPath, [path.join(testsDir, file)], { cwd: root, env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
@@ -155,8 +122,9 @@ async function main() {
   if (!integration) {
     for (const f of files) if (!runFile(f, baseEnv(), 300_000)) failed.push(f);
   } else {
-    const target = adminTarget();
-    await verifySentinel(target);
+    const target = adminTarget(process.env);
+    const admin = (fn) => withAdmin(root, { connectionString: target.url.toString() }, fn);
+    await admin((client) => verifySentinel(client, target));
     const runId = `${process.pid}_${Date.now().toString(36)}`;
     const created = [];
     const dbFor = {};
@@ -166,7 +134,7 @@ async function main() {
         let db = SHARES_DB_WITH[f] ? dbFor[SHARES_DB_WITH[f]] : null;
         if (!db) {
           db = `bgct_${runId}_${i}`.toLowerCase();
-          await withAdmin(target.url, (c) => c.query(`CREATE DATABASE "${db}"`));
+          await admin((c) => c.query(`CREATE DATABASE "${db}"`));
           created.push(db);
         }
         dbFor[f] = db;
@@ -177,11 +145,15 @@ async function main() {
       }
     } finally {
       // Solo se borran las bases creadas por esta ejecución.
-      await withAdmin(target.url, async (c) => { for (const db of created) await c.query(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`).catch(() => {}); }).catch(() => {});
+      await admin(async (c) => { for (const db of created) await c.query(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`).catch(() => {}); }).catch(() => {});
     }
   }
   console.log(`run-cloud-tests: ${files.length - failed.length}/${files.length} PASS${failed.length ? ` · FAIL: ${failed.join(", ")}` : ""}`);
   process.exitCode = failed.length ? 1 : 0;
 }
 
-main().catch((error) => { console.error(`run-cloud-tests: ${error.message}`); process.exitCode = 1; });
+main().catch((error) => {
+  if (error instanceof LabRefusal) fail(error.message);
+  console.error(`run-cloud-tests: ${error.message}`);
+  process.exitCode = 1;
+});
