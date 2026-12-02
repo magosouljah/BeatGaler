@@ -80,6 +80,8 @@ function installSensitiveAuthContainment(ctx, runtime, { pool = null } = {}) {
         code: grant.code || 'REAUTH_REQUIRED',
       });
     }
+    // The core requires this or the current password: what this guard saw may have changed by then.
+    req.beatgalerPasswordReauthenticated = true;
     next();
   }
 

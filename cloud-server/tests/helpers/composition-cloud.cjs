@@ -12,6 +12,8 @@ const { attempts } = require('./catalog-net-guard.cjs');
 require('./no-dotenv.cjs');
 const { findLocalSecretFiles } = require('./local-secret-files.cjs');
 
+const { webHeaders, webAnswer, oauthCookie } = require('./web-client.cjs');
+
 const cloudDir = path.resolve(__dirname, '../..');
 const account = {
   id: 'usr_composition',
@@ -28,6 +30,7 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
     'BEATGALER_COMPOSITION_STARTUP_TIMEOUT_MS debe ser un plazo válido en ms.');
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-composition-'));
   const originalEnv = process.env;
+  const oauthCookies = new Map();
   const originalHttpsRequest = https.request;
   let restoreListen;
   let server;
@@ -142,10 +145,28 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
     // ficticio (sin estado, sin red) y /auth/session con un token inexistente da 401 fuera de las tablas del antiabuso (no consume intentos).
     if (warmup) {
       await require('../../password-kdf').verifyPassword('warmup', { id: 'warmup', passwordSalt: '0123456789abcdef0123456789abcdef', passwordHash: '00' });
-      const cold = await send(port, 'POST', '/auth/session', { headers: { authorization: 'Bearer warmup-unknown-token' }, body: {}, timeoutMs: 60_000 }, requestTimeoutMs);
+      const cold = await send(port, 'POST', '/auth/session', { headers: { 'x-beatgaler-client': 'web', authorization: 'Bearer warmup-unknown-token' }, body: {}, timeoutMs: 60_000 }, requestTimeoutMs);
       assert.equal(cold.status, 401, 'El calentamiento debe ser una petición neutra rechazada.');
     }
-    await exercise(app, (method, url, options) => send(port, method, url, options, requestTimeoutMs));
+    await exercise(app, async (method, url, options = {}) => {
+      const { rawWeb = false, ...request } = options;
+      const headers = rawWeb ? request.headers : webHeaders(url, request.headers, request.body);
+      const state = new URL(url, 'http://127.0.0.1').searchParams.get('state');
+      const flowCookie = oauthCookies.get(state || request.body?.flowId);
+      const response = await send(port, method, url, {
+        ...request, headers: flowCookie && !headers?.cookie ? { ...headers, cookie: flowCookie } : headers,
+      }, requestTimeoutMs);
+      if (rawWeb || !response.headers['content-type']?.includes('application/json')) return response;
+      const payload = JSON.parse(response.data);
+      if (url === '/auth/oauth/start' && payload.flow_id && payload.authorization_url) {
+        const cookie = oauthCookie(response.headers['set-cookie']);
+        oauthCookies.set(payload.flow_id, cookie);
+        oauthCookies.set(new URL(payload.authorization_url).searchParams.get('state'), cookie);
+      }
+      // Tests that already explicitly model Web transport inspect the actual response.
+      if (Object.hasOwn(request.headers || {}, 'x-beatgaler-client')) return response;
+      return { ...response, data: JSON.stringify(webAnswer(url, response.headers['set-cookie'], payload)) };
+    });
     assert.ok(attempts.length > 0, 'El guard debe observar las peticiones del humo.');
     const unexpected = attempts.filter(({ api, host, port: targetPort, allowed }) => {
       if (!allowed || host !== '127.0.0.1') return true;

@@ -49,6 +49,35 @@ systemctl restart beatgaler-cloud beatgaler-catalog-worker
 
 **Migraciones y vuelta atrás.** El Cloud aplica las migraciones nuevas al arrancar. Un binario anterior se niega a arrancar (Cloud y worker) si la base tiene migraciones que no conoce (`CATALOG_SCHEMA_AHEAD`, `cloud-server/postgres-migrations.js:263-271`), y eso incluye el rollback automático de `activate-release.sh`. Antes de desplegar un SHA que añade migraciones (p. ej. `0043_account_tombstones.sql`, X111), hacer el respaldo SQL y decidir el procedimiento de vuelta atrás. Volver a un SHA sin esa migración exige retirar su fila de `schema_migrations`; la tabla aditiva puede quedarse, porque el código anterior no la usa. Esa operación es manual, sobre la base de producción, y necesita autorización del propietario.
 
+## Proxy y límites por IP (A1)
+
+`beatgaler-start` fija `BEATGALER_TRUST_PROXY_HOPS=1` si los archivos de entorno no dan otro valor: la API llega a través de nginx, un salto. El valor por defecto del código sigue siendo 0.
+- Al arrancar, el registro del Cloud debe decir `[proxy] trust-proxy-hops=1`.
+- El puerto 4000 del Cloud no debe ser accesible desde fuera de la instancia (grupo de seguridad y escucha). Si lo fuera, cualquiera podría falsificar `X-Forwarded-For` y saltarse los límites por IP: **STOP en el despliegue**.
+- El vhost de `api.beatgaler.com` no está en el repositorio (`deploy/web/beatgaler.com.conf` es el de la Web). Comprobar en el host que es un solo salto (nada delante de nginx) y que nginx escribe la IP real como ÚLTIMA entrada: `proxy_set_header X-Forwarded-For $remote_addr;` o `$proxy_add_x_forwarded_for;` (como el bloque `/beatgaler-api/` de la Web; con 1 salto Express toma la última entrada, la que añade nginx). Si no fija la cabecera (reenvía la del cliente sin añadir nada) o hay otro proxy o CDN delante: **STOP en el despliegue**.
+
+## Cierre de todas las sesiones (una vez, al publicar la retirada de Desktop)
+
+Decisión del propietario (2026-12-02): desde ese despliegue, entrar, restaurar, renovar una sesión y darse de alta exigen la cabecera de la Web (`X-BeatGaler-Client: web`), y las sesiones existentes se cierran todas, porque no se pueden separar las de la app de escritorio. La cabecera retira Desktop; no es un control de acceso. Solo lo lanza el integrador, con autorización. **No se ejecuta al arrancar.**
+
+El comando es `cloud-server/scripts/close-all-sessions.cjs`. **Por defecto solo cuenta; cierra solo con `--execute`.**
+- No lee `.env` ni ningún otro archivo de configuración: solo el entorno del proceso.
+- Se lanza con el entorno y el **usuario del servicio**, con `beatgaler-start close-sessions`, que reutiliza la preparación del Cloud sin mostrar valores. El usuario es `ec2-user`; comprobarlo con `systemctl show -p User beatgaler-cloud`.
+- Se niega si falta `BEATGALER_STATE_DIR`, si el directorio no existe o es de otro usuario, o si `session-security-state.json` es de otro usuario o no tiene 0600, que son los permisos con que el Cloud lo reescribe. Lanzado como root dejaría un archivo que el servicio no podría leer, y las revocadas se perderían.
+- Informa solo de recuentos: `DRY_RUN`, `STATE_FILE_FOUND`, `SESSIONS_FOUND`, `LOCAL_ALREADY_REVOKED` y `SESSIONS_CLOSED`.
+
+1. Desplegar el SHA con la retirada (`scripts/aws/deploy.sh`). A partir de ahí no se crean sesiones nuevas fuera de la Web.
+2. Parar solo el Cloud: `systemctl stop beatgaler-cloud`. Con el Cloud en marcha, su memoria y su archivo de estado devolverían las sesiones. `beatgaler-start close-sessions` lo comprueba con `systemctl is-active beatgaler-cloud`: solo sigue con `inactive` o `failed`; con cualquier otro estado, o sin `systemctl`, se niega (`STOP`, salida 2).
+3. Comprobar dueño y permisos: `stat -c '%U %a' /var/lib/beatgaler/state /var/lib/beatgaler/state/session-security-state.json`. Deben ser del usuario del servicio, y el archivo, 600.
+4. Ensayo y cierre:
+   - `sudo -u ec2-user /usr/local/bin/beatgaler-start close-sessions`: cuenta, `SESSIONS_FOUND: N`.
+   - `sudo -u ec2-user /usr/local/bin/beatgaler-start close-sessions --execute`: el cierre normal. Revoca en el estado local, revoca las capacidades vivas de Direct de esas sesiones y las borra de PostgreSQL en una transacción. Responde `SESSIONS_CLOSED: N`.
+   - De nuevo sin `--execute`: `SESSIONS_FOUND: 0`.
+5. Arrancar: `systemctl start beatgaler-cloud`, comprobar `/readyz` y `[proxy] trust-proxy-hops=1`.
+
+**Qué ve el usuario:** su sesión deja de valer y tiene que volver a entrar en la Web; no pierde datos. Desktop ya no puede entrar ni darse de alta.
+**Vuelta atrás:** se puede volver al código anterior (rollback manual), pero **las sesiones cerradas no vuelven**. Si el comando falla a medias, se repite: primero escribe el estado local y después PostgreSQL.
+
 ## Flags efectivos (catálogo)
 
 | Flag | LOCAL (LAB real3) | AWS |

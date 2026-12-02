@@ -72,6 +72,7 @@ function createMemorySessionPort({ userExists = () => true } = {}) {
   }
   const unbind = ({ userId, installationId }) => owners.get(installationId) === userId && owners.delete(installationId);
   const installations = {
+    check: async ({ installationId, userId }) => owners.get(installationId) !== userId,
     owner: id => run('owner', id, () => owners.get(id) ?? null),
     list: userId => run('listInstallations', userId, () => [...owners].filter(([, owner]) => owner === userId).map(([id]) => id)),
     reserve: input => run('reserve', input, () => {
@@ -193,6 +194,9 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
       await before.owner?.(values[0]);
       return ownerRows(installations.get(values[0]));
     }
+    if (sql.startsWith('SELECT count(*)::int AS total FROM account_installations')) {
+      return { rows: [{ total: [...installations.values()].filter(row => row.user_id === values[0]).length }] };
+    }
     if (sql.startsWith('SELECT i.installation_id FROM account_installations')) {
       return { rows: [...installations].filter(([, row]) => row.user_id === values[0]).map(([id]) => ({ installation_id: id })) };
     }
@@ -285,6 +289,9 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
       return row && !row.user_id && row.reserved_by === second ? set(null) : none;
     }
     if (text.startsWith('DELETE FROM account_installations')) return row?.user_id === second ? set(null) : none;
+    if (text.startsWith('SELECT count(*)::int AS total FROM account_installations')) {
+      return { rows: [{ total: [...installations.values()].filter(row => row.user_id === id).length }] };
+    }
     if (text.startsWith('SELECT i.user_id FROM account_installations')) return ownerRows(row);
     if (text.startsWith('SELECT 1 FROM account_installations')) return { rows: [], rowCount: row ? 1 : 0 };
     return null;
@@ -310,6 +317,15 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
         if (text.startsWith('SELECT id FROM users')) await before.userLock?.(values[0]);
         const applied = applyInstallation(text, values, staged) ?? await applyVault(text, values, stagedVaults);
         if (applied) return { command, ...applied };
+        if (text.startsWith('WITH old AS (')) {
+          const [userId, keep] = values;
+          const current = [...rows.values()].filter(row => row.user_id === userId);
+          const ended = current.filter(row => row.expires_at <= Date.now());
+          const active = current.filter(row => row.expires_at > Date.now())
+            .sort((a, b) => b.created_at - a.created_at || b.session_key_hash.localeCompare(a.session_key_hash));
+          changes.push(() => [...ended, ...active.slice(keep)].forEach(row => rows.delete(row.session_key_hash)));
+          return { command: 'UPDATE', rows: [], rowCount: 0 };
+        }
         if (text.startsWith('INSERT INTO auth_sessions')) {
           const [hash, userId, , installationId] = values;
           changes.push(() => rows.set(hash, {

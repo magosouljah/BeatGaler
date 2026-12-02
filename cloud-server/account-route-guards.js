@@ -1,5 +1,24 @@
 'use strict';
 
+const { WEB_SESSION_ROUTES, requireWebHeader } = require('./oauth-browser-binding');
+
+function wrapWebPost(route, handlers) {
+  const binding = this.ctx?.entries.oauthBrowser;
+  const guard = binding && (route === '/auth/oauth/start' ? binding.start
+    : route === '/auth/oauth/poll' ? binding.poll
+      : WEB_SESSION_ROUTES.has(route) ? requireWebHeader : null);
+  return this.next(route, ...(guard ? [guard, ...handlers] : handlers));
+}
+
+function wrapWebGet(route, handlers) {
+  const guard = route === '/auth/oauth/:provider/callback' && this.ctx?.entries.oauthBrowser?.callback;
+  return this.next(route, ...(guard ? [guard, ...handlers] : handlers));
+}
+
+function wrapSaveSlots(route, handlers) {
+  return this.next(route, ...(this.ctx?.entries.saveSlots?.handlersFor(route, handlers) ?? handlers));
+}
+
 const { wrapRuntimeUse } = require('./runtime-operability');
 const { wrapSecurityHeadersUse } = require('./security-headers');
 const { wrapSessionSecurityUse, wrapSessionSecurityPost } = require('./session-security');
@@ -24,6 +43,10 @@ const ROUTE_GUARD_TABLE = Object.freeze([
   { id: 'security-headers', method: 'use', wrap: wrapSecurityHeadersUse },
   { id: 'session-security', method: 'use', wrap: wrapSessionSecurityUse },
   { id: 'account-lifecycle-request-guard', method: 'use', wrap: wrapLifecycleRequestGuardUse },
+  { id: 'save-slots', method: 'post', wrap: wrapSaveSlots },
+  { id: 'save-slots', method: 'get', wrap: wrapSaveSlots },
+  { id: 'oauth-browser-binding', method: 'post', wrap: wrapWebPost },
+  { id: 'oauth-browser-binding', method: 'get', wrap: wrapWebGet },
   { id: 'legacy-media-upload-disable', method: 'post', wrap: wrapLegacyMediaUploadPost },
   { id: 'auth-public-registration-hardening', method: 'post', wrap: wrapAuthPublicRegistrationPost },
   { id: 'auth-public-registration-hardening', method: 'get', wrap: wrapAuthPublicRegistrationGet },

@@ -416,7 +416,9 @@ function wrapProductiveTempAuthPost(route, handlers) {
   const boundary = (req, res, next) => {
     const originalJson = res.json.bind(res);
     let sent = false;
+    let failed = false;
     res.json = body => {
+      if (failed) return originalJson(body);
       if (sent) return res;
       sent = true;
       void timeout(
@@ -430,7 +432,10 @@ function wrapProductiveTempAuthPost(route, handlers) {
           if (!res.headersSent) res.status(503);
           originalJson({ ok: false, error: "Temporary transport authorization is unavailable." });
         },
-      );
+      ).catch(error => {
+        failed = true;
+        next(error);
+      });
       return res;
     };
     next();

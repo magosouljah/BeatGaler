@@ -149,7 +149,7 @@ const lost = async () => { throw new Error('se perdió el acuse'); };
 test('issue vincula y emite en un solo COMMIT: usuario, instalación y sesión, en ese orden', async () => {
   const { pool, port, sql } = installationFixture();
   const token = await port.issue({ userId, installation });
-  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'auth_sessions', 'users']);
+  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'account_installations', 'account_installations', 'auth_sessions', 'auth_sessions', 'users']);
   assert.equal(pool.statements.filter(text => text === 'COMMIT').length, 1);
   assert.equal(pool.acquired, 1);
   assert.equal(pool.rows.get(sha256String(token)).installation_id, installationId);
@@ -225,7 +225,7 @@ test('link revalida la sesión en la misma transacción; una sesión revocada no
   const hash = sha256String(await port.issue({ userId }));
   pool.statements.length = 0;
   await port.installations.link({ userId, sessionHash: hash, installation });
-  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'auth_sessions', 'users']);
+  assert.deepEqual(sql(), ['users', 'users', 'account_installations', 'account_installations', 'account_installations', 'auth_sessions', 'users']);
   assert.equal(pool.rows.get(hash).installation_id, installationId);
 
   pool.installations.clear();
@@ -370,6 +370,7 @@ function fixture({ count = 1, missing, confirm = async () => {}, witnessCheck, c
         const mismatch = credential && supplied.length > 0 && supplied.some((item, i) => item !== credential[i]);
         return { rowCount: missing === 'tombstone' || mismatch ? 0 : 1 };
       }
+      if (sql.startsWith('WITH old AS (')) return { rowCount: 0 };
       if (sql.startsWith('INSERT INTO auth_sessions')) {
         if (missing === 'insert') return { rowCount: 0 };
         [issuedHash] = values;
@@ -457,7 +458,7 @@ test('issue espera confirmación y devuelve el formato legado correspondiente a 
   const token = await pending;
   assert.match(token, /^[A-Za-z0-9_-]{43}$/);
   assert.ok(sha256String(token) === issued(), 'el token corresponde al hash persistido');
-  assert.equal(observed.calls, 4);
+  assert.equal(observed.calls, 5);
 });
 
 test('issue y rotate rechazan un resultado indeterminado sin exponer datos de PostgreSQL', async () => {

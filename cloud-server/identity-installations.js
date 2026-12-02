@@ -1,5 +1,6 @@
 'use strict';
 
+const { MAX_INSTALLATIONS_PER_ACCOUNT, MAX_NEW_INSTALLATION_ID_LENGTH, isStorableText } = require('./postgres-storable');
 const { createIdentityTransactions } = require('./identity-transaction');
 
 const RESERVATION_TTL_MS = 5 * 60 * 1000;
@@ -8,9 +9,9 @@ const RESERVATION_INVALID = 'INSTALLATION_RESERVATION_INVALID';
 const RESERVATION_LOST = 'INSTALLATION_RESERVATION_LOST';
 const UNAVAILABLE = 'INSTALLATION_AUTHORITY_UNAVAILABLE';
 const TX_ERRORS = ['IDENTITY_TX_ABORTED', 'IDENTITY_TX_TIMEOUT', 'IDENTITY_TX_UNAVAILABLE'];
-const COMMAND_ERRORS = new Set([...TX_ERRORS, 'IDENTITY_COMMIT_INDETERMINATE', RESERVATION_LOST]);
+const COMMAND_ERRORS = new Set([...TX_ERRORS, 'IDENTITY_COMMIT_INDETERMINATE', RESERVATION_LOST, ID_INVALID]);
 // What bindInstallation and unbindInstallation can answer about the installation itself.
-const INSTALLATION_ERRORS = ['INSTALLATION_CONFLICT', 'INSTALLATION_CLAIM_BUSY', RESERVATION_LOST, ID_INVALID];
+const INSTALLATION_ERRORS = ['INSTALLATION_CONFLICT', 'INSTALLATION_CLAIM_BUSY', 'INSTALLATION_LIMIT', RESERVATION_LOST, ID_INVALID];
 // Inside the caller's transaction, its executor still has to recognize the retryable errors.
 const STATEMENT_ERRORS = new Set([...TX_ERRORS, '40P01', '40001']);
 // The key exceeds the index row limit, or contains a character that PostgreSQL text cannot store.
@@ -63,7 +64,7 @@ function stableFailure(error, allowed) {
 }
 
 function requireId(id) {
-  if (typeof id !== 'string' || !id || id !== id.trim()) throw failure(ID_INVALID);
+  if (typeof id !== 'string' || !id || id !== id.trim() || !isStorableText(id)) throw failure(ID_INVALID);
   return id;
 }
 
@@ -92,13 +93,27 @@ async function readOwner(query, id) {
 // Takes `tx.query` from a transaction that has locked and revalidated the user. Any failure must abort it.
 async function bindInstallation(query, { installationId, userId, token = null }) {
   const id = requireId(installationId);
+  if (token !== null) requireToken(token);
+  await checkNewInstallation(query, id, userId);
   const { rowCount } = token === null
     ? await statement(query, BIND, [id, userId])
-    : await statement(query, BIND_RESERVED, [id, userId, requireToken(token)]);
+    : await statement(query, BIND_RESERVED, [id, userId, token]);
   if (rowCount === 1) return;
   // This read only classifies the refusal. A refused upsert keeps the row locked; a refused token may not.
   if (await readOwner(query, id)) throw failure('INSTALLATION_CONFLICT');
   throw failure(token === null ? 'INSTALLATION_CLAIM_BUSY' : RESERVATION_LOST);
+}
+
+// The final bind repeats this under the user's transaction lock, so concurrent binds cannot overrun the cap.
+async function checkNewInstallation(query, id, userId) {
+  const owner = await readOwner(query, requireId(id));
+  if (owner && owner === userId) return false;
+  if (id.length > MAX_NEW_INSTALLATION_ID_LENGTH) throw failure(ID_INVALID);
+  if (userId) {
+    const { rows } = await statement(query, 'SELECT count(*)::int AS total FROM account_installations WHERE user_id=$1', [userId]);
+    if (rows[0]?.total >= MAX_INSTALLATIONS_PER_ACCOUNT) throw failure('INSTALLATION_LIMIT');
+  }
+  return true;
 }
 
 // Same transaction contract. Keeps the installation locked before its session, so a command can decide about the link
@@ -132,6 +147,10 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     return readOwner((sql, values) => pool.query(sql, values), requireId(installationId));
   }
 
+  async function check({ installationId, userId }) {
+    return checkNewInstallation((sql, values) => pool.query(sql, values), installationId, userId);
+  }
+
   async function list(userId) {
     const { rows } = await statement((sql, values) => pool.query(sql, values), LIST, [userId]);
     return rows.map(row => row.installation_id);
@@ -142,6 +161,7 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     const id = requireId(installationId);
     const values = [id, requireTtl(ttlMs), requireToken(token)];
     return command(async tx => {
+      if (id.length > MAX_NEW_INSTALLATION_ID_LENGTH && !(userId && await readOwner(tx.query, id) === userId)) throw failure(ID_INVALID);
       if ((await tx.query(RESERVE, values)).rowCount === 1) {
         if ((await tx.query(START, values)).rowCount !== 1) throw failure(RESERVATION_LOST);
         return 'reserved';
@@ -170,7 +190,7 @@ function createIdentityInstallations({ pool, transactions = createIdentityTransa
     return command(tx => releaseInstallation(tx.query, reservation));
   }
 
-  return { owner, list, reserve, renew, release };
+  return { owner, check, list, reserve, renew, release };
 }
 
 module.exports = {

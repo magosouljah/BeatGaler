@@ -12,7 +12,7 @@ let pending;
 // Guard entries server.js installs unconditionally before loading server-core. In production (NODE_ENV=production) a
 // boot without them fails closed: server-core would otherwise mount guards that let every request through.
 const REQUIRED_PRODUCTION_ENTRIES = Object.freeze([
-  'runtime', 'securityHeaders', 'legacyMediaUploadDisable', 'authPublicRegistrationHardening', 'pendingSignupBoundary',
+  'runtime', 'securityHeaders', 'oauthBrowser', 'saveSlots', 'legacyMediaUploadDisable', 'authPublicRegistrationHardening', 'pendingSignupBoundary',
   'accountLifecycle', 'sessionSecurity', 'httpContainment', 'directCapability', 'authAbuse', 'tempAuthBoundary',
 ]);
 
@@ -20,8 +20,8 @@ function failClosed(message) {
   throw new Error(`STOP: ${message}; refusing to start in production (server.js must prepare the boot).`);
 }
 
-function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders } = {}) {
-  pending = { guards: guards || createGuardContext(), catalog, sessions, writeIdentityProviders };
+function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders, withIdentityClaim } = {}) {
+  pending = { guards: guards || createGuardContext(), catalog, sessions, writeIdentityProviders, withIdentityClaim };
 }
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.

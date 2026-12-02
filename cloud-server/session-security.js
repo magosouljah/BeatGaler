@@ -441,12 +441,26 @@ function createSessionSecurityRuntime({
 
   // Runs after the authority confirms the revocation. Until E5 the local list also rejects these hashes.
   function markRevoked(hashes) {
+    const before = {
+      revoked: new Set(revokedSessionHashes),
+      managed: new Set(managedSessionHashes),
+      aliases: new Map(rotatedAliases),
+    };
     for (const hash of hashes) {
       revokedSessionHashes.add(hash);
       managedSessionHashes.delete(hash);
     }
     for (const [aliasHash, alias] of rotatedAliases) if (revokedSessionHashes.has(alias.innerHash)) rotatedAliases.delete(aliasHash);
-    saveState();
+    try { saveState(); }
+    catch (error) {
+      revokedSessionHashes.clear();
+      for (const hash of before.revoked) revokedSessionHashes.add(hash);
+      managedSessionHashes.clear();
+      for (const hash of before.managed) managedSessionHashes.add(hash);
+      rotatedAliases.clear();
+      for (const [hash, alias] of before.aliases) rotatedAliases.set(hash, alias);
+      throw error;
+    }
   }
 
   async function revokeOne(req, res) {
@@ -490,6 +504,8 @@ function createSessionSecurityRuntime({
     revokeOne,
     revokeAll,
     publicSessionId,
+    isRevoked: hash => revokedSessionHashes.has(hash),
+    close: markRevoked,
     _test: {
       clearBrowserCookies,
       resolvePresentedCredential,
@@ -548,6 +564,7 @@ function wrapSessionSecurityPost(routePath, handlers) {
 }
 
 module.exports = {
+  appendSetCookie, bearerToken, isWebClient, parseCookies, requestHost,
   installSessionSecurity,
   wrapSessionSecurityUse,
   wrapSessionSecurityPost,

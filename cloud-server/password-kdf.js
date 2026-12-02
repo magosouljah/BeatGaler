@@ -10,6 +10,14 @@ function setPasswordAuthorityResolver(resolver) {
   passwordAuthorityResolver = typeof resolver === "function" ? resolver : null;
 }
 
+// X130/X136: the only password valid right now: the last one this server accepted or, if there is none, the account's.
+function currentCredential(user) {
+  const override = currentOverride(String(user?.id || ""));
+  return override
+    ? { passwordHash: override.hash, passwordSalt: override.salt }
+    : { passwordHash: user?.passwordHash || null, passwordSalt: user?.passwordSalt || null };
+}
+
 function hashPassword(password, saltHex) {
   return new Promise((resolve, reject) => {
     let salt;
@@ -70,4 +78,5 @@ module.exports = {
   verifyPassword,
   verifyPasswordCredential,
   setPasswordAuthorityResolver,
+  currentCredential,
 };

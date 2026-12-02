@@ -10,6 +10,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { stableUserId } = require('../../signup-activation-coordinator');
 const { password, seedAccount, settledDeliveries, withAccountsPostgres } = require('./accounts-postgres.cjs');
 
+const { webHeaders, webAnswer, oauthCookie } = require('./web-client.cjs');
+
 let chatBase = 1_000_700_000;
 const reservations = async pool => (await pool.query('SELECT installation_id FROM account_installations WHERE user_id IS NULL'))
   .rows.map(entry => entry.installation_id);
@@ -94,13 +96,13 @@ function withClouds(exercise) {
             allMail,
             settledDeliveries: signupId => settledDeliveries(pool, signupId),
             stats: () => child.send({ stats: true }),
-            async call(method, path, { token, body, signal = AbortSignal.timeout(30_000) } = {}) {
+            async call(method, path, { token, body, headers, signal = AbortSignal.timeout(30_000) } = {}) {
               const response = await fetch(`http://127.0.0.1:${child.port}${path}`, {
                 method, signal,
-                headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+                headers: webHeaders(path, { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...headers }, body),
                 ...(method !== 'GET' && { body: JSON.stringify(body ?? {}) }),
               });
-              return { status: response.status, cookies: response.headers.getSetCookie(), text: await response.text() };
+              return { path, status: response.status, cookies: response.headers.getSetCookie(), text: await response.text() };
             },
           });
         },
@@ -113,7 +115,7 @@ function withClouds(exercise) {
 
 function json(response, status = 200) {
   assert.equal(response.status, status, response.text);
-  return JSON.parse(response.text);
+  return webAnswer(response.path || "", response.cookies, JSON.parse(response.text));
 }
 
 const login = (cloud, account, installationId) => cloud.call('POST', '/auth/login', {
@@ -141,14 +143,17 @@ async function seedWithoutVault(pool, name, number) {
 
 // `subject` identifica al usuario de Google. Su correo es `<subject>@oauth.example.test`.
 async function startOAuth(cloud, subject, installationId, { provider = 'google', token, reauthToken } = {}) {
-  const started = json(await cloud.call('POST', '/auth/oauth/start',
-    { token, body: { provider, beatgalerUserId: installationId, reauthToken } }));
+  const startResponse = await cloud.call('POST', '/auth/oauth/start',
+    { token, body: { provider, beatgalerUserId: installationId, reauthToken } });
+  const started = json(startResponse);
+  const cookie = oauthCookie(startResponse.cookies);
+  assert.ok(cookie);
   const query = new URLSearchParams({ state: new URL(started.authorization_url).searchParams.get('state'), code: subject });
   return {
     token: `oauth:${started.flow_id}`,
     email: `${subject}@oauth.example.test`,
-    callback: options => cloud.call('GET', `/auth/oauth/${provider}/callback?${query}`, options),
-    poll: () => cloud.call('POST', '/auth/oauth/poll', { body: { flowId: started.flow_id } }),
+    callback: options => cloud.call('GET', `/auth/oauth/${provider}/callback?${query}`, { ...options, headers: { ...options?.headers, cookie: options?.foreignBrowser ? '' : cookie } }),
+    poll: ({ foreignBrowser } = {}) => cloud.call('POST', '/auth/oauth/poll', { token, headers: { cookie: foreignBrowser ? '' : cookie }, body: { flowId: started.flow_id } }),
   };
 }
 

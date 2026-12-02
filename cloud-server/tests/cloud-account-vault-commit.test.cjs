@@ -133,7 +133,9 @@ test('PostgreSQL decide el vault de cada cuenta en el Cloud compuesto', async t 
         assert.deepEqual(json(await cost('start', () => post('/telegram/connect/start', {}, headers))),
           { connected: true, storage_ready: true, manager_only: true });
         // account, start y status: la consulta de la sesión. session y poll: esa consulta y su vínculo. login: suma `read`.
-        assert.deepEqual(costs, { status: 1, account: 1, session: 9, poll: 9, login: 10, start: 1 });
+        // X140 (main): el vínculo lee antes el dueño (si es nueva, cuenta el cupo); session y login lo consultan además
+        // para reservar el pool (N3). S1: login cierra en la misma transacción las sesiones sobrantes.
+        assert.deepEqual(costs, { status: 1, account: 1, session: 11, poll: 10, login: 13, start: 1 });
 
         // Sin título se usa el nombre. Sin vault, cada campo conserva su tipo, y ninguna copia lo sustituye.
         pool.vaults.set(account.id, { telegram_chat_id: '-1002223334445', title: null, created_at: new Date(9) });

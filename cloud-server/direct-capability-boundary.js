@@ -314,7 +314,7 @@ function installDirectCapabilityBoundary(ctx, options = {}) {
             error: "DIRECT_CAPABILITY_REVOKE_FAILED: session capability revocation could not be committed.",
             code: "DIRECT_CAPABILITY_REVOKE_FAILED",
           });
-        });
+        }).catch(next);
         return res;
       };
       next();

@@ -126,21 +126,28 @@ function installExpressDurabilityBarrier(expressModule, runtime, { logger = cons
       return originalSend.call(this, body);
     }
     const res = this;
+    let sending = false;
+    // Close the connection only if this response failed halfway. Never cut off another one that is already going out.
+    const abandon = () => {
+      if (!res.writableEnded && (sending || !res.headersSent)) res.destroy();
+    };
     void runtime.flush().then(() => {
-      if (!res.writableEnded) originalSend.call(res, body);
+      if (res.destroyed || res.headersSent || res.writableEnded) return;
+      sending = true;
+      originalSend.call(res, body);
     }).catch(error => {
+      if (res.destroyed || res.writableEnded) return;
       logger.error('[postgres] control-plane durability barrier failed:', error?.message || error);
-      if (res.headersSent) {
-        try { res.destroy(error); } catch (_) {}
-        return;
-      }
-      res.removeHeader('Set-Cookie');
+      if (res.headersSent) return abandon();
+      sending = true;
+      res.removeHeader('Set-Cookie'); // They belong to the discarded response.
       res.statusCode = 503;
       res.locals = res.locals || {};
       res.locals.beatGalerDurabilityBypass = true;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       originalSend.call(res, JSON.stringify({ error: 'Control-plane persistence unavailable. Request was not acknowledged.' }));
-    });
+      return undefined;
+    }).catch(abandon); // X139: not even the failure can be sent.
     return res;
   };
 

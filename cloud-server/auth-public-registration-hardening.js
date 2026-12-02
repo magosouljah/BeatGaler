@@ -1,5 +1,8 @@
 'use strict';
 
+const { isStorableIdentity } = require('./postgres-storable');
+const { enterSignIn, BUSY } = require('./save-slots');
+
 const { requiredEnv } = require('./runtime-env');
 const { normalizeEmail, validEmailAfterNormalization: validEmail, ACCOUNTS_FILE_NAME } = require('./auth-helpers');
 const crypto = require('node:crypto');
@@ -236,7 +239,7 @@ function installAuthPublicRegistrationHardening(ctx, {
     if (!pool) return next();
     // A process with an old local snapshot must not authenticate the previous
     // email after another process committed a staged email change.
-    void pool.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1', [email]).then(result => {
+    return pool.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1', [email]).then(result => {
       const local = accountsSnapshot().users.find(user => normalizeEmail(user?.email) === email);
       if (!local || String(local.id) !== String(result.rows[0]?.id || '')) {
         return res.status(401).json({ error: 'Invalid email or password.' });
@@ -247,18 +250,20 @@ function installAuthPublicRegistrationHardening(ctx, {
 
   function disconnectProvider(req, res, next) {
     const info = sessionInfo(req);
-    if (!info) return next();
+    if (!info) return res.status(401).json({ error: 'Session expired. Sign in again.' });
     const authority = getProviderIdentityAuthority?.();
     if (!authority?.prepareDisconnect) {
       if (String(env.NODE_ENV || '') !== 'production') return next();
       return res.status(503).json({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_SERVICE_UNAVAILABLE' });
     }
-    void hasUsablePasswordShared(lifecycle(), info, getAuthPool?.()).then(usablePassword => authority.prepareDisconnect({
+    return hasUsablePasswordShared(lifecycle(), info, getAuthPool?.()).then(usablePassword => authority.prepareDisconnect({
       provider: req?.body?.provider,
       userId: info.userId,
+      sessionHash: info.sessionHash,
       usablePassword,
     })).then(() => next()).catch(error => {
       const code = String(error?.code || 'OAUTH_IDENTITY_AUTHORITY_UNAVAILABLE');
+      if (code === 'OAUTH_LINK_SESSION_INVALID') return res.status(401).json({ error: 'Session expired. Sign in again.' });
       const status = code === 'LAST_SIGNIN_METHOD_REQUIRED' ? 409 : code === 'OAUTH_PROVIDER_UNSUPPORTED' ? 400 : 503;
       res.status(status).json({ error: status === 409 ? 'Add another usable sign-in method before disconnecting this provider.' : 'Authentication service is temporarily unavailable.', code });
     });
@@ -311,6 +316,9 @@ function installAuthPublicRegistrationHardening(ctx, {
       // The containment guard reserves the installation later in this request. The core needs the mark: without it, this
       // context was lost or `fetch` was replaced, and nobody applied the rules below.
       renewInstallation: () => renewRequestInstallation(req),
+      expectedOwner: () => req.beatgalerOAuthExpectedOwnerId,
+      checkInstallation: userId => sessions?.installations.check({ installationId: req.beatgalerInstallationReservation?.installationId, userId }),
+      reserveSignIn: account => enterSignIn(req, account),
       markPrepared: () => { req.beatgalerOAuthPrepared = true; },
     }, next);
   }
@@ -361,7 +369,9 @@ function installAuthPublicRegistrationHardening(ctx, {
     if (pathName.startsWith('/auth/')) extras.push((req, res, next) => sanitizeAuthJson(pathName, req, res, next));
     if (pathName === '/auth/login') extras.push(emailOnlyLogin);
     if (pathName === '/auth/oauth/start') extras.push(decorateOAuthStart);
-    if (pathName === '/auth/oauth/disconnect') extras.push(disconnectProvider);
+    if (pathName === '/auth/oauth/disconnect') {
+      return next(routePath, ...extras, ...handlers.slice(0, -1), disconnectProvider, ...handlers.slice(-1));
+    }
     return next(routePath, ...extras, ...handlers);
   };
 
@@ -386,21 +396,32 @@ function installAuthPublicRegistrationHardening(ctx, {
       const isXIdentity = ctx.provider === 'x' && /api\.x\.com\/2\/users\/me/i.test(url);
       if (!isGoogleIdentity && !isXIdentity) return response;
       let body = null;
-      try { body = await response.clone().json(); } catch { return response; }
       if (!response.ok) return response;
+      body = await response.json();
       const identity = ctx.provider === 'google'
         ? {
-            id: body?.sub ? String(body.sub) : '',
+            id: body?.sub,
             email: body?.email || null,
             email_verified: body?.email_verified === true,
             name: body?.name || null,
           }
         : {
-            id: body?.data?.id ? String(body.data.id) : '',
+            id: body?.data?.id,
             username: body?.data?.username || null,
             name: body?.data?.name || null,
           };
-      if (!identity.id) return response;
+      if (!isStorableIdentity(identity)) throw new Error('The provider returned an invalid identity.');
+      const current = accountsSnapshot().users.find(user => String(user.providers?.[ctx.provider]?.id || '') === identity.id);
+      const expected = ctx.expectedOwner();
+      if (expected && String(current?.id || '') !== String(expected)) {
+        throw new Error('This X or Google identity does not match the account already linked to this installation.');
+      }
+      await ctx.checkInstallation(ctx.linkUserId || current?.id);
+      // S2 (main): a link also takes a slot of its account.
+      if (!ctx.reserveSignIn(ctx.linkUserId || current?.id || `${ctx.provider}:${identity.id}`)) {
+        throw Object.assign(new Error(BUSY.error), { code: BUSY.code });
+      }
+      const identityResponse = () => Response.json(body, { status: response.status });
 
       // Required before `prepare`, which commits X. The core renews again before its own first change. A rejection goes
       // through `fetch`, and the core answers it as a refused installation or an unavailable authority.
@@ -425,7 +446,7 @@ function installAuthPublicRegistrationHardening(ctx, {
             registrationOpen: ctx.registrationOpen,
           });
           ctx.markPrepared();
-          return response;
+          return identityResponse();
         } catch (error) {
           const safe = oauthAuthorityError(error);
           return new Response(JSON.stringify({ error: safe.code, error_description: safe.message }), {
@@ -444,7 +465,7 @@ function installAuthPublicRegistrationHardening(ctx, {
       });
       if (decision.allow) {
         ctx.markPrepared();
-        return response;
+        return identityResponse();
       }
       return new Response(JSON.stringify({ error: decision.code, error_description: decision.message }), {
         status: decision.code === 'GOOGLE_EMAIL_CONFLICT' || decision.code === 'X_HANDLE_RECONCILIATION_REQUIRED' ? 409 : 403,

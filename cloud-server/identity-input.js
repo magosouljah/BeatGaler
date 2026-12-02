@@ -1,5 +1,6 @@
 'use strict';
 
+const { hasPgTextCharacters } = require('./pg-text-characters');
 const { validEmailAsProvided } = require('./auth-helpers');
 
 function invalidInput(field) {
@@ -13,7 +14,7 @@ function requireMax({ max, field } = {}) {
 function pgText(value, options) {
   requireMax(options ?? undefined);
   const { max, field } = options;
-  if (typeof value !== 'string' || value.length > max || value.includes('\0') || !value.isWellFormed()) {
+  if (typeof value !== 'string' || value.length > max || !hasPgTextCharacters(value)) {
     throw invalidInput(field);
   }
   return value;

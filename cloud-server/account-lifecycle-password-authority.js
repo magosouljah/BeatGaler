@@ -1,6 +1,5 @@
 'use strict';
 
-const { sha256String: sha256 } = require('./auth-helpers');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -34,49 +33,8 @@ function installLifecyclePasswordAuthority(runtime) {
   }
   if (startupChanged) writeState(stateFile, state);
 
-  const originalComplete = runtime.api.password.completePasswordReset;
-  async function completeWithAuthorityHistory(req, res) {
-    const rawToken = String(req?.body?.token || '');
-    const pending = state.tokens?.[sha256(rawToken)] || null;
-    const userId = String(pending?.user_id || '');
-    const before = userId ? runtime.api.state.userById(userId) : null;
-    const previousPasswordHash = String(before?.passwordHash || '');
-    await originalComplete(req, res);
-    if (Number(res.statusCode || 200) >= 200 && Number(res.statusCode || 200) < 300 && userId) {
-      const override = runtime.passwordOverrideForUser(userId);
-      if (override) {
-        override.previousPasswordHash = previousPasswordHash;
-        writeState(stateFile, state);
-      }
-    }
-    return res;
-  }
-
-  const originalFilter = runtime.api.state.filterAccountsValue;
-  function filterWithNewerPasswordWins(value) {
-    const users = Array.isArray(value?.users) ? value.users : [];
-    let changed = false;
-    for (const user of users) {
-      const userId = String(user?.id || '');
-      const override = runtime.passwordOverrideForUser(userId);
-      if (!override) continue;
-      const incomingHash = String(user?.passwordHash || '');
-      const overrideHash = String(override.passwordHash || '');
-      const previousHash = String(override.previousPasswordHash || '');
-      const isNewerCorePassword = incomingHash && incomingHash !== overrideHash && (!previousHash || incomingHash !== previousHash);
-      if (isNewerCorePassword) {
-        delete state.password_overrides[userId];
-        changed = true;
-      }
-    }
-    if (changed) writeState(stateFile, state);
-    return originalFilter(value);
-  }
-
-  runtime.provide({
-    completePasswordReset: completeWithAuthorityHistory,
-    filterAccountsValue: filterWithNewerPasswordWins,
-  });
+  // X130/X131: from here on, only an accepted reset or change replaces an override (account-lifecycle). A different
+  // hash in a snapshot is never proof of a newer password: memory and an adopted row can be several changes old.
   return runtime;
 }
 

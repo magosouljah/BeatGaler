@@ -213,15 +213,17 @@ async function main() {
     out = save('revocación', value);
     assert.equal(out.sessions[sha('s1b')], undefined);
 
-    // Contraseña con override vigente y override obsoleto (efecto lateral del filtro de autoridad).
+    // Contraseña con override vigente. X131 (main 1b7d1f9): un hash distinto en un guardado no prueba una clave más nueva;
+    // solo un reset o un cambio confirmados sustituyen el override.
     life.api.state.stateSnapshot().password_overrides.usr_2 = { passwordHash: 'OVR-HASH', passwordSalt: 'OVR-SALT', previousPasswordHash: 'h2'.padEnd(64, 'b') };
     value = current();
     value.users.find(u => u.id === 'usr_2').passwordHash = 'h2'.padEnd(64, 'b');
     out = save('override vigente', value);
     assert.equal(out.users.find(u => u.id === 'usr_2').passwordHash, 'OVR-HASH');
     value.users.find(u => u.id === 'usr_2').passwordHash = 'NEWER-CORE';
-    out = save('override obsoleto', value);
-    assert.equal(out.users.find(u => u.id === 'usr_2').passwordHash, 'NEWER-CORE');
+    out = save('hash distinto en el guardado', value);
+    assert.equal(out.users.find(u => u.id === 'usr_2').passwordHash, 'OVR-HASH');
+    assert.equal(life.passwordOverrideForUser('usr_2').passwordHash, 'OVR-HASH');
 
     // Borrado: la lápida retira al usuario y a sus sesiones, y no lo resucita como "previo".
     life.api.state.deletedUserIds.add('usr_5');

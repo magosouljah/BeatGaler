@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setImmediate: turn } = require('node:timers/promises');
 const test = require('node:test');
+const { COOKIE_PREFIX } = require('../oauth-browser-binding');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 const { prepareSessionCutover } = require('./helpers/composition-postgres-bridge.cjs');
 const { createMasterDouble } = require('./helpers/master-double.cjs');
@@ -138,7 +139,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
           logout: () => post('/auth/logout', {}, headers),
         })) [costs[name]] = await cost(request);
         assert.deepEqual(costs, {
-          login: 10, 'login con la propia': 10, 'restaurar la propia': 9, 'restaurar otra': 10,
+          login: 15, 'login con la propia': 13, 'restaurar la propia': 11, 'restaurar otra': 14,
           ticket: 1, start: 1, status: 1, disconnect: 9, logout: 11,
         });
       });
@@ -430,7 +431,11 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(ended.headers['set-cookie'], undefined);
         const next = await startOAuth('oauth-recovered', 'recovered-subject');
         assert.equal((await next.callback()).status, 200);
-        assert.equal(json(await next.poll()).user.id, ownerOf('oauth-recovered'));
+        // X133: la entrega borra la cookie del flujo y lo termina; otra recogida ya no lo encuentra.
+        const delivered = await next.poll({ 'x-beatgaler-client': 'web' });
+        assert.equal(json(delivered).user.id, ownerOf('oauth-recovered'));
+        assert.match(String(delivered.headers['set-cookie']), new RegExp(`${COOKIE_PREFIX}\\w+=; [^,]*Max-Age=0`));
+        assert.equal(json(await next.poll(), 400).error, 'OAuth sign-in request expired. Start again.');
       });
 
       await t.test('disconnect y logout no quitan el vínculo si otra petición movió la sesión a otra instalación', async () => {
@@ -473,10 +478,13 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(ownerOf('poll-foreign'), other.id);
         // Su dueño la desconecta y otra cuenta la vincula antes del poll (defecto 2).
         linkTo('poll-foreign', account.id);
+        const sessionsBefore = pool.rows.size;
         const refused = await flow.poll();
         assert.equal(json(refused, 403).error, otherAccount);
         assert.doesNotMatch(refused.data, /token/);
         assert.equal(ownerOf('poll-foreign'), account.id);
+        // X144 (main): la sesión nueva que no se entrega no queda abierta.
+        assert.equal(pool.rows.size, sessionsBefore - 1);
 
         // Sin respuesta de PG al vincular, el resultado se conserva.
         const retried = await startOAuth('poll-retried', 'returning-subject');

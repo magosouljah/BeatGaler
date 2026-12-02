@@ -123,7 +123,7 @@ function isVirtualSave(fsModule, file) {
 function createPostgresSessionPort({ pool, flush, vaultCreationOpen }) {
   const transactions = createIdentityTransactions({ pool });
   const sessions = createIdentitySessions({ pool, transactions });
-  const { owner, list, reserve, renew, release } = createIdentityInstallations({ pool, transactions });
+  const { owner, check, list, reserve, renew, release } = createIdentityInstallations({ pool, transactions });
   const vaults = createIdentityVaults({ pool, transactions, creationOpen: vaultCreationOpen });
   // Legacy user creation must be durable before the command can acquire a client.
   async function flushed() {
@@ -166,7 +166,7 @@ function createPostgresSessionPort({ pool, flush, vaultCreationOpen }) {
     revokeAll: sessions.revokeAll,
     list: sessions.list,
     installations: Object.freeze({
-      owner, list, reserve, renew, release,
+      owner, check, list, reserve, renew, release,
       link: afterFlush(sessions.link),
       linkNewAccount: afterFlush(sessions.linkNewAccount),
       unlink: afterFlush(sessions.unlink),

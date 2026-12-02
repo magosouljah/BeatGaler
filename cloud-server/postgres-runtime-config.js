@@ -40,12 +40,12 @@ function createPostgresPool(Pool, env = requiredEnv(), options = {}) {
   if (!config.enabled) return null;
   const pool = new Pool({
     connectionString: config.connectionString,
-    max: externalWait ? config.externalWaitMax : config.max,
+    max: options.max ?? (externalWait ? config.externalWaitMax : config.max),
     connectionTimeoutMillis: config.connectionTimeoutMillis,
     idleTimeoutMillis: config.idleTimeoutMillis,
     statement_timeout: config.statementTimeoutMillis,
     ssl: Object.hasOwn(options, 'ssl') ? options.ssl : config.ssl,
-    application_name: externalWait ? 'beatgaler-cloud-external-wait' : 'beatgaler-cloud',
+    application_name: options.max === 1 ? 'beatgaler-cloud-save-queue' : externalWait ? 'beatgaler-cloud-external-wait' : 'beatgaler-cloud',
   });
   pool.on('error', () => console.error('[postgres-pool] idle-client-error'));
   // pg solo mantiene su propio oyente mientras el cliente está inactivo.

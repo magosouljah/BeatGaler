@@ -265,8 +265,10 @@ async function writeCutoverMarker(pool, snapshotSha256, state = 'READY') {
 }
 
 class PostgresControlPlaneRuntime {
-  constructor({ pool, expectedSnapshotSha256, cryptoConfig }) {
+  // `pool` loads the initial data; `queuePool` runs the saves.
+  constructor({ pool, queuePool = pool, expectedSnapshotSha256, cryptoConfig }) {
     this.pool = pool;
+    this.queuePool = queuePool;
     this.expectedSnapshotSha256 = expectedSnapshotSha256;
     this.cryptoConfig = cryptoConfig;
     this.tail = Promise.resolve();
@@ -302,7 +304,7 @@ class PostgresControlPlaneRuntime {
 
   saveAuthSnapshot(snapshot) {
     const captured = JSON.parse(JSON.stringify(snapshot));
-    return this.enqueue('auth snapshot', () => replaceAuthSnapshot(this.pool, captured, this.cryptoConfig));
+    return this.enqueue('auth snapshot', () => replaceAuthSnapshot(this.queuePool, captured, this.cryptoConfig));
   }
 
   async flush() {

@@ -53,6 +53,15 @@ function runtimeConfig(env = requiredEnv()) {
   });
 }
 
+// A1: with no trusted proxy, every client behind it has the proxy's address, so they all share the limits by IP.
+function proxyStartupLines(config) {
+  const hops = config.trustProxy === false ? 0 : config.trustProxy;
+  return [
+    `[proxy] trust-proxy-hops=${hops}`,
+    ...(hops === 0 && config.nodeEnv === 'production' ? ['[proxy] trust-proxy-hops=0: todos los clientes comparten los límites por IP'] : []),
+  ];
+}
+
 function configureRuntimeDependencies({ pool = null, postgresRequired = false } = {}) {
   runtimeDependencies = { pool, postgresRequired: Boolean(postgresRequired) };
 }
@@ -143,7 +152,9 @@ function installGracefulShutdown(server, { processLike = process, config = runti
 // Per-instance runtime: the boot context carries the config; listenWithRuntime and the use-guard read it.
 function installRuntimeOperability(ctx, { env = requiredEnv(), processLike = process, logger = console } = {}) {
   if (!ctx?.entries || ctx.entries.runtime) return;
-  ctx.entries.runtime = { config: runtimeConfig(env), processLike, logger };
+  const config = runtimeConfig(env);
+  for (const line of proxyStartupLines(config)) (line.includes(': ') ? logger.warn : logger.log)?.call(logger, line);
+  ctx.entries.runtime = { config, processLike, logger };
 }
 
 // Same order as the former listen patch: routes/proxy, bind, HTTP limits, ordered shutdown. Without runtime: plain listen.
@@ -169,6 +180,7 @@ function _resetForTests() {
 
 module.exports = {
   runtimeConfig,
+  proxyStartupLines,
   configureRuntimeDependencies,
   readinessSnapshot,
   installRoutesAndProxy,

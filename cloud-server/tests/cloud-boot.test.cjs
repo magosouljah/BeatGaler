@@ -77,8 +77,8 @@ if (process.argv[2] === '--child') {
     assert.throws(takeCloudBoot, { message: /required guard entries \(runtime, securityHeaders, / });
   }));
 
-  // Las 11 entradas que server.js instala siempre antes de cargar server-core (lista fija aquí, no derivada de cloud-boot).
-  const SERVER_JS_ENTRIES = ['runtime', 'securityHeaders', 'legacyMediaUploadDisable', 'authPublicRegistrationHardening',
+  // Las entradas que server.js instala siempre antes de cargar server-core (lista fija aquí, no derivada de cloud-boot).
+  const SERVER_JS_ENTRIES = ['runtime', 'securityHeaders', 'oauthBrowser', 'saveSlots', 'legacyMediaUploadDisable', 'authPublicRegistrationHardening',
     'pendingSignupBoundary', 'accountLifecycle', 'sessionSecurity', 'httpContainment', 'directCapability', 'authAbuse', 'tempAuthBoundary'];
   for (const name of SERVER_JS_ENTRIES) {
     test(`NODE_ENV=production con contexto completo salvo ${name}: lanza STOP que la nombra`, withNodeEnv('production', () => {

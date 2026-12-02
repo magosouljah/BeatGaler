@@ -31,11 +31,13 @@ const exactly = code => error => {
 };
 
 // Real executor over a fake client. Each verb answers with its next planned result; the last one repeats.
-function fixture(plan = {}) {
+function fixture(plan = {}, { binding = false } = {}) {
   const statements = [];
   let held = 0;
   const query = async (sql, values) => {
     const text = sql.text ?? sql;
+    if (text.startsWith('SELECT count(*)::int AS total FROM')) return { rows: [{ total: 0 }] };
+    if (binding && text.startsWith('SELECT i.user_id FROM') && !['INSERT','UPDATE'].includes(statements.at(-1)?.verb)) return { rows: [] };
     const verb = text.includes('set_config') ? 'SET' : text.split(/\s/)[0];
     statements.push({ verb, values: sql.values ?? values });
     const planned = [plan[verb] ?? MISS].flat();
@@ -70,7 +72,7 @@ test('el vínculo exige una fila; si falta, otra lectura de la misma transacció
     [undefined, 'INSERT', [installationId, userId]],
     [token, 'UPDATE', [installationId, userId, token]],
   ]) {
-    const linked = fixture({ [verb]: HIT });
+    const linked = fixture({ [verb]: HIT }, { binding: true });
     assert.equal(await bindInstallation(linked.query, { ...link, token: reservation }), undefined);
     assert.deepEqual(linked.verbs(), [verb]);
     assert.deepEqual(linked.values(verb), values);
@@ -82,7 +84,7 @@ test('el vínculo exige una fila; si falta, otra lectura de la misma transacció
     [ownedBy(null), 'INSTALLATION_RESERVATION_LOST'],
     [MISS, 'INSTALLATION_RESERVATION_LOST'],
   ]) {
-    const refused = fixture({ INSERT: HIT, UPDATE: MISS, SELECT: current });
+    const refused = fixture({ INSERT: HIT, UPDATE: MISS, SELECT: current }, { binding: true });
     await assert.rejects(bindInstallation(refused.query, { ...link, token }), exactly(code));
     assert.deepEqual(refused.verbs(), ['UPDATE', 'SELECT']);
   }
@@ -98,7 +100,7 @@ test('el vínculo exige una fila; si falta, otra lectura de la misma transacció
     [ownedBy(null), 'INSTALLATION_CLAIM_BUSY'],
     [MISS, 'INSTALLATION_CLAIM_BUSY'],
   ]) {
-    const refused = fixture({ INSERT: MISS, SELECT: current });
+    const refused = fixture({ INSERT: MISS, SELECT: current }, { binding: true });
     await assert.rejects(bindInstallation(refused.query, link), exactly(code));
     assert.deepEqual(refused.verbs(), ['INSERT', 'SELECT']);
   }
@@ -111,7 +113,7 @@ test('el vínculo entrega al ejecutor los errores reintentables y oculta el rest
     ['54000', 'INSTALLATION_ID_INVALID'], ['22021', 'INSTALLATION_ID_INVALID'],
   ]) {
     for (const plan of [{ INSERT: sqlError(thrown) }, { INSERT: MISS, SELECT: sqlError(thrown) }]) {
-      await assert.rejects(bindInstallation(fixture(plan).query, link), exactly(code));
+      await assert.rejects(bindInstallation(fixture(plan, { binding: true }).query, link), exactly(code));
     }
     await assert.rejects(unbindInstallation(fixture({ DELETE: sqlError(thrown) }).query, link), exactly(code));
   }
@@ -259,7 +261,7 @@ test('list cuesta una consulta y un error de PG no equivale a una lista vacía',
     exactly('INSTALLATION_AUTHORITY_UNAVAILABLE'));
 });
 
-test('un ID, token o plazo no válido se rechaza sin consultar PG; el ID no tiene límite de longitud', async () => {
+test('un ID, token o plazo no válido se rechaza sin consultar PG; un vínculo nuevo tiene límite de longitud', async () => {
   const db = fixture();
   const { installations } = db;
   for (const invalid of [undefined, null, 7, {}, '', ' ', ` ${installationId}`, `${installationId}\n`]) {
@@ -286,5 +288,5 @@ test('un ID, token o plazo no válido se rechaza sin consultar PG; el ID no tien
 
   const long = fixture({ INSERT: HIT, UPDATE: HIT });
   const longId = 'x'.repeat(10_000);
-  assert.equal(await long.installations.reserve({ installationId: longId, token: 'oauth:flow' }), 'reserved');
+  await assert.rejects(long.installations.reserve({ installationId: longId, token: 'oauth:flow' }), exactly('INSTALLATION_ID_INVALID'));
 });

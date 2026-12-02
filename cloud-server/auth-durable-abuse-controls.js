@@ -2,18 +2,27 @@
 
 const { requiredEnv } = require('./runtime-env');
 const crypto = require('node:crypto');
+const { signupInput } = require('./pending-signup-boundary');
 
 const SEND_ROUTES = new Set([
   '/auth/register',
+  '/auth/signup/resend',
   '/auth/email/verification/request',
   '/auth/password/reset/request',
   '/auth/email/change/start',
   '/auth/email/change/resend',
 ]);
 
+// Anyone can send these with someone else's email, so a limit by email alone would let them lock out its owner (N4).
+// Their target is the email from each address. The ones that always send a message to an existing account also have a
+// quota by email, which only stops new messages: the owner already has the ones that used it up, and they still work.
+const ANONYMOUS_EMAIL_ROUTES = new Set(['/auth/register', '/auth/password/reset/request', '/auth/email/verification/request']);
+const SIGNUP_ROUTES = new Set(['/auth/signup/verify', '/auth/signup/resend', '/auth/signup/status']);
+
 const PROTECTED_ROUTES = new Set([
   '/auth/login',
   '/auth/register',
+  ...SIGNUP_ROUTES,
   '/auth/password/change',
   '/auth/password/reset/request',
   '/auth/password/reset/complete',
@@ -30,8 +39,9 @@ const PROTECTED_ROUTES = new Set([
   '/auth/mfa/disable',
 ]);
 
+// Anything but text counts as missing: turning it into text could throw, and skip the limits.
 function normalized(value) {
-  return String(value || '').trim().toLowerCase().slice(0, 320);
+  return (typeof value === 'string' ? value : '').trim().toLowerCase().slice(0, 320);
 }
 
 function opaque(value) {
@@ -58,6 +68,10 @@ function routePolicy(routePath, env = requiredEnv()) {
   if (route === '/auth/login' || route === '/auth/reauth') {
     return { windowMs: minute, ipMax: positiveInt(env.BEATGALER_AUTH_LOGIN_IP_MAX, 30), targetMax: positiveInt(env.BEATGALER_AUTH_LOGIN_TARGET_MAX, 12) };
   }
+  if (route === '/auth/signup/verify') {
+    // Each code allows five attempts; this limits trying the codes of many signups. Ten minutes is how long a code lasts.
+    return { windowMs: sendWindow, ipMax: positiveInt(env.BEATGALER_AUTH_SEND_IP_MAX, 30), targetMax: genericTarget };
+  }
   if (SEND_ROUTES.has(route)) {
     return {
       windowMs: sendWindow,
@@ -79,8 +93,43 @@ function targetIdentity(req, runtime) {
     if (info?.userId) return `user:${info.userId}`;
   } catch {}
   const body = req?.body || {};
-  const value = normalized(body.email || body.identifier || body.username || body.beatgalerUserId || body.flowId || body.provider);
+  const values = [body.email, body.identifier, body.username, body.beatgalerUserId, body.flowId, body.provider];
+  const value = values.map(normalized).find(Boolean);
+  // X139: a field that is not text, when none is, shares one key: its attempts count there and by IP.
+  if (!value && values.some(item => item != null && item !== '' && typeof item !== 'string')) return 'invalid-input';
   return value ? `input:${value}` : '';
+}
+
+// By signup and address. Whoever starts it again (N5) gets the same ID, and could otherwise use up the owner's limit.
+// Code guessing is also limited by email (pending-signup-runtime.js, MAX_CODE_FAILURES_PER_EMAIL).
+function signupTarget(req) {
+  try {
+    const { signupId } = signupInput(req);
+    return signupId ? `signup:${normalized(signupId)}|ip:${requestIp(req)}` : '';
+  } catch {
+    return '';
+  }
+}
+
+// Who these routes write to, or ''. It reads the email as their handlers do, which also accept other types: otherwise
+// those would escape the quota. If it throws here, it also throws there, before sending anything.
+function quotaEmail(route, req, runtime) {
+  const body = req?.body || {};
+  try {
+    if (route === '/auth/password/reset/request') return String(body.email || body.identifier || '').trim().toLowerCase();
+    // N5: replacing someone else's pending signup sends a new message to the same address.
+    if (route === '/auth/register') return typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const anonymous = !targetIdentity(req, runtime).startsWith('user:');
+    return route === '/auth/email/verification/request' && anonymous ? String(body.email || '').trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function routeTarget(route, req, runtime) {
+  if (SIGNUP_ROUTES.has(route)) return signupTarget(req);
+  const target = targetIdentity(req, runtime);
+  return target.startsWith('input:') && ANONYMOUS_EMAIL_ROUTES.has(route) ? `${target}|ip:${requestIp(req)}` : target;
 }
 
 function createDurableRateLimitStore(pool, { now = () => Date.now() } = {}) {
@@ -130,29 +179,45 @@ function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEn
   let cleanupCounter = 0;
 
   async function middlewareFor(routePath, req, res, next) {
+    // It already counts in its own flow (oauth-browser-binding.js, N1).
+    if (routePath === '/auth/oauth/poll' && req.beatgalerOwnedOAuthPoll === true) return next();
     const policy = routePolicy(routePath, env);
-    const ipKey = `ip:${requestIp(req)}`;
-    const target = targetIdentity(req, runtime);
-    const checks = [
-      store.consume(`${routePath}:ip`, ipKey, policy.ipMax, policy.windowMs),
-      ...(target ? [store.consume(`${routePath}:target`, target, policy.targetMax, policy.windowMs)] : []),
-      ...(policy.globalMax ? [store.consume('auth-email-send:global', 'global', policy.globalMax, policy.globalWindowMs)] : []),
-    ];
-    let results;
+    let blocked = null;
     try {
-      results = await Promise.all(checks);
+      // In order, and only while allowed: a rejected request must not use up the limits that others share (N4).
+      blocked = await blockedBy(routePath, req, policy);
       cleanupCounter += 1;
       if (cleanupCounter % 500 === 0) void store.cleanupExpired().catch(() => {});
     } catch (error) {
       console.error('[auth-abuse] durable rate limit store unavailable:', error?.message || String(error));
       return res.status(503).json({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_RATE_LIMIT_STORE_UNAVAILABLE' });
     }
-    const blocked = results.find(result => !result.allowed);
     if (blocked) {
       res.setHeader?.('Retry-After', String(Math.max(1, Math.ceil(blocked.retryAfterMs / 1000))));
       return res.status(429).json({ error: 'Too many authentication attempts. Please retry later.', code: 'AUTH_RATE_LIMITED' });
     }
     return next();
+  }
+
+  async function blockedBy(routePath, req, policy) {
+    const ip = await store.consume(`${routePath}:ip`, `ip:${requestIp(req)}`, policy.ipMax, policy.windowMs);
+    if (!ip.allowed) return ip;
+    const target = routeTarget(routePath, req, runtime);
+    if (target) {
+      const result = await store.consume(`${routePath}:target`, target, policy.targetMax, policy.windowMs);
+      if (!result.allowed) return result;
+    }
+    const email = quotaEmail(routePath, req, runtime);
+    if (email) {
+      const quota = await store.consume(`${routePath}:email`, email, policy.targetMax, policy.windowMs);
+      if (!quota.allowed) {
+        req.beatgalerEmailQuotaUsedUp = true;
+        return null;
+      }
+    }
+    if (!policy.globalMax) return null;
+    const total = await store.consume('auth-email-send:global', 'global', policy.globalMax, policy.globalWindowMs);
+    return total.allowed ? null : total;
   }
 
   return { middlewareFor, store, routePolicy: route => routePolicy(route, env) };
@@ -173,7 +238,7 @@ function wrapDurableAuthAbusePost(routePath, handlers) {
   const pathName = String(routePath || '');
   if (!PROTECTED_ROUTES.has(pathName)) return next(routePath, ...handlers);
   return next(routePath, function enforceDurableAuthAbuse(req, res, next) {
-    void controls.middlewareFor(pathName, req, res, next);
+    return controls.middlewareFor(pathName, req, res, next);
   }, ...handlers);
 }
 

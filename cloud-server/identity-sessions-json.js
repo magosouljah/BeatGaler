@@ -118,6 +118,7 @@ function createJsonSessionPort({
     },
     installations: Object.freeze({
       owner: installations.owner,
+      check: installations.check,
       list: installations.list,
       reserve: installations.reserve,
       renew: installations.renew,

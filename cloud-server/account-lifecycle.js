@@ -217,6 +217,40 @@ function createAccountLifecycleRuntime({
     atomicWriteJson(stateFile, persisted);
   }
 
+  // X130: passwords of resets that are still revoking sessions, by user. Memory only: until then nothing may store them.
+  const pendingResets = new Map();
+
+  function passwordOverrideForUser(userId) {
+    return pendingResets.get(String(userId)) || persisted.password_overrides[String(userId)] || null;
+  }
+
+  // Makes a password the current one, all or nothing. The override outlives every save, adoption and restart until
+  // the accounts snapshot is seen to hold it at startup. `previousPasswordHash` is only read after a rollback.
+  function savePasswordOverride(userId, { passwordSalt, passwordHash }) {
+    const previous = persisted.password_overrides[userId];
+    persisted.password_overrides[userId] = {
+      passwordSalt, passwordHash, updated_at: new Date(now()).toISOString(),
+      previousPasswordHash: String(userById(userId)?.passwordHash || ''),
+    };
+    try { saveState(); } catch (error) {
+      if (previous) persisted.password_overrides[userId] = previous;
+      else delete persisted.password_overrides[userId];
+      throw error;
+    }
+  }
+
+  // X135: last check and commit of a password change (server-core calls it through this instance). Null once committed;
+  // otherwise nothing changed: "SESSION" (not valid, or nobody can tell) or "PASSWORD" (the verified one is not current).
+  // Keep it synchronous: without an await, no reset, sign-out or other change can land between checks and commit.
+  function commitPasswordChange({ req, user, verified, next }) {
+    const info = sessionInfoFromRequest(req);
+    if (!info || info.userId !== String(user?.id || '') || sessions.rejects?.(info.sessionHash, info.userId) !== false) return 'SESSION';
+    if (pendingResets.has(info.userId)) return 'PASSWORD';
+    if (passwordKdf.currentCredential(user).passwordHash !== verified?.passwordHash) return 'PASSWORD';
+    savePasswordOverride(info.userId, next);
+    return null;
+  }
+
   // X111: con PostgreSQL la lápida durable vive en `account_tombstones`; `deletedUserIds` es su copia en el proceso
   // (las lápidas nunca se retiran, así que un id ya conocido no se vuelve a consultar). Los errores se propagan:
   // quien consulta deniega el acceso, nunca lo trata como «no borrada».
@@ -420,7 +454,7 @@ function createAccountLifecycleRuntime({
   }
 
   async function verifyUserPassword(user, password) {
-    const override = persisted.password_overrides[String(user?.id || '')] || null;
+    const override = passwordOverrideForUser(user?.id || '');
     return passwordKdf.verifyPassword(password, override ? { ...user, ...override } : user);
   }
 
@@ -599,13 +633,22 @@ function createAccountLifecycleRuntime({
     return { ...payload, user: { ...payload.user, ...await publicStatusForUser(payload.user) } };
   }
 
+  function rejectInvalidEmail(req, res, fields) {
+    if (fields.some(field => req.body?.[field] != null && typeof req.body[field] !== 'string')) {
+      res.status(400).json({ error: 'Enter a valid email address.', code: 'EMAIL_INVALID' });
+      return true;
+    }
+    return false;
+  }
+
   async function requestEmailVerification(req, res) {
+    if (rejectInvalidEmail(req, res, ['email'])) return;
     const snapshot = accountsRead();
     const email = normalizeEmail(req?.body?.email);
     const session = sessionInfoFromRequest(req, snapshot);
     const user = session?.user || userByEmail(email, snapshot);
     try { if (user) await refreshDeletedUsers([user.id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
-    if (user && !deletedUserIds.has(String(user.id))) {
+    if (user && !deletedUserIds.has(String(user.id)) && !req.beatgalerEmailQuotaUsedUp) {
       await issueEmailToken({ kind: 'email_verification', user, email: user.email });
       addNotification(String(user.id), 'email_verification_requested', { delivery_configured: deliveryConfigured });
     }
@@ -642,10 +685,11 @@ function createAccountLifecycleRuntime({
   }
 
   async function requestPasswordReset(req, res) {
+    if (rejectInvalidEmail(req, res, ['email', 'identifier'])) return;
     const email = normalizeEmail(req?.body?.email || req?.body?.identifier);
     const user = userByEmail(email);
     try { if (user) await refreshDeletedUsers([user.id]); } catch { return res.status(503).json({ ...TOMBSTONE_UNAVAILABLE }); }
-    if (user && !deletedUserIds.has(String(user.id))) {
+    if (user && !deletedUserIds.has(String(user.id)) && !req.beatgalerEmailQuotaUsedUp) {
       await issueEmailToken({ kind: 'password_reset', user, email: user.email });
       addNotification(String(user.id), 'password_reset_requested', { delivery_configured: deliveryConfigured });
     }
@@ -670,13 +714,20 @@ function createAccountLifecycleRuntime({
     }
     const salt = randomBytes(16).toString('hex');
     const passwordHash = await passwordKdf.hashPassword(newPassword, salt);
-    persisted.password_overrides[String(user.id)] = { passwordSalt: salt, passwordHash, updated_at: new Date(now()).toISOString() };
+    const userId = String(user.id);
+    const credential = { passwordSalt: salt, passwordHash };
+    // X130: from now on only the new password signs in, but it is stored after revoking the sessions: a failure or a
+    // crash before that leaves the previous password everywhere.
+    pendingResets.set(userId, credential);
     try {
-      await revokeUserSessions(String(user.id), 'password_reset');
+      await revokeUserSessions(userId, 'password_reset');
+      // X131: meanwhile a later reset may have replaced this one, or the account may have been deleted.
+      if (pendingResets.get(userId) !== credential || deletedUserIds.has(userId)) throw new Error('Password reset superseded.');
+      savePasswordOverride(userId, credential);
     } catch {
-      delete persisted.password_overrides[String(user.id)];
-      saveState();
       return res.status(503).json({ error: 'Password reset could not safely revoke active sessions.', code: 'DIRECT_CAPABILITY_REVOKE_FAILED' });
+    } finally {
+      if (pendingResets.get(userId) === credential) pendingResets.delete(userId);
     }
     addNotification(String(user.id), 'password_reset_completed');
     saveState();
@@ -689,7 +740,7 @@ function createAccountLifecycleRuntime({
     if (!info) return res.status(401).json({ error: 'Session expired. Sign in again.', code: 'SESSION_REQUIRED' });
     const password = String(req?.body?.password || '');
     const mfaCode = String(req?.body?.mfaCode || req?.body?.recoveryCode || '');
-    const hasPassword = Boolean(info.user?.passwordHash || persisted.password_overrides[info.userId]);
+    const hasPassword = Boolean(info.user?.passwordHash || passwordOverrideForUser(info.userId));
     if (!hasPassword) return res.status(409).json({ error: 'This account needs provider reauthentication before sensitive actions.', code: 'PROVIDER_REAUTH_REQUIRED' });
     if (!(await verifyUserPassword(info.user, password))) return res.status(401).json({ error: 'Reauthentication failed.', code: 'REAUTH_FAILED' });
     const second = verifySecondFactor(info.user, mfaCode, { consumeRecovery: true });
@@ -854,18 +905,12 @@ function createAccountLifecycleRuntime({
           const info = sessionInfoFromRequest(req);
           if (info) nextPayload = { ...(nextPayload || {}), recovery_codes: generateRecoveryCodes(info.userId) };
         }
-        if (success && routePath === '/auth/password/change') {
-          const info = sessionInfoFromRequest(req);
-          if (info) {
-            delete persisted.password_overrides[info.userId];
-            saveState();
-          }
-        }
         if (success && routePath === '/auth/email/change') {
           const info = sessionInfoFromRequest(req);
           if (info) {
             void issueEmailToken({ kind: 'email_verification', user: { ...info.user, email: req.body?.email }, email: req.body?.email })
-              .then(() => addNotification(info.userId, 'email_verification_requested', { delivery_configured: deliveryConfigured }));
+              .then(() => addNotification(info.userId, 'email_verification_requested', { delivery_configured: deliveryConfigured }))
+              .catch(error => console.error('[auth] background verification failed:', error?.code || error?.name || 'ERROR'));
           }
         }
         const notice = NOTIFICATION_ROUTES.get(routePath);
@@ -928,7 +973,8 @@ function createAccountLifecycleRuntime({
 
   const runtimeApi = {
     installPersistenceFilter,
-    passwordOverrideForUser(userId) { return persisted.password_overrides[String(userId)] || null; },
+    passwordOverrideForUser,
+    commitPasswordChange,
     deliveryConfigured,
     retentionConfigured,
     api,
@@ -961,7 +1007,6 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
   const entry = ctx.entries.accountLifecycle = { runtime };
   runtime.installPersistenceFilter();
   passwordKdf.setPasswordAuthorityResolver?.(userId => runtime.passwordOverrideForUser(userId));
-
   // Per-instance first-call state; re-read on every write because nested app.post() calls update other guards' state.
   const appState = app => ctx.state.get(app) || {};
   const setAppState = (app, patch) => ctx.state.set(app, { ...appState(app), ...patch });
@@ -973,11 +1018,11 @@ function installAccountLifecycle(ctx, { express, ...options } = {}) {
       // Estas rutas se registran con el primer app.post(), que puede ocurrir antes del express.json() global:
       // sin su propio parser reciben el cuerpo vacío (reauth, reset de contraseña, export, borrado...).
       const bodyJson = express.json({ limit: '256kb' });
-      app.post('/auth/email/verification/request', bodyJson, (req, res) => { void runtime.api.email.requestEmailVerification(req, res); });
+      app.post('/auth/email/verification/request', bodyJson, (req, res) => runtime.api.email.requestEmailVerification(req, res));
       app.post('/auth/email/verification/confirm', bodyJson, (req, res, next) => { void runtime.api.email.confirmEmailVerification(req, res).catch(next); });
-      app.post('/auth/password/reset/request', bodyJson, (req, res) => { void runtime.api.password.requestPasswordReset(req, res); });
-      app.post('/auth/password/reset/complete', bodyJson, (req, res) => { void runtime.api.password.completePasswordReset(req, res); });
-      app.post('/auth/reauth', bodyJson, (req, res) => { void runtime.api.session.reauthenticate(req, res); });
+      app.post('/auth/password/reset/request', bodyJson, (req, res) => runtime.api.password.requestPasswordReset(req, res));
+      app.post('/auth/password/reset/complete', bodyJson, (req, res) => runtime.api.password.completePasswordReset(req, res));
+      app.post('/auth/reauth', bodyJson, (req, res) => runtime.api.session.reauthenticate(req, res));
       app.post('/auth/mfa/recovery/regenerate', bodyJson, runtime.api.session.regenerateRecovery);
       app.post('/auth/security/notifications', bodyJson, (req, res) => {
         const info = runtime.api.session.sessionInfoFromRequest(req);

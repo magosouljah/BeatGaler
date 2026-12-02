@@ -1,8 +1,10 @@
 'use strict';
 
+const { isStorableIdentity } = require('./postgres-storable');
 const { normalizeEmail } = require('./auth-helpers');
 const crypto = require('node:crypto');
 const { deterministicId } = require('./legacy-import-executor');
+const { exclusiveIdentityWrite, lockIdentityKey, usernameKey } = require('./identity-claims');
 
 function coded(message, code, extras = {}) {
   return Object.assign(new Error(message), { code, ...extras });
@@ -26,7 +28,7 @@ async function allocateTemporaryUsername(client, base, userId) {
     const candidate = `${normalized}#${String((seed + offset) % 10_000).padStart(4, '0')}`;
     // Different X handles may converge on the same manual fallback. Lock each
     // candidate before testing it so two processes cannot both select it.
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`username:${candidate}`]);
+    await lockIdentityKey(client, usernameKey(candidate));
     const occupied = await client.query('SELECT id FROM users WHERE lower(username)=lower($1) AND id<>$2 LIMIT 1', [candidate, String(userId)]);
     if (!occupied.rows.length) return candidate;
   }
@@ -96,11 +98,22 @@ function bridgeIdentityInput(row, provider, subject, identity = {}) {
   };
 }
 
+// X126: a session revoked during the provider round trip must not add a sign-in method.
+async function assertLinkSession(client, userId, sessionHash) {
+  // The row lock makes any DELETE of this session wait until the link commits, even if it does not lock the user.
+  const session = await client.query(`SELECT 1 FROM auth_sessions AS s WHERE s.session_key_hash=$1 AND s.user_id=$2
+    AND s.expires_at > statement_timestamp()
+    AND NOT EXISTS (SELECT 1 FROM account_tombstones AS t WHERE t.user_id = s.user_id) FOR KEY SHARE OF s`,
+    [sessionHash, String(userId)]);
+  if (session.rows.length !== 1) throw coded('The session that started this link is no longer valid.', 'OAUTH_LINK_SESSION_INVALID');
+}
+
 function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAuthority = async () => {} } = {}) {
   if (!pool || typeof pool.connect !== 'function') throw new Error('Provider identity authority requires PostgreSQL.');
 
-  async function prepareGoogle({ identity, linkUserId = null, registrationOpen = false } = {}) {
-    const subject = String(identity?.id || '').trim();
+  async function prepareGoogle({ identity, linkUserId = null, linkSessionHash = null, registrationOpen = false } = {}) {
+    if (!isStorableIdentity(identity || {})) throw coded('Invalid provider identity.', 'OAUTH_IDENTITY_INVALID');
+    const subject = String(identity.id).trim();
     const email = normalizeEmail(identity?.email);
     if (!subject) throw coded('Google subject is required.', 'GOOGLE_SUBJECT_REQUIRED');
     if (identity?.email_verified !== true || !email) throw coded('Google did not verify this email address.', 'GOOGLE_EMAIL_NOT_VERIFIED');
@@ -134,7 +147,8 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
   }
 
   async function prepareX({ identity, linkUserId = null, linkSessionHash = null, registrationOpen = false } = {}) {
-    const subject = String(identity?.id || '').trim();
+    if (!isStorableIdentity(identity || {})) throw coded('Invalid provider identity.', 'OAUTH_IDENTITY_INVALID');
+    const subject = String(identity.id).trim();
     if (!subject) throw coded('X subject is required.', 'X_SUBJECT_REQUIRED');
     const handle = normalizeXHandle(identity?.username);
     const client = await pool.connect();
@@ -145,7 +159,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`provider:x:${subject}`]);
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`x-handle:${handle}`]);
+      await lockIdentityKey(client, usernameKey(handle));
       existing = await providerOwner(client, 'x', subject);
       if (linkUserId && existing && String(existing.id) !== String(linkUserId)) {
         throw coded('That X account is already connected to another BeatGaler account.', 'PROVIDER_ALREADY_CONNECTED');
@@ -254,7 +268,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     return { allow: true, existingUserId: existing ? String(existing.id) : null, handle, renamed, created: Boolean(created) };
   }
 
-  async function prepareDisconnect({ provider: providerInput, userId: userIdInput, usablePassword = false } = {}) {
+  async function prepareDisconnect({ provider: providerInput, userId: userIdInput, sessionHash = null, usablePassword = false } = {}) {
     const provider = String(providerInput || '').trim().toLowerCase();
     const userId = String(userIdInput || '').trim();
     if (!userId) throw coded('BeatGaler user id is required.', 'USER_ID_REQUIRED');
@@ -274,6 +288,7 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`provider-unlink:${provider}:${userId}`]);
       const current = await providerForUser(client, userId, provider);
       if (!current) throw coded('BeatGaler account not found.', 'ACCOUNT_NOT_FOUND');
+      await assertLinkSession(client, userId, sessionHash);
       authoritativeUsername = String(current.user.username || '');
       connected = Boolean(current.subject);
       if (connected) {
@@ -308,7 +323,13 @@ function createProviderIdentityAuthority({ pool, getBridge = () => null, flushAu
     throw coded('Unsupported OAuth provider.', 'OAUTH_PROVIDER_UNSUPPORTED');
   }
 
-  return { prepare, prepareGoogle, prepareX, prepareDisconnect };
+  // Each one reads or changes PostgreSQL and then adopts it in memory. Nothing else may change names or emails meanwhile.
+  return {
+    prepare: input => exclusiveIdentityWrite(() => prepare(input)),
+    prepareGoogle: input => exclusiveIdentityWrite(() => prepareGoogle(input)),
+    prepareX: input => exclusiveIdentityWrite(() => prepareX(input)),
+    prepareDisconnect: input => exclusiveIdentityWrite(() => prepareDisconnect(input)),
+  };
 }
 
 module.exports = {

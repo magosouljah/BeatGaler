@@ -3,6 +3,9 @@
 const { requiredEnv } = require('./runtime-env');
 const crypto = require('node:crypto');
 const { hashPassword } = require('./password-kdf');
+const { poolLimitError } = require('./pool-reservations');
+
+const MAX_CONCURRENT_BEGINS = 20;
 
 const {
   ACTIVE_PENDING_STATES,
@@ -55,7 +58,25 @@ function createPendingSignupService({
     }
   }
 
+  // One at a time, each with a single client, and the others wait without any (N3).
+  let lastBegin = Promise.resolve();
+  let begins = 0;
   async function begin(input = {}) {
+    if (begins >= MAX_CONCURRENT_BEGINS) throw poolLimitError();
+    begins += 1;
+    const previous = lastBegin;
+    let finish;
+    lastBegin = new Promise(resolve => { finish = resolve; });
+    try {
+      await previous;
+      return await beginOnce(input);
+    } finally {
+      begins -= 1;
+      finish();
+    }
+  }
+
+  async function beginOnce(input) {
     const email = normalizeEmail(input.email);
     return withEmailLock(email, async client => {
       const existingUser = await client.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1', [email]);
@@ -86,9 +107,20 @@ function createPendingSignupService({
             }
           }
         }
+        // N5: someone else may have started this signup with the email of its owner. Until somebody proves the mailbox,
+        // a new start replaces it in the same ID, within the quota of messages per email; the earlier codes and
+        // continuation stop working. Over the quota, the answer is the usual one and nothing is replaced or sent.
+        if (['NEW', 'DELIVERY_PENDING', 'CODE_SENT'].includes(String(row.status)) && input.replaceAllowed === true) {
+          try {
+            const replaced = await runtime.create(input, { lockClient: client, replaceUnverified: true });
+            return { accepted: true, created: true, ...replaced };
+          } catch (error) {
+            if (!['SIGNUP_NOT_REPLACEABLE', 'SIGNUP_ACTIVATION_PENDING'].includes(String(error?.code || ''))) throw error;
+          }
+        }
         return { accepted: true, created: false, reason: 'pending_exists' };
       }
-      const created = await runtime.create(input);
+      const created = await runtime.create(input, { lockClient: client });
       return { accepted: true, created: true, ...created };
     });
   }

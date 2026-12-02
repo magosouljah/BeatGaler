@@ -7,6 +7,8 @@ const path = require('node:path');
 const { sendSessionUnavailable } = require('./session-authority');
 
 const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
+// As many as the durable limits allow an account to start for sign-in; these ones do not reach them.
+const MAX_REAUTH_FLOWS_PER_USER = 20;
 
 function d8LifecycleEnv(env = requiredEnv()) {
   return { ...env, BEATGALER_ACCOUNT_TOMBSTONE_RETENTION_DAYS: '0' };
@@ -139,6 +141,7 @@ function oauthProviderConfig(env, provider) {
 async function postForm(fetchImpl, url, values, headers = {}) {
   const response = await fetchImpl(url, {
     method: 'POST',
+    signal: AbortSignal.timeout(8000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
     body: new URLSearchParams(values).toString(),
   });
@@ -150,7 +153,7 @@ async function postForm(fetchImpl, url, values, headers = {}) {
 }
 
 async function fetchIdentity(fetchImpl, provider, cfg, accessToken) {
-  const response = await fetchImpl(cfg.identityUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+  const response = await fetchImpl(cfg.identityUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
   const body = await response.json();
   if (provider === 'google') {
     if (!response.ok || !body?.sub) throw Object.assign(new Error('Google identity could not be verified.'), { code: 'PROVIDER_REAUTH_FAILED' });
@@ -167,14 +170,15 @@ function createProviderReauthCoordinator(runtime, {
   randomBytes = size => crypto.randomBytes(size),
   sessions,
 } = {}) {
-  const pending = new Map();
-  const completed = new Map();
+  const pending = new Map(); // By state, until the callback.
+  // By flow ID, until it expires: waiting, being exchanged, with its result, or collected (N2).
+  const flows = new Map();
   const reauthTtlMs = resolveReauthTtlMs(env);
 
   function cleanup() {
     const current = now();
     for (const [key, value] of pending) if (Number(value?.expiresAt || 0) <= current) pending.delete(key);
-    for (const [key, value] of completed) if (Number(value?.expiresAt || 0) <= current) completed.delete(key);
+    for (const [key, value] of flows) if (Number(value?.expiresAt || 0) <= current) flows.delete(key);
   }
 
   function start(req, res, next) {
@@ -191,6 +195,13 @@ function createProviderReauthCoordinator(runtime, {
     let cfg;
     try { cfg = oauthProviderConfig(env, provider); }
     catch (error) { return res.status(503).json({ error: 'Provider reauthentication is unavailable.', code: error.code || 'OAUTH_CONFIG_REQUIRED' }); }
+
+    const recent = [...flows.values()].filter(flow => flow.userId === info.userId);
+    if (recent.length >= MAX_REAUTH_FLOWS_PER_USER) {
+      const wait = Math.min(...recent.map(flow => flow.expiresAt)) - now();
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(wait / 1000))));
+      return res.status(429).json({ error: 'Too many authentication attempts. Please retry later.', code: 'AUTH_RATE_LIMITED' });
+    }
 
     const flowId = randomBytes(24).toString('base64url');
     const state = randomBytes(24).toString('base64url');
@@ -223,7 +234,10 @@ function createProviderReauthCoordinator(runtime, {
       // Do not invent unsupported force-login parameters.
     }
     pending.set(state, flow);
-    return res.json({ ok: true, purpose: 'reauth', flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` });
+    flows.set(flowId, flow);
+    const started = { ok: true, purpose: 'reauth', flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` };
+    req.beatgalerOAuthStarted?.(started); // X133: the browser binding records the flow and sets its cookie.
+    return res.json(started);
   }
 
   async function callback(req, res, next) {
@@ -233,7 +247,13 @@ function createProviderReauthCoordinator(runtime, {
     const flow = pending.get(state);
     if (!flow) return next();
     pending.delete(state);
-    if (!provider || provider !== flow.provider) return res.status(400).send('BeatGaler reauthentication request is invalid.');
+    const finish = result => Object.assign(flow, { result, expiresAt: now() + OAUTH_FLOW_TTL_MS });
+    if (!provider || provider !== flow.provider) {
+      finish({ ok: false, code: 'PROVIDER_REAUTH_FAILED' });
+      return res.status(400).send('BeatGaler reauthentication request is invalid.');
+    }
+    // Its session keeps getting `pending` during the exchange, even if it started at the last moment.
+    flow.expiresAt = now() + OAUTH_FLOW_TTL_MS;
     try {
       if (req?.query?.error) throw Object.assign(new Error('Provider reauthentication was not completed.'), { code: 'PROVIDER_REAUTH_FAILED' });
       const code = String(req?.query?.code || '');
@@ -258,49 +278,37 @@ function createProviderReauthCoordinator(runtime, {
       if (!session || String(session.user_id) !== flow.userId) {
         throw Object.assign(new Error('The initiating session is no longer valid.'), { code: 'PROVIDER_REAUTH_FAILED' });
       }
-      completed.set(flow.flowId, {
-        ok: true,
-        provider,
-        userId: flow.userId,
-        sessionHash: flow.sessionHash,
-        providerIdentityId: identity.id,
-        expiresAt: now() + OAUTH_FLOW_TTL_MS,
-      });
+      finish({ ok: true, provider, providerIdentityId: identity.id });
       return res.status(200).send('<html><body><h2>BeatGaler reauthentication complete</h2><p>You can close this window and return to BeatGaler.</p></body></html>');
     } catch (error) {
       const unavailable = error?.code === 'SESSION_AUTHORITY_UNAVAILABLE';
-      completed.set(flow.flowId, {
-        ok: false,
-        unavailable,
-        code: error?.code === 'PROVIDER_REAUTH_MISMATCH' ? 'PROVIDER_REAUTH_MISMATCH' : 'PROVIDER_REAUTH_FAILED',
-        expiresAt: now() + OAUTH_FLOW_TTL_MS,
-      });
+      finish({ ok: false, unavailable, code: error?.code === 'PROVIDER_REAUTH_MISMATCH' ? 'PROVIDER_REAUTH_MISMATCH' : 'PROVIDER_REAUTH_FAILED' });
       return res.status(unavailable ? 503 : 400).send('<html><body><h2>BeatGaler reauthentication failed</h2><p>Return to BeatGaler and try again.</p></body></html>');
     }
   }
 
   function poll(req, res, next) {
     cleanup();
-    const flowId = String(req?.body?.flowId || '');
-    const result = completed.get(flowId);
-    if (!result) return next();
-    completed.delete(flowId);
-    if (result.unavailable) return sendSessionUnavailable(res);
-    if (!result.ok) return res.status(401).json({ error: 'Provider reauthentication failed.', code: result.code || 'PROVIDER_REAUTH_FAILED' });
+    const flow = flows.get(String(req?.body?.flowId || ''));
+    if (!flow || flow.collected) return next();
+    // Anyone else gets the same answer as for an unknown flow, and does not use it up.
     const info = runtime.api.session.sessionInfoFromRequest(req);
-    if (!info) return res.status(401).json({ error: 'Session expired. Sign in again.', code: 'SESSION_REQUIRED' });
-    if (info.userId !== result.userId || info.sessionHash !== result.sessionHash) {
-      return res.status(401).json({ error: 'Provider reauthentication belongs to a different session.', code: 'REAUTH_SCOPE_DENIED' });
-    }
+    if (!info || info.userId !== flow.userId || info.sessionHash !== flow.sessionHash) return next();
+    const { result } = flow;
+    if (!result) return res.json({ ok: true, pending: true });
+    if (result.unavailable) return sendSessionUnavailable(res);
+    flow.collected = true;
+    if (!result.ok) return res.status(401).json({ error: 'Provider reauthentication failed.', code: result.code || 'PROVIDER_REAUTH_FAILED' });
     const currentProviderId = String(info.user?.providers?.[result.provider]?.id || '');
     if (!currentProviderId || currentProviderId !== result.providerIdentityId) {
       return res.status(401).json({ error: 'Provider identity no longer matches this account.', code: 'PROVIDER_REAUTH_MISMATCH' });
     }
     const grant = runtime.api.session.issueReauth(info.userId, info.sessionHash, `oauth:${result.provider}`);
+    req.beatgalerOAuthDelivering?.(); // X133: the browser binding ends the flow and its cookie.
     return res.json({ ok: true, purpose: 'reauth', provider: result.provider, reauth_token: grant, expires_in_ms: reauthTtlMs });
   }
 
-  return { start, callback, poll, _test: { pending, completed, cleanup } };
+  return { start, callback, poll, _test: { pending, flows, cleanup } };
 }
 
 function installProviderReauthRoutes(ctx, coordinator) {

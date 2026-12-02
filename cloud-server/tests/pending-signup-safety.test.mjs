@@ -439,7 +439,7 @@ assert.equal(retryDelay(100), 3_600_000);
   const ctx = createGuardContext();
   installPendingSignupBoundary(ctx, {
     express: { json: () => (_req, _res, next) => next() },
-    service: { async status() { return { status: 'VERIFIED' }; } },
+    service: { async status() { return { status: 'VERIFIED', verified: true }; } },
     activation: async () => { activations += 1; return { status: 'ACTIVE', account: { token: 'session', user: { id: 'usr_1' } } }; },
     env: { BEATGALER_PUBLIC_REGISTRATION: '0' },
   });
@@ -459,11 +459,12 @@ assert.equal(retryDelay(100), 3_600_000);
   const routes = new Map();
   const app = { post(route, ...handlers) { routes.set(route, handlers); return this; } };
   let current = 'PROVISIONING';
+  let verified = true;
   const calls = [];
   const ctx = createGuardContext();
   installPendingSignupBoundary(ctx, {
     express: { json: () => (_req, _res, next) => next() },
-    service: { async status() { return { status: current }; } },
+    service: { async status() { return { status: current, verified }; } },
     activation: async () => { calls.push(current); return current === 'PROVISIONING'
       ? { status: 'PROVISIONING', signup_pending: true }
       : { status: 'ACTIVE', session_required: true }; },
@@ -481,6 +482,9 @@ assert.equal(retryDelay(100), 3_600_000);
   current = 'RETRYABLE';
   assert.equal((await poll()).status, 'ACTIVE');
   assert.deepEqual(calls, ['PROVISIONING', 'RETRYABLE'], 'polling must reach activation after a stale crash');
+  // H9 (main): without mailbox proof, polling must not activate.
+  verified = false;
+  assert.deepEqual([(await poll()).status, calls.length], ['RETRYABLE', 2], 'without mailbox proof, polling must not activate');
 }
 
 {
@@ -504,7 +508,7 @@ assert.equal(retryDelay(100), 3_600_000);
     getHeader(name) { return headers.get(String(name).toLowerCase()); },
     json(body) { this.body = body; return this; } });
   const registered = response();
-  await routes.get('/auth/register')[0]({ headers: { 'x-beatgaler-client': 'web' }, body: {} }, registered);
+  await routes.get('/auth/register')[0]({ headers: { 'x-beatgaler-client': 'web' }, body: { email: 'web@example.test', username: 'web_fixture', password: 'long-password' } }, registered);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(registered.body.continuation_secret, undefined);
   const cookie = headers.get('set-cookie')[0];
@@ -533,7 +537,7 @@ assert.equal(retryDelay(100), 3_600_000);
     setHeader(name, value) { headers.set(String(name).toLowerCase(), value); },
     getHeader(name) { return headers.get(String(name).toLowerCase()); },
     json(body) { this.body = body; return this; } };
-  await routes.get('/auth/register')[0]({ headers: { 'x-beatgaler-client': 'web' }, body: {} }, res);
+  await routes.get('/auth/register')[0]({ headers: { 'x-beatgaler-client': 'web' }, body: { email: 'recover@example.test', username: 'recover', password: 'long-password' } }, res);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(res.body.signup_id, 'psu_existing');
   assert.equal(res.body.recovered, true);
@@ -566,7 +570,7 @@ assert.equal(retryDelay(100), 3_600_000);
       json(body) { this.body = body; return this; } };
   };
   const registered = response();
-  await routes.get('/auth/register')[0]({ headers: { 'x-beatgaler-client': 'web' }, body: {} }, registered);
+  await routes.get('/auth/register')[0]({ headers: { 'x-beatgaler-client': 'web' }, body: { email: 'verify@example.test', username: 'verify', password: 'long-password' } }, registered);
   await new Promise(resolve => setImmediate(resolve));
   const cookie = registered.getHeader('Set-Cookie')[0].split(';')[0];
   const activated = response();

@@ -183,7 +183,8 @@ test('PostgreSQL decide todas las sesiones en el Cloud compuesto', async t => {
         delete pool.before.resolve;
         const delivered = await poll(flow.flowId);
         assert.equal(json(delivered, 200).user.id, account.id);
-        const cookie = delivered.headers['set-cookie'][0].split(';', 1)[0];
+        // Por nombre: la entrega también borra la cookie del flujo OAuth (X133).
+        const cookie = delivered.headers['set-cookie'].find(line => line.startsWith('__Host-beatgaler_session=')).split(';', 1)[0];
         assert.equal(hashOf(cookie.split('=')[1]), issued[0]);
         assert.equal((await poll(flow.flowId)).status, 400, 'el flujo entregado ya no existe');
 

@@ -40,7 +40,11 @@ const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
 const { createPlanMeHandler, createAccountHandler, accountPublicPayload: buildAccountPublicPayload } = require("./access-consumer-handlers");
 const { installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionUnavailable, sessionVault } = require("./session-authority");
-const { hashPassword, verifyPassword, verifyPasswordCredential } = require("./password-kdf");
+const { hashPassword, verifyPassword, verifyPasswordCredential, currentCredential } = require("./password-kdf");
+const { enterSignIn, markBusy, rejectBusy } = require("./save-slots");
+const { isStorableIdentity, isStorableToken } = require("./postgres-storable");
+const { reserveInstallationWork, rejectInstallationWork } = require("./pool-reservations");
+const { webSessionGate } = require("./oauth-browser-binding");
 const { createUserStorageLifecycle } = require("./user-storage-lifecycle");
 
 const PORT = process.env.PORT || 4000;
@@ -109,6 +113,7 @@ app.use((req, res, next) => {
   next();
 });
 
+if (bootGuards.entries.oauthBrowser) app.use((req, res, next) => webSessionGate(req, res, next)); // Before the JSON parser.
 installPolarWebhookRoute(app, express, { currentInbox: webhookRuntime.current });
 // E75: el ticket del MAIN de prefijos lleva una entrada de metadatos por beat (sin bytes de audio): límite propio, acotado.
 app.use('/catalog/v1/prefix-packs/main', express.json({ limit: '6mb' }));
@@ -292,9 +297,11 @@ function oauthProviderConfig(provider) {
   throw new Error("Unsupported sign-in provider.");
 }
 
+const PROVIDER_TIMEOUT_MS = 8000; // Each call to Google or X, body included.
 async function postForm(url, values, headers = {}) {
   const response = await fetch(url, {
     method: "POST",
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers },
     body: new URLSearchParams(values).toString(),
   });
@@ -306,16 +313,17 @@ async function postForm(url, values, headers = {}) {
 }
 
 async function fetchOAuthIdentity(provider, token) {
+  const options = { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) };
   if (provider === "google") {
-    const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${token}` } });
+    const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", options);
     const body = await response.json();
     if (!response.ok || !body.sub) throw new Error(body.error_description || body.error || "Google identity could not be read.");
-    return { id: String(body.sub), email: body.email || null, name: body.name || null, username: null };
+    return { id: body.sub, email: body.email || null, name: body.name || null, username: null };
   }
-  const response = await fetch("https://api.x.com/2/users/me?user.fields=name,username,profile_image_url", { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetch("https://api.x.com/2/users/me?user.fields=name,username,profile_image_url", options);
   const body = await response.json();
   if (!response.ok || !body?.data?.id) throw new Error(body?.detail || body?.title || "X identity could not be read.");
-  return { id: String(body.data.id), email: null, name: body.data.name || null, username: body.data.username || null };
+  return { id: body.data.id, email: null, name: body.data.name || null, username: body.data.username || null };
 }
 
 async function refreshXProviderToken(providerRecord) {
@@ -325,6 +333,7 @@ async function refreshXProviderToken(providerRecord) {
   const headers = {};
   if (cfg.clientSecret) headers.Authorization = `Basic ${Buffer.from(`${cfg.clientId}:${cfg.clientSecret}`).toString("base64")}`;
   const tokenBody = await postForm(cfg.tokenUrl, form, headers);
+  if (!isStorableToken(tokenBody)) throw new Error("The provider returned an invalid token.");
   providerRecord.accessToken = tokenBody.access_token || providerRecord.accessToken;
   providerRecord.refreshToken = tokenBody.refresh_token || providerRecord.refreshToken;
   providerRecord.tokenExpiresAt = Date.now() + Math.max(60, Number(tokenBody.expires_in || 7200)) * 1000;
@@ -344,6 +353,7 @@ async function syncXIdentity(user, force = false) {
   if (!accessToken) return false;
   try {
     const identity = await fetchOAuthIdentity("x", accessToken);
+    if (!isStorableIdentity(identity)) throw new Error("The provider returned an invalid identity.");
     provider.username = identity.username || provider.username;
     provider.name = identity.name || provider.name;
     provider.profileSyncedAt = Date.now();
@@ -588,8 +598,9 @@ async function fetchRemoteImageDataUrl(rawUrl, redirectsLeft = 3, pageResolveLef
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume();
         if (redirectsLeft <= 0) return reject(new Error("Too many image redirects."));
-        const next = new URL(response.headers.location, url).toString();
-        fetchRemoteImageDataUrl(next, redirectsLeft - 1, pageResolveLeft).then(resolve, reject);
+        // X139: an invalid location rejects this promise instead of throwing outside it.
+        try { fetchRemoteImageDataUrl(new URL(response.headers.location, url).toString(), redirectsLeft - 1, pageResolveLeft).then(resolve, reject); }
+        catch (error) { reject(error); }
         return;
       }
       if (status < 200 || status >= 300) {
@@ -708,7 +719,7 @@ app.post("/auth/login", async (req, res) => {
   const installationId = String(req.body?.beatgalerUserId || "").trim();
   const user = validEmail(identifier) ? findUserByEmail(identifier) : null;
 
-  const verified = user?.passwordHash
+  const verified = user && currentCredential(user).passwordHash // X136: also a first password set by a reset.
     ? await criticalPathTrace.step(req, "auth_password_verify", () => verifyPasswordCredential(password, user))
     : null;
   if (!verified) {
@@ -721,10 +732,14 @@ app.post("/auth/login", async (req, res) => {
     return res.status(400).json({ error: "beatgalerUserId is required." });
   }
 
+  let release;
   try {
+    if (!enterSignIn(req, user.id)) return rejectBusy(res);
+    const isNew = await sessions.installations.check({ userId: user.id, installationId });
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     const vault = await criticalPathTrace.step(req, "auth_ensure_storage", () => ensureUserStorage(user));
     if (res.destroyed) return; // Nobody would receive the session.
+    release = reserveInstallationWork(bootGuards.entries.poolReservations, user.id, isNew);
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     // The link and the session share one COMMIT, which decides the owner if another sign-in wants the same installation.
     const token = await sessions.issue({ userId: user.id, ...verified, installation: { installationId } });
@@ -734,9 +749,9 @@ app.post("/auth/login", async (req, res) => {
   } catch (error) {
     // The account or password changed after verification.
     if (error?.code === "SESSION_INVALID") return res.status(401).json({ error: "Invalid username/email or password." });
-    if (sendAuthorityFailure(res, error)) return;
+    if (rejectInstallationWork(res, error) || sendAuthorityFailure(res, error)) return;
     res.status(503).json({ error: `Private cloud storage is not ready: ${error?.message || error}` });
-  }
+  } finally { release?.(); }
 });
 
 app.post("/auth/session", async (req, res) => {
@@ -748,20 +763,23 @@ app.post("/auth/session", async (req, res) => {
   if (!user) return res.status(401).json({ error: "Session expired. Sign in again." });
   if (!installationId) return res.status(400).json({ error: "beatgalerUserId is required." });
 
+  let release;
   try {
+    const isNew = await sessions.installations.check({ userId: user.id, installationId });
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     const vault = await criticalPathTrace.step(req, "auth_ensure_storage",
       () => ensureUserStorage(user, { vault: requestVault(req) }));
     if (res.destroyed) return;
+    release = reserveInstallationWork(bootGuards.entries.poolReservations, user.id, isNew);
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     await sessions.installations.link({ userId: user.id, sessionHash: own.innerHash, installation: { installationId } });
     criticalPathTrace.write(req, "auth_bind_installation_done");
     criticalPathTrace.write(req, "cloud_handler_finished");
     res.json(await accountPublicPayload(user, own.presentedToken, vault));
   } catch (error) {
-    if (sendAuthorityFailure(res, error)) return;
+    if (rejectInstallationWork(res, error) || sendAuthorityFailure(res, error)) return;
     res.status(503).json({ error: `Private cloud storage is not ready: ${error?.message || error}` });
-  }
+  } finally { release?.(); }
 });
 
 app.post("/auth/account", createAccountHandler({
@@ -786,15 +804,16 @@ app.post("/auth/email/change", async (req, res) => {
 app.post("/auth/password/change", async (req, res) => {
   const user = sessionUser(req);
   if (!user) return res.status(401).json({ error: "Session expired. Sign in again." });
-  const currentPassword = String(req.body?.currentPassword || "");
-  const newPassword = String(req.body?.newPassword || "");
-  if (user.passwordHash && !(await verifyPassword(currentPassword, user))) return res.status(401).json({ error: "Current password is incorrect." });
+  const currentPassword = String(req.body?.currentPassword || ""), newPassword = String(req.body?.newPassword || "");
+  const verified = currentCredential(user); // X136: a first password needs the guard's reauthentication.
+  if (!verified.passwordHash && !req.beatgalerPasswordReauthenticated) return res.status(401).json({ error: "Recent reauthentication is required before adding or replacing this credential.", code: "REAUTH_REQUIRED" });
+  if (verified.passwordHash && !(await verifyPassword(currentPassword, user))) return res.status(401).json({ error: "Current password is incorrect." });
   if (newPassword.length < 8 || newPassword.length > 200) return res.status(400).json({ error: "New password must be at least 8 characters." });
-  const salt = crypto.randomBytes(16).toString("hex");
-  user.passwordSalt = salt;
-  user.passwordHash = await hashPassword(newPassword, salt);
-  saveAuthData();
-  res.json({ ok: true });
+  const passwordSalt = crypto.randomBytes(16).toString("hex"), next = { passwordSalt, passwordHash: await hashPassword(newPassword, passwordSalt) };
+  // X135: a reset, sign-out or other change may have finished while hashing: check again and commit without await.
+  const lifecycle = bootGuards.entries.accountLifecycle?.runtime, refused = lifecycle ? lifecycle.commitPasswordChange({ req, user, verified, next }) : "SESSION";
+  if (refused) return res.status(401).json({ error: refused === "SESSION" ? "Session expired. Sign in again." : "Current password is incorrect." });
+  Object.assign(user, next); saveAuthData(); res.json({ ok: true });
 });
 
 app.post("/auth/mfa/setup", (req, res) => {
@@ -859,10 +878,18 @@ app.post("/auth/oauth/start", (req, res) => {
       params.set("code_challenge_method", "S256");
     }
     pendingOAuthFlows.set(state, flow);
-    res.json({ ok: true, flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` });
+    const started = { ok: true, flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` };
+    req.beatgalerOAuthStarted?.(started); // X133: the browser binding records the flow and sets its cookie.
+    res.json(started);
   } catch (error) {
     res.status(503).json({ error: error?.message || String(error) });
   }
+});
+
+const saveOAuthIdentity = require("./oauth-identity-writer").createOAuthIdentityWriter({
+  withIdentityClaim: cloudBoot.withIdentityClaim, sessions, beatGalerUsers, beatGalerUsersById, normalizeEmail,
+  findUserByProvider, uniqueUsername, normalizeBeatGalerUsername, ensurePlanState, setUserUsername,
+  saveIdentity: () => saveAuthData(cloudBoot.writeIdentityProviders), LINK_SESSION_INVALID,
 });
 
 app.get("/auth/oauth/:provider/callback", async (req, res) => {
@@ -884,7 +911,9 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
       if (cfg.clientSecret) headers.Authorization = `Basic ${Buffer.from(`${cfg.clientId}:${cfg.clientSecret}`).toString("base64")}`;
     }
     const tokenBody = await postForm(cfg.tokenUrl, form, headers);
+    if (!isStorableToken(tokenBody)) throw new Error("The provider returned an invalid token.");
     const identity = await fetchOAuthIdentity(provider, tokenBody.access_token);
+    if (!isStorableIdentity(identity)) throw new Error("The provider returned an invalid identity.");
     // Installation ownership is not proof of account ownership. When a
     // returning browser signs in without a live session, require the provider's
     // verified identity to resolve to exactly the existing installation owner
@@ -908,47 +937,7 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     // identity, and this flow still holds its installation.
     if (!req.beatgalerOAuthPrepared) throw Object.assign(new Error("OAuth preparation is unavailable."), { code: "SESSION_AUTHORITY_UNAVAILABLE" });
     await renewRequestInstallation(req);
-    let user;
-    if (flow.linkUserId) {
-      user = beatGalerUsersById.get(flow.linkUserId);
-      if (!user) throw new Error("BeatGaler account no longer exists.");
-      const existing = findUserByProvider(provider, identity.id);
-      if (existing && existing.id !== user.id) throw new Error(`That ${provider === "x" ? "X" : "Google"} account is already connected to another BeatGaler account.`);
-    } else {
-      user = findUserByProvider(provider, identity.id);
-      if (!user) {
-        const preferred = provider === "x" ? identity.username : (identity.email ? identity.email.split("@")[0] : identity.name);
-        const username = provider === "x" && identity.username ? normalizeBeatGalerUsername(identity.username) : uniqueUsername(preferred, provider);
-        user = {
-          id: `usr_${crypto.randomBytes(12).toString("hex")}`,
-          username,
-          usernameSource: provider === "x" ? "x" : "beatgaler",
-          email: provider === "google" ? normalizeEmail(identity.email) : null,
-          passwordSalt: null,
-          passwordHash: null,
-          createdAt: Date.now(),
-          storageChatId: null,
-          storageChatTitle: null,
-          storageCreatedAt: null,
-          providers: {},
-        };
-        ensurePlanState(user);
-        beatGalerUsers.set(username, user);
-        beatGalerUsersById.set(user.id, user);
-      }
-    }
-    user.providers = user.providers || {};
-    user.providers[provider] = {
-      ...identity,
-      connectedAt: Date.now(),
-      accessToken: tokenBody.access_token || null,
-      refreshToken: tokenBody.refresh_token || user.providers?.[provider]?.refreshToken || null,
-      tokenExpiresAt: Date.now() + Math.max(60, Number(tokenBody.expires_in || 7200)) * 1000,
-      profileSyncedAt: Date.now(),
-    };
-    if (provider === "google" && !user.email && identity.email) user.email = normalizeEmail(identity.email);
-    if (provider === "x" && identity.username) setUserUsername(user, identity.username, "x");
-    await saveAuthData(cloudBoot.writeIdentityProviders);
+    const user = await saveOAuthIdentity(flow, provider, identity, tokenBody);
     // The containment guard reserved the installation and releases it when this handler ends. Renew it again right before
     // the Telegram group is authorized and created.
     const installation = req.beatgalerInstallationReservation;
@@ -965,7 +954,9 @@ app.get("/auth/oauth/:provider/callback", async (req, res) => {
     const unavailable = error?.code === "SESSION_AUTHORITY_UNAVAILABLE";
     const { status = 400, message = error?.message || String(error) } = installationRefusal(error) || {};
     completedOAuthFlows.set(flow.flowId, { ok: false, unavailable, status, linkSessionHash: flow.linkSessionHash, error: message, expiresAt: Date.now() + OAUTH_FLOW_TTL_MS });
-    res.status(unavailable ? 503 : status).send(`<html><body style="background:#0b0b0b;color:#ddd;font-family:system-ui;padding:40px"><h2>BeatGaler sign-in failed</h2><p>${message.replace(/[<>]/g, "")}</p></body></html>`);
+    if (error?.code === "AUTH_SAVES_BUSY") markBusy(res);
+    else res.status(unavailable ? 503 : status);
+    res.send(`<html><body style="background:#0b0b0b;color:#ddd;font-family:system-ui;padding:40px"><h2>BeatGaler sign-in failed</h2><p>${message.replace(/[<>]/g, "")}</p></body></html>`);
   }
 });
 
@@ -980,6 +971,7 @@ app.post("/auth/oauth/poll", async (req, res) => {
   // result. Any other request stays pending, so it consumes neither the result nor its guard.
   const foreign = result?.linkSessionHash && own?.innerHash !== result.linkSessionHash;
   if (!result || foreign || result.delivering) return res.json({ ok: true, pending: true });
+  if (result.ok && !enterSignIn(req, result.userId)) return res.json({ ok: true, pending: true });
   result.delivering = true;
   const release = () => { result.delivering = false; };
   // Keep the result until a final response leaves. After a 503 or a lost connection the client can poll again.
@@ -998,16 +990,23 @@ app.post("/auth/oauth/poll", async (req, res) => {
   if (res.destroyed) return;
   // This is the only decision about the deadline. After the link, the result is delivered even if the flow expires.
   if (req.beatgalerOAuthExpiresAt <= Date.now()) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
+  // X127: PostgreSQL decides the owner in the link's COMMIT (it never takes the installation nor revives a closed session).
   if (installationId) {
     try {
       await sessions.installations.link({ userId: user.id, sessionHash: result.sessionHash, installation: { installationId } });
     } catch (error) {
       if (error?.code === "SESSION_INVALID") return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
+      // X144: a new session that will not be delivered must not remain.
+      try { if (installationRefusal(error) && result.token) await sessions.revoke({ userId: user.id, sessionHash: result.sessionHash }); }
+      catch { return sendSessionUnavailable(res); }
       return sendAuthorityFailure(res, error);
     }
   }
-  const token = result.token || own.presentedToken;
-  res.json({ ...await accountPublicPayload(user, token, sessionVault(session)), linked: !result.token });
+  let payload; // N1: a temporary failure keeps the result for the next poll.
+  try { payload = await accountPublicPayload(user, result.token || own.presentedToken, sessionVault(session)); }
+  catch { return sendSessionUnavailable(res); }
+  req.beatgalerOAuthDelivering?.(); // X133: the browser binding ends the flow and its cookie.
+  res.json({ ...payload, linked: !result.token });
 });
 
 app.post("/auth/oauth/disconnect", async (req, res) => {
@@ -1172,13 +1171,14 @@ console.log("[manager] 001BeatGaler manager-only: no polling, no commands, no va
 // machine-readable so the desktop can show the real cause in its red ! panel.
 app.use((err, req, res, next) => {
   const requestId = req.beatgalerRequestId || "unknown";
-  const message = err?.message || String(err || "Unknown server error");
-  console.error(`[http ${requestId}] unhandled middleware/server error:`, message);
+  if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) return next(err);
+  const message = err?.message || String(err || "Unknown server error");
+  console.error(`[http ${requestId}] unhandled middleware/server error:`, err?.code || err?.type || err?.name || "ERROR");
 
   const status =
     err?.code === "LIMIT_FILE_SIZE" ? 413 :
-    Number(err?.status || err?.statusCode) >= 400 ? Number(err.status || err.statusCode) :
+    Number.isInteger(Number(err?.status || err?.statusCode)) && Number(err.status || err.statusCode) >= 400 && Number(err.status || err.statusCode) < 500 ? Number(err.status || err.statusCode) :
     500;
 
   res.status(status).json({

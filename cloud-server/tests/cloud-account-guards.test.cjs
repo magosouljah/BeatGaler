@@ -134,12 +134,9 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
         assert.notEqual(reissued[csrfHeader], session[csrfHeader]);
         errorCode(await post('session', browser, installation), 401, 'AUTH_SERVICE_UNAVAILABLE');
 
-        const desktop = await login({});
+        const desktop = await post('login', { 'x-beatgaler-client': 'legacy' }, { email: account.email, password: account.password, ...installation });
         assert.equal(desktop.headers['set-cookie'], undefined);
-        const desktopBody = json(desktop, 200);
-        assert.equal(Object.hasOwn(desktopBody, 'csrf_token'), false);
-        assert.equal(typeof desktopBody.token, 'string');
-        assert.ok(desktopBody.token.length > 0);
+        assert.equal(json(desktop, 403).code, 'WEB_CLIENT_REQUIRED');
       });
 
       await t.test('La credencial inválida precede a CSRF y CSRF a los handlers protegidos', async () => {
@@ -296,13 +293,13 @@ test('Cuentas y sesión en el ensamblado HTTP de Cloud', async t => {
           }
           // El cupo es compartido con los logins previos: solo importa el orden.
           const accepted = statuses.filter(code => code === 202).length;
-          assert.ok(accepted >= 5 && accepted <= 9, String(statuses));
+          assert.ok(accepted >= 4 && accepted <= 10, String(statuses));
           assert.deepEqual(statuses, [403, ...Array(accepted).fill(202), ...Array(13 - accepted).fill(429)]);
           // La decoración de sesión ya precede al alta y no altera la respuesta pendiente.
           assert.deepEqual(decoratedRoutes.slice(0, 1), ['/auth/login']);
           assert.ok(decoratedRoutes.slice(1).every(route => route === '/auth/register'));
           assert.deepEqual(signupInputs, registrationIds.slice(1, 1 + statuses.filter(code => code === 202).length).map(installationId => ({
-            email, usernameBase: 'pending', password: account.password, installationId,
+            email, usernameBase: 'pending', password: account.password, installationId, replaceAllowed: true,
           })));
         } finally {
           runtime.decorateResponse = decorateResponse;

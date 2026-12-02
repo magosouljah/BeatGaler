@@ -275,7 +275,7 @@ test('Barrera de persistencia en mutaciones HTTP de cuenta', async t => {
   }
 });
 
-test('Un flush fallido destruye una respuesta cuyas cabeceras ya salieron', async () => {
+test('Un flush fallido deja terminar una respuesta cuyas cabeceras ya salieron', async () => {
   const { installExpressDurabilityBarrier } = require('../control-plane-json-compat');
   const failure = new Error('fake write failed after headers');
   const destroyed = Promise.withResolvers();
@@ -286,7 +286,7 @@ test('Un flush fallido destruye una respuesta cuyas cabeceras ya salieron', asyn
   try {
     express.response.send.call({ headersSent: true, destroy: destroyed.resolve }, 'success');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(await Promise.race([destroyed.promise, Promise.resolve(null)]), failure);
+    assert.equal(await Promise.race([destroyed.promise, Promise.resolve(null)]), null);
   } finally {
     uninstall();
   }

@@ -35,7 +35,7 @@ const { installProductiveTempAuthBoundary } = require("./productive-temp-auth-bo
 const { installSecurityHeaders } = require("./security-headers");
 const { installAuthAbuseControls } = require("./auth-abuse-controls");
 const { postgresConfig } = require("./postgres-runtime-config");
-const { startPostgresControlPlane, installPostgresShutdown } = require("./postgres-bootstrap");
+const { createQueuePool, startPostgresControlPlane, installPostgresShutdown } = require("./postgres-bootstrap");
 const { controlPlaneAuthorityConfig } = require("./control-plane-authority");
 const { acquireSingleCloudGuard } = require("./single-cloud-guard");
 const accessGrants = require("./access-grant-runtime");
@@ -63,6 +63,7 @@ async function start() {
   const pgConfig = postgresConfig(getRuntimeEnv());
   let pool = null;
   let externalWaitPool = null;
+  let queuePool = null;
   let authDeliveryWorker = null;
   let emailChangeNoticeWorker = null;
   let catalogGatewayRuntime = null;
@@ -77,7 +78,7 @@ async function start() {
     });
     ({ pool, externalWaitPool } = started);
     if (!externalWaitPool || externalWaitPool === pool) throw new Error("Distinct PostgreSQL external wait pool is required.");
-    closePostgres = installPostgresShutdown(pool, process, { externalWaitPool, beforeClose: async () => {
+    closePostgres = installPostgresShutdown(pool, process, { externalWaitPool, getQueuePool: () => queuePool, beforeClose: async () => {
       stopping = true;
       authDeliveryWorker?.stop?.();
       emailChangeNoticeWorker?.stop?.();
@@ -108,7 +109,16 @@ async function start() {
       throw error;
     }
   }
-  const cutover = await prepareControlPlaneCutover({ pool, env: getRuntimeEnv() });
+  const reservations = pool ? require('./pool-reservations').createPoolReservations({ max: pgConfig.max }) : null;
+  guardContext.entries.poolReservations = reservations;
+  const cutover = await prepareControlPlaneCutover({
+    pool, env: getRuntimeEnv(), createQueuePool: () => {
+      queuePool = createQueuePool(getRuntimeEnv());
+      return queuePool;
+    },
+  });
+  if (cutover.runtime) guardContext.entries.saveSlots = require("./save-slots").createSaveSlots({ flush: () => cutover.runtime.flush() });
+  guardContext.entries.oauthBrowser = require("./oauth-browser-binding").createOAuthBrowserBinding({ env: getRuntimeEnv() });
   let directCapabilities = null;
   // With PostgreSQL authority, the consumers reject the JSON adapter at startup (identity-reader-guard).
   const sessions = createSessionAuthority(cutover.identitySessions || createJsonSessionPort({
@@ -119,6 +129,9 @@ async function start() {
     guards: guardContext,
     sessions,
     writeIdentityProviders: cutover.writeIdentityProviders,
+    withIdentityClaim: require("./identity-claims").createIdentityClaim({
+      pool: cutover.authority === "postgres" ? pool : null, flush: () => cutover.runtime.flush(),
+    }),
   });
   const catalogEnv = getRuntimeEnv();
   const catalogContext = Object.freeze({ pool, externalWaitPool, config: readCatalogConfig(catalogEnv), postgres: pgConfig });
@@ -299,6 +312,7 @@ async function start() {
       getBridge: getAuthBridge,
       flushAuthority: () => cutover.runtime.flush(),
       installations: sessions.installations,
+      reservations,
       staleMs: serverEnv.signupActivationStaleMs(),
     });
   }

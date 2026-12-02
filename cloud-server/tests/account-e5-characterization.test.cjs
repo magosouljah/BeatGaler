@@ -20,10 +20,10 @@ const cloudDir = path.resolve(__dirname, '..');
 // `fuera` (no account). Mode: JSON, no PG, catalog not mounted, staged email change not installed (needs PG).
 const INVENTORY = [
   'GET /healthz :: ?', 'GET /readyz :: ?',
-  'use ?', 'use requestMiddleware', 'use ?', 'use ?', 'use ?', 'use ?',
-  'POST /auth/signup/verify :: ?,?,?,decorateSessionResponse,guardedJson,?,signupJsonError',
-  'POST /auth/signup/resend :: ?,?,?,guardedJson,?,signupJsonError',
-  'POST /auth/signup/status :: ?,?,?,decorateSessionResponse,guardedJson,?,signupJsonError',
+  'use ?', 'use requestMiddleware', 'use ?', 'use ?', 'use ?', 'use ?', 'use ?',
+  'POST /auth/signup/verify :: requireWebHeader,?,?,?,decorateSessionResponse,middleware,signupJson,?,signupJsonError',
+  'POST /auth/signup/resend :: requireWebHeader,?,?,?,middleware,signupJson,?,signupJsonError',
+  'POST /auth/signup/status :: requireWebHeader,?,?,?,decorateSessionResponse,signupJson,?,signupJsonError',
   'POST /auth/email/verification/request :: ?,?,?,guardedJson,?',
   'POST /auth/email/verification/confirm :: ?,?,?,guardedJson,?',
   'POST /auth/password/reset/request :: ?,?,?,guardedJson,?',
@@ -43,19 +43,19 @@ const INVENTORY = [
   'GET /auth/health :: ?', 'GET /plans/catalog :: ?', 'GET /plans/me :: ?',
   'POST /billing/checkout :: create', 'GET /billing/checkout/:requestId :: get',
   'GET /billing/portal/availability :: availability', 'POST /billing/portal :: create', 'POST /image/fetch :: ?',
-  'POST /auth/register :: ?,?,?,?,decorateSessionResponse,registrationGate,guardRegisterInstallation,middleware,?',
-  'POST /auth/login :: ?,emailOnlyLogin,?,?,loginRecoveryMiddleware,?,decorateSessionResponse,guardLoginInstallation,middleware,?',
-  'POST /auth/session :: ?,?,?,?,decorateSessionResponse,guardSessionRebind,?',
+  'POST /auth/register :: requireWebHeader,?,?,?,?,decorateSessionResponse,registrationGate,guardRegisterInstallation,middleware,?',
+  'POST /auth/login :: requireWebHeader,?,emailOnlyLogin,?,?,loginRecoveryMiddleware,?,decorateSessionResponse,guardLoginInstallation,middleware,?',
+  'POST /auth/session :: requireWebHeader,?,?,?,?,decorateSessionResponse,guardSessionRebind,?',
   'POST /auth/account :: ?,?,?,?,decorateSessionResponse,?',
   'POST /auth/email/change :: ?,?,?,?,blockLegacyEmailChange,decorateSessionResponse,?',
-  'POST /auth/password/change :: ?,?,?,?,protectPasswordChange,decorateSessionResponse,revokeAuthOnSuccessResponse,revokeBeforeMutation,middleware,?',
+  'POST /auth/password/change :: requireWebHeader,?,?,?,?,protectPasswordChange,decorateSessionResponse,revokeAuthOnSuccessResponse,revokeBeforeMutation,middleware,?',
   'POST /auth/mfa/setup :: ?,?,?,decorateSessionResponse,?',
   'POST /auth/mfa/enable :: ?,?,?,?,decorateSessionResponse,?',
   'POST /auth/mfa/disable :: ?,?,?,mfaDisableRecoveryMiddleware,?,decorateSessionResponse,?',
-  'POST /auth/oauth/start :: ?,decorateOAuthStart,?,?,protectProviderLink,start,decorateSessionResponse,guardOAuthStart,?',
-  'GET /auth/oauth/:provider/callback :: oauthCallbackContext,sanitizeOAuthHtml,callback,oauthCallback',
-  'POST /auth/oauth/poll :: ?,?,?,poll,decorateSessionResponse,guardOAuthPoll,?',
-  'POST /auth/oauth/disconnect :: ?,disconnectProvider,?,?,?,protectProviderUnlink,decorateSessionResponse,?',
+  'POST /auth/oauth/start :: start,?,decorateOAuthStart,?,?,protectProviderLink,start,decorateSessionResponse,guardOAuthStart,?',
+  'GET /auth/oauth/:provider/callback :: callback,oauthCallbackContext,sanitizeOAuthHtml,callback,oauthCallback',
+  'POST /auth/oauth/poll :: poll,?,?,?,poll,decorateSessionResponse,guardOAuthPoll,?',
+  'POST /auth/oauth/disconnect :: ?,?,?,?,protectProviderUnlink,decorateSessionResponse,disconnectProvider,?',
   'POST /auth/logout :: ?,?,?,decorateSessionResponse,logoutSession,?',
   'POST /telegram/connect/start :: installationOwner,?', 'GET /telegram/connect/status :: installationOwner,?',
   'POST /telegram/disconnect :: installationOwner,?', 'GET /transport/status :: ?',
@@ -140,11 +140,10 @@ test('server.js: inventory, guard order, H3/H5, X and quota order (current behav
       const oldFactor = await send('POST', '/auth/mfa/disable', { headers: bearer, body: { code: totp(first) } });
       assert.equal(oldFactor.status, 400, 'H5: el factor anterior ya no vale');
 
-      // ── H3 (§2.3 oauth/disconnect): the authority disconnects BEFORE the reauthentication guard, and the answer is 401.
+      // ── H3 (§2.3 oauth/disconnect): the reauthentication guard denies before any disconnect.
       const unlink = await send('POST', '/auth/oauth/disconnect', { headers: bearer, body: { provider: 'google' } });
       assert.equal(unlink.status, 401, unlink.data);
-      assert.deepEqual(disconnects, [{ provider: 'google', userId: account.id }],
-        'P10 INVIERTE (§2.3 oauth/disconnect, H3): 0 efectos antes del permiso');
+      assert.deepEqual(disconnects, [], 'H3: 0 efectos antes del permiso');
 
       // ── Session and CSRF precede the parser (§2.5, §13.2).
       const web = { 'x-beatgaler-client': 'web' };
@@ -159,7 +158,7 @@ test('server.js: inventory, guard order, H3/H5, X and quota order (current behav
         headers: { ...web, cookie: cookie.replace(/=[^;]+/, '=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), 'x-beatgaler-csrf': 'wrong' }, body: big });
       assert.equal(dead.status, 401, dead.data);
 
-      // ── Memory quota of /auth/login (ipMax = 4; 2 logins already counted). The parser runs BEFORE the quota.
+      // ── Memory quota of /auth/login (ipMax = 4; 3 requests already counted). The parser runs BEFORE the quota.
       const malformed = await send('POST', '/auth/login', { body: 'not-an-object' });
       assert.deepEqual([malformed.status, body(malformed).error], [400, 'Malformed JSON body.']);
       const badSession = await send('POST', '/auth/password/change', { headers: { authorization: 'Bearer unknown' }, body: 'x' });
@@ -167,9 +166,10 @@ test('server.js: inventory, guard order, H3/H5, X and quota order (current behav
       const wrong = { ...loginBody, password: 'wrong-password' };
       const counted = [];
       for (let i = 0; i < 3; i += 1) counted.push((await send('POST', '/auth/login', { body: wrong })).status);
-      assert.deepEqual(counted, [401, 401, 429], 'P10 INVIERTE (§2.5): el rechazo del parser y la sesión inválida cargan la cuota IP una vez');
+      assert.deepEqual(counted, [401, 429, 429], 'P10 INVIERTE (§2.5): el rechazo del parser y la sesión inválida cargan la cuota IP una vez');
       const exhaustedMalformed = await send('POST', '/auth/login', { body: 'not-an-object' });
-      assert.equal(exhaustedMalformed.status, 400, 'P10 INVIERTE (§2.5 fila 1): IP agotada + cuerpo inválido → 429');
+      // §2.5 fila 1 ya invertida por el puente de main (X139, rejectInvalidBody): IP agotada + cuerpo inválido → 429.
+      assert.equal(exhaustedMalformed.status, 429, 'X139: IP agotada + cuerpo inválido → 429');
       const exhaustedSession = await send('POST', '/auth/password/change', { headers: { authorization: 'Bearer unknown' }, body: {} });
       assert.equal(exhaustedSession.status, 401, 'P10 INVIERTE (§13.2): IP agotada + sesión inválida → 429');
       const limited = await send('POST', '/auth/login', { body: wrong });
@@ -212,8 +212,8 @@ test('server.js: inventory, guard order, H3/H5, X and quota order (current behav
 const H = {
   H1: 'PG: account-e5-characterization.integration.cjs (barrera en la revocación del reset)',
   H2: 'PG: account-e5-characterization.integration.cjs (dos resets con guardados)',
-  H3: 'SÍ: server.js con doble de la autoridad; prepareDisconnect antes del 401',
-  H4: 'PG: account-e5-characterization.integration.cjs (callback y poll sin ligar al navegador)',
+  H3: 'SÍ: server.js con doble de la autoridad; sin desconexión antes del permiso',
+  H4: 'PG: account-e5-characterization.integration.cjs (callback y poll ligados al navegador)',
   H5: 'SÍ: server.js, setup + enable sustituyen el MFA activo',
   H6: 'PG: account-e5-characterization.integration.cjs (barrera en la KDF del cambio)',
   H7: 'PG: account-e5-characterization.integration.cjs (cuenta solo Google con reset)',
