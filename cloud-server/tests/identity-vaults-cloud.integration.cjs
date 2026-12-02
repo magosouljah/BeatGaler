@@ -471,8 +471,12 @@ test('si vence el plazo con la renovación en curso, el alta conserva su cerrojo
     await renewing.reach(first);
     // MASTER terminó y el alta ya ha podido reaccionar. Mientras la renovación siga en curso, su cliente no pide nada más:
     // ni el ledger, ni el estado, ni ROLLBACK, ni liberar la reserva, el cerrojo o el propio cliente.
-    await ended.reach(first);
     const early = 'el alta usó su cliente con la renovación en curso';
+    // If the signup answers before MASTER ends, it stopped waiting for its renewal: it already rolled back and unlocked.
+    await ended.reach(first).catch(error => {
+      if (/respondió antes/.test(error?.message)) assert.fail(`${early}: ${error.message}`);
+      throw error;
+    });
     assert.deepEqual(await sinceRenewal(a, signup, 2), ['renew lock'], early);
     assert.equal((await activationLock(pool, signup, true)).length, 1);
     ended.release();

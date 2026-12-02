@@ -150,7 +150,7 @@ export function verifyDirectFactoryReferences(read = (...parts) => readFileSync(
   const reference = new RegExp(`\\b${factory}\\b`);
   for (const file of files) {
     if (deleted.has(file) || file === control || file.startsWith('cloud-server/tests/')
-      || /(?:^|\/)\.env/.test(file) || !/\.[cm]?[jt]s$/.test(file)) continue;
+      || /(?:^|\/)\.env[^/]*$/.test(file) || !/\.[cm]?[jt]s$/.test(file)) continue;
     if (reference.test(read(...file.split('/')))) fail(`${file} references ${factory} outside its module or tests.`);
   }
 }
