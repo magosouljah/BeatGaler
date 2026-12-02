@@ -349,8 +349,10 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
         const until = Math.min(row.expires_at, now + leaseMs);
         if (row.installation_id && installation?.user_id !== userId) {
           if (installation?.user_id != null) throw failure('INSTALLATION_CONFLICT');
-          if (installation?.token && installation.until > now &&
-              (!row.activation_id || installation.token !== tokenFor(row.id, row.activation_id))) {
+          // §4.2 claimSignup: only an expired reservation with exactly the previous UUID's token is replaced.
+          // Any other reservation, live or expired, is not ours to take: pending, without changes.
+          if (installation?.token && (installation.until > now || !row.activation_id ||
+              installation.token !== tokenFor(row.id, row.activation_id))) {
             throw failure('INSTALLATION_CLAIM_BUSY');
           }
           await store.reserveInstallation(tx, { installationId: row.installation_id, token: tokenFor(row.id, activationId), until });

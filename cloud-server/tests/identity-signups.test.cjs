@@ -417,3 +417,20 @@ test('a new signup interrupted at each step reopens without review unless an eff
   assert.deepEqual(await h.register(), { accepted: true, created: false }, 'P4 uncertain effect goes to review');
   assert.deepEqual(h.state, before);
 });
+
+test('claim replaces only an expired reservation with exactly the previous UUID token (§4.2)', async () => {
+  const h = setup();
+  const { signup, proof } = await h.granted();
+  h.controls.now = proof.until;
+  await h.claim(signup, 2);
+  assert.equal(h.state.installs.get('install').token, `signup:${signup.signup_id}:${uuid(2)}`, 'P4 previous UUID reservation replaced');
+  for (const token of ['oauth:other-flow', `signup:${signup.signup_id}:${uuid(9)}`]) {
+    const other = setup();
+    const pending = await other.register();
+    await other.verify(pending);
+    other.state.installs.set('install', { installation_id: 'install', token, until: other.controls.now - 1, user_id: null });
+    const before = structuredClone(other.state);
+    await assert.rejects(other.claim(pending, 3), { code: 'INSTALLATION_CLAIM_BUSY' }, 'P4 foreign expired reservation kept');
+    assert.deepEqual(other.state, before);
+  }
+});
