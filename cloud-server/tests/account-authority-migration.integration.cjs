@@ -302,7 +302,7 @@ test('0047: migración de autoridad de cuenta con el runner del producto', { tim
 
   await step('códigos y avisos: claves, formato y relaciones de las cuatro tablas auxiliares', async q => {
     const code = (user_id, code_hash) => insert('mfa_recovery_codes', { user_id, code_hash });
-    const notice = (user_id, details) => insert('account_notices', { id: 'notice', user_id, details, type: 'test', created_at: today });
+    const notice = (user_id, details) => insert('account_notices', { id: `notice-${user_id}`, user_id, details, type: 'test', created_at: today });
     await expectCheck(q, code('owner', 'bad'), 'mfa_recovery_codes', 'mfa_recovery_codes_code_hash_check');
     await expectCheck(q, notice('owner', '[]'), 'account_notices', 'account_notices_details_check');
     await q(...code('owner', hash('a')));
