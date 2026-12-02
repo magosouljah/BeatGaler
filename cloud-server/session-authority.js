@@ -128,6 +128,8 @@ function createSessionAuthority(port) {
     revokeAll: input => notifying('revokeAll', input),
     list: userId => call('list', userId),
     rejectWhen(rejects) { rejections.add(rejects); },
+    // Synchronous: whether a local list (sign-out, reset, deletion) already closed this session (X135).
+    rejects: (sessionHash, userId) => [...rejections].some(rejects => rejects(sessionHash, String(userId))),
     notifyRevoked,
     watchRevocations(watcher) {
       watchers.add(watcher);

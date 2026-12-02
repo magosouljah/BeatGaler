@@ -8,6 +8,8 @@ const path = require('node:path');
 const passwordKdf = require('../password-kdf');
 const { createAccountLifecycleRuntime, RECOVERY_PREFIX } = require('../account-lifecycle');
 const { installLifecyclePasswordAuthority } = require('../account-lifecycle-password-authority');
+const { createSessionAuthority } = require('../session-authority');
+const { createJsonSessionPort } = require('../identity-sessions-json');
 const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
 const { resolveRequest } = require('./helpers/session-fixtures.cjs');
 
@@ -422,13 +424,100 @@ async function main() {
 
     const laterSalt = '99990000aaaabbbbccccddddeeeeffff';
     const laterHash = await passwordKdf.hashPassword('authority-later', laterSalt);
-    const newerWrite = authorityRuntime.api.state.filterAccountsValue({
-      users: [{ ...authorityUser, passwordSalt: laterSalt, passwordHash: laterHash }],
-      sessions: {},
+    const later = { passwordSalt: laterSalt, passwordHash: laterHash };
+    // X131: a different hash in a snapshot proves nothing. A later change supersedes the reset by committing explicitly.
+    const unknownWrite = authorityRuntime.api.state.filterAccountsValue({ users: [{ ...authorityUser, ...later }], sessions: {} });
+    assert.equal(unknownWrite.users[0].passwordHash, resetOverride.passwordHash, 'a snapshot alone cannot replace the reset password');
+
+    // X135: the change commits only with a live session of the same account and the password it verified still current.
+    const laterSession = 'authority-later-session';
+    fs.writeFileSync(path.join(authorityDir, 'accounts-data.json'), JSON.stringify({
+      users: [authorityUser],
+      sessions: Object.fromEntries([authoritySession, laterSession]
+        .map(token => [sha256(token), { userId: authorityUserId, createdAt: clock - 1, expiresAt: clock + 100000 }])),
+    }));
+    passwordKdf.setPasswordAuthorityResolver(id => authorityRuntime.passwordOverrideForUser(id));
+    const signedAuthority = token => resolveRequest(req({ token }), { dataDir: authorityDir, now: () => clock });
+    const change = async (token, user = authorityUser, verified = resetOverride) => authorityRuntime.commitPasswordChange({
+      req: await signedAuthority(token), user, verified: { passwordHash: verified.passwordHash }, next: later,
     });
-    assert.equal(newerWrite.users[0].passwordHash, laterHash, 'a later authenticated password change must supersede reset authority');
-    assert.equal(authorityRuntime.passwordOverrideForUser(authorityUserId), null);
+    assert.equal(await change(laterSession, { ...authorityUser, id: 'usr_someone_else' }), 'SESSION', 'the session belongs to another account');
+    assert.equal(await change(authoritySession), 'SESSION', 'the reset revoked this session');
+    assert.equal(await change(laterSession, authorityUser, authorityUser), 'PASSWORD', 'the password replaced by the reset no longer changes it');
+    assert.equal(await change(laterSession), null);
+    assert.equal(await change(laterSession), 'PASSWORD', 'the verified password is no longer the current one');
+    passwordKdf.setPasswordAuthorityResolver(null);
+    const newerWrite = authorityRuntime.api.state.filterAccountsValue({ users: [{ ...authorityUser }], sessions: {} });
+    assert.equal(newerWrite.users[0].passwordHash, laterHash, 'the committed change wins over the stale snapshot');
+    assert.equal(readJson(authorityRuntime.api.state.stateFile).password_overrides[authorityUserId].passwordHash, laterHash);
     fs.rmSync(authorityDir, { recursive: true, force: true });
+  }
+
+  {
+    // X130/X131: a reset stores its password only after revoking the sessions; until then only it signs in, a failure
+    // leaves the previous one and a later reset wins over an earlier one still revoking.
+    const raceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-reset-race-'));
+    const raceUserId = 'usr_race';
+    const raceSalt = '0123456789abcdef0123456789abcdef';
+    const raceUser = { id: raceUserId, username: 'race', email: 'race@example.com', passwordSalt: raceSalt,
+      passwordHash: await passwordKdf.hashPassword('race-old', raceSalt) };
+    const raceSession = 'race-session';
+    fs.writeFileSync(path.join(raceDir, 'accounts-data.json'), JSON.stringify({
+      users: [raceUser], sessions: { [sha256(raceSession)]: { userId: raceUserId, createdAt: clock - 1, expiresAt: clock + 100000 } },
+    }));
+    const gates = [];
+    const getCapabilityStore = () => ({ revokeAuthSession: () => { const gate = Promise.withResolvers(); gates.push(gate); return gate.promise; } });
+    // The same authority as in the Cloud: session-security adds its sign-outs as one more rejection list.
+    const raceSessions = createSessionAuthority(createJsonSessionPort({ dataDir: raceDir, now: () => clock, getCapabilityStore }));
+    const signedOut = new Set();
+    raceSessions.rejectWhen(hash => signedOut.has(hash));
+    const mailed = [];
+    const raceRuntime = createAccountLifecycleRuntime({
+      dataDir: raceDir, now: () => clock, env: {}, getCapabilityStore, sessions: raceSessions,
+      emailNotifier: async message => { mailed.push(message.token); },
+    });
+    installLifecyclePasswordAuthority(raceRuntime);
+    passwordKdf.setPasswordAuthorityResolver(id => raceRuntime.passwordOverrideForUser(id));
+    const stored = () => readJson(raceRuntime.api.state.stateFile).password_overrides?.[raceUserId]?.passwordHash ?? null;
+    const reset = async newPassword => {
+      await raceRuntime.api.password.requestPasswordReset(req({ body: { email: raceUser.email } }), makeRes());
+      const res = makeRes();
+      return { res, done: raceRuntime.api.password.completePasswordReset(req({ body: { token: mailed.pop(), newPassword } }), res) };
+    };
+    const signs = password => passwordKdf.verifyPassword(password, raceUser);
+    const nextGate = async () => { while (!gates.length) await new Promise(resolve => setImmediate(resolve)); return gates.shift(); };
+
+    const commitWithSession = async () => raceRuntime.commitPasswordChange({
+      req: await resolveRequest(req({ token: raceSession }), { dataDir: raceDir, now: () => clock }),
+      user: raceUser, verified: passwordKdf.currentCredential(raceUser), next: { passwordSalt: raceSalt, passwordHash: 'x' },
+    });
+    // X135: a sign-out that finished while hashing also stops the change.
+    signedOut.add(sha256(raceSession));
+    assert.equal(await commitWithSession(), 'SESSION', 'the session was closed meanwhile');
+    signedOut.clear();
+
+    const failing = await reset('race-failed');
+    const failingGate = await nextGate();
+    assert.deepEqual([await signs('race-failed'), await signs('race-old'), stored()], [true, false, null], 'pending: only the new one, not stored');
+    assert.equal(await commitWithSession(), 'PASSWORD', 'no change commits over a reset that is still revoking');
+    failingGate.reject(new Error('revocation failed'));
+    await failing.done;
+    assert.equal(failing.res.statusCode, 503);
+    assert.deepEqual([await signs('race-old'), await signs('race-failed'), stored()], [true, false, null], 'a failed reset changes nothing');
+
+    const first = await reset('race-first');
+    const firstGate = await nextGate();
+    const second = await reset('race-second');
+    (await nextGate()).resolve(1);
+    await second.done;
+    assert.equal(second.res.statusCode, 200);
+    firstGate.resolve(1);
+    await first.done;
+    assert.equal(first.res.statusCode, 503, 'the earlier reset was superseded');
+    assert.deepEqual([await signs('race-second'), await signs('race-first'), await signs('race-old')], [true, false, false]);
+    assert.ok(stored());
+    passwordKdf.setPasswordAuthorityResolver(null);
+    fs.rmSync(raceDir, { recursive: true, force: true });
   }
 
   {

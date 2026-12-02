@@ -116,7 +116,8 @@ const completeReset = (cloud, token, newPassword) => cloud.request('password/res
 // Otra cuenta guarda el estado de cuentas (`mfa/setup` guarda siempre).
 const otherSaves = (cloud, token) => cloud.post('mfa/setup', {}, token);
 
-test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave antigua y descarta la nueva', { timeout: 150_000 }, async () => {
+// H1, H2, H6 y H7 eran X130, X131, X135 y X136. El puente de `main` (1b7d1f9) ya los invierte antes de P10.
+test('H1: un guardado de otra cuenta mientras el reset espera a PG no devuelve la clave antigua', { timeout: 150_000 }, async () => {
   await withCloud(async ({ barriers, cloud, seeded: { victim, otherToken } }) => {
     const token = await resetToken(cloud, victim.email);
     const paused = barriers.hold(`revoke-read:${victim.id}`);
@@ -125,9 +126,9 @@ test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave
     await otherSaves(cloud, otherToken);
     paused.release();
     assert.equal((await resetting).status, 200, 'el reset responde 200');
-    await login(cloud, victim, { secret: password, status: 200 });
-    await login(cloud, victim, { secret: 'e5-h1-reset-password', status: 401 });
-    // P10 INVIERTE (§2.2 reset/complete, §1.2): la clave nueva vale y la antigua no.
+    // X130 (§2.2 reset/complete, §1.2): la clave nueva vale y la antigua no.
+    await login(cloud, victim, { secret: password, status: 401 });
+    await login(cloud, victim, { secret: 'e5-h1-reset-password', status: 200 });
   }, {
     async seed(pool) {
       const victim = await seedAccount(pool, 'e5-h1', 301);
@@ -142,15 +143,17 @@ test('H1: un guardado de otra cuenta mientras el reset espera a PG deja la clave
   });
 });
 
-test('H2: dos resets con un guardado después de cada uno reviven la clave anterior a ambos', { timeout: 150_000 }, async () => {
+test('H2: dos resets con un guardado después de cada uno no reviven la clave anterior a ambos', { timeout: 150_000 }, async () => {
   await withCloud(async ({ cloud, seeded: [victim, other] }) => {
     const otherToken = await signIn(cloud, other);
     for (const next of ['e5-h2-reset-one', 'e5-h2-reset-two']) {
       assert.equal((await completeReset(cloud, await resetToken(cloud, victim.email), next)).status, 200);
       await otherSaves(cloud, otherToken);
     }
-    // P10 INVIERTE (§1.4 «clave K1→K2→K1», §2.2 reset/complete): solo vale la última clave.
-    await login(cloud, victim, { secret: password, status: 200 });
+    // X131 (§1.4 «clave K1→K2→K1», §2.2 reset/complete): solo vale la última clave.
+    for (const [secret, status] of [[password, 401], ['e5-h2-reset-one', 401], ['e5-h2-reset-two', 200]]) {
+      await login(cloud, victim, { secret, status });
+    }
   }, { seed: async pool => [await seedAccount(pool, 'e5-h2', 303), await seedAccount(pool, 'e5-h2-other', 304)] });
 });
 
@@ -164,7 +167,7 @@ test('H4/X133: solo el navegador iniciador completa y recoge el OAuth', { timeou
   });
 });
 
-test('H6: un cambio de clave detenido en su KDF deshace un reset que terminó mientras tanto', { timeout: 150_000 }, async () => {
+test('H6: un cambio de clave detenido en su KDF no deshace un reset que terminó mientras tanto', { timeout: 150_000 }, async () => {
   await withCloud(async ({ barriers, cloud, seeded: victim }) => {
     const session = await signIn(cloud, victim);
     const token = await resetToken(cloud, victim.email);
@@ -174,10 +177,10 @@ test('H6: un cambio de clave detenido en su KDF deshace un reset que terminó mi
     await paused.reach(changing);
     assert.equal((await completeReset(cloud, token, 'e5-h6-reset-password')).status, 200);
     paused.release();
-    assert.equal((await changing).status, 200, 'P10 INVIERTE (§2.2 password/change, §1.2): `S`/`G` cambiaron; rechazo sin escribir');
-    await login(cloud, victim, { secret: 'e5-h6-change-password', status: 200 });
-    await login(cloud, victim, { secret: 'e5-h6-reset-password', status: 401 });
-    // P10 INVIERTE (§1.4): gana el reset; la clave del cambio no vale.
+    assert.equal((await changing).status, 401, 'X135 (§2.2 password/change, §1.2): `S`/`G` cambiaron; rechazo sin escribir');
+    // X135 (§1.4): gana el reset; la clave del cambio no vale.
+    await login(cloud, victim, { secret: 'e5-h6-change-password', status: 401 });
+    await login(cloud, victim, { secret: 'e5-h6-reset-password', status: 200 });
   }, {
     // Con el email verificado, el cambio de clave no pide permiso (protectPasswordChange).
     async seed(pool) {
@@ -188,15 +191,15 @@ test('H6: un cambio de clave detenido en su KDF deshace un reset que terminó mi
   });
 });
 
-test('H7: una cuenta solo de Google fija clave por reset y el login la rechaza', { timeout: 150_000 }, async () => {
+test('H7: una cuenta solo de Google fija clave por reset y el login la acepta', { timeout: 150_000 }, async () => {
   await withCloud(async ({ cloud }) => {
     const flow = await startOAuth(cloud, 'e5-h7-google', 'e5-h7-installation');
     assert.equal((await flow.callback()).status, 200);
     const created = json(await flow.poll());
     const account = { id: created.user.id, email: flow.email, installation: 'e5-h7-installation' };
     assert.equal((await completeReset(cloud, await resetToken(cloud, account.email), 'e5-h7-reset-password')).status, 200);
-    await login(cloud, account, { secret: 'e5-h7-reset-password', status: 401 });
-    // P10 INVIERTE (§2.2 reset/complete, §1.2 «clave nueva»): la clave del reset vale para entrar.
+    // X136 (§2.2 reset/complete, §1.2 «clave nueva»): la clave del reset vale para entrar.
+    await login(cloud, account, { secret: 'e5-h7-reset-password', status: 200 });
   });
 });
 

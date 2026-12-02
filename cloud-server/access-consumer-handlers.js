@@ -1,5 +1,7 @@
 'use strict';
 
+const { currentCredential } = require('./password-kdf');
+
 function createPlanMeHandler({ getUser, resolveUserPlan }) {
   return async (req, res) => {
     const user = getUser(req);
@@ -23,7 +25,7 @@ async function accountPublicPayload(user, token, { vault, resolveUserPlan, userP
       official_username: user.usernameSource === 'x',
       email: user.email || null,
       storage_ready: !!vault,
-      has_password: !!user.passwordHash,
+      has_password: !!currentCredential(user).passwordHash,
       mfa_enabled: !!user.mfaSecret,
       plan,
       providers: {

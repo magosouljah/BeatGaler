@@ -40,7 +40,7 @@ const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
 const { createPlanMeHandler, createAccountHandler, accountPublicPayload: buildAccountPublicPayload } = require("./access-consumer-handlers");
 const { installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionUnavailable, sessionVault } = require("./session-authority");
-const { hashPassword, verifyPassword, verifyPasswordCredential } = require("./password-kdf");
+const { hashPassword, verifyPassword, verifyPasswordCredential, currentCredential } = require("./password-kdf");
 const { enterSignIn, markBusy, rejectBusy } = require("./save-slots");
 const { isStorableIdentity, isStorableToken } = require("./postgres-storable");
 const { reserveInstallationWork, rejectInstallationWork } = require("./pool-reservations");
@@ -297,8 +297,7 @@ function oauthProviderConfig(provider) {
   throw new Error("Unsupported sign-in provider.");
 }
 
-const PROVIDER_TIMEOUT_MS = 8000;
-
+const PROVIDER_TIMEOUT_MS = 8000; // Each call to Google or X, body included.
 async function postForm(url, values, headers = {}) {
   const response = await fetch(url, {
     method: "POST",
@@ -720,7 +719,7 @@ app.post("/auth/login", async (req, res) => {
   const installationId = String(req.body?.beatgalerUserId || "").trim();
   const user = validEmail(identifier) ? findUserByEmail(identifier) : null;
 
-  const verified = user?.passwordHash
+  const verified = user && currentCredential(user).passwordHash // X136: also a first password set by a reset.
     ? await criticalPathTrace.step(req, "auth_password_verify", () => verifyPasswordCredential(password, user))
     : null;
   if (!verified) {
@@ -805,15 +804,16 @@ app.post("/auth/email/change", async (req, res) => {
 app.post("/auth/password/change", async (req, res) => {
   const user = sessionUser(req);
   if (!user) return res.status(401).json({ error: "Session expired. Sign in again." });
-  const currentPassword = String(req.body?.currentPassword || "");
-  const newPassword = String(req.body?.newPassword || "");
-  if (user.passwordHash && !(await verifyPassword(currentPassword, user))) return res.status(401).json({ error: "Current password is incorrect." });
+  const currentPassword = String(req.body?.currentPassword || ""), newPassword = String(req.body?.newPassword || "");
+  const verified = currentCredential(user); // X136: a first password needs the guard's reauthentication.
+  if (!verified.passwordHash && !req.beatgalerPasswordReauthenticated) return res.status(401).json({ error: "Recent reauthentication is required before adding or replacing this credential.", code: "REAUTH_REQUIRED" });
+  if (verified.passwordHash && !(await verifyPassword(currentPassword, user))) return res.status(401).json({ error: "Current password is incorrect." });
   if (newPassword.length < 8 || newPassword.length > 200) return res.status(400).json({ error: "New password must be at least 8 characters." });
-  const salt = crypto.randomBytes(16).toString("hex");
-  user.passwordSalt = salt;
-  user.passwordHash = await hashPassword(newPassword, salt);
-  saveAuthData();
-  res.json({ ok: true });
+  const passwordSalt = crypto.randomBytes(16).toString("hex"), next = { passwordSalt, passwordHash: await hashPassword(newPassword, passwordSalt) };
+  // X135: a reset, sign-out or other change may have finished while hashing: check again and commit without await.
+  const lifecycle = bootGuards.entries.accountLifecycle?.runtime, refused = lifecycle ? lifecycle.commitPasswordChange({ req, user, verified, next }) : "SESSION";
+  if (refused) return res.status(401).json({ error: refused === "SESSION" ? "Session expired. Sign in again." : "Current password is incorrect." });
+  Object.assign(user, next); saveAuthData(); res.json({ ok: true });
 });
 
 app.post("/auth/mfa/setup", (req, res) => {
