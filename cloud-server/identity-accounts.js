@@ -2,8 +2,8 @@
 
 // E5 · P9-B. PostgreSQL adapter of the `sessions` + `sessions.accounts` port (contract §10, P8-A suite). It composes P2-A
 // (identity-account-auth), P2-B (identity-account-mfa), P2-C (identity-account-delivery), P3 (identity-account-providers
-// with identity-keys) and P4 (identity-signups) on real transactions (identity-transaction). P5 flows are RAM objects that
-// the caller passes in. It lives beside the current API and is NOT connected before P10.
+// with identity-keys), P4 (identity-signups) and the P5 engine (oauth-flows, injected) on real transactions
+// (identity-transaction). It lives beside the current API and is NOT connected before P10.
 //
 // One port command = one client and one transaction, sealed on `users.identity_command_id`, with the evidence (`ev`) of
 // §2 deciding a lost COMMIT when there is one. KDF, network and mail stay outside; reads before a command never authorize.
@@ -28,12 +28,11 @@ const { createIdentitySignups } = require('./identity-signups');
 const { emailKey, lockIdentityKeys } = require('./identity-keys');
 const { ACTIVE_PENDING_STATES } = require('./pending-signup-runtime');
 const { createSealedCommand } = require('./identity-admission');
-const { bindInstallation, lockInstallation: lockInstallationRow } = require('./identity-installations');
+const { bindInstallation, lockInstallation: lockInstallationRow, unbindInstallation } = require('./identity-installations');
 const { stableUserId } = require('./signup-activation-coordinator');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_RESERVATION_MS = 300_000;
-const NOTICE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const HASH = /^[0-9a-f]{64}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const LIVE_USER = `u.provisional_id IS NULL
@@ -83,8 +82,9 @@ const commandBudget = new AsyncLocalStorage();
 const MAX_COMMAND_ATTEMPTS = 3;
 
 // Opens the command context of one port call: its seal target, its deadline and its attempt counter.
-function inCommand({ seal = false, user = null, timeoutMs = 5000 } = {}, start) {
-  return commandBudget.run({ attempts: 0, seal, user, timeoutMs, deadlineAt: performance.now() + timeoutMs },
+function inCommand({ seal = false, user = null, timeoutMs = 5000, sessionEvidence = true } = {}, start) {
+  return commandBudget.run({ attempts: 0, seal, user, timeoutMs, sessionEvidence,
+    deadlineAt: performance.now() + timeoutMs },
     () => Promise.resolve().then(start));
 }
 
@@ -98,9 +98,9 @@ function attemptOptions(commandOptions) {
   return { ...commandOptions, maxAttempts: 1, timeoutMs: Math.min(context.timeoutMs, remaining) };
 }
 
-// P3 ↔ P5 (§3.3): P3 receives a flow with synchronous assertCurrent/assertDeliverable; P5 decides with
-// assertActive(claim, evidence). The evidence comes from PostgreSQL only: the epoch of the live guard holder, the
-// user's generation, the live session, the provider subject and the visibility of the last bump in the start snapshot.
+// P3 ↔ P5 (§3.3). P5 (oauth-flows) decides with assertActive/verified/claimCompletion/finish/consume and evidence that
+// only PostgreSQL gives: the epoch of the live guard holder, G, the live session, the provider subject and whether the
+// last bump is visible in the start snapshot. Nothing here copies a value from the claim into the evidence.
 const GUARD_EPOCH = `SELECT substring(a.application_name from '^beatgaler-single-cloud-guard:([0-9a-f]{32})$') AS epoch
   FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
   WHERE NOT pg_is_in_recovery() AND l.locktype = 'advisory'
@@ -109,44 +109,101 @@ const GUARD_EPOCH = `SELECT substring(a.application_name from '^beatgaler-single
     AND l.objsubid = 1 AND l.mode = 'ExclusiveLock' AND l.granted
     AND a.application_name LIKE 'beatgaler-single-cloud-guard:%'`;
 
-async function readFlowEvidence(query, claim, userId) {
+async function guardEpoch(query) {
   await query('SELECT pg_stat_clear_snapshot()');
   const epochs = (await query(GUARD_EPOCH)).rows.map(row => row.epoch).filter(Boolean);
-  const evidence = { epoch: epochs.length === 1 ? epochs[0] : null, userId: null, g: null, sessionHash: null,
-    providerSubject: null, snapshotVisible: false };
+  return epochs.length === 1 ? epochs[0] : null;
+}
+
+// `target` = { userId, subject }: the user whose row is read, and the subject the candidate claims. A provisional user
+// proves that subject only if its provisional_id is exactly oauth:<provider>:<sha256(subject)>, compared in SQL.
+async function readFlowEvidence(query, claim, target) {
+  const evidence = { epoch: await guardEpoch(query), userId: null, g: null, sessionHash: null, providerSubject: null,
+    snapshotVisible: false, provisional: false, bumpedHere: false };
+  const { userId = null, subject = null } = target ?? {};
   if (typeof userId !== 'string' || !userId) return evidence;
-  const row = (await query(`SELECT u.id, u.auth_generation::text AS g,
-      (SELECT p.provider_subject FROM provider_identities p WHERE p.user_id = u.id AND p.provider = $2) AS subject,
+  const row = (await query(`SELECT u.id, u.auth_generation::text AS g, u.provisional_id IS NOT NULL AS provisional,
+      CASE WHEN u.provisional_id IS NOT NULL THEN
+          CASE WHEN $5::text IS NOT NULL AND u.provisional_id = 'oauth:' || $2 || ':' || encode(sha256(convert_to($5, 'UTF8')), 'hex')
+            THEN $5 END
+        ELSE (SELECT p.provider_subject FROM provider_identities p WHERE p.user_id = u.id AND p.provider = $2) END AS subject,
       (SELECT s.session_key_hash FROM auth_sessions s WHERE s.user_id = u.id AND s.session_key_hash = $3
         AND s.expires_at > statement_timestamp()) AS session,
       ($4::text IS NOT NULL AND (u.auth_bump_xid IS NULL OR pg_visible_in_snapshot(u.auth_bump_xid, $4::pg_snapshot)))
-        AS visible
+        AS visible,
+      COALESCE(u.auth_bump_xid = pg_current_xact_id_if_assigned(), false) AS bumped_here
     FROM users u WHERE u.id = $1 AND NOT EXISTS (SELECT 1 FROM account_tombstones t WHERE t.user_id = u.id)`,
-  [userId, claim.provider, claim.expected?.sessionHash ?? null, claim.snapshot ?? null])).rows[0];
+  [userId, claim.provider, claim.expected?.sessionHash ?? null, claim.snapshot ?? null, subject])).rows[0];
   if (!row) return evidence;
   return { ...evidence, userId: row.id, g: row.g, sessionHash: row.session, providerSubject: row.subject,
-    snapshotVisible: row.visible === true };
+    snapshotVisible: row.visible === true, provisional: row.provisional === true, bumpedHere: row.bumped_here === true };
 }
 
-// Builds the P3 flow for a P5 claim. `user` names whose row the evidence reads (the candidate once P5 verified it).
-function createOAuthFlow({ flows, claim, clientKind = 'web', registrationOpen = false, user = () => null }) {
-  if (!claim || typeof claim.flowId !== 'string') throw failure('OAUTH_FLOW_INVALID');
+// The P3 flow of one P5 claim. `user()` (required) names the target whose evidence is read. In a transaction the
+// evidence is read at the start of the attempt (`begin`); after the work it stands only if the epoch is the same and G
+// moved by nothing but this transaction's own bump (`settle`). The final admission (admit: true) happens only inside
+// the synchronous beforeCommit of the completing command (`during`).
+function createOAuthFlow({ flows, claim, user, registrationOpen = false }) {
+  if (!claim || typeof claim.flowId !== 'string' || typeof user !== 'function' ||
+      typeof flows?.assertActive !== 'function') throw failure('OAUTH_FLOW_INVALID');
   let evidence = null;
-  const check = admit => {
-    if (!evidence || flows.assertActive(claim, evidence, { admit }) !== true) throw failure('OAUTH_FLOW_INVALID');
+  let start = null;
+  let hook = false;
+  let completing = false;
+  const check = () => {
+    if (!evidence || flows.assertActive(claim, evidence, { admit: hook && completing }) !== true) {
+      throw failure('OAUTH_FLOW_INVALID');
+    }
   };
   const flow = Object.freeze({
     id: claim.flowId, provider: claim.provider, purpose: claim.purpose, installationId: claim.installationId,
-    clientKind, registrationOpen, authorityEpoch: claim.epoch, startSnapshot: claim.snapshot ?? undefined,
+    clientKind: 'web', registrationOpen, authorityEpoch: claim.epoch, startSnapshot: claim.snapshot ?? undefined,
     userId: claim.expected?.userId ?? null, generation: claim.expected?.g ?? null,
     sessionHash: claim.expected?.sessionHash ?? null,
-    assertCurrent: () => check(false),
-    assertDeliverable: () => check(true),
+    assertCurrent: check,
+    // Delivery goes through reservePoll/consume (confirmProviderDelivery of the port), never through P3.
+    assertDeliverable: () => { throw failure('OAUTH_FLOW_INVALID'); },
   });
-  return { flow, async refresh(query, value) {
-    evidence = await readFlowEvidence(query, claim, value?.userId ?? user() ?? claim.expected?.userId ?? null);
-    return evidence;
-  } };
+  return {
+    flow,
+    async refresh(query) {
+      evidence = await readFlowEvidence(query, claim, user());
+      return evidence;
+    },
+    async begin(query) {
+      start = await this.refresh(query);
+    },
+    async settle(query) {
+      const after = await readFlowEvidence(query, claim, user());
+      const moved = start?.g == null ? null : String(BigInt(start.g) + (after.bumpedHere ? 1n : 0n));
+      evidence = start && after.epoch === start.epoch && after.userId === start.userId && after.g === moved ? start : null;
+    },
+    during(fn) {
+      hook = true;
+      try {
+        return fn();
+      } finally {
+        hook = false;
+      }
+    },
+    complete() {
+      if (!evidence || !flows.claimCompletion(claim, evidence)) throw failure('OAUTH_FLOW_INVALID');
+      completing = true;
+    },
+  };
+}
+
+// FINAL delivery (consume) needs the session, its installation and the link, read under U FOR SHARE.
+async function readDeliveryEvidence(query, ticket) {
+  const epoch = await guardEpoch(query);
+  const row = (await query(`SELECT u.id, u.auth_generation::text AS g, s.session_key_hash AS session,
+      s.installation_id AS installation, (i.user_id = u.id AND s.installation_id = i.installation_id) AS associated
+    FROM users u LEFT JOIN auth_sessions s ON s.user_id = u.id AND s.session_key_hash = $2
+      AND s.expires_at > statement_timestamp()
+    LEFT JOIN account_installations i ON i.installation_id = $3
+    WHERE u.id = $1 AND ${LIVE_USER}`, [ticket.userId, ticket.sessionHash, ticket.installationId])).rows[0];
+  return { epoch, userId: row?.id ?? null, g: row?.g ?? null, sessionHash: row?.session ?? null,
+    sessionLive: Boolean(row?.session), installationId: row?.installation ?? null, associated: row?.associated === true };
 }
 
 async function hasSession(tx, { userId, sessionHash, installationId }) {
@@ -204,22 +261,25 @@ function createAccountStore({ pool, transactions, commandOptions = {} }) {
       // the synchronous beforeCommit compares the claim with what this transaction sees, never with the claim itself.
       const oauth = context?.oauth;
       const body = oauth ? async tx => {
-        await oauth.refresh(tx.query, null);
+        await oauth.begin(tx.query);
         const value = await work(tx);
-        await oauth.refresh(tx.query, value);
+        await oauth.settle(tx.query);
         return value;
       } : work;
+      const hook = beforeCommit && (oauth ? () => oauth.during(beforeCommit) : beforeCommit);
       if (witness) {
         return transactions.run(async tx => {
           const value = await body(tx);
-          beforeCommit?.();
+          hook?.();
           return value;
         }, { ...options, witness });
       }
-      // Seal (§2.3, §4.2) only when the port asked for it: FINAL delivery and reads write nothing.
+      // Seal (§2.3, §4.2) only when the port asked for it: FINAL delivery and reads write nothing. ev = the session
+      // only when this command created or moved it (not when linking: that session existed before).
       return createSealedCommand(transactions, options)({ user: value => value?.userId ?? context?.user ?? null,
-        seal: context?.seal === true, beforeCommit,
-        evidence: (tx, value) => (value?.sessionHash ? hasSession(tx, value) : false) }, body);
+        seal: context?.seal === true, beforeCommit: hook,
+        evidence: (tx, value) => (value?.sessionHash && context?.sessionEvidence !== false ? hasSession(tx, value) : false) },
+      body);
     },
     async now(tx) {
       return Number((await one(tx, NOW_MS)).now);
@@ -388,11 +448,15 @@ function createAccountStore({ pool, transactions, commandOptions = {} }) {
         RETURNING request_count`, [scope, sha256String(email), windowMs]);
       return { allowed: Number(row.request_count) <= limit };
     },
+    // §4.2 fence: a live reservation of another token is never overwritten (0 rows → INSTALLATION_CLAIM_BUSY).
     async reserveInstallation(tx, { installationId, token, until }) {
-      requireRowCount(await tx.query(`INSERT INTO account_installations AS i (installation_id, reserved_by, reserved_until)
+      const { rowCount } = await tx.query(`INSERT INTO account_installations AS i (installation_id, reserved_by, reserved_until)
         VALUES ($1, $2, to_timestamp($3::float8 / 1000))
         ON CONFLICT (installation_id) DO UPDATE SET reserved_by = EXCLUDED.reserved_by,
-          reserved_until = EXCLUDED.reserved_until WHERE i.user_id IS NULL`, [installationId, token, until]), 1);
+          reserved_until = EXCLUDED.reserved_until
+        WHERE i.user_id IS NULL AND (i.reserved_by IS NULL OR i.reserved_until <= clock_timestamp() OR i.reserved_by = $2)`,
+      [installationId, token, until]);
+      if (rowCount !== 1) throw failure('INSTALLATION_CLAIM_BUSY');
     },
     async releaseReservation(tx, installationId, token) {
       await tx.query('DELETE FROM account_installations WHERE installation_id = $1 AND user_id IS NULL AND reserved_by = $2',
@@ -416,8 +480,7 @@ function createAccountStore({ pool, transactions, commandOptions = {} }) {
   };
 }
 
-// Module codes stay inside; the port answers with the contract names of §10. The current codes of installation, signup,
-// email change and provider (INSTALLATION_*, SIGNUP_*, EMAIL_CHANGE_*, OAUTH_*, GOOGLE_*, PROVIDER_*) pass unchanged.
+// Module codes stay inside; the port answers with the contract names of §10 and a closed list of current codes.
 const CONTRACT_CODES = Object.freeze({
   IDENTITY_PROOF_INVALID: 'ACCOUNT_PROOF_STALE', // stale G or S-bound proof; HTTP keeps each route's credential rejection
   EMAIL_VERIFICATION_REQUIRED: 'PASSWORD_VERIFIED_EMAIL_REQUIRED',
@@ -425,19 +488,36 @@ const CONTRACT_CODES = Object.freeze({
   '40P01': 'IDENTITY_TX_UNAVAILABLE', '40001': 'IDENTITY_TX_UNAVAILABLE', '55P03': 'IDENTITY_TX_UNAVAILABLE',
   '57014': 'IDENTITY_TX_UNAVAILABLE', // §15.2: only the executor's own statement_timeout can cancel these statements
   IDENTITY_SET_CHANGED: 'IDENTITY_TX_UNAVAILABLE',
+  IDENTITY_ACCOUNT_RESTART: 'IDENTITY_TX_UNAVAILABLE',
 });
+// What may leave the port as it is. Anything else (driver codes, ERR_*, other SQLSTATE, internal codes) becomes
+// SESSION_AUTHORITY_UNAVAILABLE and raises an alert with the SQLSTATE and the constraint name only.
+const PASS_CODES = new Set(['ACCOUNT_PROOF_STALE', 'ACCOUNT_TOKEN_INVALID', 'ACCOUNT_RETENTION_POLICY_REQUIRED',
+  'IDENTITY_CONFLICT', 'IDENTITY_INPUT_INVALID', 'IDENTITY_TX_UNAVAILABLE', 'IDENTITY_TX_TIMEOUT',
+  'IDENTITY_COMMIT_INDETERMINATE', 'LAST_SIGNIN_METHOD_REQUIRED', 'PASSWORD_VERIFIED_EMAIL_REQUIRED', 'PASSWORD_POLICY',
+  'PUBLIC_REGISTRATION_CLOSED', 'REAUTH_REQUIRED', 'REAUTH_SCOPE_DENIED', 'SESSION_AUTHORITY_UNAVAILABLE',
+  'SESSION_INVALID', 'EMAIL_INVALID', 'USERNAME_BASE_INVALID']);
+const PASS_PREFIX = /^(?:INSTALLATION|SIGNUP|EMAIL_CHANGE|OAUTH|GOOGLE|PROVIDER|MFA)_[A-Z0-9_]+$/;
 // 23505 → IDENTITY_CONFLICT with the field of the natural key (§2 rule 3 and §10).
 const CONFLICT_FIELDS = [[/email/, 'email'], [/username|name/, 'name'], [/provider/, 'provider']];
 
-async function contractError(error, permitElsewhere) {
-  const code = error?.code;
+async function contractError(error, permitElsewhere = async () => false, alert = () => {}) {
+  const code = typeof error?.code === 'string' ? error.code : null;
   let next = CONTRACT_CODES[code] ?? code;
   let field;
   if (code === 'REAUTH_REQUIRED' && await permitElsewhere().catch(() => false) === true) next = 'REAUTH_SCOPE_DENIED';
   else if (code === '23505') {
     next = 'IDENTITY_CONFLICT';
     field = CONFLICT_FIELDS.find(([pattern]) => pattern.test(String(error.constraint ?? '')))?.[1];
-  } else if (typeof next !== 'string' || !next || SQLSTATE.test(next)) next = 'SESSION_AUTHORITY_UNAVAILABLE';
+  } else if (!PASS_CODES.has(next) && !PASS_PREFIX.test(next ?? '')) {
+    next = 'SESSION_AUTHORITY_UNAVAILABLE';
+    if (code !== 'SESSION_AUTHORITY_UNAVAILABLE') {
+      try {
+        alert({ event: 'IDENTITY_PORT_UNEXPECTED', sqlState: SQLSTATE.test(code ?? '') ? code : null,
+          constraint: typeof error?.constraint === 'string' ? error.constraint : null });
+      } catch { /* an alert never changes the answer */ }
+    }
+  }
   const translated = failure(next);
   if (field) translated.field = field;
   // The executor wraps work errors (cause = the module error): keep the module's retry hint.
@@ -448,18 +528,15 @@ async function contractError(error, permitElsewhere) {
 
 function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, signupPepper, commandOptions = {},
   derivePassword = hashPassword, staleMs, resetTtlMs = 15 * 60_000, verificationTtlMs = 24 * 60 * 60_000,
-  emailChangeTtlMs = 15 * 60_000, reauthTtlMs, alert = () => {}, now = Date.now }) {
+  emailChangeTtlMs = 15 * 60_000, reauthTtlMs, alert = () => {}, oauthFlows = null, providerRegistrationOpen = false }) {
   const keyring = normalizeSecretKeyring(keyringConfig);
   const store = createAccountStore({ pool, transactions, commandOptions });
   const sealed = createSealedCommand(transactions, commandOptions);
-  const read = async work => {
-    try {
-      return await work((sql, values) => pool.query(sql, values));
-    } catch (error) {
-      if (error?.code && !SQLSTATE.test(error.code)) throw error;
-      throw failure('SESSION_AUTHORITY_UNAVAILABLE');
-    }
-  };
+  const detached = (sql, values) => pool.query(sql, values);
+  // Reads leave through the same translation as commands.
+  const read = work => Promise.resolve().then(() => work(detached)).catch(error => contractError(error, undefined, alert));
+  // Expiries come from the PostgreSQL clock, like every check that later compares them.
+  const clock = () => read(() => store.now(null));
   const prepareDelivery = createDeliveryPreparer({ createId: () => `dlv_${randomUUID()}`,
     encrypt: (text, { aad }) => encryptSecretForStorage(text, { key: keyring.encryptKey,
       keyVersion: keyring.activeKeyVersion, aad }) });
@@ -560,7 +637,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
   // Each port call is one command: one deadline and at most 3 transactions, shared by the retries of P3/P4 (§3.2).
   // `seal` and `user` tell store.run which user carries the seal when the module's result does not name one.
   const guard = (actor, start, options) => inCommand({ timeoutMs: commandOptions.timeoutMs, ...options }, start)
-    .catch(error => contractError(error, () => permitElsewhere(actor)));
+    .catch(error => contractError(error, () => permitElsewhere(actor), alert));
   // A sealed account command on the actor's (or target's) user.
   const command = (userId, options, work, actor = null) => guard(actor, () => (async () => {
     if (typeof userId !== 'string' || !userId) throw failure('SESSION_INVALID');
@@ -579,7 +656,9 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
   const changeEvidence = (userId, requestId) => async (tx, value) => {
     const evidence = value?.evidence;
     if (evidence) {
-      return (await tx.query(`SELECT 1 FROM auth_email_changes WHERE user_id = $1 AND request_id = $2 AND token_hash = $3
+      // A saved rejection also needs this command's seal: two wrong codes at once must not count as one.
+      const sealed = await tx.query('SELECT 1 FROM users WHERE id = $1 AND identity_command_id = $2', [userId, tx.commandId]);
+      return sealed.rowCount === 1 && (await tx.query(`SELECT 1 FROM auth_email_changes WHERE user_id = $1 AND request_id = $2 AND token_hash = $3
         AND state = $4${'attempts' in evidence ? ' AND attempt_count = $5' : ''}`, [userId, evidence.requestId,
         evidence.tokenHash, evidence.state ?? 'CONFIRMED', ...('attempts' in evidence ? [evidence.attempts] : [])]))
         .rowCount === 1;
@@ -591,13 +670,32 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     return Array.isArray(value?.recovery_codes) && rows.length === value.recovery_codes.length &&
       rows.map(row => row.code_hash).join() === value.recovery_codes.map(sha256String).sort().join();
   };
-  function withFlow(method, { oauth, ...input } = {}, options) {
+  // One bridge per P5 claim; `target` is set only from a candidate that P5 then verifies against PostgreSQL.
+  const bridges = new WeakMap();
+  function bridgeFor(claim) {
+    if (!oauthFlows) throw failure('OAUTH_FLOW_INVALID');
+    let state = bridges.get(claim);
+    if (!state) {
+      state = { target: claim?.expected ? { userId: claim.expected.userId, subject: null } : null, verified: false };
+      state.bridge = createOAuthFlow({ flows: oauthFlows, claim, registrationOpen: providerRegistrationOpen,
+        user: () => state.target });
+      bridges.set(claim, state);
+    }
+    return state;
+  }
+  function providerCommand(claim, options, work) {
     return guard(null, async () => {
-      if (!oauth?.flow || typeof oauth.refresh !== 'function') throw failure('OAUTH_FLOW_INVALID');
-      commandBudget.getStore().oauth = oauth;
-      await oauth.refresh((sql, values) => pool.query(sql, values), input.candidate ?? null);
-      return providers[method]({ ...input, flow: oauth.flow });
+      const state = bridgeFor(claim);
+      commandBudget.getStore().oauth = state.bridge;
+      return work(state, state.bridge.flow);
     }, options);
+  }
+  async function verify(claim, state, { userId, generation, subject }) {
+    state.target = { userId, subject };
+    const evidence = await state.bridge.refresh(detached);
+    if (!oauthFlows.verified(claim, { userId, g: generation, providerSubject: subject, provisional: evidence.provisional },
+      evidence)) throw failure('OAUTH_FLOW_INVALID');
+    state.verified = true;
   }
   const newToken = prefix => `${prefix}_${randomBytes(32).toString('base64url')}`;
   const noticeOf = noticeId => noticeId ?? `ntc_${randomUUID()}`;
@@ -613,7 +711,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     const token = newToken(kind === 'password_reset' ? 'prt' : 'evt');
     const tokenHash = sha256String(token);
     const delivery = prepareMail({ kind, userId: candidate.userId, subjectRef: tokenHash, email: candidate.email, token,
-      expiresAt: new Date(now() + ttlMs) });
+      expiresAt: new Date(await clock() + ttlMs) });
     const result = await command(candidate.userId, {
       evidence: exists('SELECT 1 FROM account_tokens WHERE token_hash = $1', [tokenHash]),
     }, tx => accountAuth.requestToken(tx, { actor, userId: candidate.userId, email: candidate.email, kind, tokenHash, delivery,
@@ -662,15 +760,50 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       });
     },
     // Actor and target (§2.1): another session needs a live actor; a logout ends its own hash if it is still there.
-    revoke({ actor, target }) {
+    // A logout may name its installation: U → installation → session, and it unlinks only if it deleted the session
+    // associated with that installation (or one without any), so a repeated logout never undoes another sign-in.
+    revoke({ actor, target, installationId = null }) {
       return command(actor?.userId, {}, async tx => {
         if (!await auth.lockUser(tx, actor.userId)) throw failure('SESSION_INVALID');
         if (target !== actor.sessionHash) await auth.requireSession(tx, actor);
+        if (installationId !== null) {
+          if (target !== actor.sessionHash) throw failure('IDENTITY_INPUT_INVALID');
+          await lockInstallationRow(tx.query, installationId);
+        }
         const owned = await tx.query(`SELECT 1 FROM auth_sessions s JOIN users u ON u.id = s.user_id
           WHERE s.user_id = $1 AND s.session_key_hash = $2 AND ${LIVE_USER}`, [actor.userId, target]);
         if (owned.rowCount !== 1) return 0;
-        await accountAuth.endSession(tx, { userId: actor.userId, sessionHash: target, reason: 'session_revoke_one' });
+        const ended = await accountAuth.endSession(tx, { userId: actor.userId, sessionHash: target, reason: 'session_revoke_one' });
+        if (installationId !== null && ended && (ended.installation_id ?? installationId) === installationId) {
+          await unbindInstallation(tx.query, { installationId, userId: actor.userId });
+        }
         return 1;
+      }, actor);
+    },
+    // /auth/session: links the installation (free, own, or own reservation) to the actor's live session. Seal only:
+    // the session existed before, so it is no evidence of this command.
+    link({ actor, installationId, reservationToken = null }) {
+      return command(actor?.userId, {}, async tx => {
+        await lockActor(tx, actor);
+        await lockInstallationRow(tx.query, installationId);
+        await bindInstallation(tx.query, { installationId, userId: actor.userId, token: reservationToken });
+        const { rowCount } = await tx.query(`UPDATE auth_sessions SET installation_id = $3, last_seen_at = statement_timestamp()
+          WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()`,
+        [actor.userId, actor.sessionHash, installationId]);
+        if (rowCount !== 1) throw failure('SESSION_INVALID');
+        return true;
+      }, actor);
+    },
+    // /telegram/disconnect: unlinks the installation of the actor's own session. False if it was no longer linked.
+    unlink({ actor, installationId }) {
+      return command(actor?.userId, {}, async tx => {
+        await lockActor(tx, actor);
+        await lockInstallationRow(tx.query, installationId);
+        const { rows } = await tx.query(`SELECT installation_id FROM auth_sessions WHERE user_id = $1 AND session_key_hash = $2
+          AND expires_at > statement_timestamp() FOR NO KEY UPDATE`, [actor.userId, actor.sessionHash]);
+        if (rows.length !== 1) throw failure('SESSION_INVALID');
+        if (rows[0].installation_id !== installationId) throw failure('INSTALLATION_NOT_AUTHORIZED');
+        return unbindInstallation(tx.query, { installationId, userId: actor.userId });
       }, actor);
     },
     revokeAll({ actor }) {
@@ -716,13 +849,55 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         mfa_recovery_remaining: row.recovery_remaining } };
     }),
 
-    // OAuth methods take `oauth` (createOAuthFlow over a P5 claim), never a hand-made flow: every check of the flow
-    // compares the claim with evidence read in PostgreSQL by this command.
-    providerCandidate: input => withFlow('providerCandidate', input),
-    // §2.3: prepare and complete carry their user in the result (seal; complete also ev = session + association).
-    prepareProvider: input => withFlow('prepareProvider', input, { seal: true }),
-    completeProvider: input => withFlow('completeProvider', input, { seal: true }),
-    confirmProviderDelivery: input => withFlow('confirmProviderDelivery', input),
+    // OAuth takes the P5 claim of the injected engine (`oauthFlows`); every decision of P5 uses evidence read here.
+    // Order: providerCandidate (existing user → verified) → prepareProvider (new user → provisional → verified) →
+    // completeProvider (claimCompletion → effect with admit in beforeCommit → finish) → reservePoll (route) →
+    // confirmProviderDelivery (consume).
+    providerCandidate: ({ claim, raw } = {}) => providerCommand(claim, {}, async (state, flow) => {
+      await state.bridge.refresh(detached);
+      const candidate = await providers.providerCandidate({ provider: claim.provider, raw, flow });
+      if (candidate.userId !== null) await verify(claim, state, candidate);
+      return candidate;
+    }),
+    prepareProvider: ({ claim, candidate } = {}) => providerCommand(claim, { seal: true }, async (state, flow) => {
+      await state.bridge.refresh(detached);
+      const prepared = await providers.prepareProvider({ candidate, flow });
+      if (!state.verified) await verify(claim, state, prepared);
+      return prepared;
+    }),
+    // §2.3: seal on the user; ev = the new session with its installation (login), seal only when linking.
+    completeProvider: ({ claim, candidate, tokenExpiresAt = null } = {}) => providerCommand(claim,
+      { seal: true, sessionEvidence: claim?.purpose === 'login' }, async (state, flow) => {
+        if (!state.verified || state.target?.userId !== candidate?.userId || state.target?.subject !== candidate?.subject) {
+          throw failure('OAUTH_FLOW_INVALID');
+        }
+        await state.bridge.refresh(detached);
+        state.bridge.complete();
+        const token = claim.purpose === 'login' ? randomBytes(32).toString('base64url') : null;
+        let result;
+        try {
+          result = await providers.completeProvider({ candidate, flow, tokenExpiresAt,
+            ...(token ? { sessionHash: sha256String(token) } : {}) });
+        } catch (error) {
+          oauthFlows.finish(claim, { ok: false });
+          throw error;
+        }
+        if (!oauthFlows.finish(claim, { ok: true, g: result.generation, sessionHash: result.sessionHash,
+          ...(token ? { sessionToken: token } : {}) })) throw failure('OAUTH_FLOW_INVALID');
+        return result;
+      }),
+    // FINAL delivery writes nothing: U FOR SHARE, the installation, fresh reads, then consume before the COMMIT.
+    confirmProviderDelivery: ({ ticket } = {}) => guard(null, async () => {
+      if (!oauthFlows || typeof ticket?.flowId !== 'string' || typeof ticket.userId !== 'string') {
+        throw failure('OAUTH_FLOW_INVALID');
+      }
+      return transactions.run(async tx => {
+        await tx.query('SELECT id FROM users WHERE id = $1 FOR SHARE', [ticket.userId]);
+        await lockInstallationRow(tx.query, ticket.installationId);
+        const evidence = await readDeliveryEvidence(tx.query, ticket);
+        return oauthFlows.consume(ticket, evidence);
+      }, { ...commandOptions, maxAttempts: 1 });
+    }),
     disconnectProvider: ({ provider, actor, receiptId }) => guard(actor, () => providers.disconnect({ provider, actor,
       receiptId: noticeOf(receiptId) }), { seal: true, user: actor?.userId }),
     permitProviderLink: ({ actor, epoch }) => command(actor?.userId, {},
@@ -753,7 +928,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       const requestId = `emc_${randomUUID()}`;
       const token = newToken('ecc');
       const delivery = prepareMail({ kind: 'email_change_confirmation', userId: actor.userId, subjectRef: requestId,
-        email: next, token, expiresAt: new Date(now() + emailChangeTtlMs) });
+        email: next, token, expiresAt: new Date(await clock() + emailChangeTtlMs) });
       return command(actor.userId, { evidence: changeEvidence(actor.userId, requestId) },
         tx => accountAuth.startEmailChange(tx, { actor, oldEmail: current.email ? normalizeEmail(current.email) : null,
           newEmail: next, requestId, tokenHash: sha256String(token), delivery }), actor);
@@ -763,14 +938,14 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       const requestId = `emc_${randomUUID()}`;
       const token = newToken('ecc');
       const delivery = prepareMail({ kind: 'email_change_confirmation', userId: actor.userId, subjectRef: requestId,
-        email: prior.new_email, token, expiresAt: new Date(now() + emailChangeTtlMs) });
+        email: prior.new_email, token, expiresAt: new Date(await clock() + emailChangeTtlMs) });
       return settle(await command(actor.userId, { evidence: changeEvidence(actor.userId, requestId) },
         tx => accountAuth.resendEmailChange(tx, { actor, prior, requestId, tokenHash: sha256String(token), delivery }), actor));
     },
     async confirmEmailChange({ actor, token }) {
       const prior = await pendingChange(actor);
       const oldEmailNotice = prior.old_email ? prepareMail({ kind: 'email_changed_notice', userId: actor.userId,
-        subjectRef: prior.request_id, email: prior.old_email, expiresAt: new Date(now() + NOTICE_TTL_MS) }) : null;
+        subjectRef: prior.request_id, email: prior.old_email, now: await clock() }) : null;
       return settle(await command(actor.userId, { evidence: changeEvidence(actor.userId, prior.request_id) },
         tx => accountAuth.confirmEmailChange(tx, { actor, prior,
           tokenHash: sha256String(pgText(token, { max: 512, field: 'token' })), oldEmailNotice }), actor));
@@ -793,10 +968,8 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       tx => mfa.disableMfa(tx, { actor, proof, noticeId: noticeOf(noticeId) }), actor),
     regenerateRecovery: ({ actor, noticeId }) => command(actor?.userId, { evidence: codesEvidence(actor?.userId) },
       tx => mfa.regenerateRecovery(tx, { actor, noticeId: noticeOf(noticeId) }), actor),
-    notices: actor => guard(actor, () => transactions.run(async tx => {
-      await lockActor(tx, actor);
-      return auth.listNotices(tx, actor);
-    }, commandOptions)),
+    // A read: the live session in the same statement order as listNotices, without U.
+    notices: actor => read(query => auth.listNotices({ query }, actor)),
     exportAccount: ({ actor, receiptId }) => command(actor?.userId, {
       evidence: exists('SELECT 1 FROM account_notices WHERE id = $1 AND user_id = $2', [receiptId, actor?.userId]),
     }, tx => accountAuth.exportAccount(tx, { actor, receiptId }), actor),
@@ -833,10 +1006,10 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
   return { sessions, accounts };
 }
 
-// P5 reads its start authority here: the exact autocommit snapshot and the epoch, before any flow exists.
-function readOAuthStart(pool, epoch) {
-  return auth.oauthSnapshot((sql, values) => pool.query(sql, values), epoch);
+// P5's readStart: the epoch (checked as the live guard holder) and the exact autocommit snapshot, before any flow exists.
+function createOAuthStart(pool, epoch) {
+  return async () => ({ epoch, snapshot: await auth.oauthSnapshot((sql, values) => pool.query(sql, values), epoch) });
 }
 
 module.exports = { CONTRACT_CODES, MAX_COMMAND_ATTEMPTS, contractError, createAccountStore, createOAuthFlow,
-  createPostgresAccounts, inCommand, readFlowEvidence, readOAuthStart };
+  createOAuthStart, createPostgresAccounts, inCommand, readDeliveryEvidence, readFlowEvidence };

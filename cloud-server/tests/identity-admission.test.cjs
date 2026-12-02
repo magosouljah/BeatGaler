@@ -179,13 +179,17 @@ test('a signup admission renews reservation and concession of exactly its UUID',
 test('a provider admission needs its provisional, its reservation token and the epoch', async () => {
   const admission = { kind: 'provider', provisionalId: `oauth:google:${HASH}`, installationId: 'inst-1',
     token: 'oauth:flow-1', authorityEpoch: EPOCH };
-  const rules = (held, provisional = 1) => scripted([
+  const rules = (held, provisional = 1, valid = true) => scripted([
     [/provisional_id = \$2/, () => ({ rowCount: provisional })],
     [/AS until/, () => ({ rows: [{ until: new Date() }] })],
     [/WITH renewed/, () => ({ rows: [{ held }] })],
-    [/AS valid/, () => ({ rows: [{ valid: true }] })],
+    [/AS valid/, () => ({ rows: [{ valid }] })],
   ]);
   assert.deepEqual(await admitBegin(rules(true).tx, { userId: 'u1', admission }), { kind: 'provider' });
+  // §1.5: a stale epoch is rejected before the first write (the reservation is not renewed).
+  const stale = rules(true, 1, false);
+  await assert.rejects(admitBegin(stale.tx, { userId: 'u1', admission }), { code: 'OAUTH_EPOCH_INVALID' });
+  assert.equal(stale.saw(/WITH renewed/), false);
   await assert.rejects(admitBegin(rules(false).tx, { userId: 'u1', admission }), { code: 'OAUTH_INSTALLATION_INVALID' });
   await assert.rejects(admitBegin(rules(true, 0).tx, { userId: 'u1', admission }), { code: 'IDENTITY_PROOF_INVALID' });
 });

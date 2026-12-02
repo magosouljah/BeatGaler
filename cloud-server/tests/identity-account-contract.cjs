@@ -15,7 +15,7 @@ const { after, before, describe, test } = require('node:test');
 const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { sha256String } = require('../auth-helpers');
 
-const SESSION_PORT_METHODS = Object.freeze(['resolve', 'issue', 'revoke', 'revokeAll', 'list']);
+const SESSION_PORT_METHODS = Object.freeze(['resolve', 'issue', 'revoke', 'revokeAll', 'list', 'link', 'unlink']);
 const ACCOUNT_PORT_METHODS = Object.freeze([
   'loginCandidate', 'profile', 'providerCandidate', 'prepareProvider', 'permitProviderLink', 'completeProvider',
   'disconnectProvider', 'changePassword', 'requestReset', 'resetPassword', 'requestVerification', 'verifyEmail',
@@ -31,9 +31,12 @@ const MEMORY_PENDING = Object.freeze(['providerCandidate', 'prepareProvider', 'c
   'finishSignup', 'failSignup', 'permitProviderLink', 'requestReset', 'resetPassword', 'requestVerification', 'verifyEmail',
   'startEmailChange', 'resendEmailChange', 'confirmEmailChange', 'setupMfa', 'inspectMfa', 'enableMfa', 'disableMfa',
   'regenerateRecovery', 'claimDelivery', 'completeDelivery', 'cleanup']);
-// PostgreSQL: a provider login needs a P5 claim (H4 and the provider exchange of the route); P10 joins them.
-const POSTGRES_PENDING = Object.freeze(['providerCandidate', 'prepareProvider', 'completeProvider',
-  'confirmProviderDelivery']);
+// PostgreSQL runs every method: OAuth with the real P5 engine (injected H4 and start authority) and the real modules.
+const POSTGRES_PENDING = Object.freeze([]);
+// What a fixture may lack: cases that need it are skipped with that reason.
+// reservations: seed.reservation · oauth: `oauth` (the P5 engine of the port) · lostCommit: loseNextCommit(applied) and
+// emailChangeAttempts(userId) · sql: signupFailures(signupId), installationOwner(id).
+const FIXTURE_FEATURES = Object.freeze(['reservations', 'oauth', 'lostCommit', 'sql']);
 
 const password = label => ({ hash: sha256String(`hash:${label}`).repeat(2), salt: sha256String(`salt:${label}`).slice(0, 32),
   algorithm: 'scrypt-v1' });
@@ -66,7 +69,7 @@ async function permit(port, actor) {
 
 // Each case lists the port methods it exercises; the surface case checks that every method is either covered or PENDING.
 const CASES = [];
-const covers = (methods, name, body) => CASES.push({ methods, name, body });
+const covers = (methods, name, body, needs = []) => CASES.push({ methods, name, body, needs });
 
 covers(['issue', 'resolve', 'list', 'loginCandidate', 'profile'], 'a password proof issues a live session with its installation and vault', async f => {
   const { userId, email } = await account(f, 'issuer');
@@ -184,7 +187,7 @@ covers(['changePassword'], 'a rejected command changes nothing', async f => {
   await f.port.accounts.changePassword({ actor: peerActor, proof: peerActor.proof, email: peer.email,
     password: password('peer-2'), replacementHash: freshHash(), noticeId: taken });
   await assert.rejects(f.port.accounts.changePassword({ actor, proof: actor.proof, email, password: password('never'),
-    replacementHash: freshHash(), noticeId: taken }));
+    replacementHash: freshHash(), noticeId: taken }), code('IDENTITY_CONFLICT'));
   assert.ok(await f.port.sessions.resolve(actor.sessionHash));
   assert.equal((await f.port.accounts.loginCandidate(email)).hash, password('rejected').hash);
   assert.ok(await f.port.sessions.issue({ userId: actor.userId, proof: actor.proof }), 'G did not move');
@@ -323,6 +326,7 @@ covers(['startEmailChange', 'resendEmailChange', 'confirmEmailChange'], 'an emai
     error => error?.code === 'EMAIL_CHANGE_RESEND_COOLDOWN' && error.retryAfterMs > 0);
   const secret = await mail(f.port, 'email_change_confirmation');
   assert.equal(secret.email, newEmail);
+  await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: `${secret.token}x` }), code('EMAIL_CHANGE_INVALID'));
   const confirmed = await f.port.accounts.confirmEmailChange({ actor, token: secret.token });
   assert.equal(confirmed.email, newEmail);
   for (const hash of [actor.sessionHash, other.sessionHash]) assert.equal(await f.port.sessions.resolve(hash), null);
@@ -386,14 +390,20 @@ covers(['cleanup'], 'cleanup removes expired tokens and keeps live ones', async 
 
 covers(['register', 'signupGate', 'verifySignup', 'resendSignup', 'signupStatus', 'claimSignup', 'finishSignup', 'failSignup'], 'a signup verifies by code, activates once and a late failure changes nothing', async f => {
   const email = `signup-${randomBytes(4).toString('hex')}@example.test`;
+  const installationId = id('install-signup');
   const registered = await f.port.accounts.register({ email, usernameBase: 'newcomer', password: 'long-enough-1',
-    mailAllowed: true });
+    installationId, mailAllowed: true });
   assert.equal(registered.created, true);
   const input = { signupId: registered.signup_id, continuation: registered.continuation };
   assert.equal((await f.port.accounts.signupGate(email)).blocked, true);
   const secret = await mail(f.port, 'signup_verification');
   assert.equal(secret.email, email);
-  await assert.rejects(f.port.accounts.resendSignup(input), error => typeof error?.code === 'string', 'cooldown');
+  await assert.rejects(f.port.accounts.resendSignup(input),
+    error => error?.code === 'SIGNUP_RESEND_COOLDOWN' && error.retryAfterMs > 0, 'cooldown');
+  // A wrong code is a saved rejection: it counts once and the right code still works.
+  const wrong = secret.manual_code.slice(0, 5) + String((Number(secret.manual_code.at(-1)) + 1) % 10);
+  await assert.rejects(f.port.accounts.verifySignup({ ...input, challenge: wrong }), code('SIGNUP_CHALLENGE_INVALID'));
+  assert.equal(await f.signupFailures(input.signupId), 1);
   await f.port.accounts.verifySignup({ ...input, challenge: secret.manual_code });
   const activationId = randomUUID();
   const claimed = await f.port.accounts.claimSignup({ ...input, activationId });
@@ -413,13 +423,251 @@ covers(['register', 'signupGate', 'verifySignup', 'resendSignup', 'signupStatus'
   assert.equal((await f.port.accounts.signupStatus(input)).status, 'ACTIVE');
   assert.ok(await f.port.sessions.resolve(sessionHash));
   assert.equal((await f.port.accounts.signupGate(email)).blocked, false);
-  await assert.rejects(f.port.accounts.failSignup({ signupId: input.signupId, activationId, kind: 'retry' }));
+  assert.equal(await f.installationOwner(installationId), claimed.userId, 'the reservation became the link');
+  await assert.rejects(f.port.accounts.failSignup({ signupId: input.signupId, activationId, kind: 'retry' }),
+    code('SIGNUP_CONCESSION_LOST'));
   assert.equal((await f.port.accounts.signupStatus(input)).status, 'ACTIVE');
+}, ['sql']);
+
+covers(['register', 'verifySignup', 'claimSignup'], 'a signup never takes over a live reservation of another token (§4.2)', async f => {
+  const email = `busy-${randomBytes(4).toString('hex')}@example.test`;
+  const installationId = id('install-busy');
+  const registered = await f.port.accounts.register({ email, usernameBase: 'busy', password: 'long-enough-1',
+    installationId, mailAllowed: true });
+  const input = { signupId: registered.signup_id, continuation: registered.continuation };
+  const secret = await mail(f.port, 'signup_verification');
+  await f.port.accounts.verifySignup({ ...input, challenge: secret.manual_code });
+  await f.seed.reservation(installationId, 'oauth:another-flow');
+  await assert.rejects(f.port.accounts.claimSignup({ ...input, activationId: randomUUID() }), code('INSTALLATION_CLAIM_BUSY'));
+  assert.equal(await f.installationOwner(installationId), null);
+}, ['reservations', 'sql']);
+
+covers(['link', 'unlink', 'revoke', 'resolve'], 'link and unlink the actor installation; a logout frees it once and never undoes another sign-in', async f => {
+  const { email } = await account(f, 'linkage');
+  const actor = await signIn(f.port, email);
+  const installationId = id('install-link');
+  assert.equal(await f.port.sessions.link({ actor, installationId }), true);
+  const linked = await f.port.sessions.resolve(actor.sessionHash);
+  assert.equal(linked.installation_id, installationId);
+  assert.ok(linked.installation_linked_at);
+  assert.equal(await f.port.sessions.unlink({ actor, installationId }), true);
+  assert.equal((await f.port.sessions.resolve(actor.sessionHash)).installation_linked_at, null);
+  assert.equal(await f.port.sessions.unlink({ actor, installationId }), false, 'no longer linked');
+  await assert.rejects(f.port.sessions.unlink({ actor, installationId: id('install-other') }),
+    code('INSTALLATION_NOT_AUTHORIZED'));
+  assert.equal(await f.port.sessions.link({ actor, installationId }), true);
+  const stranger = await signIn(f.port, (await account(f, 'linkage-b')).email);
+  await assert.rejects(f.port.sessions.link({ actor: stranger, installationId }), code('INSTALLATION_CONFLICT'));
+  // §2.1: the logout ends the session and frees its installation; the next account can link it.
+  assert.equal(await f.port.sessions.revoke({ actor, target: actor.sessionHash, installationId }), 1);
+  assert.equal(await f.port.sessions.link({ actor: stranger, installationId }), true);
+  // A repeated logout deletes nothing, so it does not undo the stranger's link.
+  assert.equal(await f.port.sessions.revoke({ actor, target: actor.sessionHash, installationId }), 0);
+  assert.ok((await f.port.sessions.resolve(stranger.sessionHash)).installation_linked_at);
+  await assert.rejects(f.port.sessions.revoke({ actor: stranger, target: actor.sessionHash, installationId }),
+    code('IDENTITY_INPUT_INVALID'));
 });
+
+covers(['issue'], 'a login turns only its own live reservation into the link (§2.1, §4.2)', async f => {
+  const { userId, email } = await account(f, 'reserved');
+  const actor = await signIn(f.port, email);
+  const installationId = id('install-reserved');
+  await f.seed.reservation(installationId, 'login:tok-a');
+  await assert.rejects(f.port.sessions.issue({ userId, proof: actor.proof, installationId }), code('INSTALLATION_CLAIM_BUSY'));
+  await assert.rejects(f.port.sessions.issue({ userId, proof: actor.proof, installationId, reservationToken: 'login:tok-b' }),
+    code('INSTALLATION_RESERVATION_LOST'));
+  const token = await f.port.sessions.issue({ userId, proof: actor.proof, installationId, reservationToken: 'login:tok-a' });
+  assert.ok((await f.port.sessions.resolve(hashOf(token))).installation_linked_at);
+}, ['reservations']);
+
+covers(['issue', 'enableMfa'], 'a recovery code signs in once', async f => {
+  const { userId, email } = await account(f, 'recovery');
+  const actor = await signIn(f.port, email);
+  const setup = await f.port.accounts.setupMfa(actor);
+  const { recovery_codes: codes } = await f.port.accounts.enableMfa({ actor, code: totp(setup.secret) });
+  const { generation } = await f.port.accounts.loginCandidate(email);
+  const proof = { kind: 'password', userId, generation, recoveryHash: sha256String(codes[0]) };
+  assert.ok(await f.port.sessions.issue({ userId, proof }));
+  await assert.rejects(f.port.sessions.issue({ userId, proof }), code('ACCOUNT_PROOF_STALE'), 'spent');
+  const remaining = (await f.port.accounts.profile(actor)).status.mfa_recovery_remaining;
+  assert.equal(remaining, codes.length - 1);
+});
+
+covers(['disconnectProvider'], 'disconnecting X gives the account a temporary name when the handle came from X', async f => {
+  const handle = `xh${randomBytes(4).toString('hex')}`;
+  const { userId, email } = await account(f, 'xuser', { exactName: handle, usernameSource: 'x' });
+  await f.seed.provider(userId, 'x', `xsub-${randomBytes(4).toString('hex')}`);
+  const actor = await signIn(f.port, email);
+  await f.port.accounts.disconnectProvider({ provider: 'x', actor: await permit(f.port, actor) });
+  const { user } = await f.port.accounts.profile(actor);
+  assert.equal(user.providers.x, undefined);
+  assert.match(user.username, new RegExp(`^${handle}#[0-9]{4}$`));
+  assert.equal(user.usernameSource, 'beatgaler');
+  assert.ok(await f.port.sessions.resolve(actor.sessionHash));
+});
+
+// ---- OAuth with the real P5 engine (oauth-flows), an injected H4 and the start authority of PostgreSQL. ----
+
+async function oauthStart(f, purpose, { installationId = id('install-oauth'), actor = null } = {}) {
+  const bound = actor ? { userId: actor.userId, g: (await f.port.accounts.loginCandidate(actor.email)).generation,
+    sessionHash: actor.sessionHash } : {};
+  const started = await f.oauth.start({ provider: 'google', purpose, installationId, ...bound });
+  const claim = f.oauth.claimCallback({ state: started.state, provider: 'google', proof: started.cookie });
+  assert.ok(claim, 'the callback claims the flow');
+  return { ...started, claim, installationId };
+}
+
+async function deliver(f, flow, sessionHash) {
+  const reserved = f.oauth.reservePoll({ flowId: flow.flowId, installationId: flow.installationId, sessionHash,
+    proof: flow.cookie });
+  assert.equal(reserved.status, 'reserved');
+  return f.port.accounts.confirmProviderDelivery({ ticket: reserved.ticket });
+}
+
+covers(['providerCandidate', 'completeProvider', 'confirmProviderDelivery'], 'Google login of an existing account: admitted before COMMIT, delivered once by consume', async f => {
+  const { userId, email } = await account(f, 'glogin');
+  const subject = id('gsub');
+  await f.seed.provider(userId, 'google', subject);
+  const flow = await oauthStart(f, 'login');
+  await f.seed.reservation(flow.installationId, `oauth:${flow.flowId}`);
+  const raw = { sub: subject, email, email_verified: true, name: 'Google Login' };
+  const candidate = await f.port.accounts.providerCandidate({ claim: flow.claim, raw });
+  assert.equal(candidate.userId, userId);
+  const result = await f.port.accounts.completeProvider({ claim: flow.claim, candidate });
+  assert.equal(result.userId, userId);
+  await assert.rejects(f.port.accounts.completeProvider({ claim: flow.claim, candidate }), code('OAUTH_FLOW_INVALID'),
+    'one completion per claim');
+  const delivered = await deliver(f, flow);
+  assert.equal(delivered.status, 'final');
+  const row = await f.port.sessions.resolve(hashOf(delivered.sessionToken));
+  assert.equal(row.user_id, userId);
+  assert.equal(row.installation_id, flow.installationId);
+  assert.ok(row.installation_linked_at);
+  assert.equal(f.oauth.reservePoll({ flowId: flow.flowId, installationId: flow.installationId, proof: flow.cookie })
+    .status, 'pending', 'the result is consumed');
+}, ['oauth']);
+
+covers(['providerCandidate', 'prepareProvider', 'completeProvider', 'confirmProviderDelivery'], 'Google login of a new account: provisional, its vault under the provider admission, then the account', async f => {
+  const subject = id('gnew');
+  const email = `${subject}@example.test`;
+  const flow = await oauthStart(f, 'login');
+  await f.seed.reservation(flow.installationId, `oauth:${flow.flowId}`);
+  const raw = { sub: subject, email, email_verified: true, name: 'New Person' };
+  const candidate = await f.port.accounts.providerCandidate({ claim: flow.claim, raw });
+  assert.equal(candidate.userId, null);
+  const prepared = await f.port.accounts.prepareProvider({ claim: flow.claim, candidate });
+  assert.ok(prepared.userId);
+  const attemptId = randomUUID();
+  const admission = { kind: 'provider', provisionalId: prepared.provisionalId, installationId: flow.installationId,
+    token: `oauth:${flow.flowId}`, authorityEpoch: f.epoch };
+  assert.equal((await f.vaults.begin({ userId: prepared.userId, attemptId, limit: 1_000, admission })).status, 'create');
+  assert.equal((await f.vaults.assign({ userId: prepared.userId, chatId: `-100${Date.now()}`, title: 'Vault oauth',
+    attemptId })).status, 'assigned');
+  const result = await f.port.accounts.completeProvider({ claim: flow.claim, candidate: prepared });
+  assert.equal(result.userId, prepared.userId);
+  assert.equal(result.generation, String(BigInt(prepared.generation) + 1n), 'the provisional bumps once');
+  const delivered = await deliver(f, flow);
+  const row = await f.port.sessions.resolve(hashOf(delivered.sessionToken));
+  assert.equal(row.user_id, prepared.userId);
+  const actor = { userId: prepared.userId, sessionHash: hashOf(delivered.sessionToken) };
+  assert.equal((await f.port.accounts.profile(actor)).user.providers.google.id, subject);
+}, ['oauth']);
+
+covers(['providerCandidate', 'completeProvider', 'confirmProviderDelivery'], 'linking Google keeps the actor session and its installation', async f => {
+  const { userId, email } = await account(f, 'glink');
+  const actor = { ...(await signIn(f.port, email)), email };
+  const installationId = id('install-glink');
+  await f.seed.installation(userId, installationId);
+  const flow = await oauthStart(f, 'link', { installationId, actor });
+  const subject = id('glinked');
+  const candidate = await f.port.accounts.providerCandidate({ claim: flow.claim,
+    raw: { sub: subject, email, email_verified: true, name: 'Linker' } });
+  assert.equal(candidate.userId, userId);
+  const result = await f.port.accounts.completeProvider({ claim: flow.claim, candidate });
+  assert.equal(result.sessionHash, actor.sessionHash);
+  const delivered = await deliver(f, flow, actor.sessionHash);
+  assert.deepEqual(delivered, { status: 'final', ok: true, installationId });
+  assert.equal((await f.port.accounts.profile(actor)).user.providers.google.id, subject);
+  assert.equal((await f.port.sessions.resolve(actor.sessionHash)).installation_id, installationId);
+}, ['oauth']);
+
+// ---- Lost COMMIT acknowledgements (§2): ev or seal decide; nothing applied stays indeterminate. ----
+
+covers(['issue', 'changePassword', 'requestReset', 'resetPassword', 'issueReauth', 'exportAccount', 'startEmailChange',
+  'confirmEmailChange', 'enableMfa', 'regenerateRecovery', 'deleteAccount', 'link', 'revoke'], 'a lost COMMIT acknowledgement is decided by ev or the seal', async f => {
+  const { userId, email } = await account(f, 'witness');
+  const actor = await signIn(f.port, email);
+  const other = await signIn(f.port, email);
+  // revoke: a logout is sealed; not applied stays indeterminate and the session lives.
+  f.loseNextCommit(false);
+  await assert.rejects(f.port.sessions.revoke({ actor: other, target: other.sessionHash }),
+    code('IDENTITY_COMMIT_INDETERMINATE'));
+  assert.ok(await f.port.sessions.resolve(other.sessionHash));
+  f.loseNextCommit(true);
+  assert.equal(await f.port.sessions.revoke({ actor: other, target: other.sessionHash }), 1);
+  // issue: ev = the new session.
+  f.loseNextCommit(true);
+  const token = await f.port.sessions.issue({ userId, proof: actor.proof });
+  assert.ok(await f.port.sessions.resolve(hashOf(token)));
+  const sessions = (await f.port.sessions.list(userId)).length;
+  f.loseNextCommit(false);
+  await assert.rejects(f.port.sessions.issue({ userId, proof: actor.proof }), code('IDENTITY_COMMIT_INDETERMINATE'));
+  assert.equal((await f.port.sessions.list(userId)).length, sessions, 'not applied');
+  // link: the session existed before, so only the seal can say it was applied.
+  f.loseNextCommit(false);
+  await assert.rejects(f.port.sessions.link({ actor, installationId: id('install-w') }), code('IDENTITY_COMMIT_INDETERMINATE'));
+  f.loseNextCommit(true);
+  assert.equal(await f.port.sessions.link({ actor, installationId: id('install-w') }), true);
+  // Email change: start (ev = the request), a wrong token (saved rejection: ev + seal), then the confirmation.
+  const newEmail = `w-${randomBytes(4).toString('hex')}@example.test`;
+  // issueReauth: ev = the permit row.
+  f.loseNextCommit(true);
+  const granted = await permit(f.port, actor);
+  f.loseNextCommit(true);
+  assert.equal((await f.port.accounts.startEmailChange({ actor: granted, newEmail })).pending, true);
+  const secret = await mail(f.port, 'email_change_confirmation');
+  f.loseNextCommit(true);
+  await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: 'ecc_wrong' }), code('EMAIL_CHANGE_INVALID'));
+  f.loseNextCommit(false);
+  await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: 'ecc_wrong' }), code('IDENTITY_COMMIT_INDETERMINATE'));
+  assert.equal(await f.emailChangeAttempts(userId), 1, 'the unapplied rejection did not count');
+  f.loseNextCommit(true);
+  assert.equal((await f.port.accounts.confirmEmailChange({ actor, token: secret.token })).email, newEmail);
+  // Reset: ev = the token row, then the new password.
+  f.loseNextCommit(true);
+  assert.deepEqual(await f.port.accounts.requestReset({ email: newEmail }), { queued: true });
+  const reset = await mail(f.port, 'password_reset');
+  f.loseNextCommit(true);
+  await f.port.accounts.resetPassword({ token: reset.token, password: password('witness-2') });
+  const fresh = await signIn(f.port, newEmail);
+  // changePassword: ev = the replacement session.
+  const replacementHash = freshHash();
+  f.loseNextCommit(true);
+  assert.equal((await f.port.accounts.changePassword({ actor: fresh, proof: fresh.proof, email: newEmail,
+    password: password('witness-3'), replacementHash, noticeId: id('notice') })).sessionHash, replacementHash);
+  const current = { userId, sessionHash: replacementHash };
+  // MFA: ev = exactly the recovery codes this command returned.
+  const setup = await f.port.accounts.setupMfa(current);
+  f.loseNextCommit(true);
+  assert.ok((await f.port.accounts.enableMfa({ actor: current, code: totp(setup.secret) })).recovery_codes.length);
+  const regenerating = await permit(f.port, current);
+  f.loseNextCommit(true);
+  assert.ok((await f.port.accounts.regenerateRecovery({ actor: regenerating })).recovery_codes.length);
+  // Export and delete: ev = the receipt.
+  const exporting = await permit(f.port, current);
+  const receiptId = id('receipt');
+  f.loseNextCommit(true);
+  assert.equal((await f.port.accounts.exportAccount({ actor: exporting, receiptId })).receipt_id, receiptId);
+  const deleting = await permit(f.port, current);
+  f.loseNextCommit(true);
+  const deleted = await f.port.accounts.deleteAccount({ actor: deleting, receiptId: id('receipt'), retentionDays: 30 });
+  assert.equal(deleted.receipt.retention_days, 30);
+}, ['lostCommit']);
+
 
 // `pending`: the methods this adapter leaves without cases; their cases are skipped and named. `setup`/`teardown` wrap
 // the file (PostgreSQL creates and drops its own database); `create` gives one fixture per case.
-function defineAccountContract({ name, create, pending = [], setup = null, teardown = null }) {
+function defineAccountContract({ name, create, pending = [], features = [], setup = null, teardown = null }) {
   describe(`sessions.accounts contract · ${name}`, () => {
     if (setup) before(setup);
     if (teardown) after(teardown);
@@ -435,15 +683,21 @@ function defineAccountContract({ name, create, pending = [], setup = null, teard
         for (const method of [...SESSION_PORT_METHODS, ...ACCOUNT_PORT_METHODS]) {
           assert.ok(covered.has(method) || pending.includes(method), `${method}: no case and not PENDING`);
         }
-        for (const method of pending) assert.ok(ACCOUNT_PORT_METHODS.includes(method), `pending ${method}`);
+        for (const method of pending) {
+          assert.ok([...SESSION_PORT_METHODS, ...ACCOUNT_PORT_METHODS].includes(method), `pending ${method}`);
+        }
+        for (const feature of features) assert.ok(FIXTURE_FEATURES.includes(feature), `feature ${feature}`);
         assert.equal(typeof f.locks, 'boolean');
       } finally {
         await f.close?.();
       }
     });
-    for (const { name: caseName, methods, body } of CASES) {
+    for (const { name: caseName, methods, body, needs } of CASES) {
       const skipped = methods.filter(method => pending.includes(method));
-      test(caseName, { skip: skipped.length ? `PENDING in ${name}: ${skipped.join(', ')}` : false }, async () => {
+      const missing = needs.filter(feature => !features.includes(feature));
+      const skip = skipped.length ? `PENDING in ${name}: ${skipped.join(', ')}`
+        : missing.length ? `${name} fixture lacks: ${missing.join(', ')}` : false;
+      test(caseName, { skip }, async () => {
         const f = await create();
         try {
           await body(f);
@@ -455,4 +709,5 @@ function defineAccountContract({ name, create, pending = [], setup = null, teard
   });
 }
 
-module.exports = { ACCOUNT_PORT_METHODS, MEMORY_PENDING, POSTGRES_PENDING, SESSION_PORT_METHODS, defineAccountContract };
+module.exports = { ACCOUNT_PORT_METHODS, FIXTURE_FEATURES, MEMORY_PENDING, POSTGRES_PENDING, SESSION_PORT_METHODS,
+  defineAccountContract };

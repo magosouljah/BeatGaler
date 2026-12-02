@@ -139,9 +139,10 @@ async function admitBegin(tx, { userId, admission, leaseMs = MIN_LEASE_MS }) {
   if (admission.kind === 'provider') {
     await requireProvisional(tx, userId, admission.provisionalId);
     await lockReservation(tx, admission.installationId);
+    // §1.5: the epoch is checked before the first write.
+    await requireOAuthEpoch(tx.query, admission.authorityEpoch);
     await renewReservation(tx, { installationId: admission.installationId, userId, token: admission.token,
       until: await leaseUntil(tx, lease), code: 'OAUTH_INSTALLATION_INVALID' });
-    await requireOAuthEpoch(tx.query, admission.authorityEpoch);
     return { kind: 'provider' };
   }
   const { signupId, activationId } = admission;

@@ -126,12 +126,31 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
       return token;
     }),
     // A logout (target = the actor's own hash) does not need the session to be alive: it ends it if present.
-    revoke: ({ actor, target }) => command(s => {
+    // With an installation, it unlinks only if the deleted session was associated with it (or with none).
+    revoke: ({ actor, target, installationId = null }) => command(s => {
       if (target !== actor.sessionHash) requireSession(s, actor);
       else if (!live(s, actor.userId)) return 0;
+      if (installationId !== null && target !== actor.sessionHash) throw failure('IDENTITY_INPUT_INVALID');
       if (s.sessions.get(target)?.userId !== actor.userId) return 0;
-      endSession(s, { userId: actor.userId, sessionHash: target, reason: 'session_revoke_one' });
+      const ended = endSession(s, { userId: actor.userId, sessionHash: target, reason: 'session_revoke_one' });
+      if (installationId !== null && (ended.installationId ?? installationId) === installationId &&
+          s.installations.get(installationId)?.userId === actor.userId) s.installations.delete(installationId);
       return 1;
+    }),
+    link: ({ actor, installationId }) => command(s => {
+      requireSession(s, actor);
+      const owner = s.installations.get(installationId)?.userId;
+      if (owner && owner !== actor.userId) throw failure('INSTALLATION_CONFLICT');
+      s.installations.set(installationId, { userId: actor.userId, linkedAt: now() });
+      s.sessions.get(actor.sessionHash).installationId = installationId;
+      return true;
+    }),
+    unlink: ({ actor, installationId }) => command(s => {
+      requireSession(s, actor);
+      if (s.sessions.get(actor.sessionHash).installationId !== installationId) throw failure('INSTALLATION_NOT_AUTHORIZED');
+      if (s.installations.get(installationId)?.userId !== actor.userId) return false;
+      s.installations.delete(installationId);
+      return true;
     }),
     revokeAll: ({ actor }) => command(s => {
       requireSession(s, actor);
