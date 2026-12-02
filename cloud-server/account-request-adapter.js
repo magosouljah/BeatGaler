@@ -24,4 +24,26 @@ function asyncRoute(handler) {
   };
 }
 
-module.exports = { asyncRoute };
+// Each route supplies selectors and decoders for its already-decoded inputs.
+// Publish all validated data together so a failing field cannot leave partial input.
+function validationPhase(fields, reject) {
+  return asyncRoute((req, res, next) => {
+    const validated = {};
+    try {
+      for (const [name, { read, decode }] of Object.entries(fields)) {
+        Object.defineProperty(validated, name, { value: decode(read(req)), enumerable: true });
+      }
+    } catch (error) {
+      if (error?.code !== 'IDENTITY_INPUT_INVALID') throw error;
+      return reject(req, res, error);
+    }
+    req.accountInput = Object.freeze({ ...req.accountInput, ...validated });
+    return next();
+  });
+}
+
+function createAccountRequestAdapter({ early, body, reject }) {
+  return { phaseA: validationPhase(early, reject), phaseB: validationPhase(body, reject) };
+}
+
+module.exports = { asyncRoute, createAccountRequestAdapter };

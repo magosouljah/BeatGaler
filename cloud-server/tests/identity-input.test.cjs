@@ -21,6 +21,30 @@ test('pgText rejects excess length', () => {
   assert.throws(() => pgText('ab😀c', limits), invalid('payload'));
 });
 
+test('pgText and pgJson require an explicit nonnegative integral max', () => {
+  for (const options of [undefined, null, {}, { mx: 4 }, { max: -1 }, { max: 0.5 }, { max: Infinity }, { max: '4' }]) {
+    assert.throws(() => pgText('', options), invalid(undefined));
+    assert.throws(() => pgJson(null, options), invalid(undefined));
+  }
+  assert.equal(pgText('', { max: 0 }), '');
+  assert.equal(pgJson('', { max: 0 }), '');
+  assert.throws(() => pgText('a', { max: 0 }), invalid(undefined));
+});
+
+test('pgJson accepts depth 64 and rejects depth 65 with a coded error', () => {
+  let value = false;
+  for (let depth = 0; depth < 64; depth++) value = { a: value };
+  assert.equal(pgJson(value, limits), value);
+  assert.throws(() => pgJson([value], limits), invalid('payload'));
+});
+
+test('pgJson accepts 10,000 nodes including the root and rejects 10,001', () => {
+  const array = Array(9999).fill(null);
+  assert.equal(pgJson(array, limits), array);
+  array.push(null);
+  assert.throws(() => pgJson(array, limits), invalid('payload'));
+});
+
 test('pgText rejects NUL', () => {
   assert.throws(() => pgText('a\0b', limits), invalid('payload'));
 });
@@ -90,9 +114,21 @@ test('provider decoder rejects unsupported providers and malformed response enve
 });
 
 test('provider decoder rejects invalid required subjects', () => {
-  for (const value of [...wrongTypes, ...unsafeText, '', '  ', '1'.repeat(256)]) {
+  for (const value of [...wrongTypes, ...unsafeText, '', '  ', ' 123', '123 ', '123\n', '1'.repeat(256)]) {
     assert.throws(() => decodeProviderIdentity('google', { ...google, sub: value }), invalid('sub'));
     assert.throws(() => decodeProviderIdentity('x', { data: { ...xData, id: value } }), invalid('id'));
+  }
+});
+
+test('provider decoder accepts exact limits for subjects, email, username and name', () => {
+  const id = '1'.repeat(255);
+  const name = 'A'.repeat(255);
+  const email = `${'a'.repeat(247)}@x.test`;
+  assert.equal(email.length, 254);
+  assert.deepEqual(decodeProviderIdentity('google', { sub: id, email, email_verified: true, name }),
+    { id, email, email_verified: true, name });
+  for (const username of ['a', 'a'.repeat(15)]) {
+    assert.deepEqual(decodeProviderIdentity('x', { data: { id, username, name } }), { id, username, name });
   }
 });
 
