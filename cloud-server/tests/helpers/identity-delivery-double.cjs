@@ -2,19 +2,32 @@
 
 const cancellableStates = new Set(['PENDING', 'SENDING', 'RETRYABLE']);
 
-function createDeliveryDouble(initialRows = []) {
+function createDeliveryDouble(initialRows = [], { now = () => 0, readCurrent = () => null, markSignupSent } = {}) {
   let committed = new Map(initialRows.map(row => [row.id, structuredClone(row)]));
+  let failure;
+  let active = false;
 
   async function transact(work) {
+    if (active) throw new Error('Double does not model concurrent transactions');
+    active = true;
     const tx = structuredClone(committed);
-    const result = await work(tx);
-    committed = tx;
-    return result;
+    try {
+      const result = await work(tx);
+      const outcome = failure;
+      failure = undefined;
+      if (!outcome || outcome.applied) committed = tx;
+      if (outcome) throw new Error('Uncertain COMMIT');
+      return result;
+    } finally {
+      active = false;
+    }
   }
 
   function enqueue(tx, delivery) {
     const { id } = delivery;
     if (tx.has(id)) throw new Error('Duplicate delivery ID');
+    if (delivery.subjectRef != null && [...tx.values()].some(row =>
+      row.kind === delivery.kind && row.subjectRef === delivery.subjectRef)) throw new Error('Duplicate delivery intent');
     tx.set(id, { ...structuredClone(delivery), state: 'PENDING', claimId: null, claimUntil: null });
     return { id };
   }
@@ -36,7 +49,27 @@ function createDeliveryDouble(initialRows = []) {
     return count;
   }
 
-  return { transact, enqueue, cancelDeliveries, snapshot: () => structuredClone([...committed.values()]) };
+  const store = {
+    transact,
+    lockNext(tx) {
+      const at = now();
+      return [...tx.values()].find(row =>
+        (['PENDING', 'RETRYABLE'].includes(row.state) && (row.availableAt == null || row.availableAt <= at))
+        || (row.state === 'SENDING' && (row.claimUntil == null || row.claimUntil <= at)));
+    },
+    lockById: (tx, id) => tx.get(id),
+    readCurrent: (tx, row) => ({ current: readCurrent(row), now: now() }),
+    now,
+    update: (tx, id, fields) => Object.assign(tx.get(id), fields),
+    markSignupSent,
+  };
+
+  return {
+    transact, enqueue, cancelDeliveries, store,
+    clientHeld: () => active,
+    doubtNextCommit: applied => { failure = { applied }; },
+    snapshot: () => structuredClone([...committed.values()]),
+  };
 }
 
 module.exports = { createDeliveryDouble };
