@@ -86,9 +86,12 @@ test('module codes leave the port with the names of §10', async () => {
     event => alerts.push(event));
   await codeOf({ code: 'ECONNRESET', message: 'secret' }, undefined, event => alerts.push(event));
   await codeOf({ code: 'SESSION_INVALID' }, undefined, event => alerts.push(event));
+  // A COMMIT rejection arrives as IDENTITY_TX_ABORTED with the SQLSTATE beside it.
+  await codeOf({ code: 'IDENTITY_TX_ABORTED', sqlState: '23503', constraint: 'fk_x' }, undefined, event => alerts.push(event));
   assert.deepEqual(alerts, [
     { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: '23514', constraint: 'users_email_check' },
     { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: null, constraint: null },
+    { event: 'IDENTITY_PORT_UNEXPECTED', sqlState: '23503', constraint: 'fk_x' },
   ]);
 });
 

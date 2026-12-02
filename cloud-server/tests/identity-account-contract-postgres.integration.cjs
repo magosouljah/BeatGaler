@@ -85,9 +85,10 @@ const lossyPool = {
   query: (sql, values) => state.pool.query(sql, values),
 };
 
-function open(oauthFlows) {
+function open(oauthFlows, alerts) {
   return createPostgresAccounts({ pool: state.pool, transactions: createIdentityTransactions({ pool: lossyPool }),
-    keyring: state.keyring, signupPepper: state.pepper, oauthFlows, providerRegistrationOpen: true });
+    keyring: state.keyring, signupPepper: state.pepper, oauthFlows, providerRegistrationOpen: true,
+    alert: event => alerts.push(event) });
 }
 
 const hex = bytes => randomBytes(bytes).toString('hex');
@@ -149,10 +150,12 @@ defineAccountContract({ name: 'postgres', pending: POSTGRES_PENDING, features: F
   } });
 
 function fixture(oauth) {
+  const alerts = [];
   return {
     locks: true,
-    port: open(oauth),
-    reopen: () => open(oauth),
+    alerts,
+    port: open(oauth, alerts),
+    reopen: () => open(oauth, alerts),
     oauth,
     seed,
     epoch: state.epoch,

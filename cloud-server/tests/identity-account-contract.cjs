@@ -6,7 +6,7 @@
 //
 // A fixture from `await create()` gives: `port` ({ sessions, accounts }), `reopen()` (another port over the same stored
 // data: restart or second writer), async `seed.{user,installation,vault,capability,provider,token}`, `capabilityStatus(id)`,
-// `tokenExists(hash)`, `epoch` (the live OAuth guard epoch), `vaults` (identity-vaults) and `locks`. Each adapter declares what it leaves PENDING.
+// `tokenExists(hash)`, `alerts` (what the port's alert received, when the adapter has one), `epoch` (the live OAuth guard epoch), `vaults` (identity-vaults) and `locks`. Each adapter declares what it leaves PENDING.
 // The memory adapter has no locks (`locks: false`): this suite proves results, isolation, revocation, tombstones, secrets
 // and no loss, NOT lock order, waits or races. Those stay with the PostgreSQL probes and P9-B.
 
@@ -701,7 +701,14 @@ function defineAccountContract({ name, create, pending = [], features = [], setu
       test(caseName, { skip }, async () => {
         const f = await create();
         try {
-          await body(f);
+          try {
+            await body(f);
+          } catch (error) {
+            // B3: an unexpected failure leaves the port as SESSION_AUTHORITY_UNAVAILABLE; its alert names the SQLSTATE.
+            if (f.alerts?.length) error.message += ` · alerts: ${JSON.stringify(f.alerts)}`;
+            throw error;
+          }
+          assert.deepEqual(f.alerts ?? [], [], 'no unexpected failure was hidden behind SESSION_AUTHORITY_UNAVAILABLE');
         } finally {
           await f.close?.();
         }

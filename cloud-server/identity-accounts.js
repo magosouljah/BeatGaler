@@ -436,7 +436,7 @@ function createAccountStore({ pool, transactions, commandOptions = {} }) {
     // The durable bucket of auth-durable-abuse-controls, inside the command and on the PostgreSQL clock.
     async consumeCodeFailure(tx, { scope, email, limit, windowMs }) {
       const window = "interval '1 millisecond' * $3";
-      const reset = `auth_rate_limit_buckets.window_started_at <= clock_timestamp() - ${window}`;
+      const reset = `b.window_started_at <= clock_timestamp() - ${window}`; // the target is aliased: b, not the table name
       const row = await one(tx, `INSERT INTO auth_rate_limit_buckets AS b (scope, key_hash, window_started_at, request_count,
           expires_at, updated_at)
         VALUES ($1, $2, clock_timestamp(), 1, clock_timestamp() + ${window}, clock_timestamp())
@@ -513,7 +513,8 @@ async function contractError(error, permitElsewhere = async () => false, alert =
     next = 'SESSION_AUTHORITY_UNAVAILABLE';
     if (code !== 'SESSION_AUTHORITY_UNAVAILABLE') {
       try {
-        alert({ event: 'IDENTITY_PORT_UNEXPECTED', sqlState: SQLSTATE.test(code ?? '') ? code : null,
+        const sqlState = [code, error?.sqlState].find(value => SQLSTATE.test(value ?? '')) ?? null; // COMMIT rejections
+        alert({ event: 'IDENTITY_PORT_UNEXPECTED', sqlState,
           constraint: typeof error?.constraint === 'string' ? error.constraint : null });
       } catch { /* an alert never changes the answer */ }
     }
