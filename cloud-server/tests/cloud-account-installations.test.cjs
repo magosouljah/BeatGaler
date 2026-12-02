@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setImmediate: turn } = require('node:timers/promises');
 const test = require('node:test');
+const { COOKIE_PREFIX } = require('../oauth-browser-binding');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
 const { prepareSessionCutover } = require('./helpers/composition-postgres-bridge.cjs');
 const { createMasterDouble } = require('./helpers/master-double.cjs');
@@ -430,7 +431,11 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(ended.headers['set-cookie'], undefined);
         const next = await startOAuth('oauth-recovered', 'recovered-subject');
         assert.equal((await next.callback()).status, 200);
-        assert.equal(json(await next.poll()).user.id, ownerOf('oauth-recovered'));
+        // X133: la entrega borra la cookie del flujo y lo termina; otra recogida ya no lo encuentra.
+        const delivered = await next.poll({ 'x-beatgaler-client': 'web' });
+        assert.equal(json(delivered).user.id, ownerOf('oauth-recovered'));
+        assert.match(String(delivered.headers['set-cookie']), new RegExp(`${COOKIE_PREFIX}\\w+=; [^,]*Max-Age=0`));
+        assert.equal(json(await next.poll(), 400).error, 'OAuth sign-in request expired. Start again.');
       });
 
       await t.test('disconnect y logout no quitan el vínculo si otra petición movió la sesión a otra instalación', async () => {
@@ -467,21 +472,24 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.equal(pool.rows.has(session.hash), true);
       });
 
-      await t.test('poll: rechaza un vínculo ajeno, no retiene clientes y comprueba el plazo sin volver a vincular', async () => {
+      await t.test('poll: rechaza un vínculo ajeno, no retiene clientes y decide el plazo una vez, justo antes de vincular', async () => {
         const flow = await startOAuth('poll-foreign', 'returning-subject');
         assert.equal((await flow.callback()).status, 200);
         assert.equal(ownerOf('poll-foreign'), other.id);
         // Su dueño la desconecta y otra cuenta la vincula antes del poll (defecto 2).
         linkTo('poll-foreign', account.id);
+        const sessionsBefore = pool.rows.size;
         const refused = await flow.poll();
-        assert.match(json(refused, 403).error, /changed ownership/);
+        assert.equal(json(refused, 403).error, otherAccount);
         assert.doesNotMatch(refused.data, /token/);
         assert.equal(ownerOf('poll-foreign'), account.id);
+        // X144 (main): la sesión nueva que no se entrega no queda abierta.
+        assert.equal(pool.rows.size, sessionsBefore - 1);
 
-        // Sin respuesta de PG al comprobar el dueño, el resultado se conserva.
+        // Sin respuesta de PG al vincular, el resultado se conserva.
         const retried = await startOAuth('poll-retried', 'returning-subject');
         assert.equal((await retried.callback()).status, 200);
-        pool.before.owner = down;
+        pool.before.sessionCommit = down;
         assert.equal(json(await retried.poll(), 503).code, unavailable);
         delete pool.before.sessionCommit;
         assert.equal(json(await retried.poll()).user.id, other.id);
@@ -506,13 +514,16 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
         assert.doesNotMatch(response.data, /token/);
         assert.equal(ownerOf('poll-late'), undefined);
 
-        // La recogida de un vínculo válido no escribe otro vínculo ni pide un cliente.
+        // Vence durante el COMMIT del vínculo: ya se decidió, así que entrega el resultado.
         const linked = await startOAuth('poll-linked', 'returning-subject');
         assert.equal((await linked.callback()).status, 200);
-        const queriesBefore = pool.statements.length;
+        pool.before.sessionCommit = async () => {
+          delete pool.before.sessionCommit;
+          skew += 10 * 60_000;
+          for (const row of pool.rows.values()) row.expires_at = new Date(Date.now() + 60_000);
+        };
         assert.equal(json(await linked.poll()).user.id, other.id);
         assert.equal(ownerOf('poll-linked'), other.id);
-        assert.ok(pool.statements.slice(queriesBefore).every(sql => sql.startsWith('SELECT')));
       });
 
       await t.test('conectar un proveedor exige la sesión iniciadora también al vincular la instalación', async () => {

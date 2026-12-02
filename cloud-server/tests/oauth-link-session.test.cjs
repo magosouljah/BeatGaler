@@ -29,7 +29,7 @@ async function main() {
   let resolve = async () => ({ user_id: 'usr_link' });
   installAuthPublicRegistrationHardening(ctx, {
     env: {},
-    sessions: { resolve(hash) { resolved.push(hash); return resolve(); } },
+    sessions: { resolve(hash) { resolved.push(hash); return resolve(); }, installations: { check: async () => true } },
     getAccountLifecycle: () => ({ api: {
       session: { sessionInfoFromRequest: () => session },
       state: { accountsSnapshot: () => ({ users: [], sessions: {} }), deletedUserIds: new Set() },
@@ -55,6 +55,8 @@ async function main() {
 
   let sequence = 0;
   let renew = async () => {}; // Lo que deja la contención en la petición al reservar la instalación.
+  let enterSignIn; // Lo que deja save-slots (S2) en la vuelta; sin él no hay límite.
+  const entered = [];
   async function link(provider, body = {}) {
     const state = `state-${++sequence}`;
     application.post('/auth/oauth/start', (_req, res) => res.json({
@@ -67,6 +69,7 @@ async function main() {
     const url = provider === 'x' ? 'https://api.x.com/2/users/me' : 'https://openidconnect.googleapis.com/v1/userinfo';
     application.get('/auth/oauth/:provider/callback', (req, res) => {
       req.beatgalerRenewInstallation = renew;
+      req.beatgalerEnterSignIn = enterSignIn;
       void globalThis.fetch(url).then(result => res.send(result), error => res.send(error));
     });
     const result = await new Promise(resolve => run(routes.get('/auth/oauth/:provider/callback'),
@@ -128,6 +131,14 @@ async function main() {
     const verified = await link(provider, { purpose: 'reauth' });
     renew = async () => {};
     assert.equal(verified.status, 200, provider);
+    assert.equal(prepared.length, before, provider);
+
+    // S2 (main): un vínculo también ocupa un turno de su cuenta; sin turno libre no se prepara nada.
+    enterSignIn = account => { entered.push(account); return false; };
+    const busy = await link(provider);
+    enterSignIn = undefined;
+    assert.equal(busy.code, 'AUTH_SAVES_BUSY', provider);
+    assert.deepEqual(entered.splice(0), ['usr_link'], provider);
     assert.equal(prepared.length, before, provider);
   }
 

@@ -40,7 +40,8 @@ function fakeDatabase(now = () => Date.now()) {
 
   async function query(sql, params = []) {
     const text = String(sql).replace(/\s+/g, ' ').trim();
-    if (text.startsWith('SELECT pg_advisory_xact_lock')) return { rows: [] };
+    // X137: only the key of the new email; any other lock is unexpected.
+    if (text.startsWith('SELECT pg_advisory_xact_lock') && params[0] === `identity-email:${state.change?.new_email}`) return { rows: [] };
     if (text === 'BEGIN') {
       txSnapshot = clone(state);
       return { rows: [] };
@@ -392,7 +393,7 @@ function harness({ nowMs = Date.parse('2026-10-21T22:30:00Z'), noticeFails = fal
     assert.equal(h.db.state.user.email, 'new@example.com');
     assert.equal(h.db.state.change.state, 'CONFIRMED');
     assert.equal(h.localCommits.length, 1);
-    assert.equal(h.flushes, 1);
+    assert.equal(h.flushes, 2, 'before the swap and after adopting it');
     const revokeIndex = h.db.events.findIndex(event => event[0] === 'revoke');
     const swapIndex = h.db.events.findIndex(event => event[0] === 'email-swap');
     assert.ok(revokeIndex >= 0 && swapIndex > revokeIndex);

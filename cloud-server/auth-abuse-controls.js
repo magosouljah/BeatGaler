@@ -145,8 +145,6 @@ function installAuthAbuseControls(ctx, { express, ...options } = {}) {
   if (jsonPatchedModules.has(express)) return;
   jsonPatchedModules.add(express);
   const originalJson = express.json;
-  const limit = (req, res, next) => controls.middleware(req, res, next);
-  limit.beatgalerAuthLimit = true; // So the route's owner can run it first (pending-signup-boundary.js).
 
   express.json = function patchedJson(...args) {
     const parser = originalJson.apply(this, args);

@@ -235,7 +235,9 @@ function createProviderReauthCoordinator(runtime, {
     }
     pending.set(state, flow);
     flows.set(flowId, flow);
-    return res.json({ ok: true, purpose: 'reauth', flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` });
+    const started = { ok: true, purpose: 'reauth', flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` };
+    req.beatgalerOAuthStarted?.(started); // X133: the browser binding records the flow and sets its cookie.
+    return res.json(started);
   }
 
   async function callback(req, res, next) {
@@ -302,6 +304,7 @@ function createProviderReauthCoordinator(runtime, {
       return res.status(401).json({ error: 'Provider identity no longer matches this account.', code: 'PROVIDER_REAUTH_MISMATCH' });
     }
     const grant = runtime.api.session.issueReauth(info.userId, info.sessionHash, `oauth:${result.provider}`);
+    req.beatgalerOAuthDelivering?.(); // X133: the browser binding ends the flow and its cookie.
     return res.json({ ok: true, purpose: 'reauth', provider: result.provider, reauth_token: grant, expires_in_ms: reauthTtlMs });
   }
 

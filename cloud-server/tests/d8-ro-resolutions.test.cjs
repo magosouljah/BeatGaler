@@ -263,6 +263,12 @@ async function main() {
   }), googlePoll, () => assert.fail('la sesión iniciadora conserva el resultado'));
   assert.equal(googlePoll.statusCode, 200);
   assert.match(googlePoll.body.reauth_token, /^reauth_/);
+  let repeated = false;
+  coordinator.poll(await signed({
+    token: sessionOne,
+    body: { flowId: googleStart.body.flow_id },
+  }), response(), () => { repeated = true; });
+  assert.equal(repeated, true, 'a result is collected only once');
 
   const consumed = runtime.api.session.consumeReauth(await signed({ token: sessionOne }), googlePoll.body.reauth_token);
   assert.equal(consumed.ok, true);

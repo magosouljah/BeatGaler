@@ -18,6 +18,7 @@
 // with an old bearer token. The existing sessions are closed by the operator command scripts/close-all-sessions.cjs.
 
 const crypto = require('node:crypto');
+const { requiredEnv } = require('./runtime-env');
 const { appendSetCookie, bearerToken, parseCookies, requestHost } = require('./session-security');
 
 const COOKIE_PREFIX = '__Host-beatgaler_oauth_';
@@ -53,11 +54,17 @@ function requireWebHeader(req, res, next) {
   return res.status(403).json(WEB_CLIENT_REQUIRED);
 }
 
+// The same rule for the whole app, ahead of any parser: the core's app-wide JSON parser runs before the route guards.
+function webSessionGate(req, res, next) {
+  const route = String(req.path || '').toLowerCase().replace(/\/$/, '');
+  return req.method === 'POST' && WEB_SESSION_ROUTES.has(route) ? requireWebHeader(req, res, next) : next();
+}
+
 function originOf(value) {
   try { return new URL(String(value || '')).origin; } catch { return ''; }
 }
 
-function createOAuthBrowserBinding({ env = process.env, now = () => Date.now() } = {}) {
+function createOAuthBrowserBinding({ env = requiredEnv(), now = () => Date.now() } = {}) {
   const callbackOrigin = originOf(env.BEATGALER_OAUTH_PUBLIC_BASE || env.BEATGALER_PUBLIC_BASE);
   const webOrigins = new Set(String(env.BEATGALER_ALLOWED_ORIGINS || '').split(',').map(originOf).filter(Boolean));
   const flows = new Map(); // By the hash of the flow ID, oldest first.
@@ -118,8 +125,9 @@ function createOAuthBrowserBinding({ env = process.env, now = () => Date.now() }
     }
     // The host where this browser keeps the cookie. Never send the callback to one that is not allowed.
     const webOrigin = originOf(`https://${requestHost(req)}`);
-    const originalJson = res.json.bind(res);
-    res.json = payload => {
+    // The handler that starts the flow (server-core or the reauthentication) calls this right before answering with
+    // `payload`. `main` wraps res.json instead; this branch does not reassign response methods (ratchet P2).
+    req.beatgalerOAuthStarted = payload => {
       if (Number(res.statusCode || 200) < 300 && payload?.flow_id && payload?.authorization_url) {
         const flow = {
           flow: sha256(payload.flow_id),
@@ -139,7 +147,6 @@ function createOAuthBrowserBinding({ env = process.env, now = () => Date.now() }
         flows.set(flow.flow, flow);
         states.set(flow.state, flow);
       }
-      return originalJson(payload);
     };
     next();
   }
@@ -173,11 +180,11 @@ function createOAuthBrowserBinding({ env = process.env, now = () => Date.now() }
     res.once('finish', () => {
       if (delivers && res.statusCode < 300) forget(flow);
     });
-    const originalJson = res.json.bind(res);
-    res.json = payload => {
-      delivers = Number(res.statusCode || 200) < 300 && !payload?.pending;
-      if (delivers) appendSetCookie(res, cookie(flow, '', 0));
-      return originalJson(payload);
+    // The handler that delivers the result (a session or a reauthentication) calls this right before its success answer.
+    // The flow ends only once that answer has left; a pending or failed answer keeps it.
+    req.beatgalerOAuthDelivering = () => {
+      delivers = true;
+      appendSetCookie(res, cookie(flow, '', 0));
     };
     return next();
   }
@@ -185,4 +192,4 @@ function createOAuthBrowserBinding({ env = process.env, now = () => Date.now() }
   return { start, callback, poll };
 }
 
-module.exports = { COOKIE_PREFIX, WEB_SESSION_ROUTES, createOAuthBrowserBinding, requireWebHeader };
+module.exports = { COOKIE_PREFIX, WEB_SESSION_ROUTES, createOAuthBrowserBinding, requireWebHeader, webSessionGate };

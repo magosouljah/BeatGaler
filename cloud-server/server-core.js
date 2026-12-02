@@ -44,7 +44,7 @@ const { hashPassword, verifyPassword, verifyPasswordCredential } = require("./pa
 const { enterSignIn, markBusy, rejectBusy } = require("./save-slots");
 const { isStorableIdentity, isStorableToken } = require("./postgres-storable");
 const { reserveInstallationWork, rejectInstallationWork } = require("./pool-reservations");
-const { WEB_SESSION_ROUTES, requireWebHeader } = require("./oauth-browser-binding");
+const { webSessionGate } = require("./oauth-browser-binding");
 const { createUserStorageLifecycle } = require("./user-storage-lifecycle");
 
 const PORT = process.env.PORT || 4000;
@@ -107,16 +107,13 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
   }
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, If-Match, X-Catalog-Era, X-Catalog-Epoch, X-BeatGaler-Installation-Id, X-BeatGaler-CSRF, X-BeatGaler-Client, X-BeatGaler-Project-Operation, X-BeatGaler-Project-Session, X-BeatGaler-Project-Generation, X-BeatGaler-Project-Beat, X-BeatGaler-Project-Kind, X-BeatGaler-Project-Thread");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, If-Match, X-Catalog-Era, X-Catalog-Epoch, X-BeatGaler-Installation-Id, X-BeatGaler-CSRF, X-BeatGaler-Project-Operation, X-BeatGaler-Project-Session, X-BeatGaler-Project-Generation, X-BeatGaler-Project-Beat, X-BeatGaler-Project-Kind, X-BeatGaler-Project-Thread");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, OPTIONS");
   if (req.method === "OPTIONS") return res.status(204).end();
   next();
 });
 
-if (bootGuards.entries.oauthBrowser) {
-  app.use((req, res, next) => req.method === "POST" && WEB_SESSION_ROUTES.has(req.path.toLowerCase().replace(/\/$/, ""))
-    ? requireWebHeader(req, res, next) : next());
-}
+if (bootGuards.entries.oauthBrowser) app.use((req, res, next) => webSessionGate(req, res, next)); // Before the JSON parser.
 installPolarWebhookRoute(app, express, { currentInbox: webhookRuntime.current });
 // E75: el ticket del MAIN de prefijos lleva una entrada de metadatos por beat (sin bytes de audio): límite propio, acotado.
 app.use('/catalog/v1/prefix-packs/main', express.json({ limit: '6mb' }));
@@ -602,10 +599,9 @@ async function fetchRemoteImageDataUrl(rawUrl, redirectsLeft = 3, pageResolveLef
       if (status >= 300 && status < 400 && response.headers.location) {
         response.resume();
         if (redirectsLeft <= 0) return reject(new Error("Too many image redirects."));
-        try {
-          const next = new URL(response.headers.location, url).toString();
-          fetchRemoteImageDataUrl(next, redirectsLeft - 1, pageResolveLeft).then(resolve, reject);
-        } catch (error) { reject(error); }
+        // X139: an invalid location rejects this promise instead of throwing outside it.
+        try { fetchRemoteImageDataUrl(new URL(response.headers.location, url).toString(), redirectsLeft - 1, pageResolveLeft).then(resolve, reject); }
+        catch (error) { reject(error); }
         return;
       }
       if (status < 200 || status >= 300) {
@@ -882,7 +878,9 @@ app.post("/auth/oauth/start", (req, res) => {
       params.set("code_challenge_method", "S256");
     }
     pendingOAuthFlows.set(state, flow);
-    res.json({ ok: true, flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` });
+    const started = { ok: true, flow_id: flowId, authorization_url: `${cfg.authUrl}?${params.toString()}` };
+    req.beatgalerOAuthStarted?.(started); // X133: the browser binding records the flow and sets its cookie.
+    res.json(started);
   } catch (error) {
     res.status(503).json({ error: error?.message || String(error) });
   }
@@ -985,25 +983,29 @@ app.post("/auth/oauth/poll", async (req, res) => {
   if (!user) return res.status(404).json({ error: "BeatGaler account not found." });
   // The session of this result (new, or the one that started a link) may have been revoked since the callback.
   let session;
-  try { session = await sessions.resolve(result.sessionHash); }
+  try { session = own?.innerHash === result.sessionHash ? own.record : await sessions.resolve(result.sessionHash); }
   catch { return sendSessionUnavailable(res); }
   // This is not the request's own session, so it is not a 401 that clears the browser cookies.
   if (String(session?.user_id || "") !== user.id) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
   if (res.destroyed) return;
   // This is the only decision about the deadline. After the link, the result is delivered even if the flow expires.
   if (req.beatgalerOAuthExpiresAt <= Date.now()) return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
+  // X127: PostgreSQL decides the owner in the link's COMMIT (it never takes the installation nor revives a closed session).
   if (installationId) {
-    let owner;
     try {
-      owner = await sessions.installations.owner(installationId);
-      if (owner !== user.id && result.token) await sessions.revoke({ userId: user.id, sessionHash: result.sessionHash });
-    } catch { return sendSessionUnavailable(res); }
-    if (owner !== user.id) return res.status(403).json({ error: "This BeatGaler installation changed ownership during sign-in. Start again." });
+      await sessions.installations.link({ userId: user.id, sessionHash: result.sessionHash, installation: { installationId } });
+    } catch (error) {
+      if (error?.code === "SESSION_INVALID") return res.status(400).json({ error: "OAuth sign-in request expired. Start again." });
+      // X144: a new session that will not be delivered must not remain.
+      try { if (installationRefusal(error) && result.token) await sessions.revoke({ userId: user.id, sessionHash: result.sessionHash }); }
+      catch { return sendSessionUnavailable(res); }
+      return sendAuthorityFailure(res, error);
+    }
   }
-  const token = result.token || own.presentedToken;
-  let payload;
-  try { payload = await accountPublicPayload(user, token, sessionVault(session)); }
+  let payload; // N1: a temporary failure keeps the result for the next poll.
+  try { payload = await accountPublicPayload(user, result.token || own.presentedToken, sessionVault(session)); }
   catch { return sendSessionUnavailable(res); }
+  req.beatgalerOAuthDelivering?.(); // X133: the browser binding ends the flow and its cookie.
   res.json({ ...payload, linked: !result.token });
 });
 

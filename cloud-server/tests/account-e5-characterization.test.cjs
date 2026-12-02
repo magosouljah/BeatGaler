@@ -168,7 +168,8 @@ test('server.js: inventory, guard order, H3/H5, X and quota order (current behav
       for (let i = 0; i < 3; i += 1) counted.push((await send('POST', '/auth/login', { body: wrong })).status);
       assert.deepEqual(counted, [401, 429, 429], 'P10 INVIERTE (§2.5): el rechazo del parser y la sesión inválida cargan la cuota IP una vez');
       const exhaustedMalformed = await send('POST', '/auth/login', { body: 'not-an-object' });
-      assert.equal(exhaustedMalformed.status, 400, 'P10 INVIERTE (§2.5 fila 1): IP agotada + cuerpo inválido → 429');
+      // §2.5 fila 1 ya invertida por el puente de main (X139, rejectInvalidBody): IP agotada + cuerpo inválido → 429.
+      assert.equal(exhaustedMalformed.status, 429, 'X139: IP agotada + cuerpo inválido → 429');
       const exhaustedSession = await send('POST', '/auth/password/change', { headers: { authorization: 'Bearer unknown' }, body: {} });
       assert.equal(exhaustedSession.status, 401, 'P10 INVIERTE (§13.2): IP agotada + sesión inválida → 429');
       const limited = await send('POST', '/auth/login', { body: wrong });

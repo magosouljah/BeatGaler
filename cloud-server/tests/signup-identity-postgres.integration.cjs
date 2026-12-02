@@ -1,12 +1,13 @@
 'use strict';
 
-// H9 y X137 con los bloqueos, los tipos y los índices reales de PostgreSQL.
+// H9, N5 y X137 con los bloqueos, los tipos y los índices reales de PostgreSQL.
 // Usa la base efímera verificada por run-cloud-tests.mjs.
 const assert = require('node:assert/strict');
 const { Pool } = require('pg');
 const { applyMigrations } = require('../postgres-migrations');
 const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
-const { createPendingSignupRuntime, activationLockKey } = require('../pending-signup-runtime');
+const { createPendingSignupRuntime, activationLockKey, digest } = require('../pending-signup-runtime');
+const { createPendingSignupService } = require('../pending-signup-service');
 const { createIdentityClaim, emailKey, lockIdentityKey } = require('../identity-claims');
 
 
@@ -56,6 +57,59 @@ async function mailboxProof(pool) {
   assert.equal((await runtime.create(input)).signup_id, started.signup_id);
 }
 
+// N5 (puente de main hasta P10): sin prueba de buzón, otra clave sustituye el alta en el mismo ID solo con cuota; los códigos
+// fallidos cuentan por email en una ventana de una hora, también el correcto queda bloqueado dentro de ella.
+async function replacementAndCodeQuota(pool) {
+  const env = { BEATGALER_SIGNUP_PEPPER: 'q'.repeat(32) };
+  const runtime = createPendingSignupRuntime({ pool, keyring: { key: Buffer.alloc(32, 9), keyVersion: 1 }, env });
+  const service = createPendingSignupService({ pool, runtime, env });
+  const email = 'n5@example.test';
+  const row = async () => (await pool.query(
+    'SELECT id,status,password_hash,continuation_hash,manual_code_hash FROM pending_signups WHERE email_normalized=$1', [email])).rows[0];
+  // Un código conocido para el reto vigente: el real solo viaja cifrado en el outbox.
+  const knownCode = () => pool.query('UPDATE pending_signups SET manual_code_hash=$2 WHERE email_normalized=$1',
+    [email, digest(env.BEATGALER_SIGNUP_PEPPER, 'code', '123456')]);
+  let password = 0;
+  const begin = replaceAllowed => service.begin({ email, usernameBase: 'npuente', password: `clave-n5-${password += 1}-x`, replaceAllowed });
+
+  const first = await begin(true);
+  assert.equal(first.created, true);
+  const before = await row();
+  const refused = await begin(false);
+  assert.deepEqual([refused.created, refused.reason, refused.signup_id], [false, 'pending_exists', undefined], 'sin cuota: 202 habitual');
+  assert.deepEqual(await row(), before, 'sin cuota no cambia nada');
+
+  const replaced = await begin(true);
+  assert.deepEqual([replaced.created, replaced.signup_id], [true, first.signup_id], 'con cuota sustituye en el mismo ID');
+  const after = await row();
+  assert.notEqual(after.password_hash, before.password_hash);
+  assert.notEqual(after.continuation_hash, before.continuation_hash);
+  await assert.rejects(runtime.verify({ signupId: first.signup_id, continuationSecret: first.continuation_secret, challenge: '123-456' }),
+    { code: 'SIGNUP_CONTINUATION_INVALID' }, 'la continuación anterior deja de valer');
+
+  let current = replaced;
+  const wrong = () => runtime.verify({ signupId: current.signup_id, continuationSecret: current.continuation_secret, challenge: '000-000' });
+  for (let round = 0; round < 5; round += 1) {
+    if (round) current = await begin(true);
+    await knownCode();
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      await assert.rejects(wrong(), { code: attempt < 5 ? 'SIGNUP_CHALLENGE_INVALID' : 'SIGNUP_CHALLENGE_LOCKED' });
+    }
+  }
+  current = await begin(true);
+  await knownCode();
+  const right = () => runtime.verify({ signupId: current.signup_id, continuationSecret: current.continuation_secret, challenge: '123-456' });
+  await assert.rejects(right(), { code: 'SIGNUP_CHALLENGE_LOCKED' }, '25 fallos en la hora bloquean también el correcto');
+  await pool.query(`UPDATE auth_rate_limit_buckets SET window_started_at=now() - interval '2 hours', expires_at=now() - interval '1 hour'
+    WHERE scope='signup-code-failures:email'`);
+  assert.equal((await right()).verified, true, 'vencida la ventana, el código correcto vale');
+
+  const proven = await row();
+  const late = await begin(true);
+  assert.deepEqual([late.created, late.reason], [false, 'pending_exists'], 'con prueba de buzón ya no se sustituye');
+  assert.deepEqual(await row(), proven);
+}
+
 async function identityClaims(pool) {
   const withIdentityClaim = createIdentityClaim({ pool, flush: async () => {} });
   const insert = (client, id, email) => client.query(
@@ -100,6 +154,7 @@ async function main() {
   try {
     await applyMigrations(pool);
     await mailboxProof(pool);
+    await replacementAndCodeQuota(pool);
     await identityClaims(pool);
     console.log('signup identity PostgreSQL integration passed');
   } finally {

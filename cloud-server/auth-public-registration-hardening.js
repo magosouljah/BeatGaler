@@ -417,7 +417,8 @@ function installAuthPublicRegistrationHardening(ctx, {
         throw new Error('This X or Google identity does not match the account already linked to this installation.');
       }
       await ctx.checkInstallation(ctx.linkUserId || current?.id);
-      if (!ctx.link && !ctx.reserveSignIn(current?.id || `${ctx.provider}:${identity.id}`)) {
+      // S2 (main): a link also takes a slot of its account.
+      if (!ctx.reserveSignIn(ctx.linkUserId || current?.id || `${ctx.provider}:${identity.id}`)) {
         throw Object.assign(new Error(BUSY.error), { code: BUSY.code });
       }
       const identityResponse = () => Response.json(body, { status: response.status });
