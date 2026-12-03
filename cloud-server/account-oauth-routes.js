@@ -175,8 +175,9 @@ function createAccountOAuthRoutes(deps) {
     if (purpose === 'link') {
       const { user: { providers } } = await accounts.profile(actor);
       if (providers?.[name]?.id) throw failure('PROVIDER_REPLACEMENT_REAUTH_REQUIRED');
-      const link = await accounts.permitProviderLink({ actor: actorWithPermit(req), epoch, provider: name });
-      Object.assign(input, { userId: actor.userId, sessionHash: actor.sessionHash, g: link.generation });
+      actorWithPermit(req);
+      const { generation: g } = await accounts.inspectMfa(actor);
+      Object.assign(input, { userId: actor.userId, sessionHash: actor.sessionHash, g });
     } else if (purpose === 'reauth') {
       const { user: { providers } } = await accounts.profile(actor);
       const providerSubject = providers?.[name]?.id;
@@ -184,7 +185,21 @@ function createAccountOAuthRoutes(deps) {
       const { generation: g } = await accounts.inspectMfa(actor);
       Object.assign(input, { userId: actor.userId, sessionHash: actor.sessionHash, g, providerSubject });
     }
-    const flow = await oauthFlows.start(input);
+    let flow = await oauthFlows.start(input);
+    if (purpose === 'link') {
+      // The flow is reserved first: a start that fails (capacity, authority) leaves the recent permit unspent. A permit
+      // that fails ends the flow it would have served.
+      let link;
+      try { link = await accounts.permitProviderLink({ actor: actorWithPermit(req), epoch, provider: name }); }
+      catch (error) {
+        oauthFlows.cancel(flow.flowId);
+        throw error;
+      }
+      if (link.generation !== input.g) {
+        oauthFlows.cancel(flow.flowId);
+        flow = await oauthFlows.start({ ...input, g: link.generation });
+      }
+    }
     const payload = { ok: true, ...(purpose === 'reauth' ? { purpose } : {}), flow_id: flow.flowId,
       authorization_url: authorizationUrl(cfg, flow, purpose, name) };
     const startOrigin = webHosts.get(req.accountInput.host);

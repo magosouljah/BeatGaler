@@ -220,3 +220,23 @@ test('H3: a failed callback releases the reservation this flow made', async t =>
   assert.equal((await returnToWeb(app, again, await app.callback(again))).status, 400);
   assert.equal(app.released.length, 2);
 });
+
+test('H6: the link permit is spent only after its flow is reserved; a failed permit ends that flow', async t => {
+  const app = await cloud(t, { store: { async consume() { return { allowed: true }; }, async cleanupExpired() {} } });
+  const link = body => app.start({ headers: app.session, body: { reauthToken: 'good-permit', ...body } });
+  // Fill the installation's flows: the next start fails for capacity and must leave the permit unspent.
+  for (let i = 0; i < 20; i += 1) assert.equal((await app.start()).response.status, 200);
+  const full = await link();
+  assert.equal(full.response.status, 503, full.response.text);
+  assert.deepEqual(app.permits, [], 'a failed start does not spend the recent permit');
+  // Another installation with one free slot: a refused permit must not keep the flow it reserved.
+  const other = { beatgalerUserId: 'web-host-second' };
+  for (let i = 0; i < 19; i += 1) assert.equal((await app.start({ body: other })).response.status, 200);
+  const refused = await link({ ...other, reauthToken: 'wrong-permit' });
+  assert.equal(refused.response.status, 401, refused.response.text);
+  assert.equal(refused.response.body.code, 'REAUTH_REQUIRED');
+  assert.equal((await app.start({ body: other })).response.status, 200, 'the refused link left its slot free');
+  const linked = await link({ beatgalerUserId: 'web-host-third' });
+  assert.equal(linked.response.status, 200, linked.response.text);
+  assert.equal(app.permits.length, 1, 'a reserved link flow spends its permit once');
+});

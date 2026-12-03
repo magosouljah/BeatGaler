@@ -257,6 +257,14 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
     return Boolean(flow) && proves(flow, proof);
   }
 
+  // Ends a flow that was started but never sent to the provider (its start failed after the reservation).
+  function cancel(flowId) {
+    const flow = typeof flowId === 'string' ? find(flowId) : null;
+    if (!flow || flow.phase !== 'PENDIENTE') return false;
+    remove(flow);
+    return true;
+  }
+
   function releasePoll(ticket) {
     const flow = find(ticket?.flowId);
     if (!flow || flow.ticket !== ticket) return false;
@@ -285,7 +293,7 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
 
   return {
     start, claimCallback, verified, claimCompletion, assertActive, finish,
-    reservePoll, releasePoll, consume, cleanup, clear, owns,
+    reservePoll, releasePoll, consume, cleanup, clear, owns, cancel,
   };
 }
 
