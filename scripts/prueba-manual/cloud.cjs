@@ -307,6 +307,10 @@ async function prepareDatabase(pool) {
   const { userId, email, password } = C.demo;
   await pool.query(`INSERT INTO users(id, username, username_source, email, password_hash, password_hash_algorithm, password_salt)
     VALUES ($1, 'demo#0001', 'beatgaler', $2, $3, $4, $5)`, [userId, email, await hashPassword(password, salt), PASSWORD_HASH_ALGORITHM, salt]);
+  // Correo verificado, como tras un alta real: sin él la contraseña no cuenta como método de entrada utilizable
+  // y no se podría desconectar un proveedor recién vinculado (p. ej. X).
+  await pool.query('INSERT INTO user_email_verifications(user_id, email_hash, verified_at) VALUES ($1, $2, now())',
+    [userId, sha(email.trim().toLowerCase())]);
   await pool.query(`INSERT INTO vaults(id, user_id, telegram_chat_id, title, transport_bot_id, index_bootstrap_pending)
     VALUES ($1, $2, '-1009000000001', 'Vault de ejemplo', 'Bot20', true)`, [`vault_${userId}`, userId]);
   const authority = cloud('./catalog/authority').createCatalogAuthority({ pool, env: { BEATGALER_CATALOG_NATIVE_ENABLED: 'true' }, controlPlaneAuthority: 'postgres' });
