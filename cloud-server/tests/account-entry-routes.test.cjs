@@ -509,3 +509,42 @@ test('uncertain vault creation retains the signup concession and sends no sessio
     { userId: 'usr_a', admission: { kind: 'signup', signupId: 'psu_a', activationId: 'attempt-a' } },
   ]);
 });
+
+test('H4 (corte R1): reset/complete derives nothing for a dead token and revalidates only its owner after the command', async t => {
+  const derived = [];
+  let outcome = null;
+  const f = await fixture(t, {
+    accounts: {
+      // The port contract: the token first, then the credential (identity-accounts.resetPassword).
+      async resetPassword({ token, password: credential }) {
+        if (token !== 'live-reset-token') throw failure('ACCOUNT_TOKEN_INVALID');
+        const replacement = typeof credential === 'function' ? await credential({ userId: 'reset-owner' }) : credential;
+        assert.ok(replacement.hash && replacement.salt);
+        if (outcome) throw failure(outcome);
+        return { ok: true };
+      },
+    },
+    dependencies: { derivePassword: async (secret, salt) => { derived.push(secret); return derive(secret, salt); } },
+  });
+  const notified = [];
+  f.sessions.watchRevocations(userId => notified.push(userId));
+  const reset = token => f.post('/auth/password/reset/complete', { token, newPassword: 'replacement secret' }, web);
+
+  const dead = await reset('invented-token');
+  assert.equal(dead.status, 400);
+  assert.equal(dead.body.code, 'PASSWORD_RESET_INVALID');
+  assert.deepEqual(derived, [], 'no KDF for a token that does not exist');
+  assert.deepEqual(notified, [], 'no stream is revalidated for a refused reset');
+
+  assert.equal((await reset('live-reset-token')).status, 200);
+  assert.deepEqual(notified, ['reset-owner']);
+
+  outcome = 'IDENTITY_TX_TIMEOUT';
+  assert.equal((await reset('live-reset-token')).status, 503);
+  assert.deepEqual(notified, ['reset-owner'], 'a command that did not commit revokes nothing');
+
+  outcome = 'IDENTITY_COMMIT_INDETERMINATE';
+  assert.equal((await reset('live-reset-token')).status, 503);
+  assert.deepEqual(notified, ['reset-owner', 'reset-owner'], 'an unknown COMMIT may have revoked: its owner only');
+  assert.equal(derived.length, 3);
+});

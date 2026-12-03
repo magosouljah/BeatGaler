@@ -140,6 +140,25 @@ test('H1: un guardado de otra cuenta mientras el reset espera a PG no devuelve l
   });
 });
 
+test('corte R1 H4: un token de reset inexistente responde 400 sin llegar a derivar la clave', { timeout: 150_000 }, async () => {
+  await withCloud(async ({ barriers, cloud }) => {
+    // Si la KDF corriera antes de comprobar el token, la petición quedaría detenida en esta barrera.
+    const paused = barriers.hold('hash:e5-r1-dead-token');
+    let done = false;
+    try {
+      const outcome = await Promise.race([
+        completeReset(cloud, 'e5-r1-invented-reset-token', 'e5-r1-dead-token').then(response => response.status),
+        until(() => done || paused.waiting() >= 1, 'corte R1 H4: sin respuesta ni KDF').then(() => 'kdf'),
+      ]);
+      assert.equal(outcome, 400, 'el token se comprueba antes de la KDF');
+      assert.equal(paused.waiting(), 0);
+    } finally {
+      done = true;
+      paused.release();
+    }
+  });
+});
+
 test('H2: dos resets con un guardado después de cada uno no reviven la clave anterior a ambos', { timeout: 150_000 }, async () => {
   await withCloud(async ({ cloud, seeded: [victim, other] }) => {
     const otherToken = await signIn(cloud, other);

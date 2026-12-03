@@ -998,8 +998,11 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       evidence: tx => hasSession(tx, { userId: input.actor.userId, sessionHash: input.replacementHash }),
     }, tx => accountAuth.changePassword(tx, { ...input, noticeId: noticeOf(input.noticeId) }), input?.actor),
     requestReset: input => requestVerification({ ...input, actor: null }, 'password_reset'),
-    async resetPassword({ token, password, noticeId }) {
+    // `password` may be the derived credential or `async ({ userId }) => credential`: then the KDF runs only for a live
+    // token, and the caller learns whose password it is.
+    async resetPassword({ token, password: supplied, noticeId }) {
       const owner = await tokenOwner('password_reset', token);
+      const password = typeof supplied === 'function' ? await supplied({ userId: owner.userId }) : supplied;
       return command(owner.userId, { evidence: exists(`SELECT 1 FROM users WHERE id = $1 AND password_hash = $2
         AND password_salt = $3`, [owner.userId, password?.hash, password?.salt]) },
       tx => accountAuth.resetPassword(tx, { userId: owner.userId, email: owner.email, tokenHash: owner.tokenHash, password,

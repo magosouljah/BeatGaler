@@ -358,12 +358,18 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
   } }, async (req, res) => {
     const { token, newPassword } = req.accountInput;
     if (!token) return res.status(400).json(resetInvalid);
+    // The port checks the token before the KDF runs and names its owner; only that user's streams are revalidated, and
+    // only when the command committed or may have (an unknown COMMIT acknowledgement).
+    let owner = null;
     try {
-      const replacement = await preparePassword(newPassword, derivePassword);
-      try { await accounts.resetPassword({ token, password: replacement }); }
-      finally { sessions.notifyRevoked(null); }
+      await accounts.resetPassword({ token, password: async ({ userId }) => {
+        owner = userId;
+        return preparePassword(newPassword, derivePassword);
+      } });
+      if (owner !== null) sessions.notifyRevoked(owner);
       return res.json({ ok: true, sessions_revoked: true });
     } catch (error) {
+      if (owner !== null && error?.code === 'IDENTITY_COMMIT_INDETERMINATE') sessions.notifyRevoked(owner);
       if (error?.code === 'ACCOUNT_TOKEN_INVALID') return res.status(400).json(resetInvalid);
       return security.respondAuthorityError(req, res, error);
     }
