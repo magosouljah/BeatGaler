@@ -36,6 +36,12 @@ test('La autoridad de cuentas conserva los derechos comerciales durante mutacion
     const request = async (route, body, auth = token, status = 200) =>
       json(await first.call('POST', '/auth/' + route, { body, token: auth }), status);
     const permit = (auth, secret) => request('reauth', { password: secret }, auth);
+    // Cambiar la clave exige correo verificado: se verifica por la vía real (petición con sesión → correo → confirmación).
+    await first.call('POST', '/auth/email/verification/request', { body: { email: account.email }, token });
+    await first.settledDeliveries();
+    const verification = first.allMail().find(mail => mail.kind === 'email_verification' && mail.to === account.email);
+    assert.ok(verification, 'correo de verificación de la cuenta sembrada');
+    assert.equal(json(await first.call('POST', '/auth/email/verification/confirm', { body: { token: verification.token } })).verified, true);
     const firstPlan = json(await first.call('GET', '/plans/me', { token })).plan;
     assert.equal(firstPlan.effective_plan_id, 'highest_paid');
 
