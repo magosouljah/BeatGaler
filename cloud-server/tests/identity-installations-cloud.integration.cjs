@@ -3,8 +3,8 @@
 // E3b con PostgreSQL efímero y procesos reales de server.js (helpers/identity-clouds.cjs).
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { emailHash } = require('../email-verification-authority');
-const { password, seedAccount, sessionHashes, sha256, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { password, sessionHashes, sha256, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { seedAccount } = require('./helpers/u4b-postgres.cjs');
 const clouds = require('./helpers/identity-clouds.cjs');
 
 const {
@@ -76,7 +76,7 @@ test('logout y un login simultáneo del mismo usuario: la sesión nueva conserva
     const b = await cloud('logout-b');
     const old = await signIn(a, account, 'logout-installation');
     const paused = barriers.hold('commit:logout');
-    const logout = a.call('POST', '/auth/logout', { token: old });
+    const logout = a.call('POST', '/auth/logout', { token: old, body: { beatgalerUserId: 'logout-installation' } });
     await paused.reach(logout);
     assert.equal(await owner(pool, 'logout-installation'), account.id, 'nada cambia antes del COMMIT');
     const entering = login(b, account, 'logout-installation');
@@ -87,11 +87,13 @@ test('logout y un login simultáneo del mismo usuario: la sesión nueva conserva
     const { token } = json(await entering);
     assert.deepEqual(await sessionHashes(pool, account), [sha256(token)]);
     assert.equal(await owner(pool, 'logout-installation'), account.id);
+    assert.equal((await a.call('POST', '/auth/logout', { token: old, body: { beatgalerUserId: 'logout-installation' } })).status, 401);
+    assert.equal(await owner(pool, 'logout-installation'), account.id);
     json(await a.call('POST', '/events/ticket', { token }));
 
     // Con el acuse perdido y el COMMIT aplicado, el testigo confirma el logout. Sin aplicar, la sesión y el vínculo siguen.
     let lost = barriers.hold('commit:logout');
-    let leaving = a.call('POST', '/auth/logout', { token });
+    let leaving = a.call('POST', '/auth/logout', { token, body: { beatgalerUserId: 'logout-installation' } });
     await lost.reach(leaving);
     lost.release('lost-unapplied');
     const failed = await leaving;
@@ -100,7 +102,7 @@ test('logout y un login simultáneo del mismo usuario: la sesión nueva conserva
     assert.equal(await owner(pool, 'logout-installation'), account.id);
     json(await b.call('POST', '/events/ticket', { token }));
     lost = barriers.hold('commit:logout');
-    leaving = a.call('POST', '/auth/logout', { token });
+    leaving = a.call('POST', '/auth/logout', { token, body: { beatgalerUserId: 'logout-installation' } });
     await lost.reach(leaving);
     lost.release('lost-applied');
     json(await leaving);
@@ -151,20 +153,20 @@ test('defecto 2: tras disconnect y el vínculo de B, un poll pendiente de A no l
     assert.equal((await pending.callback()).status, 200);
     assert.equal(await owner(pool, 'poll-second'), user.id);
 
-    // `two` arrancó antes de que existiera esta cuenta, así que sus peticiones van a `one`.
+    // El cambio de dueño ocurre después del callback y antes de que se entregue su sesión.
     json(await one.call('POST', '/auth/session', { token: active, body: { beatgalerUserId: 'poll-second' } }));
-    json(await one.call('POST', '/telegram/disconnect', { token: active }));
+    json(await one.call('POST', '/telegram/disconnect', { token: active, body: { beatgalerUserId: 'poll-second' } }));
     assert.equal(await row(pool, 'poll-second'), null);
     const linked = await signIn(two, b, 'poll-second');
     const refused = await pending.poll();
-    assert.equal(json(refused, 403).error, otherAccount);
+    assert.equal(json(refused, 400).error, 'OAuth sign-in request expired. Start again.');
     assert.doesNotMatch(refused.text, /"token"/);
     assert.equal(await owner(pool, 'poll-second'), b.id);
     json(await one.call('POST', '/events/ticket', { token: linked }));
     // La sesión que desconectó conserva su instalación, pero ya no está autorizada en ella.
     assert.equal(json(await one.call('POST', '/events/ticket', { token: active }), 403).error,
       'This installation is not authorized for the signed-in account.');
-    assert.equal(json(await one.call('POST', '/telegram/disconnect', { token: active }), 403).error,
+    assert.equal(json(await one.call('POST', '/telegram/disconnect', { token: active, body: { beatgalerUserId: 'poll-second' } }), 403).error,
       'This installation is not authorized for the signed-in account.');
     assert.equal(await owner(pool, 'poll-second'), b.id);
   });
@@ -178,7 +180,7 @@ test('OAuth nuevo reserva entre procesos: ni un login ni otro OAuth ni un alta c
     const winner = await startOAuth(a, 'reserve-winner', 'reserve-installation');
     const rival = await startOAuth(b, 'reserve-rival', 'reserve-installation');
     const signup = await startSignup(b, 'reserve-signup', 'reserve-installation');
-    const paused = barriers.hold('provider:reserve-winner');
+    const paused = barriers.hold('telegram:');
     const callback = winner.callback();
     await paused.reach(callback);
     await noneBorrowed(a);
@@ -186,8 +188,8 @@ test('OAuth nuevo reserva entre procesos: ni un login ni otro OAuth ni un alta c
 
     assert.equal(json(await login(b, account, 'reserve-installation'), 403).error, busy);
     assert.deepEqual(await sessionHashes(pool, account), []);
-    assert.equal(json(await rival.callback(), 403).error, busy);
-    assert.equal(json(await rival.poll(), 403).error, 'This BeatGaler installation changed ownership during sign-in. Start again.');
+    assert.equal((await rival.callback()).status, 400);
+    assert.equal(json(await rival.poll(), 400).error, 'OAuth sign-in request expired. Start again.');
     assert.equal(json(await signup.verify(), 409).code, 'INSTALLATION_CLAIM_BUSY');
     // H9 (main 88122fb): la reserva se rechaza antes de reclamar el alta, que sigue en VERIFIED y se puede reintentar.
     assert.equal(await signup.state(pool), 'VERIFIED');
@@ -201,7 +203,7 @@ test('OAuth nuevo reserva entre procesos: ni un login ni otro OAuth ni un alta c
     assert.equal(json(await login(b, account, 'reserve-installation'), 403).error, otherAccount);
     // El alta puede reintentar. Ahora hay otro dueño: termina sin crear la cuenta.
     assert.equal(json(await signup.status(), 409).code, 'INSTALLATION_CONFLICT');
-    assert.equal(await signup.state(pool), 'CANCELLED');
+    assert.equal(await signup.state(pool), 'VERIFIED');
     assert.deepEqual(await usersWithEmail(pool, signup.email), []);
   });
 });
@@ -216,8 +218,8 @@ test('un alta en Telegram conserva su reserva frente a OAuth y login de otro pro
     const paused = barriers.hold(`telegram:${signup.userId}`);
     const verifying = signup.verify();
     await paused.reach(verifying);
-    assert.deepEqual(await row(pool, 'activation-installation'), { user_id: null, reserved_by: signup.token, live: true });
-    assert.equal(json(await oauth.callback(), 403).error, busy);
+    assert.deepEqual(await row(pool, 'activation-installation'), { user_id: null, reserved_by: await signup.reservationToken(pool), live: true });
+    assert.equal((await oauth.callback()).status, 400);
     assert.deepEqual(await usersWithEmail(pool, oauth.email), []);
     assert.equal(json(await login(b, account, 'activation-installation'), 403).error, busy);
     paused.release();
@@ -260,21 +262,21 @@ test('defecto 3: cerrar HTTP durante Telegram no libera la reserva ni permite vi
       const response = await late.poll();
       return response.status === 200 ? null : response;
     }, 'el flujo no terminó');
-    assert.equal(json(refused, 403).error, otherAccount);
+    assert.equal(json(refused, 400).error, 'OAuth sign-in request expired. Start again.');
     assert.equal(await owner(pool, 'closed-late'), account.id);
-    const [created] = await usersWithEmail(pool, late.email);
-    assert.deepEqual(await sessionHashes(pool, created), [], 'la cuenta pudo quedar creada, pero sin sesión ni vínculo');
+    assert.deepEqual(await usersWithEmail(pool, late.email), [], 'la provisional no se vuelve usable');
     json(await b.call('POST', '/events/ticket', { token: winner }));
 
-    // Si nadie la ocupa, la reserva vencida aún es suya y puede convertirla en vínculo.
+    // Incluso sin rival, una reserva vencida ya no autoriza el vínculo (§1.5).
     const expired = await startOAuth(a, 'closed-expired', 'closed-expired');
     paused = barriers.hold('telegram:');
     const callback = expired.callback();
     await paused.reach(callback);
     await pool.query("UPDATE account_installations SET reserved_until = now() - interval '1 second' WHERE installation_id = 'closed-expired'");
     paused.release();
-    assert.equal((await callback).status, 200);
-    assert.equal(await owner(pool, 'closed-expired'), json(await expired.poll()).user.id);
+    assert.equal((await callback).status, 400);
+    assert.equal(await owner(pool, 'closed-expired'), null);
+    assert.deepEqual(await usersWithEmail(pool, expired.email), []);
 
     // Un login abandonado no vincula ni crea una sesión.
     const before = await sessionHashes(pool, account);
@@ -294,7 +296,7 @@ test('si la reserva vence durante el proveedor, OAuth no crea ni cambia cuenta, 
   await withClouds(async ({ pool, barriers, cloud }) => {
     const rival = await seedAccount(pool, 'renewal-login', 212);
     const linking = await seedAccount(pool, 'renewal-linking', 214);
-    await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())', [linking.id, emailHash(linking.email)]);
+    await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())', [linking.id, sha256(linking.email)]);
     const a = await cloud('renewal-a');
     const b = await cloud('renewal-b');
     const telegram = barriers.hold('telegram:');
@@ -306,7 +308,7 @@ test('si la reserva vence durante el proveedor, OAuth no crea ni cambia cuenta, 
         if (existing) {
           const token = await signIn(a, linking, id);
           const { reauth_token: reauthToken } = json(await a.call('POST', '/auth/reauth', { token, body: { password } }));
-          json(await a.call('POST', '/telegram/disconnect', { token }));
+          json(await a.call('POST', '/telegram/disconnect', { token, body: { beatgalerUserId: id } }));
           options = { provider, token, reauthToken };
         }
         const flow = await startOAuth(a, id, id, options);
@@ -314,15 +316,15 @@ test('si la reserva vence durante el proveedor, OAuth no crea ni cambia cuenta, 
         const paused = barriers.hold(`${step}:${id}`);
         const callback = flow.callback();
         await paused.reach(callback);
-        await expireReservation(pool, id);
+        assert.equal(await row(pool, id), null, 'sin reserva durante el intercambio de perfil');
         const token = await signIn(b, rival, id);
         paused.release();
         const outcome = await Promise.race([callback.then(({ status }) => status), telegram.arrived]);
-        assert.equal(outcome, 403, `${id}: sin reserva no se llega a Telegram`);
+        assert.equal(outcome, 400, `${id}: sin reserva no se llega a Telegram`);
         assert.deepEqual(await traces(pool, id), before, `${id}: no crea ni cambia nada`);
         assert.equal(await owner(pool, id), rival.id);
         json(await b.call('POST', '/events/ticket', { token }));
-        if (!existing) assert.equal(json(await flow.poll(), 403).error, busy);
+        if (!existing) assert.equal(json(await flow.poll(), 400).error, 'OAuth sign-in request expired. Start again.');
       }
     }
     const { rows: [{ username }] } = await pool.query('SELECT username FROM users WHERE id = $1', [linking.id]);
@@ -348,12 +350,12 @@ test('si la reserva se pierde tras preparar X, el núcleo no guarda nada ni cont
     await signIn(b, rival, 'prepared-installation');
     paused.release();
     const outcome = await Promise.race([callback.then(({ status }) => status), saving.arrived, telegram.arrived]);
-    assert.equal(outcome, 403, 'el núcleo siguió sin su reserva');
+    assert.equal(outcome, 400, 'el núcleo siguió sin su reserva');
     assert.deepEqual(await traces(pool, 'prepared-user'), prepared);
     assert.equal(await owner(pool, 'prepared-installation'), rival.id);
     saving.release();
     telegram.release();
-    assert.equal(json(await flow.poll(), 403).error, busy);
+    assert.equal(json(await flow.poll(), 400).error, 'OAuth sign-in request expired. Start again.');
   });
 });
 
@@ -363,7 +365,7 @@ test('si la reserva se pierde mientras se guarda la cuenta, OAuth no crea el gru
     const a = await cloud('saving-a');
     const b = await cloud('saving-b');
     const flow = await startOAuth(a, 'saving-user', 'saving-installation');
-    const saving = barriers.hold('commit:provider');
+    const saving = barriers.hold('google-prepared:saving-user');
     const telegram = barriers.hold('telegram:');
     const callback = flow.callback();
     await saving.reach(callback);
@@ -372,88 +374,72 @@ test('si la reserva se pierde mientras se guarda la cuenta, OAuth no crea el gru
     saving.release();
     // Si enviara la creación, quedaría detenido allí: la carrera termina con el nombre de ese paso.
     const outcome = await Promise.race([callback.then(({ status }) => status), telegram.arrived]);
-    assert.equal(outcome, 403, 'envió la creación sin su reserva');
+    assert.equal(outcome, 400, 'envió la creación sin su reserva');
     telegram.release();
-    assert.equal(json(await flow.poll(), 403).error, busy);
-    // La cuenta ya se estaba guardando: es la ventana que cierra E5.
-    const [created] = await usersWithEmail(pool, flow.email);
+    assert.equal(json(await flow.poll(), 400).error, 'OAuth sign-in request expired. Start again.');
+    assert.deepEqual(await usersWithEmail(pool, flow.email), [], 'la cuenta no se vuelve usable');
+    const provisional = `oauth:google:${sha256('saving-user')}`;
+    const { rows: [created] } = await pool.query('SELECT id FROM users WHERE provisional_id=$1', [provisional]);
+    assert.ok(created);
     assert.equal(await vaults(pool, created.id), 0);
     assert.equal((await pool.query('SELECT 1 FROM vault_creations WHERE user_id = $1', [created.id])).rowCount, 0, 'ni intento');
     assert.equal(await owner(pool, 'saving-installation'), rival.id);
   });
 });
 
-// Los procesos que tienen (`granted`) o esperan el cerrojo de esa alta.
-const ACTIVATION_LOCK = `FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS key) AS k
-  WHERE l.locktype = 'advisory' AND l.granted = $2 AND l.objsubid = 1
-    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-    AND l.classid::bigint = ((k.key >> 32) & 4294967295) AND l.objid::bigint = (k.key & 4294967295)`;
-
-test('si PG corta la espera del cerrojo de una ejecución viva, la segunda no cambia su estado ni libera su reserva', { timeout: 120_000 }, async () => {
+test('una concesión viva en Telegram conserva instalación e intento frente a un segundo Cloud', { timeout: 120_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
-    const a = await cloud('wait-a');
-    const b = await cloud('wait-b');
-    const signup = await startSignup(a, 'wait-signup', 'wait-installation');
+    const [a, b] = [await cloud('lease-a'), await cloud('lease-b')];
+    const installation = 'wait-installation';
+    const signup = await startSignup(a, 'wait-signup', installation);
     const paused = barriers.hold(`telegram:${signup.userId}`);
     const first = signup.verify();
     await paused.reach(first);
-    // Aunque el alta parezca abandonada, B debe esperar: A tiene el cerrojo y sigue en Telegram.
-    await pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1", [signup.credentials.signup_id]);
-    const state = async () => [await signup.state(pool), await row(pool, 'wait-installation'), (await pool.query(
-      'SELECT step, state, attempt_count FROM auth_provisioning_ledger WHERE signup_id = $1 ORDER BY step',
-      [signup.credentials.signup_id])).rows];
-    const before = await state();
-    assert.deepEqual(before.slice(0, 2), ['PROVISIONING', { user_id: null, reserved_by: signup.token, live: true }]);
-
-    const second = b.call('POST', '/auth/signup/status', { body: signup.credentials });
-    const lock = [`signup-activation:${signup.credentials.signup_id}`, false];
-    const waiting = await until(async () => (await pool.query(`SELECT l.pid ${ACTIVATION_LOCK}`, lock)).rows[0], 'B no esperó el cerrojo');
-    // El mismo error que `statement_timeout` (57014): falla la consulta y la conexión sigue viva.
-    assert.deepEqual((await pool.query('SELECT pg_cancel_backend($1) AS cancelled', [waiting.pid])).rows, [{ cancelled: true }]);
-    const response = await second;
-    assert.ok(response.status >= 500, response.text);
-    assert.deepEqual(await state(), before, 'B no escribió ni liberó nada de A');
+    const token = await signup.reservationToken(pool);
+    const snapshot = async () => ({
+      signup: await signup.state(pool),
+      installation: await row(pool, installation),
+      attempts: (await pool.query('SELECT * FROM vault_creations WHERE user_id=$1', [signup.userId])).rows,
+    });
+    const before = await snapshot();
+    assert.equal(before.signup, 'PROVISIONING');
+    assert.deepEqual(before.installation, { user_id: null, reserved_by: token, live: true });
+    assert.equal(before.attempts.length, 1);
+    assert.equal(json(await b.call('POST', '/auth/signup/status', { body: signup.credentials })).status, 'PROVISIONING');
+    assert.deepEqual(await snapshot(), before);
+    await noneBorrowed(a);
     await noneBorrowed(b);
-    // Se comprueba pronto: el pool también cierra, mucho después, los clientes que nadie usa.
-    await until(async () => (await pool.query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [waiting.pid])).rowCount === 0,
-      'B devolvió al pool el cliente de un cerrojo sin confirmar', 200);
-
     paused.release();
     assert.equal(json(await first).status, 'ACTIVE');
-    assert.deepEqual(await row(pool, 'wait-installation'), { user_id: signup.userId, reserved_by: null, live: null });
+    assert.equal(await owner(pool, installation), signup.userId);
     assert.equal(await vaults(pool, signup.userId), 1);
+    assert.equal(barriers.sentTo({ id: signup.userId }), 1);
   });
 });
 
-test('un alta que perdió la conexión de su cerrojo no suelta la reserva ni cambia el estado de su reintento', { timeout: 180_000 }, async () => {
+test('una concesión vencida no puede crear ni liberar la reserva de la activación siguiente', { timeout: 120_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
-    const a = await cloud('lock-a');
-    const b = await cloud('lock-b');
-    const signup = await startSignup(a, 'lock-signup', 'lock-installation');
-    // Ambas se detienen en la búsqueda: todavía no hay un intento que impida crear.
-    const paused = barriers.hold(`search:${signup.userId}`);
-    const first = signup.verify();
-    await paused.reach(first);
-    // PostgreSQL libera el cerrojo cuando termina la conexión que lo tiene. A sigue vivo, en Telegram.
-    const { rows } = await pool.query(`SELECT pg_terminate_backend(l.pid) AS ended ${ACTIVATION_LOCK}`,
-      [`signup-activation:${signup.credentials.signup_id}`, true]);
-    assert.deepEqual(rows, [{ ended: true }]);
-    await pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1", [signup.credentials.signup_id]);
-
-    // B obtiene el cerrojo, vuelve a reservar con el mismo token y espera también a Telegram.
-    const second = b.call('POST', '/auth/signup/status', { body: signup.credentials });
-    await paused.reach(second, 2);
-    const state = async () => [await signup.state(pool), await row(pool, 'lock-installation')];
-    const working = ['PROVISIONING', { user_id: null, reserved_by: signup.token, live: true }];
-    assert.deepEqual(await state(), working);
-    paused.answerFirst('fail');
-    assert.equal((await first).status, 503);
-    assert.deepEqual(await state(), working, 'A no cambió el estado ni soltó la reserva de B');
-    await noneBorrowed(a);
-
-    paused.release();
-    assert.equal(json(await second).status, 'ACTIVE');
-    assert.equal(await owner(pool, 'lock-installation'), signup.userId);
+    const [a, b] = [await cloud('stale-a'), await cloud('stale-b')];
+    const installation = 'lock-installation';
+    const signup = await startSignup(a, 'lock-signup', installation);
+    const search = barriers.hold(`search:${signup.userId}`);
+    const expired = signup.verify();
+    await search.reach(expired);
+    const old = await signup.reservationToken(pool);
+    await signup.expireLease(pool);
+    const next = b.call('POST', '/auth/signup/status', { body: signup.credentials });
+    await search.reach(next, 2);
+    const current = await signup.reservationToken(pool);
+    assert.notEqual(current, old);
+    search.answerFirst('go');
+    assert.equal(json(await expired, 202).status, 'PROVISIONING');
+    assert.deepEqual(await row(pool, installation), { user_id: null, reserved_by: current, live: true });
+    assert.equal(await signup.state(pool), 'PROVISIONING');
+    assert.equal(await vaults(pool, signup.userId), 0);
+    assert.equal(barriers.sentTo({ id: signup.userId }), 0);
+    search.release();
+    assert.equal(json(await next).status, 'ACTIVE');
+    assert.equal(await owner(pool, installation), signup.userId);
     assert.equal(await vaults(pool, signup.userId), 1);
     assert.equal(barriers.sentTo({ id: signup.userId }), 1);
   });
@@ -494,7 +480,7 @@ test('SSE: tras disconnect y el vínculo de otra cuenta, ni el ticket ni el stre
     // fetch termina cuando llegan las cabeceras, así que el stream ya está abierto.
     const stream = await open(await ticket());
     assert.equal(stream.status, 200);
-    json(await a.call('POST', '/telegram/disconnect', { token }));
+    json(await a.call('POST', '/telegram/disconnect', { token, body: { beatgalerUserId: 'sse-installation' } }));
     const received = await stream.text().catch(error => assert.fail(`el stream siguió abierto tras el disconnect: ${error.message}`));
     assert.match(received, /event: ready/);
     await signIn(a, next, 'sse-installation');
@@ -515,7 +501,7 @@ test('tras una caída en Telegram, OAuth espera al vencimiento y la misma alta r
     // La conexión se corta al matar el proceso.
     const pending = [signup.verify(), oauth.callback()].map(request => request.then(response => ({ response }), error => ({ error })));
     await until(async () => (await row(pool, 'crash-signup'))?.live && (await row(pool, 'crash-oauth'))?.live, 'faltan las reservas');
-    await until(async () => (await usersWithEmail(pool, signup.email)).length === 1, 'no se creó la cuenta');
+    assert.deepEqual(await usersWithEmail(pool, signup.email), [], 'la provisional aún no es una cuenta usable');
     await paused.reach([], 2);
     await a.stop();
     for (const { error } of await Promise.all(pending)) assert.ok(error, 'ninguna petición respondió');
@@ -527,16 +513,17 @@ test('tras una caída en Telegram, OAuth espera al vencimiento y la misma alta r
     await signIn(b, account, 'crash-oauth');
 
     // La reserva del alta sigue vigente y no impide reanudar la misma alta.
-    assert.deepEqual(await row(pool, 'crash-signup'), { user_id: null, reserved_by: signup.token, live: true });
+    assert.deepEqual(await row(pool, 'crash-signup'), { user_id: null, reserved_by: await signup.reservationToken(pool), live: true });
     assert.equal(json(await login(b, account, 'crash-signup'), 403).error, busy);
-    await pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE email_normalized = $1", [signup.email]);
+    await signup.expireLease(pool);
     // El intento confirmado antes de la caída impide crear otro grupo (E4c). El alta queda recuperable, con un código conocido.
     const pendingVault = await b.call('POST', '/auth/signup/status', { body: signup.credentials });
-    assert.equal(json(pendingVault, 503).code, 'AUTH_SERVICE_UNAVAILABLE');
-    assert.equal(await signup.state(pool), 'RETRYABLE');
+    assert.equal(json(pendingVault).status, 'PROVISIONING');
+    assert.equal(await signup.state(pool), 'PROVISIONING');
     assert.equal(barriers.sentTo({ id: signup.userId }), 1);
     // Cuando la búsqueda encuentra el grupo, la misma alta termina sin otro envío.
     barriers.groups.set(signup.userId, '-10011000799999');
+    await signup.expireLease(pool);
     assert.equal(json(await b.call('POST', '/auth/signup/status', { body: signup.credentials })).status, 'ACTIVE');
     assert.equal(await owner(pool, 'crash-signup'), signup.userId);
     assert.equal(await vaults(pool, signup.userId), 1);

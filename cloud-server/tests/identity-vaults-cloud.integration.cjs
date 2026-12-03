@@ -10,16 +10,15 @@ const { join } = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createNativeCli } = require('../catalog/native-cli');
-const { RESERVATION_TTL_MS } = require('../identity-installations');
+const { seedAccount } = require('./helpers/u4b-postgres.cjs');
 const { deterministicId } = require('../legacy-import-executor');
-const { password, seedAccount, sessionHashes, sha256 } = require('./helpers/accounts-postgres.cjs');
+const { password, sessionHashes, sha256 } = require('./helpers/accounts-postgres.cjs');
 const {
   abandon, json, login: loginTo, noneBorrowed, owner, row, seedWithoutVault, signIn, startOAuth, startSignup, until, usersWithEmail,
   withClouds,
 } = require('./helpers/identity-clouds.cjs');
 
 const unavailable = 'SESSION_AUTHORITY_UNAVAILABLE';
-const pendingText = 'A previous creation of this private storage has not been confirmed yet.';
 let number = 600;
 
 const login = (cloud, account) => loginTo(cloud, account, account.installation);
@@ -42,31 +41,6 @@ async function seedWithGoogle(pool, name) {
   return account;
 }
 
-// Los procesos que tienen (`granted`) o esperan el cerrojo de esa alta.
-const activationLock = async (pool, signup, granted) => (await pool.query(`SELECT l.pid
-  FROM pg_locks AS l, (SELECT hashtextextended($1, 0) AS key) AS k
-  WHERE l.locktype = 'advisory' AND l.granted = $2 AND l.objsubid = 1
-    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-    AND l.classid::bigint = ((k.key >> 32) & 4294967295) AND l.objid::bigint = (k.key & 4294967295)`,
-[`signup-activation:${signup.credentials.signup_id}`, granted])).rows;
-// PostgreSQL libera el cerrojo cuando termina la conexión que lo tiene. Además, el alta parece abandonada.
-async function loseActivationLock(pool, signup) {
-  const [{ pid }] = await activationLock(pool, signup, true);
-  assert.deepEqual((await pool.query('SELECT pg_terminate_backend($1) AS ended', [pid])).rows, [{ ended: true }]);
-  await looksAbandoned(pool, signup);
-}
-const looksAbandoned = (pool, signup) => pool.query("UPDATE pending_signups SET updated_at = now() - interval '1 hour' WHERE id = $1",
-  [signup.credentials.signup_id]);
-
-// Todo lo que ha pedido el cliente del alta, desde la primera sentencia de su renovación `number` (1: antes de la cuenta;
-// 2: antes del grupo).
-async function sinceRenewal(cloud, signup, number) {
-  const steps = (await cloud.stats()).activations[signup.credentials.signup_id];
-  const starts = steps.flatMap((step, index) => (step === 'renew lock' ? [index] : []));
-  assert.ok(starts.length >= number, `faltan renovaciones: ${steps}`);
-  return steps.slice(starts[number - 1]);
-}
-
 // Una petición que crea el vault de `account`. `refused` comprueba su respuesta si queda pendiente.
 const entry = {
   login: (cloud, account) => login(cloud, account),
@@ -75,9 +49,9 @@ const entry = {
 function assertPending(kind, response) {
   if (kind === 'oauth') {
     assert.equal(response.status, 400, response.text);
-    assert.ok(response.text.includes(pendingText));
+    assert.ok(response.text.includes('BeatGaler sign-in failed'));
   } else {
-    assert.equal(json(response, 503).code, 'AUTH_SERVICE_UNAVAILABLE');
+    assert.equal(response.status, 503, response.text);
     assert.deepEqual(response.cookies, []);
   }
 }
@@ -338,12 +312,12 @@ test('el borrado desde otro proceso durante Telegram: evidencia sin vault ni ses
     assert.equal(json(await b.call('POST', '/auth/account/delete', { token, body: { reauthToken } })).deleted, true);
     sending.release();
     const refused = await request;
-    assert.equal(json(refused, 401).error, 'Invalid email or password.');
-    assert.deepEqual(refused.cookies, []);
+    assert.equal(json(refused, 401).code, 'SESSION_INVALID');
+    assert.equal(refused.cookies.some(cookie => /^__Host-beatgaler_session=[^;]/.test(cookie)), false);
     const chat = barriers.groups.get(account.id);
     assert.ok(chat);
     assert.deepEqual(await state(pool, account), { chat: null, attempts: 1, evidence: chat, sessions: 0 });
-    assert.equal(json(await login(a, account), 401).error, 'Invalid email or password.');
+    assert.equal(json(await login(a, account), 401).error, 'Invalid username/email or password.');
     assert.equal(barriers.sentTo(account), 1);
 
     // El cliente se va durante el envío: el vault se guarda, pero no se crea ninguna sesión ni vínculo.
@@ -385,7 +359,7 @@ test('OAuth pierde su reserva mientras un login espera en el mismo proceso: solo
     searched.release();
     await second.reach(waiting);
     const refused = await callback;
-    assert.equal(refused.status, 403, refused.text);
+    assert.equal(refused.status, 400, refused.text);
     assert.deepEqual(await state(pool, account), NOTHING, 'la renovación fallida no deja intento');
     second.release();
     assert.equal(json(await waiting).user.storage_ready, true);
@@ -394,25 +368,27 @@ test('OAuth pierde su reserva mientras un login espera en el mismo proceso: solo
   });
 });
 
-test('dos altas de la misma cuenta: la que pierde su cerrojo en el envío no permite otro; la siguiente termina', { timeout: 180_000 }, async () => {
+test('P4: una concesión que vence durante el envío conserva el intento; la siguiente adopta un solo grupo', { timeout: 120_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
     const [a, b] = [await cloud('signup-a'), await cloud('signup-b')];
     const signup = await startSignup(a, 'vault-signup', 'vault-signup');
     const account = { id: signup.userId };
-    const sending = barriers.hold(`telegram:${signup.userId}`);
+    const sending = barriers.hold(`telegram:${account.id}`);
     const first = signup.verify();
     await sending.reach(first);
-    await loseActivationLock(pool, signup);
-    const status = () => b.call('POST', '/auth/signup/status', { body: signup.credentials });
-    // B tiene el cerrojo, pero ni él ni el ledger autorizan otro grupo. No espera a nada que tenga A.
-    assertPending('signup', await settles(barriers, account, status()));
-    assert.equal(await signup.state(pool), 'RETRYABLE');
+    const old = await signup.reservationToken(pool);
+    await signup.expireLease(pool);
+    assert.equal(json(await settles(barriers, account, b.call('POST', '/auth/signup/status', { body: signup.credentials }))).status, 'PROVISIONING');
+    const contender = () => b.call('POST', '/auth/signup/status', { body: signup.credentials });
+    assert.notEqual(await signup.reservationToken(pool), old);
     assert.deepEqual(await state(pool, account), PENDING);
+    assert.equal(json(await contender()).status, 'PROVISIONING');
     sending.release();
-    assert.ok((await first).status >= 500, 'A perdió su cerrojo');
+    assert.equal(json(await first, 202).status, 'PROVISIONING');
     const chat = barriers.groups.get(account.id);
-    await until(async () => (await state(pool, account)).chat, 'A no guardó el grupo que creó');
-    assert.equal(json(await status()).status, 'ACTIVE');
+    assert.ok(chat);
+    await signup.expireLease(pool);
+    assert.equal(json(await contender()).status, 'ACTIVE');
     assert.deepEqual(await state(pool, account), { chat, attempts: 1, evidence: chat, sessions: 1 });
     assert.equal(barriers.sentTo(account), 1);
     assert.equal(await owner(pool, 'vault-signup'), signup.userId);
@@ -421,7 +397,7 @@ test('dos altas de la misma cuenta: la que pierde su cerrojo en el envío no per
   });
 });
 
-test('un alta que pierde su cerrojo durante la autorización no prolonga la reserva ni crea; la otra termina', { timeout: 180_000 }, async () => {
+test('P4: concesión vencida justo antes de autorizar el envío no cambia la reserva ni la evidencia del sucesor', { timeout: 120_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
     const [a, b] = [await cloud('authorize-a'), await cloud('authorize-b')];
     const signup = await startSignup(a, 'authorize-signup', 'authorize-signup');
@@ -429,23 +405,18 @@ test('un alta que pierde su cerrojo durante la autorización no prolonga la rese
     const searched = barriers.hold(`searched:${account.id}`);
     const first = signup.verify();
     await searched.reach(first);
-    // A está renovando: su transacción ha empezado, pero aún no ha bloqueado la reserva.
-    const renewing = barriers.hold('renew-lock:authorize-signup');
-    searched.release();
-    await renewing.reach(first);
-    await loseActivationLock(pool, signup);
-    // B obtiene el cerrojo, vuelve a reservar con el mismo token y se detiene antes de buscar.
+    const old = await signup.reservationToken(pool);
+    await signup.expireLease(pool);
     const searching = barriers.hold(`search:${account.id}`);
     const second = b.call('POST', '/auth/signup/status', { body: signup.credentials });
     await searching.reach(second);
-    const reservation = async () => (await pool.query(`SELECT reserved_by, reserved_until::text AS until
-      FROM account_installations WHERE installation_id = 'authorize-signup'`)).rows;
-    const before = await reservation();
-    assert.equal(before[0]?.reserved_by, signup.token);
-    renewing.release();
-    assert.ok((await first).status >= 500);
-    assert.deepEqual(await reservation(), before, 'A no prolonga la reserva de B');
-    assert.equal(await signup.state(pool), 'PROVISIONING', 'A no cambia el estado de B');
+    const before = await row(pool, 'authorize-signup');
+    assert.notEqual(before.reserved_by, old);
+    assert.equal(before.reserved_by, await signup.reservationToken(pool));
+    searched.release();
+    assert.equal(json(await first, 202).status, 'PROVISIONING');
+    assert.deepEqual(await row(pool, 'authorize-signup'), before);
+    assert.equal(await signup.state(pool), 'PROVISIONING');
     assert.deepEqual([await state(pool, account), barriers.sentTo(account)], [NOTHING, 0]);
     searching.release();
     assert.equal(json(await second).status, 'ACTIVE');
@@ -456,135 +427,35 @@ test('un alta que pierde su cerrojo durante la autorización no prolonga la rese
   });
 });
 
-test('si vence el plazo con la renovación en curso, el alta conserva su cerrojo hasta que termina', { timeout: 180_000 }, async () => {
+test('P4: el acuse de claim se decide en PG antes de pedir MASTER', { timeout: 120_000 }, async () => {
   await withClouds(async ({ pool, barriers, cloud }) => {
-    const a = await cloud('abandoned-a', { env: { FIXTURE_CALLBACK_MS: '200' } });
-    const b = await cloud('abandoned-b');
-    const signup = await startSignup(a, 'abandoned-signup', 'abandoned-signup');
-    const account = { id: signup.userId };
-    const searched = barriers.hold(`searched:${account.id}`);
-    const ended = barriers.hold(`master-ended:${account.id}`);
-    const first = signup.verify();
-    await searched.reach(first);
-    const renewing = barriers.hold('renew-lock:abandoned-signup');
-    searched.release();
-    await renewing.reach(first);
-    // MASTER terminó y el alta ya ha podido reaccionar. Mientras la renovación siga en curso, su cliente no pide nada más:
-    // ni el ledger, ni el estado, ni ROLLBACK, ni liberar la reserva, el cerrojo o el propio cliente.
-    const early = 'el alta usó su cliente con la renovación en curso';
-    // If the signup answers before MASTER ends, it stopped waiting for its renewal: it already rolled back and unlocked.
-    await ended.reach(first).catch(error => {
-      if (/respondió antes/.test(error?.message)) assert.fail(`${early}: ${error.message}`);
-      throw error;
-    });
-    assert.deepEqual(await sinceRenewal(a, signup, 2), ['renew lock'], early);
-    assert.equal((await activationLock(pool, signup, true)).length, 1);
-    ended.release();
-    await noneBorrowed(b);
-    assert.deepEqual(await sinceRenewal(a, signup, 2), ['renew lock'], early);
-    renewing.release();
-    assert.equal((await first).status, 503);
-    const steps = await sinceRenewal(a, signup, 2);
-    assert.deepEqual([...steps.slice(0, 3), ...steps.slice(-2)], ['renew lock', 'renew', 'COMMIT', 'unlock', 'released']);
-    for (const step of ['ledger', 'ROLLBACK', 'state', 'release reservation']) assert.ok(steps.includes(step), step);
-    assert.equal(json(await b.call('POST', '/auth/signup/status', { body: signup.credentials })).status, 'ACTIVE');
-    assert.equal(barriers.sentTo(account), 1);
-    assert.equal(await owner(pool, 'abandoned-signup'), signup.userId);
-    await noneBorrowed(a);
-    await noneBorrowed(b);
-  });
-});
-
-test('una renovación en duda cierra una vez el cliente del alta, sin más SQL, antes de la cuenta y antes del grupo', { timeout: 420_000 }, async () => {
-  await withClouds(async ({ pool, barriers, cloud }) => {
-    const staleMs = 90_000;
-    const ttlSeconds = Math.min(RESERVATION_TTL_MS, staleMs) / 1000;
-    const [a, b] = [await cloud('doubt-a', { env: { BEATGALER_SIGNUP_ACTIVATION_STALE_MS: String(staleMs) } }), await cloud('doubt-b')];
-    const pgTime = async () => (await pool.query('SELECT extract(epoch FROM clock_timestamp())::float8 AS ts')).rows[0].ts;
-    const expiry = async name => (await pool.query(`SELECT extract(epoch FROM reserved_until)::float8 AS until
-      FROM account_installations WHERE installation_id = $1`, [name])).rows[0]?.until ?? null;
-    const renewalSteps = new Set(['BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT', 'ROLLBACK']);
-    let index = 0;
-    for (const at of ['account', 'group']) {
-      const number = at === 'account' ? 1 : 2;
-      for (const [fault, steps] of [
-        ['held', ['renew lock', 'discarded']], ['lost-applied', ['renew lock', 'renew', 'COMMIT', 'discarded']],
-        ['lost-unapplied', ['renew lock', 'renew', 'COMMIT', 'discarded']], ['lost-rollback', ['renew lock', 'ROLLBACK', 'discarded']],
-        ['rejected', null], ['deadlock', null],
-      ]) {
-        const label = `${at} ${fault}`;
-        const name = `doubt-${index++}`;
-        const signup = await startSignup(a, name, name);
-        const account = { id: signup.userId };
-        const searched = at === 'group' && barriers.hold(`searched:${account.id}`);
-        let renewing = searched || barriers.hold(`renew-lock:${name}`);
-        const first = signup.verify();
-        await renewing.reach(first);
-        if (searched) {
-          renewing = barriers.hold(`renew-lock:${name}`);
-          searched.release();
-          await renewing.reach(first);
-        }
-        const before = await expiry(name);
-        assert.ok(Number.isFinite(before), `${label}: existe un vencimiento inicial`);
-        const earliest = fault === 'lost-applied' ? await pgTime() : null;
-        let latest = null;
-        const committing = /applied|rejected/.test(fault) && barriers.hold('commit:renew');
-        if (committing) {
-          renewing.release();
-          await committing.reach(first);
-          // The UPDATE already set the expiry. Sample PG before letting the COMMIT finish.
-          if (fault === 'lost-applied') latest = await pgTime();
-          committing.release(fault);
-        } else if (fault !== 'held') renewing.release(fault);
-        const response = await first;
-        // Con `held`, la barrera sigue cerrada hasta después de esta comprobación.
-        const sent = await sinceRenewal(a, signup, number);
-        const ends = sent.filter(step => step === 'discarded' || step === 'released');
-        if (steps) assert.deepEqual(sent, steps, `${label}: un solo cierre y nada más`);
-        else assert.deepEqual([ends, sent.at(-1)], [['released'], 'released'], `${label}: el cliente sirve y se libera una vez`);
-        if (fault === 'rejected') assert.deepEqual(sent.slice(0, 4), ['renew lock', 'renew', 'COMMIT', 'ROLLBACK'], label);
-        const lastLock = async () => (await a.stats()).renewalLocks?.[name]?.at(-1);
-        if (fault === 'held') {
-          assert.deepEqual(await lastLock(), { sent: false, finished: false }, `${label}: la consulta original sigue retenida`);
-        }
-        renewing.release();
-        if (fault === 'held') {
-          await until(async () => (await lastLock())?.finished, `${label}: no terminó la consulta retenida`);
-          assert.deepEqual(await lastLock(), { sent: false, finished: true }, `${label}: la consulta retenida terminó sin llegar al driver`);
-          assert.deepEqual(await sinceRenewal(a, signup, number), steps, `${label}: un solo cierre y nada más tras el acuse`);
-        }
-        if (fault === 'deadlock') {
-          // Después de la renovación inyectada, solo el caso account tiene la renovación normal del grupo.
-          const expected = ['renew lock', 'ROLLBACK', 'BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT'];
-          if (at === 'account') expected.push('BEGIN', 'timeouts', 'renew lock', 'renew', 'COMMIT');
-          assert.deepEqual(sent.filter(step => renewalSteps.has(step)), expected,
-            `${label}: 40P01 se reintenta con el mismo cliente`);
-          assert.equal(json(response).status, 'ACTIVE', label);
-        } else {
-          assert.equal(response.status, 503, label);
-          await until(async () => (await activationLock(pool, signup, true)).length === 0, `${label}: conserva el cerrojo`);
-          assert.equal(await signup.state(pool), steps ? 'PROVISIONING' : 'RETRYABLE', label);
-          assert.equal((await row(pool, name))?.reserved_by ?? null, steps ? signup.token : null, label);
-          // PG ya cerró esa conexión. El vencimiento solo cambia si el COMMIT se aplicó.
-          const after = await expiry(name);
-          if (fault === 'lost-applied') {
-            assert.ok(Number.isFinite(after) && after > before && after >= earliest + ttlSeconds && after <= latest + ttlSeconds,
-              `${label}: el COMMIT aplicado prolonga la reserva dentro del TTL (${after} vs ${earliest + ttlSeconds}–${latest + ttlSeconds})`);
-          } else assert.equal(after, steps ? before : null, `${label}: sin COMMIT, el vencimiento no cambia`);
-          assert.deepEqual([await state(pool, account), barriers.sentTo(account)], [NOTHING, 0], label);
-          assert.equal((await usersWithEmail(pool, signup.email)).length, at === 'group' ? 1 : 0, label);
-          // Otra alta puede continuar en el mismo proceso, y la siguiente ejecución de esta termina en otro.
-          const other = await startSignup(a, `${name}-other`, `${name}-other`);
-          assert.equal(json(await other.verify()).status, 'ACTIVE', label);
-          if (steps) assert.deepEqual(await sinceRenewal(a, signup, number), steps, `${label}: nada más después del cierre`);
-          await looksAbandoned(pool, signup);
-          assert.equal(json(await b.call('POST', '/auth/signup/status', { body: signup.credentials })).status, 'ACTIVE', label);
-        }
-        assert.equal(barriers.sentTo(account), 1, label);
-        assert.equal(await owner(pool, name), signup.userId, label);
-        for (const process of [a, b]) await noneBorrowed(process);
+    const [a, b] = [await cloud('claim-a'), await cloud('claim-b')];
+    for (const mode of ['lost-applied', 'lost-unapplied']) {
+      const installation = `claim-${mode}`;
+      const signup = await startSignup(a, installation, installation);
+      const account = { id: signup.userId };
+      const commit = barriers.hold('commit:signup-claim');
+      const first = signup.verify();
+      await commit.reach(first);
+      assert.deepEqual(await state(pool, account), NOTHING);
+      assert.equal(barriers.sentTo(account), 0);
+      commit.release(mode);
+      if (mode === 'lost-applied') {
+        assert.equal(json(await first).status, 'ACTIVE');
+      } else {
+        const rejected = await first;
+        assert.equal(rejected.status, 503, rejected.text);
+        assert.deepEqual(await state(pool, account), NOTHING);
+        assert.equal(barriers.sentTo(account), 0);
+        assert.equal(await signup.state(pool), 'VERIFIED');
+        assert.equal(await row(pool, installation), null);
+        assert.equal(json(await b.call('POST', '/auth/signup/status', { body: signup.credentials })).status, 'ACTIVE');
       }
+      assert.equal(await owner(pool, installation), signup.userId);
+      assert.equal(barriers.sentTo(account), 1);
+      assert.equal((await state(pool, account)).sessions, 1);
+      await noneBorrowed(a);
+      await noneBorrowed(b);
     }
   });
 });
@@ -599,7 +470,7 @@ test('creación cerrada en el arranque: entra quien tiene vault o grupo; nadie c
       const a = await cloud(`closed-${value || 'default'}`, { env: { BEATGALER_VAULT_CREATION: value } });
       for (const account of [existing, found]) assert.equal(json(await login(a, account)).user.storage_ready, true);
       const refused = await login(a, none);
-      assert.equal(json(refused, 503).code, 'AUTH_SERVICE_UNAVAILABLE');
+      assert.equal(refused.status, 503, refused.text);
       assert.deepEqual(await state(pool, none), NOTHING);
       assert.deepEqual([barriers.sentTo(none), barriers.sentTo(found)], [0, 0]);
       assert.equal((await state(pool, found)).attempts, 0);
@@ -661,9 +532,9 @@ test('rebind-chat gana a una adopción y a un guardado con datos antiguos; las c
     const status = cloudProcess => cloudProcess.call('GET', '/telegram/connect/status', { token });
     assert.equal(json(await status(a)).storage_chat_id, fromChat);
 
-    // El flujo ya adoptó la identidad de PostgreSQL. Su guardado se detiene justo antes del COMMIT.
+    // El flujo ya leyó su vault. Se detiene antes de que P9-B complete y entregue la sesión.
     const again = await startOAuth(a, subject, 'rebind-installation');
-    const saving = barriers.hold('commit:provider');
+    const saving = barriers.hold(`before-provider:${subject}`);
     const callback = again.callback();
     await saving.reach(callback);
     const environmentId = `vault-${randomUUID().slice(0, 8)}`;

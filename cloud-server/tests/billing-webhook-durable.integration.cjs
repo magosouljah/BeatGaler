@@ -8,7 +8,7 @@ const express = require('express');
 const { webhooks } = require('@polar-sh/sdk/2026-04');
 const { createAccessRuntime } = require('../access-runtime');
 const { createGuardContext, mountAccountRouteGuards, ROUTE_GUARD_TABLE } = require('../account-route-guards');
-const { installSessionSecurity } = require('../session-security');
+const { createSessionSecurityRuntime } = require('../session-security');
 const { createPolarWebhookRoute, installPolarWebhookRoute } = require('../billing-webhook-route');
 const webhookRuntime = require('../billing-webhook-runtime');
 const { applyMigrations, listMigrations } = require('../postgres-migrations');
@@ -105,7 +105,10 @@ async function expectCode(promise, ErrorClass, code) {
 function mountSessionAndPolar(app, currentInbox, ctx) {
   const sessionsAtRawParser = [];
   mountAccountRouteGuards(app, ROUTE_GUARD_TABLE, ctx);
-  app.use((_req, _res, next) => next());
+  const security = createSessionSecurityRuntime({ sessions: {
+    resolve() { assert.fail('Polar must not consult the session authority'); },
+  } });
+  app.use(security.requestMiddleware);
   installPolarWebhookRoute(app, {
     raw(options) {
       const parse = express.raw(options);
@@ -120,7 +123,6 @@ function mountSessionAndPolar(app, currentInbox, ctx) {
 
 test('Polar reaches the raw parser after the session exemption', async () => {
   const ctx = createGuardContext();
-  installSessionSecurity(ctx, { express, dataDir: __dirname });
   const app = express();
   const inbox = { async receive() { return { state: 'RECEIVED' }; } };
   const sessionsAtRawParser = mountSessionAndPolar(app, () => inbox, ctx);
@@ -180,9 +182,8 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
         verifyWebhook: ({ rawBody, headers }) => webhooks.validateEvent(new Uint8Array(rawBody), headers, secret),
       };
       assert.equal(webhookRuntime.configure({ pool, externalWaitPool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: secret } }).ready, true);
-      // The production session middleware is installed before the raw route.
+      // Exercise the same exemption even when the session middleware runs before raw parsing.
       const ctx = createGuardContext();
-      installSessionSecurity(ctx, { express, dataDir: __dirname });
       const app = express();
       const sessionsAtRawParser = mountSessionAndPolar(app, webhookRuntime.current, ctx);
       app.use(express.json({ limit: '256kb' }));

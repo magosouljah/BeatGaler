@@ -2,8 +2,7 @@
 
 // Comando de operador que cierra todas las sesiones (scripts/close-all-sessions.cjs) contra PostgreSQL real, con las
 // migraciones. Usa la base efímera verificada por run-cloud-tests.mjs.
-// Comprueba: sin --execute no cambia nada; con él borra solo auth_sessions y revoca solo las capacidades vivas de esas
-// sesiones; repetirlo no cambia nada.
+// El comando debe funcionar sobre la autoridad PG y conservar el directorio de estado intacto.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -69,11 +68,10 @@ async function main() {
       [sha256('cap-consumida')]: ['CONSUMED', null, false],
       [sha256('cap-ajena')]: ['ACTIVE', null, false],
     }, 'solo las capacidades vivas de esas sesiones');
-    const state = JSON.parse(fs.readFileSync(path.join(stateDir, 'session-security-state.json'), 'utf8'));
-    assert.deepEqual(state.revoked_session_hashes.filter(hash => sessions.includes(hash)).sort(), [...sessions].sort(), 'revocadas en el estado local');
+    assert.deepEqual(fs.readdirSync(stateDir), [], 'el cierre queda en PostgreSQL');
 
     const again = await closeAllSessions(pool, { dataDir: stateDir, execute: true });
-    assert.deepEqual(again, { DRY_RUN: false, STATE_FILE_FOUND: true, SESSIONS_FOUND: 0, LOCAL_ALREADY_REVOKED: 0, SESSIONS_CLOSED: 0 });
+    assert.deepEqual(again, { DRY_RUN: false, STATE_FILE_FOUND: false, SESSIONS_FOUND: 0, LOCAL_ALREADY_REVOKED: 0, SESSIONS_CLOSED: 0 });
     assert.deepEqual(await snapshot(pool), after, 'repetirlo no cambia nada');
     console.log('close-all-sessions-postgres: PASS');
   } finally {

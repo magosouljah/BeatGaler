@@ -1,12 +1,11 @@
 'use strict';
 
 // M7.4-char: comportamiento del almacén de identidad con PostgreSQL y dos procesos Cloud (se ejecuta con el PG efímero).
-// Fija qué ve cada proceso (E2: las sesiones salen de PG en cada petición; las cuentas siguen siendo locales hasta E5),
-// quién decide la validez y que la respuesta no sale antes de confirmar la escritura. Complementa M7.1e/f (accounts-*-postgres.integration.cjs), sin repetirlas.
+// P9-B: PostgreSQL decide cuentas y sesiones en ambos procesos y confirma la escritura antes de responder.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { emailHash } = require('../email-verification-authority');
-const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { login, password, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { seedAccount } = require('./helpers/u4b-postgres.cjs');
 
 test('M7.4-char: sesión vencida en PostgreSQL: PostgreSQL decide antes y después de reiniciar', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
@@ -23,7 +22,7 @@ test('M7.4-char: sesión vencida en PostgreSQL: PostgreSQL decide antes y despu�
   });
 });
 
-test('M7.4-char: la sesión ajena se ve al instante; el usuario ajeno, solo tras reiniciar (hasta E5)', async () => {
+test('M7.4-char: la sesión ajena se ve al instante; el usuario creado en PG también entra sin reiniciar', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const known = await seedAccount(pool, 'm74-known', 2);
     const a = await start('a');
@@ -34,10 +33,10 @@ test('M7.4-char: la sesión ajena se ve al instante; el usuario ajeno, solo tras
     assert.ok((await b.post('sessions', {}, tokenA)).sessions.some(session => session.current));
     assert.ok((await a.post('sessions', {}, tokenA)).sessions.some(session => session.current));
 
-    // Usuario creado en PostgreSQL con los procesos ya en marcha: ninguno lo conoce hasta reiniciar.
+    // Los procesos en marcha leen la misma autoridad que un proceso nuevo.
     const late = await seedAccount(pool, 'm74-late', 3);
-    assert.equal((await login(a, late, { status: 401 })).error, 'Invalid email or password.');
-    assert.equal((await login(b, late, { status: 401 })).error, 'Invalid email or password.');
+    await signIn(a, late);
+    await signIn(b, late);
     const fresh = await start('c');
     assert.match(await signIn(fresh, late), /^[A-Za-z0-9_-]{43}$/);
     // Un proceso nuevo sí recibe las sesiones vigentes de PostgreSQL.
@@ -50,7 +49,7 @@ test('M7.4-char: la respuesta de password/change sale con la contraseña ya conf
     const account = await seedAccount(pool, 'm74-durable', 4);
     const cloud = await start('a');
     // Con el correo verificado, el cambio de contraseña pide una reautenticación reciente.
-    await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())', [account.id, emailHash(account.email)]);
+    await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())', [account.id, sha256(account.email)]);
     const token = await signIn(cloud, account);
     const { reauth_token: proof } = await cloud.post('reauth', { password }, token);
     const before = (await pool.query('SELECT password_hash FROM users WHERE id=$1', [account.id])).rows[0].password_hash;
