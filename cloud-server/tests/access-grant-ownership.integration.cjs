@@ -84,9 +84,17 @@ test('La autoridad de cuentas conserva los derechos comerciales durante mutacion
     assert.equal(plan.effective_plan_id, 'highest_paid');
     assert.deepEqual(await userRows(account.id), original);
 
-    await pool.query("UPDATE entitlements SET revoked_at=now(), revocation_reason='manual_revocation' WHERE id='support_u4b'");
+    // The revocation is stamped by the PostgreSQL clock and judged by the Cloud's (billing-access-resolver: revoked once
+    // revokedAt <= now). The lab PostgreSQL runs in another VM whose clock may lead this one: wait until the Cloud's clock
+    // has reached the stamp (bounded) instead of asserting before the revocation exists for it.
+    const { rows: [stamp] } = await pool.query(`UPDATE entitlements SET revoked_at=now(), revocation_reason='manual_revocation'
+      WHERE id='support_u4b' RETURNING (extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_ms`);
+    const lead = stamp.revoked_ms - Date.now();
+    console.log(`[grant-ownership] PostgreSQL clock lead over the Cloud: ${Math.round(lead)} ms`);
+    assert.ok(lead < 5000, `PostgreSQL clock leads the Cloud by ${Math.round(lead)} ms`);
+    if (lead >= 0) await new Promise(resolve => setTimeout(resolve, lead + 1));
     const afterRevocation = json(await restarted.call('GET', '/plans/me', { token: renewed })).plan;
-    assert.equal(afterRevocation.effective_plan_id, 'paid_entry');
+    assert.equal(afterRevocation.effective_plan_id, 'paid_entry', `revoked grant still applied (PostgreSQL lead ${Math.round(lead)} ms)`);
     const crypto = encryptionCallbacks({ key: Buffer.alloc(32, 7), keyVersion: 1 });
     const exported = await exportLegacyAccounts(pool, { decryptSecretFromStorage: crypto.decrypt });
     const legacy = exported.users.find(user => user.id === account.id);
