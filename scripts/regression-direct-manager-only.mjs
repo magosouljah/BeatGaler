@@ -109,15 +109,36 @@ if (!serverEntry.includes('require("./server-core")')) fail('server.js no longer
 if (server.includes('new TelegramBot(') || server.includes('.startPolling(') || server.includes('bot.on("message"')) fail('001BeatGaler polling/command runtime returned.');
 if (/\bTELEGRAM_BOT_TOKEN\b|\bconst\s+BOT_TOKEN\b/.test(server)) fail('Cloud server still contains a permanent service/data-plane bot token variable.');
 if (!server.includes('001BeatGaler manager-only: no polling, no commands, no vault membership, no data plane')) fail('Manager-only invariant marker disappeared.');
-if (!server.includes('ensurePrivateUserStorageBotAbsent')) fail('Old vault migration no longer removes 001BeatGaler.');
+// The old-vault cleanup lives in the storage lifecycle (composed by server.js since corte U1).
+const storageComposition = read('cloud-server', 'cloud-storage-composition.js');
+const storageLifecycle = read('cloud-server', 'user-storage-lifecycle.js');
+if (!serverEntry.includes('require("./cloud-storage-composition")')
+  || !storageComposition.includes("ensurePrivateUserStorageBotAbsent: input => ensurePrivateUserStorageBotAbsent(input)")
+  || !storageComposition.includes("require('./user-storage-lifecycle')")
+  || !/if \(cleanupManagerBot && managerBotUsername\) \{\s*try \{\s*await ensurePrivateUserStorageBotAbsent\(/.test(storageLifecycle)) fail('Old vault migration no longer removes 001BeatGaler.');
 
 // MASTER owns only vault/control responsibilities.
 const createBlock = block(parse('master-storage.js', master), 'createPrivateUserStorageGroup').getText();
 if (!createBlock.includes('new Api.channels.CreateChannel')) fail('MASTER no longer creates vaults.');
 if (/InviteToChannel|EditAdmin/.test(createBlock)) fail('Vault creation adds/promotes a permanent bot again.');
 if (!master.includes('ensurePrivateUserStorageBotAbsent')) fail('MASTER cannot remove 001BeatGaler from old vaults.');
-if (!server.includes('async function ensureEmptyIndexForStorage(_account)')) fail('New vault setup no longer suppresses MASTER index creation.');
-if (!server.includes('MASTER intentionally creates NO index')) fail('MASTER may have regained the normal index path.');
+// Since corte U1 the single storage lifecycle is composed in cloud-storage-composition.js (started by server.js). Its
+// post-provisioning index hook must be the local no-op stub: it returns null and calls/sends nothing.
+const masterAst = parse('master-storage.js', master);
+const compositionAst = parse('cloud-storage-composition.js', storageComposition);
+const lifecycleAst = parse('user-storage-lifecycle.js', storageLifecycle);
+requireCall(block(serverAst, 'start'), 'createCloudStorage');
+const indexStub = block(compositionAst, 'ensureEmptyIndexForStorage');
+if (indexStub.statements.length !== 1 || !ts.isReturnStatement(indexStub.statements[0])
+  || indexStub.statements[0].expression?.kind !== ts.SyntaxKind.NullKeyword) fail('New vault setup no longer suppresses MASTER index creation.');
+const lifecycleArgs = requireCall(block(compositionAst, 'createCloudStorage'), 'createUserStorageLifecycle').arguments[0];
+const indexHook = lifecycleArgs && ts.isObjectLiteralExpression(lifecycleArgs)
+  ? one(lifecycleArgs.properties.filter(property => property.name?.getText() === 'ensureEmptyIndexForStorage'), 'storage index hook') : null;
+if (!indexHook || !ts.isShorthandPropertyAssignment(indexHook)) fail('New vault setup no longer suppresses MASTER index creation.');
+// Neither MASTER vault creation nor the lifecycle's provisioning flight sends, uploads or pins any message (an INDEX).
+const indexWrite = /SendMessage|SendMedia|SendMultiMedia|UploadFile|UpdatePinnedMessage|sendMessage|sendDocument|sendFile|uploadFile|pinChatMessage|createIndex|writeIndex/;
+noLocalReachability(masterAst, block(masterAst, 'createPrivateUserStorageGroup'), indexWrite, 'MASTER may have regained the normal index path: vault creation');
+noLocalReachability(lifecycleAst, block(lifecycleAst, 'launch'), indexWrite, 'MASTER may have regained the normal index path: storage provisioning');
 
 // Heartbeats/optional token rotation concern ephemeral leases, never ownership.
 if (!control.includes("getManagedBotToken")) fail('001BeatGaler no longer has its manager-only token role.');
@@ -220,8 +241,23 @@ const registeredCoreRoutes = ['get', 'post', 'put', 'patch', 'delete']
   .filter(arg => arg && ts.isStringLiteralLike(arg))
   .map(arg => arg.text);
 if (registeredCoreRoutes.length < 10) fail('server-core route inventory is unexpectedly small; the AST guard no longer sees route registrations.');
-for (const route of ['/library/upsert', '/library/get', '/transport/session/start', '/transport/session/activate', '/transport/session/heartbeat', '/transport/session/stop', '/transport/operation/begin', '/transport/operation/end', '/transport/operation/renew', '/transport/index/commit']) {
+const retiredRoutes = ['/library/upsert', '/library/get', '/transport/session/start', '/transport/session/activate', '/transport/session/heartbeat', '/transport/session/stop', '/transport/operation/begin', '/transport/operation/end', '/transport/operation/renew', '/transport/index/commit'];
+for (const route of retiredRoutes) {
   if (registeredCoreRoutes.includes(route)) fail(`Retired legacy route ${route} was registered again in server-core.`);
+}
+// Since corte U1 routes are also mounted as routers outside server-core (cloud-account-composition, account modules):
+// no runtime Cloud source may register (app/router .get/.post/.put/.patch/.delete/.all/.use/.route) a retired route.
+const deletedCloudFiles = new Set(listCloudFiles('--deleted'));
+const registrationMethods = new Set(['get', 'post', 'put', 'patch', 'delete', 'all', 'use', 'route']);
+for (const file of listCloudFiles('--cached', '--others', '--exclude-standard')) {
+  if (deletedCloudFiles.has(file) || file.startsWith('cloud-server/tests/') || file.includes('/node_modules/')
+    || /(?:^|\/)\.env[^/]*$/.test(file) || !/\.[cm]?js$/.test(file)) continue;
+  const fileAst = ts.createSourceFile(file, read(...file.split('/')), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  for (const call of nodes(fileAst, item => ts.isCallExpression(item) && ts.isPropertyAccessExpression(item.expression)
+    && registrationMethods.has(item.expression.name.text))) {
+    const route = call.arguments[0];
+    if (route && ts.isStringLiteralLike(route) && retiredRoutes.includes(route.text)) fail(`Retired legacy route ${route.text} was registered again in ${file}.`);
+  }
 }
 
 // Native Direct routes share the catalog handler's authentication boundary.
