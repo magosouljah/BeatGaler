@@ -531,6 +531,8 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
   await step('R2/R3: el ciclo de vida recupera ambos casos con los plazos de producción y un solo envío', async seed => {
     const user = await seed();
     const account = { id: user.userId, username: 'lifecycle' };
+    // E5 §4.3: la petición presenta la sesión viva del usuario; `begin` la admite antes de autorizar el envío.
+    const admitted = { admission: begin(user).admission };
     const groupChat = chat();
     let sends = 0;
     let send = async () => {};
@@ -558,7 +560,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
         if (cancels.length === 1) await fault.commit();
         if (result.error) throw result.error;
         return result.value;
-      } }).ensureAssigned(account), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+      } }).ensureAssigned(account, admitted), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
     } finally {
       await fault.close();
     }
@@ -580,7 +582,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
         if (assigns.length === 1) await blocker.query('COMMIT');
         if (result.error) throw result.error;
         return result.value;
-      } }).ensureAssigned(account);
+      } }).ensureAssigned(account, admitted);
       assert.equal(vault.telegram_chat_id, groupChat);
     } finally {
       try { await blocker.query('ROLLBACK'); } finally { blocker.release(); }
