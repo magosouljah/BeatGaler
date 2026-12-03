@@ -14,7 +14,9 @@ const OVERFLOW = 'IDENTITY_PORT_ALERTS_OVERFLOW';
 
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
 
-function clean(event) {
+function clean(value) {
+  // The mail worker and the public delivery raise a bare code (`alert('ACCOUNT_MAIL_SEND_FAILED')`); the port an object.
+  const event = typeof value === 'string' ? { event: value } : value;
   const name = matches(EVENT, event?.event) ? event.event : 'IDENTITY_PORT_UNEXPECTED';
   const sqlState = matches(SQLSTATE, event?.sqlState) ? event.sqlState : null;
   const constraint = matches(CONSTRAINT, event?.constraint) ? event.constraint : null;

@@ -172,3 +172,17 @@ test('the SES sender mails the signup code as main did (NNN-NNN) and never sends
   await assert.rejects(send({ kind: 'signup_verification', secret: { email: 'new@example.test', manual_code: '24447' } }, { signal }));
   assert.equal(sent.length, 2);
 });
+
+test('H5 (corte R1): a refused SES send reaches the composed alert limiter with its own code', async t => {
+  const { createPortAlerts } = require('../identity-port-alerts');
+  const f = fixture();
+  const logged = [];
+  const { alert } = createPortAlerts({ sink: event => logged.push(event), now: () => 0 });
+  const worker = f.run({ alert, async send() { throw Object.assign(new Error('ses refused'), { code: 'MessageRejected' }); } });
+  t.after(worker.stop);
+  await until(() => logged.length === 1);
+  assert.deepEqual(logged, [{ event: 'ACCOUNT_MAIL_SEND_FAILED', sqlState: null, constraint: null, suppressed: 0 }]);
+  alert('DELIVERY_DECRYPT_FAILED');
+  assert.deepEqual(logged[1], { event: 'DELIVERY_DECRYPT_FAILED', sqlState: null, constraint: null, suppressed: 0 },
+    'a bare code is not grouped with the unexpected SQL alerts of the port');
+});
