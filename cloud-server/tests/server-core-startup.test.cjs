@@ -22,12 +22,26 @@ async function checkStartup() {
     return lookup(host, options, callback);
   };
 
-  const { listenCloudServer } = require('../server-core');
-  await nextTurn();
-  assert.ok(!process.getActiveResourcesInfo().includes('TCPServerWrap'), 'importing server-core opened a TCP listener');
-
-  const server = listenCloudServer();
-  await once(server, 'listening');
+  // P10: server-core only serves a boot that server.js prepared with the PostgreSQL authority; here the P8-A memory port
+  // is injected explicitly into that real composition (no pool opens).
+  const { injectMemoryAuthority, memoryCloudEnv } = require('./helpers/identity-memory-authority.cjs');
+  Object.assign(process.env, memoryCloudEnv());
+  injectMemoryAuthority();
+  const express = require('express');
+  const listen = express.application.listen;
+  let listened = false;
+  const server = await new Promise((resolve, reject) => {
+    express.application.listen = function guardedListen(...args) {
+      listened = true;
+      if (process.getActiveResourcesInfo().includes('TCPServerWrap')) reject(new Error('a TCP listener opened before listen'));
+      const created = listen.apply(this, args);
+      created.once('listening', () => resolve(created));
+      return created;
+    };
+    require('../server');
+    setTimeout(() => (listened ? null : reject(new Error('server.js never reached listen'))), 10000).unref();
+  });
+  express.application.listen = listen;
   try {
     const { address, port } = server.address();
     assert.equal(address, '0.0.0.0');
@@ -39,6 +53,7 @@ async function checkStartup() {
   } finally {
     server.close();
   }
+  process.exit(0);
 }
 
 if (process.argv[2] === '--child') {

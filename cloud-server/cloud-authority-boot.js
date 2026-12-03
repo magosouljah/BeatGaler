@@ -131,5 +131,32 @@ async function bootAccountAuthority({
   }
 }
 
+// Explicit injection for tests only (X80-C §3 «puerto memoria por inyección explícita en composición del server.js
+// real»): a test hands the boot of server.js a function that returns `{ authority }` (the P8-A memory port composed like
+// identity-authority) instead of opening PostgreSQL. It is consumed once, and refused outright in production.
+let injected = null;
+
+function injectAccountAuthorityForTests(boot, env) {
+  if (!env || typeof env !== 'object') throw new TypeError('The environment of the injected boot is required.');
+  if (String(env?.NODE_ENV || '').trim().toLowerCase() === 'production') {
+    throw stop('STOP-ENV', 'ACCOUNT_AUTHORITY_INJECTION_REFUSED: no injected authority in production.',
+      'ACCOUNT_AUTHORITY_INJECTION_REFUSED');
+  }
+  if (typeof boot !== 'function') throw new TypeError('An injected account authority boot must be a function.');
+  injected = boot;
+}
+
+// The boot server.js runs: the injected one (consumed once, never in production) or the PostgreSQL contract above.
+function takeAccountAuthorityBoot(env) {
+  const boot = injected;
+  injected = null;
+  if (!boot) return bootAccountAuthority;
+  if (String(env?.NODE_ENV || '').trim().toLowerCase() === 'production') {
+    throw stop('STOP-ENV', 'ACCOUNT_AUTHORITY_INJECTION_REFUSED: no injected authority in production.',
+      'ACCOUNT_AUTHORITY_INJECTION_REFUSED');
+  }
+  return boot;
+}
+
 module.exports = { AUTHORITY_VERSION, assertAccountAuthorityConfig, assertExactSchema, assertPreflight, assertTombstones,
-  bootAccountAuthority, readAppliedVersions };
+  bootAccountAuthority, injectAccountAuthorityForTests, readAppliedVersions, takeAccountAuthorityBoot };

@@ -9,7 +9,7 @@
 // refused (SESSION_AUTHORITY_UNAVAILABLE through the port translation) and nothing reconnects in place.
 
 const { createIdentityTransactions } = require('./identity-transaction');
-const { createOAuthStart, createPostgresAccounts } = require('./identity-accounts');
+const { createOAuthStart, createPostgresAccounts, readFlowEvidence } = require('./identity-accounts');
 const { createOAuthFlows } = require('./oauth-flows');
 const { createIdentityInstallations } = require('./identity-installations');
 const { createIdentityVaults } = require('./identity-vaults');
@@ -102,7 +102,7 @@ function createIdentityAuthority({ pool, epoch, keyring, signupPepper, proveH4 =
   const transactions = createIdentityTransactions({ pool: gated });
   const oauthFlows = createOAuthFlows({ proveH4, readStart: createOAuthStart(gated, epoch),
     ...(typeof flowNow === 'function' ? { now: flowNow } : {}) });
-  const { sessions, accounts } = createPostgresAccounts({ pool: gated, transactions, keyring, signupPepper, commandOptions,
+  const { sessions, accounts, mfa } = createPostgresAccounts({ pool: gated, transactions, keyring, signupPepper, commandOptions,
     alert, oauthFlows, providerRegistrationOpen: providerRegistrationOpen === true });
   const installations = createIdentityInstallations({ pool: gated, transactions });
   const vaults = createIdentityVaults({ pool: gated, transactions, creationOpen: vaultCreationOpen === true });
@@ -110,11 +110,24 @@ function createIdentityAuthority({ pool, epoch, keyring, signupPepper, proveH4 =
     ...sessions, accounts: Object.freeze(accounts), installations: Object.freeze(installations), vaults: Object.freeze(vaults),
   }));
 
+  // D8 (B inventory): the callback of a provider reauth only proves that the claimed subject is the one PostgreSQL holds
+  // for the flow's user, at the live epoch and G; it issues nothing.
+  async function verifyProviderReauth({ claim, identity }) {
+    const expected = claim?.expected;
+    const evidence = await readFlowEvidence((sql, values) => gated.query(sql, values), claim,
+      { userId: expected?.userId ?? null, subject: identity?.id ?? null });
+    if (!oauthFlows.verified(claim, { userId: expected?.userId, g: expected?.g, providerSubject: identity?.id }, evidence)) {
+      throw Object.assign(new Error('OAUTH_FLOW_INVALID'), { code: 'OAUTH_FLOW_INVALID' });
+    }
+  }
+
   return Object.freeze({
     port,
     oauthFlows,
     epoch,
     actorOf,
+    mfa,
+    verifyProviderReauth,
     isOpen: () => open,
     closedReason: () => closedReason,
     // Synchronous: empties P5 and closes admission before the caller drains HTTP and exits.
