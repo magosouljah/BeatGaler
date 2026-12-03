@@ -14,7 +14,6 @@ const WEB_INCOMPLETE_WARNINGS_KEY = "beatgaler:web-incomplete-warnings:v1"; cons
 function readBooleanPreference(key: string, fallback: boolean): boolean { try { const value = window.localStorage.getItem(key); return value === null ? fallback : value === "true"; } catch { return fallback; } }
 function writeBooleanPreference(key: string, value: boolean): void { try { window.localStorage.setItem(key, String(value)); } catch {} }
 function unavailable(feature: string): never { throw new Error(`${feature} is not available in BeatGaler Web yet.`); }
-const webClientId = getWebClientId();
 
 export const webAdapter: PlatformAdapter = {
   kind: "web", capabilities: WEB_FOUNDATION_CAPABILITIES,
@@ -25,7 +24,7 @@ export const webAdapter: PlatformAdapter = {
     async commitSnapshot() { return unavailable("Galer Cloud library writes"); },
   },
   preferences: {
-    async load() { return { beats_folder: null, incomplete_warnings_enabled: readBooleanPreference(WEB_INCOMPLETE_WARNINGS_KEY, true), custom_cursor_enabled: readBooleanPreference(WEB_CUSTOM_CURSOR_KEY, true), beatgaler_user_id: webClientId, telegram_cloud_connected: true, telegram_cloud_username: null }; },
+    async load() { return { beats_folder: null, incomplete_warnings_enabled: readBooleanPreference(WEB_INCOMPLETE_WARNINGS_KEY, true), custom_cursor_enabled: readBooleanPreference(WEB_CUSTOM_CURSOR_KEY, true), beatgaler_user_id: getWebClientId(), telegram_cloud_connected: true, telegram_cloud_username: null }; },
     async setIncompleteWarnings(enabled) { writeBooleanPreference(WEB_INCOMPLETE_WARNINGS_KEY, enabled); }, async setCustomCursor(enabled) { writeBooleanPreference(WEB_CUSTOM_CURSOR_KEY, enabled); },
   },
   trash: {
@@ -59,7 +58,7 @@ export const webAdapter: PlatformAdapter = {
   },
   events: { async listen<T>(event: string, handler: PlatformEventHandler<T>): Promise<PlatformUnlisten> { const listener = (message: Event) => handler((message as CustomEvent<T>).detail); window.addEventListener(event, listener); return () => window.removeEventListener(event, listener); } },
   external: { async openUrl(url) { window.open(url, "_blank", "noopener,noreferrer"); } },
-  account: { async getInstallationId() { return webClientId; } },
+  account: { async getInstallationId() { return getWebClientId(); } },
   cloudData: {
     async commitImportedBeat() { return unavailable("Galer Cloud import"); },
     async disconnect() { invalidateAllWebPlaybackIntents(); },

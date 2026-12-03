@@ -2,6 +2,7 @@ import { platform } from "../../platform";
 import { playTrace } from "../playback/playTrace";
 import { getWebAccountGeneration, setActiveWebAccountId } from "./activeWebAccount";
 import { installWebFetchBoundary } from "./webFetchBoundary";
+import { rotateWebClientId } from "../../lib/webClientId";
 import { WEB_SESSION_MARKER_KEY, WEB_CSRF_SESSION_KEY as CSRF_KEY } from "./webSessionBootstrap";
 
 const TOKEN_KEY = "beatgaler:account-session:v1";
@@ -158,10 +159,14 @@ export async function getBeatGalerInstallationId(): Promise<string> {
   return platform.account.getInstallationId();
 }
 
+// The session of this browser ended (sign-out, revoked, expired or replaced). The server keeps the installation bound
+// to the old account, and only a live session of that account may use it; the next sign-in, with any account, starts
+// on a new installation, as it would after clearing the browser data.
 function clearLocalSessionState(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(WEB_SESSION_MARKER_KEY);
   try { sessionStorage.removeItem(CSRF_KEY); } catch {}
+  rotateWebClientId();
 }
 
 async function authRequest(path: string, body: Record<string, unknown> = {}, token?: string, onDispatched?: () => void): Promise<any> {

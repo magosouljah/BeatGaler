@@ -9,7 +9,7 @@ function createClientId(): string {
 
 let fallbackClientId: string | null = null;
 
-/** Stable browser installation identity without requiring the full Web adapter. */
+/** Browser installation identity without requiring the full Web adapter. Stable while a session lives in this browser. */
 export function getWebClientId(): string {
   if (typeof window === "undefined") {
     fallbackClientId ||= createClientId();
@@ -26,4 +26,18 @@ export function getWebClientId(): string {
     fallbackClientId ||= createClientId();
     return fallbackClientId;
   }
+}
+
+/**
+ * Starts a new browser installation identity, as clearing the browser data would. Called when this browser's session
+ * ends (sign-out, revoked or expired session): the server keeps the old installation bound to its previous account, so
+ * the next sign-in, with any account, starts on a free installation instead of reusing one another account owns.
+ */
+export function rotateWebClientId(): string {
+  const created = createClientId();
+  fallbackClientId = created;
+  if (typeof window !== "undefined") {
+    try { window.localStorage.setItem(WEB_CLIENT_ID_KEY, created); } catch { /* fallbackClientId keeps it */ }
+  }
+  return created;
 }
