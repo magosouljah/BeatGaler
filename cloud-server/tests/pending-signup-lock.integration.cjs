@@ -7,8 +7,8 @@ const { Client, Pool } = require('pg');
 const { runnerDatabase, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 const { openAccounts } = require('./helpers/u4b-postgres.cjs');
 
-const email = 'lock@signup.example.test';
-const input = { email, usernameBase: 'lockfixture', password: 'lock-fixture-password', mailAllowed: true };
+// Todos los casos del archivo comparten la base: cada uno usa su propio correo.
+const signupInput = email => ({ email, usernameBase: 'lockfixture', password: 'lock-fixture-password', mailAllowed: true });
 
 async function until(check, message) {
   const deadline = Date.now() + 5000;
@@ -20,7 +20,7 @@ async function until(check, message) {
   }
 }
 
-function fixture(observer) {
+function fixture(observer, email) {
   const { url } = runnerDatabase();
   const pools = [];
   function service(intercept) {
@@ -38,7 +38,7 @@ function fixture(observer) {
       });
     };
     const options = { commandOptions: { timeoutMs: 10_000, lockTimeoutMs: 8000, statementTimeoutMs: 8500 } };
-    return { loans, register: () => openAccounts(pool, options).accounts.register(input) };
+    return { loans, register: () => openAccounts(pool, options).accounts.register(signupInput(email)) };
   }
   const locks = async () => (await observer.query(`SELECT pid, granted FROM pg_locks
     WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -50,7 +50,8 @@ function fixture(observer) {
 
 test('P9-B: cancelar al alta que espera deja intacto al dueño; COMMIT libera el cerrojo de correo', async () => {
   await withAccountsPostgres(async ({ pool }) => {
-    const lab = fixture(pool);
+    const email = 'lock@signup.example.test';
+    const lab = fixture(pool, email);
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();
     const holder = lab.service(async (sql, send, { processID: pid }) => {
@@ -86,12 +87,13 @@ test('P9-B: cancelar al alta que espera deja intacto al dueño; COMMIT libera el
   });
 });
 
-for (const mode of ['rollback confirmado', 'rollback no enviado', 'acuse del cerrojo perdido']) {
+for (const [n, mode] of ['rollback confirmado', 'rollback no enviado', 'acuse del cerrojo perdido'].entries()) {
   test(`P9-B: ${mode} libera el cerrojo y permite alta desde otra conexión`, async () => {
     await withAccountsPostgres(async ({ pool }) => {
-      const lab = fixture(pool);
+      const email = `lock-fault-${n}@signup.example.test`;
+      const lab = fixture(pool, email);
       let heldBeforeFault;
-      const faulty = lab.service(async (sql, send, pid) => {
+      const faulty = lab.service(async (sql, send, client) => {
         if (sql === 'ROLLBACK' && mode === 'rollback no enviado') throw new Error('fixture: rollback not sent');
         const result = await send();
         if (!sql.includes('pg_advisory_xact_lock')) return result;

@@ -105,13 +105,24 @@ function withClouds(exercise) {
             allMail,
             settledDeliveries: signupId => settledDeliveries(pool, signupId),
             stats: () => child.send({ stats: true }),
+            // http.request y no fetch: fetch descarta la cabecera Host, y la Web llega con el host de su origen
+            // (BEATGALER_OAUTH_PUBLIC_BASE del worker), que OAuth exige.
             async call(method, path, { token, body, headers, signal = AbortSignal.timeout(30_000) } = {}) {
-              const response = await fetch(`http://127.0.0.1:${child.port}${path}`, {
-                method, signal,
-                headers: webHeaders(path, { 'content-type': 'application/json', host: '127.0.0.1', ...(token && { authorization: `Bearer ${token}` }), ...headers }, body),
-                ...(method !== 'GET' && { body: JSON.stringify(body ?? {}) }),
+              const content = method === 'GET' ? '' : JSON.stringify(body ?? {});
+              const sent = webHeaders(path, { 'content-type': 'application/json', host: '127.0.0.1',
+                ...(token && { authorization: `Bearer ${token}` }), ...headers }, body);
+              return new Promise((resolve, reject) => {
+                const req = http.request({ host: '127.0.0.1', port: child.port, method, path, signal, agent: false,
+                  headers: { ...sent, ...(content && { 'content-length': Buffer.byteLength(content) }) } }, res => {
+                  let text = '';
+                  res.setEncoding('utf8');
+                  res.on('data', chunk => { text += chunk; });
+                  res.on('error', reject);
+                  res.on('end', () => resolve({ path, status: res.statusCode, cookies: res.headers['set-cookie'] ?? [], text }));
+                });
+                req.on('error', reject);
+                req.end(content);
               });
-              return { path, status: response.status, cookies: response.headers.getSetCookie(), text: await response.text() };
             },
           });
         },
@@ -183,9 +194,15 @@ async function startSignup(cloud, name, installationId) {
       assert.ok(row.activation_id);
       return `signup:${registered.signup_id}:${row.activation_id}`;
     },
+    // La concesión y la reserva de su instalación nacen con el mismo plazo (identity-signups.js, claimSignup): vencen juntas.
     async expireLease(pool) {
-      assert.equal((await pool.query("UPDATE pending_signups SET activation_until=clock_timestamp()-interval '1 second' WHERE id=$1",
-        [registered.signup_id])).rowCount, 1);
+      const { rows: [{ signup, reservation }] } = await pool.query(`WITH s AS (
+          UPDATE pending_signups SET activation_until=clock_timestamp()-interval '1 second' WHERE id=$1
+          RETURNING installation_id, 'signup:' || id || ':' || activation_id AS token),
+        i AS (UPDATE account_installations a SET reserved_until=clock_timestamp()-interval '1 second' FROM s
+          WHERE a.installation_id=s.installation_id AND a.user_id IS NULL AND a.reserved_by=s.token RETURNING 1)
+        SELECT (SELECT count(*)::int FROM s) AS signup, (SELECT count(*)::int FROM i) AS reservation`, [registered.signup_id]);
+      assert.deepEqual({ signup, reservation }, { signup: 1, reservation: 1 });
     },
     verify: () => cloud.call('POST', '/auth/signup/verify', { body: { ...signup, code: message.token } }),
     status: () => cloud.call('POST', '/auth/signup/status', { body: signup }),
