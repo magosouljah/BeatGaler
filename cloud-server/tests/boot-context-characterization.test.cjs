@@ -82,7 +82,9 @@ async function serverCoreScenario() {
   require('../runtime-operability').installRuntimeOperability(guards, { env: process.env });
   require('../security-headers').installSecurityHeaders(guards);
   require('../legacy-media-upload-disable').installLegacyMediaUploadDisable(guards);
-  require('../cloud-boot').prepareCloudBoot({ guards });
+  // P10: the boot carries the open account authority and its composition (P8-A memory port, no pool).
+  const { identity, account } = require('./helpers/identity-memory-authority.cjs').composeMemoryAccount();
+  require('../cloud-boot').prepareCloudBoot({ guards, identity, account });
   const { listenCloudServer } = require('../server-core');
   const before = { term: process.listenerCount('SIGTERM'), int: process.listenerCount('SIGINT') };
   const server = listenCloudServer();
@@ -135,8 +137,10 @@ async function catalogScenario() {
     server.close();
     return result;
   }
+  const { identity, account } = require('./helpers/identity-memory-authority.cjs').composeMemoryAccount();
+  prepareCloudBoot({ identity, account });
   const unconfigured = await context((() => { const app = express(); mountCatalog(app, authenticate, takeCloudBoot().catalog); return app; })());
-  prepareCloudBoot();
+  prepareCloudBoot({ identity, account });
   prepareCloudCatalog({
     authority: { resolveContext: async ({ userId }) => ({ library_id: `library-${userId}` }) },
     queries: {},
@@ -145,7 +149,11 @@ async function catalogScenario() {
   mountCatalog(configuredApp, authenticate, takeCloudBoot().catalog);
   const configured = await context(configuredApp);
   // El traspaso se consume en el montaje: una segunda instancia vuelve a estar sin configurar.
-  const consumed = await context((() => { const app = express(); mountCatalog(app, authenticate, takeCloudBoot().catalog); return app; })());
+  // P10: a second take has no boot at all and refuses; a catalog mounted without one stays unconfigured.
+  let refused = false;
+  try { takeCloudBoot(); } catch { refused = true; }
+  if (!refused) throw new Error('a consumed cloud boot was handed out twice');
+  const consumed = await context((() => { const app = express(); mountCatalog(app, authenticate, undefined); return app; })());
   console.warn = origWarn;
   return { unconfigured, configured, consumed };
 }

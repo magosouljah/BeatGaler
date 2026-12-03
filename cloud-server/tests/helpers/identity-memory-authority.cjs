@@ -104,4 +104,19 @@ function memoryCloudEnv(extra = {}) {
   };
 }
 
-module.exports = { EPOCH, createMemoryAuthority, createMemoryQuotaStore, injectMemoryAuthority, memoryCloudEnv };
+// The account composition of server.js (cloud-account-composition) over the memory authority, for tests that prepare the
+// cloud boot themselves: returns what prepareCloudBoot needs ({ identity, account }) plus the seeds and quota store.
+function composeMemoryAccount({ env = memoryCloudEnv({ NODE_ENV: 'test' }) } = {}) {
+  const { createAccountComposition } = require('../../cloud-account-composition');
+  const memory = createMemoryAuthority();
+  const quotas = createMemoryQuotaStore();
+  const unavailable = async () => { throw failure('SESSION_AUTHORITY_UNAVAILABLE'); };
+  const account = createAccountComposition({
+    identity: memory.authority, express: require('express'), env, durableStore: quotas,
+    storage: { ensureAssigned: unavailable }, resolveUserPlan: () => ({ plan: 'free' }), registrationOpen: () => false,
+  });
+  return { ...memory, quotas, identity: memory.authority, account };
+}
+
+module.exports = { EPOCH, composeMemoryAccount, createMemoryAuthority, createMemoryQuotaStore, injectMemoryAuthority,
+  memoryCloudEnv };
