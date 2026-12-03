@@ -317,7 +317,7 @@ test('el borrado desde otro proceso durante Telegram: evidencia sin vault ni ses
     const chat = barriers.groups.get(account.id);
     assert.ok(chat);
     assert.deepEqual(await state(pool, account), { chat: null, attempts: 1, evidence: chat, sessions: 0 });
-    assert.equal(json(await login(a, account), 401).error, 'Invalid username/email or password.');
+    assert.equal(json(await login(a, account), 401).error, 'Invalid email or password.' /* contrato de main restaurado en 7b973f0 */);
     assert.equal(barriers.sentTo(account), 1);
 
     // El cliente se va durante el envío: el vault se guarda, pero no se crea ninguna sesión ni vínculo.

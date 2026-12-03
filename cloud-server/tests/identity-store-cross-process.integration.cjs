@@ -11,7 +11,8 @@ const { COMPAT_STATE_KEY, replacePersistentSnapshot } = require('../postgres-con
 const { login, password, sessionHashes, settledDeliveries, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 const { seedAccount } = require('./helpers/u4b-postgres.cjs');
 
-const invalidCredentials = 'Invalid username/email or password.';
+// Contrato público de main: /auth/login 401 = 'Invalid email or password.' (sanitizeAuthJson); U4a 7b973f0 lo restauró.
+const invalidCredentials = 'Invalid email or password.';
 
 test('X108: dos Cloud guardan instalaciones distintas de la misma cuenta sin perder cambios', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
