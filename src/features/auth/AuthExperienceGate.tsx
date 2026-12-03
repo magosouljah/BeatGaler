@@ -9,6 +9,7 @@ import {
   resumeBeatGalerSignup,
   resolveBeatGalerCloudApi,
   restoreBeatGalerSession,
+  settleBeatGalerLogout,
   storeWebCookieSession,
   type BeatGalerAccount,
   type OAuthProvider,
@@ -64,6 +65,7 @@ async function publicAuthRequest(path: string, body: Record<string, unknown>) {
 }
 
 async function startWebOAuth(provider: OAuthProvider) {
+  await settleBeatGalerLogout();
   const base = await resolveBeatGalerCloudApi();
   const beatgalerUserId = await getBeatGalerInstallationId();
   const started = await publicAuthRequest("/auth/oauth/start", { provider, beatgalerUserId });

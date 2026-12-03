@@ -182,6 +182,41 @@ describe("F2 11.2 complete Auth UI", () => {
     host.remove();
   });
 
+  // E5: a provider sign-in started right after "Sign out" waits for the sign-out to end, so it neither carries the old
+  // session cookie ("Session invalid") nor offers the old account's installation.
+  it("starts provider sign-in after an in-flight sign-out ends, on a new installation", async () => {
+    localStorage.setItem("beatgaler:web-session-present:v1", "1");
+    const { logoutBeatGalerAccount, getBeatGalerInstallationId } = await import("../../src/features/auth/webSession");
+    const before = await getBeatGalerInstallationId();
+    const logout = Promise.withResolvers<Response>();
+    const order: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const route = String(input).slice(SAME_ORIGIN_API.length);
+      order.push(`${route} ${JSON.parse(String(init?.body || "{}")).beatgalerUserId}`);
+      if (route === "/auth/session") return new Response(JSON.stringify({ error: "x", code: "SESSION_INVALID" }), { status: 401 });
+      if (route === "/auth/logout") return logout.promise;
+      if (route === "/auth/oauth/start") return new Response(JSON.stringify({ flow_id: "f", authorization_url: "https://accounts.example.test/o" }));
+      if (route === "/auth/signup/status") return new Response("{}", { status: 400 });
+      throw new Error(`Unexpected request: ${route}`);
+    }));
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { host, root } = await renderGate();
+    localStorage.setItem("beatgaler:web-session-present:v1", "1");
+    const sameId = await getBeatGalerInstallationId();
+    const signedOut = logoutBeatGalerAccount();
+    await act(async () => button(host, "Continue with Google")?.click());
+    expect(order.some(line => line.startsWith("/auth/oauth/start"))).toBe(false);
+    await act(async () => { logout.resolve(new Response(JSON.stringify({ ok: true }))); await signedOut; });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const after = await getBeatGalerInstallationId();
+    expect(after).not.toBe(sameId);
+    expect(order).toContain(`/auth/logout ${sameId}`);
+    expect(order.at(-1)).toBe(`/auth/oauth/start ${after}`);
+    expect(before).toMatch(/^beatgaler-web-/);
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
   it("returns the Web auth gate to sign-in when the current account logs out", async () => {
     const onAuthenticated = vi.fn();
     localStorage.setItem("beatgaler:web-session-present:v1", "1");

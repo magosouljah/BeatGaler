@@ -246,6 +246,7 @@ export type PendingBeatGalerSignup = {
 };
 
 export async function registerBeatGalerAccount(usernameBase: string, email: string, password: string): Promise<BeatGalerAccount | PendingBeatGalerSignup> {
+  await settleBeatGalerLogout();
   const result = await authRequest("/auth/register", { usernameBase, email, password, beatgalerUserId: await getBeatGalerInstallationId() });
   if (result?.signup_pending) return result as PendingBeatGalerSignup;
   return await storeSession(result);
@@ -291,7 +292,7 @@ export async function loginBeatGalerAccount(
   mfaCode = "",
   signInPrewarmOptions?: SignInPrewarm,
 ): Promise<BeatGalerAccount> {
-  if (logoutBeatGalerAccountInFlight) await logoutBeatGalerAccountInFlight;
+  await settleBeatGalerLogout();
   const prewarm = signInPrewarmOptions?.enabled() && typeof window !== "undefined"
     && (typeof navigator === "undefined" || navigator.onLine !== false)
     ? signInPrewarmOptions : null;
@@ -512,6 +513,12 @@ export async function disconnectOAuthProvider(provider: OAuthProvider, reauthTok
 }
 
 let logoutBeatGalerAccountInFlight: Promise<void> | null = null;
+
+// A sign-in that starts while the sign-out is still ending would carry the old session cookie and installation
+// ("Session invalid"); every entry waits for it, as password sign-in already did.
+export async function settleBeatGalerLogout(): Promise<void> {
+  if (logoutBeatGalerAccountInFlight) await logoutBeatGalerAccountInFlight;
+}
 
 export function logoutBeatGalerAccount(): Promise<void> {
   if (logoutBeatGalerAccountInFlight) return logoutBeatGalerAccountInFlight;
