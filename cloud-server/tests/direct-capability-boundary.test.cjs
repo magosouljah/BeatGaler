@@ -2,13 +2,12 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createGuardContext, mountAccountRouteGuards } = require('../account-route-guards');
-const crypto = require("node:crypto");
 const {
+  createDirectCapabilityStore,
   createMemoryStore,
-  installDirectCapabilityBoundary,
+  createPostgresStore,
 } = require("../direct-capability-boundary");
-const { installProductiveTempAuthBoundary } = require("../productive-temp-auth-boundary");
+const { installProductiveTempAuthBoundary, wrapProductiveTempAuthPost } = require("../productive-temp-auth-boundary");
 
 function record(overrides = {}) {
   return {
@@ -45,17 +44,6 @@ function request(overrides = {}) {
   };
 }
 
-function createFakeExpress() {
-  const routes = new Map();
-  const application = {
-    post(routePath, ...handlers) {
-      routes.set(routePath, handlers);
-      return application;
-    },
-  };
-  return { application, routes };
-}
-
 async function runRoute(handlers, req) {
   let resolveSent;
   const sent = new Promise(resolve => { resolveSent = resolve; });
@@ -80,19 +68,26 @@ async function runRoute(handlers, req) {
   return sent;
 }
 
-function authHash(token) {
-  return crypto.createHash("sha256").update(token).digest("hex");
+// The productive temp-auth wrapper registers its boundary in front of the route handlers.
+function routeWithTempAuth(routePath, handler) {
+  const ctx = { entries: {} };
+  installProductiveTempAuthBoundary(ctx);
+  return wrapProductiveTempAuthPost.call({ ctx, next: (_route, ...handlers) => handlers }, routePath, [handler]);
 }
 
-function capabilityRouteRequest(body, overrides = {}) {
-  return {
-    headers: { authorization: "Bearer session-secret" },
-    beatgalerAuthorizedUserId: "user-a",
-    beatgalerAuthorizedTenantId: "tenant-a",
-    beatgalerAuthorizedInstallationId: "install-a",
-    body,
-    ...overrides,
+// A scripted PostgreSQL client: each query is recorded and answered by the first matching rule.
+function scriptedPool(rules) {
+  const queries = [];
+  let released = 0;
+  const client = {
+    async query(sql, values = []) {
+      queries.push(sql.replace(/\s+/g, " ").trim());
+      const rule = rules.find(([pattern]) => pattern.test(sql));
+      return rule ? rule[1](values) : { rows: [], rowCount: 0 };
+    },
+    release() { released += 1; },
   };
+  return { pool: { connect: async () => client, query: client.query }, queries, released: () => released };
 }
 
 test("authorize is one-shot and finish consumes only an authorized capability", async () => {
@@ -286,12 +281,7 @@ test("lease end, auth changes and incident revoke ACTIVE or AUTHORIZED capabilit
 });
 
 test("productive temp-auth strips permanent secrets from error and no-refresh response paths", async () => {
-  const fakeExpress = createFakeExpress();
-  const guardContext = createGuardContext();
-  installProductiveTempAuthBoundary(guardContext);
-  const app = Object.create(fakeExpress.application);
-  mountAccountRouteGuards(app, undefined, guardContext);
-  app.post("/transport/session/start", (_req, res) => res.json({
+  const start = routeWithTempAuth("/transport/session/start", (_req, res) => res.json({
     ok: false,
     error: "denied",
     bot_token: "must-not-leak",
@@ -299,7 +289,7 @@ test("productive temp-auth strips permanent secrets from error and no-refresh re
     telegram_api_hash: "must-not-leak",
     credential_envelope: "must-not-leak",
   }));
-  app.post("/transport/session/heartbeat", (_req, res) => res.json({
+  const heartbeat = routeWithTempAuth("/transport/session/heartbeat", (_req, res) => res.json({
     ok: true,
     status: "ACTIVE",
     bot_token: "must-not-leak",
@@ -307,14 +297,14 @@ test("productive temp-auth strips permanent secrets from error and no-refresh re
     telegram_api_hash: "must-not-leak",
   }));
 
-  const sessionResult = await runRoute(fakeExpress.routes.get("/transport/session/start"), {
+  const sessionResult = await runRoute(start, {
     path: "/transport/session/start",
     body: {},
   });
   assert.equal(sessionResult.statusCode, 200);
   assert.deepEqual(sessionResult.payload, { ok: false, error: "denied" });
 
-  const heartbeatResult = await runRoute(fakeExpress.routes.get("/transport/session/heartbeat"), {
+  const heartbeatResult = await runRoute(heartbeat, {
     path: "/transport/session/heartbeat",
     body: {},
   });
@@ -322,111 +312,40 @@ test("productive temp-auth strips permanent secrets from error and no-refresh re
   assert.deepEqual(heartbeatResult.payload, { ok: true, status: "ACTIVE" });
 });
 
-test("sensitive account routes revoke the whole authenticated capability set and ignore body installation hints", async () => {
-  const calls = [];
-  const store = {
-    async revokeAuthSession(input) {
-      calls.push(input);
-      return 2;
-    },
-  };
-  const fakeExpress = createFakeExpress();
-  const guardContext = createGuardContext();
-  installDirectCapabilityBoundary(guardContext, { store, env: process.env });
-  const app = Object.create(fakeExpress.application);
-  mountAccountRouteGuards(app, undefined, guardContext);
-  const cases = [
-    ["/auth/password/change", "password_change"],
-    ["/auth/account/delete", "account_delete"],
-  ];
-  for (const [routePath] of cases) {
-    app.post(routePath, (_req, res) => res.json({ ok: true }));
+test("issuing a PostgreSQL capability admits the live actor session in its own transaction first", async () => {
+  const live = scriptedPool([
+    [/FOR SHARE/, () => ({ rows: [{ id: "user-a" }], rowCount: 1 })],
+    [/FROM auth_sessions s JOIN users u/, values => ({ rows: values[1] === "b".repeat(64) ? [{ email: null }] : [], rowCount: 1 })],
+    [/count\(\*\)/, () => ({ rows: [{ n: 0 }] })],
+  ]);
+  await createPostgresStore(live.pool).issue(record());
+  const order = live.queries.map(sql => sql.split(" ").slice(0, 2).join(" "));
+  assert.deepEqual(order.slice(0, 4), ["BEGIN", "SELECT id", "SELECT u.email", "SELECT pg_advisory_xact_lock(hashtextextended($1,"]);
+  assert.ok(live.queries.some(sql => sql.startsWith("INSERT INTO direct_capabilities")));
+  assert.equal(live.queries.at(-1), "COMMIT");
+  assert.equal(live.released(), 1);
+  // A closed session (or an account with a tombstone, which the same read excludes) gets no capability.
+  for (const sessionHash of ["c".repeat(64), "not-a-hash"]) {
+    const closed = scriptedPool([
+      [/FOR SHARE/, () => ({ rows: [{ id: "user-a" }], rowCount: 1 })],
+      [/FROM auth_sessions s JOIN users u/, () => ({ rows: [], rowCount: 0 })],
+    ]);
+    await assert.rejects(createPostgresStore(closed.pool).issue(record({ auth_session_hash: sessionHash })), { code: "SESSION_INVALID" });
+    assert.equal(closed.queries.some(sql => sql.startsWith("INSERT")), false);
+    assert.equal(closed.queries.at(-1), "ROLLBACK");
+    assert.equal(closed.released(), 1);
   }
-  for (const [routePath, reason] of cases) {
-    const result = await runRoute(fakeExpress.routes.get(routePath), {
-      headers: { authorization: "Bearer session-secret" },
-      body: { beatgalerUserId: "attacker-controlled-installation" },
-    });
-    assert.equal(result.statusCode, 200);
-    assert.deepEqual(result.payload, { ok: true });
-    const call = calls.at(-1);
-    assert.deepEqual(call, { authSessionHash: authHash("session-secret"), reason });
-    assert.equal(Object.hasOwn(call, "installationId"), false);
-  }
-
-  // E2: logout revokes its capabilities in the session COMMIT, so this boundary must not do it separately.
-  app.post("/auth/logout", (_req, res) => res.json({ ok: true }));
-  const before = calls.length;
-  const logout = await runRoute(fakeExpress.routes.get("/auth/logout"), { headers: { authorization: "Bearer session-secret" }, body: {} });
-  assert.deepEqual(logout.payload, { ok: true });
-  assert.equal(calls.length, before);
 });
 
-test("sensitive account route fails closed when durable capability revocation fails", async () => {
-  const store = {
-    async revokeAuthSession() {
-      throw new Error("injected store failure");
-    },
-  };
-  const fakeExpress = createFakeExpress();
-  const guardContext = createGuardContext();
-  installDirectCapabilityBoundary(guardContext, { store, env: process.env });
-  const app = Object.create(fakeExpress.application);
-  mountAccountRouteGuards(app, undefined, guardContext);
-  app.post("/auth/password/change", (_req, res) => res.json({ ok: true }));
-  const result = await runRoute(fakeExpress.routes.get("/auth/password/change"), {
-    headers: { authorization: "Bearer session-secret" },
-    body: { beatgalerUserId: "attacker-controlled-installation" },
-  });
-  assert.equal(result.statusCode, 503);
-  assert.equal(result.payload.code, "DIRECT_CAPABILITY_REVOKE_FAILED");
-  assert.match(result.payload.error, /revocation could not be committed/i);
-});
-
-test("E18: two guard contexts in one process keep separate capability runtimes", async () => {
+test("each composition builds its own store; invalid options fail before any state", async () => {
   const env = { BEATGALER_DIRECT_TENANT_ACTIVE_CAP: "1" };
-  const ctxA = createGuardContext();
-  const ctxB = createGuardContext();
-  const runtimeA = installDirectCapabilityBoundary(ctxA, { env, now: () => 1_000 });
-  const runtimeB = installDirectCapabilityBoundary(ctxB, { env, now: () => 1_000 });
-  assert.notEqual(runtimeA.store, runtimeB.store);
-  // Reinstalling on ctx A returns ctx A's runtime, not the last one installed in the process.
-  assert.equal(installDirectCapabilityBoundary(ctxA, { env }), runtimeA);
-  assert.equal(installDirectCapabilityBoundary(ctxB, { env }), runtimeB);
-  // Capabilities and tenant ceiling counters are not shared: A at its cap does not block B.
-  await runtimeA.store.issue(record());
-  await assert.rejects(() => runtimeA.store.issue(record({ capability_hash: "c".repeat(64) })), /DIRECT_TENANT_CAP_REACHED/);
-  assert.equal((await runtimeB.store.authorize(request())).reason, "unknown");
-  await runtimeB.store.issue(record());
-  // Each ctx's sensitive routes revoke through its own store.
-  const calls = { a: [], b: [] };
-  const storeA = { async revokeAuthSession(input) { calls.a.push(input.reason); return 1; } };
-  const storeB = { async revokeAuthSession(input) { calls.b.push(input.reason); return 1; } };
-  const ctxC = createGuardContext();
-  const ctxD = createGuardContext();
-  installDirectCapabilityBoundary(ctxC, { store: storeA, env: process.env });
-  installDirectCapabilityBoundary(ctxD, { store: storeB, env: process.env });
-  const expressC = createFakeExpress();
-  const appC = Object.create(expressC.application);
-  mountAccountRouteGuards(appC, undefined, ctxC);
-  appC.post("/auth/password/change", (_req, res) => res.json({ ok: true }));
-  const result = await runRoute(expressC.routes.get("/auth/password/change"), { headers: { authorization: "Bearer s" }, body: {} });
-  assert.equal(result.statusCode, 200);
-  assert.deepEqual(calls, { a: ["password_change"], b: [] });
-});
-
-test("E18: install without a guard context or with an invalid store fails immediately without partial state", () => {
-  for (const bad of [undefined, null, {}, { entries: null }]) {
-    assert.throws(() => installDirectCapabilityBoundary(bad, { env: process.env }), TypeError);
-  }
-  const ctx = createGuardContext();
-  assert.throws(() => installDirectCapabilityBoundary(ctx, { store: {}, env: process.env }), TypeError);
-  assert.equal(Object.hasOwn(ctx.entries, "directCapability"), false);
-  // A failure while building the store (invalid pool) leaves no half-installed entry either.
-  assert.throws(() => installDirectCapabilityBoundary(ctx, { pool: {}, env: process.env }), /pool is required/);
-  assert.equal(Object.hasOwn(ctx.entries, "directCapability"), false);
-  // A later valid install on the same ctx still works.
-  const runtime = installDirectCapabilityBoundary(ctx, { env: process.env });
-  assert.equal(typeof runtime.store.revokeAuthSession, "function");
-  assert.equal(typeof ctx.entries.directCapability.handlers.revokeAuthOnSuccess, "function");
+  const a = createDirectCapabilityStore({ env, now: () => 1_000 });
+  const b = createDirectCapabilityStore({ env, now: () => 1_000 });
+  assert.notEqual(a, b);
+  await a.issue(record());
+  await assert.rejects(() => a.issue(record({ capability_hash: "c".repeat(64) })), /DIRECT_TENANT_CAP_REACHED/);
+  assert.equal((await b.authorize(request())).reason, "unknown");
+  await b.issue(record());
+  assert.throws(() => createDirectCapabilityStore(null), TypeError);
+  assert.throws(() => createDirectCapabilityStore({ pool: {}, env }), /pool is required/);
 });

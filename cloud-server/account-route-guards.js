@@ -25,13 +25,9 @@ const { wrapSessionSecurityUse } = require('./session-security');
 const { wrapLifecycleRequestGuardUse } = require('./account-lifecycle-request-guard');
 const { wrapLegacyMediaUploadPost } = require('./legacy-media-upload-disable');
 const { wrapAuthPublicRegistrationPost, wrapAuthPublicRegistrationGet } = require('./auth-public-registration-hardening');
-const { wrapAccountLifecyclePost } = require('./account-lifecycle');
 const { wrapStagedEmailChangePost } = require('./staged-email-change-routes');
 const { wrapSensitiveAuthContainmentPost } = require('./sensitive-auth-containment');
-const { wrapD8ProviderReauthPost, wrapD8ProviderReauthGet } = require('./d8-ro-resolutions');
 const { wrapHttpContainmentPost, wrapHttpContainmentGet } = require('./http-containment');
-const { wrapDirectCapabilityPost } = require('./direct-capability-boundary');
-const { wrapSensitiveAuthCapabilityRevocationPost } = require('./sensitive-auth-capability-revocation');
 const { wrapDurableAuthAbusePost } = require('./auth-durable-abuse-controls');
 const { wrapAuthAbusePost } = require('./auth-abuse-controls');
 const { wrapProductiveTempAuthPost } = require('./productive-temp-auth-boundary');
@@ -50,15 +46,10 @@ const ROUTE_GUARD_TABLE = Object.freeze([
   { id: 'legacy-media-upload-disable', method: 'post', wrap: wrapLegacyMediaUploadPost },
   { id: 'auth-public-registration-hardening', method: 'post', wrap: wrapAuthPublicRegistrationPost },
   { id: 'auth-public-registration-hardening', method: 'get', wrap: wrapAuthPublicRegistrationGet },
-  { id: 'account-lifecycle', method: 'post', wrap: wrapAccountLifecyclePost },
   { id: 'staged-email-change-routes', method: 'post', wrap: wrapStagedEmailChangePost },
   { id: 'sensitive-auth-containment', method: 'post', wrap: wrapSensitiveAuthContainmentPost },
-  { id: 'd8-ro-resolutions', method: 'post', wrap: wrapD8ProviderReauthPost },
-  { id: 'd8-ro-resolutions', method: 'get', wrap: wrapD8ProviderReauthGet },
   { id: 'http-containment', method: 'post', wrap: wrapHttpContainmentPost },
   { id: 'http-containment', method: 'get', wrap: wrapHttpContainmentGet },
-  { id: 'direct-capability-boundary', method: 'post', wrap: wrapDirectCapabilityPost },
-  { id: 'sensitive-auth-capability-revocation', method: 'post', wrap: wrapSensitiveAuthCapabilityRevocationPost },
   { id: 'auth-durable-abuse-controls', method: 'post', wrap: wrapDurableAuthAbusePost },
   { id: 'auth-abuse-controls', method: 'post', wrap: wrapAuthAbusePost },
   { id: 'productive-temp-auth-boundary', method: 'post', wrap: wrapProductiveTempAuthPost },
