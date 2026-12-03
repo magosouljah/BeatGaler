@@ -32,7 +32,7 @@ function createMemoryQuotaStore() {
   };
 }
 
-function createMemoryAuthority() {
+function createMemoryAuthority({ accountOverrides = {}, sessionOverrides = {} } = {}) {
   const probe = createMemoryFixture();
   const pending = PORT_METHODS.accounts.filter(name => typeof probe.port.accounts[name] !== 'function');
   const fixture = createMemoryFixture({ pending });
@@ -50,12 +50,14 @@ function createMemoryAuthority() {
   });
   const port = assertCompletePort(Object.freeze({
     ...fixture.port.sessions,
+    ...sessionOverrides,
     // The memory port holds no pending signups (P4 needs PostgreSQL): no email is ever blocked by one.
-    accounts: Object.freeze({ ...fixture.port.accounts, signupGate: async () => ({ blocked: false }) }),
+    accounts: Object.freeze({ ...fixture.port.accounts, signupGate: async () => ({ blocked: false }), ...accountOverrides }),
     installations, vaults,
   }));
   const mfa = createIdentityAccountMfa({ bump: () => {}, keyring: { key: Buffer.alloc(32, 7), keyVersion: 1 } });
-  const oauthFlows = createOAuthFlows({ proveH4: proveAccountOAuthCookie, readStart: async () => ({ epoch: EPOCH }) });
+  const oauthFlows = createOAuthFlows({ proveH4: proveAccountOAuthCookie,
+    readStart: async () => ({ epoch: EPOCH, snapshot: '14:14:' }) });
   let open = true;
   const authority = Object.freeze({
     port, oauthFlows, epoch: EPOCH, actorOf,
@@ -68,6 +70,7 @@ function createMemoryAuthority() {
   });
   return {
     authority,
+    reopen: memory.reopen,
     seed: {
       ...memory.seed,
       vault(userId, { chatId, title }) {
@@ -79,10 +82,10 @@ function createMemoryAuthority() {
 }
 
 // Injects the memory authority into the next server.js boot. Returns the seeds and the quota store of that boot.
-function injectMemoryAuthority() {
+function injectMemoryAuthority({ accountOverrides, sessionOverrides, quotaStore } = {}) {
   const { injectAccountAuthorityForTests } = require('../../cloud-authority-boot');
-  const memory = createMemoryAuthority();
-  const quotas = createMemoryQuotaStore();
+  const memory = createMemoryAuthority({ accountOverrides, sessionOverrides });
+  const quotas = quotaStore ?? createMemoryQuotaStore();
   const boots = [];
   injectAccountAuthorityForTests(async options => {
     boots.push(options);

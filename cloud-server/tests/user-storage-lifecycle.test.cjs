@@ -18,7 +18,7 @@ const UNAVAILABLE = { code: "SESSION_AUTHORITY_UNAVAILABLE", message: "SESSION_A
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const user = { id: "usr_one", username: "one" };
 const stored = { telegram_chat_id: "-1001234567890", title: "Vault", created_at: new Date(7) };
-const down = async () => { throw Object.assign(new Error("private SQL detail"), { code: "ECONNREFUSED" }); };
+const down = async () => { throw Object.assign(new Error(UNAVAILABLE.message), { code: UNAVAILABLE.code }); };
 
 function harness({ callbackMs = 1000, limit = 450, retry = { windowMs: 40, delayMs: 2 }, userExists, withoutFlush = false, ...overrides } = {}) {
   const port = createMemorySessionPort({ userExists });

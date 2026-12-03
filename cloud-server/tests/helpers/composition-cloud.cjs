@@ -24,7 +24,8 @@ const account = {
   beatgalerUserId: 'composition-installation',
 };
 
-async function withCloud(exercise, { inMemory = false, prepare, restoreState, requestTimeoutMs = 2500, warmup = true } = {}) {
+async function withCloud(exercise, { inMemory = false, prepare, restoreState, accountOverrides, sessionOverrides, quotaStore, seedAuthority,
+  requestTimeoutMs = 2500, warmup = true } = {}) {
   assert.equal(findLocalSecretFiles(path.dirname(cloudDir)).length, 0, 'El Cloud de prueba requiere un worktree limpio.');
   const timeoutMs = Number(process.env.BEATGALER_COMPOSITION_STARTUP_TIMEOUT_MS ?? 60_000);
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2 ** 31 - 1,
@@ -59,11 +60,12 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
     // asignado; el login de A emite la sesión.
     const { hashPassword, PASSWORD_HASH_ALGORITHM } = require('../../password-kdf');
     const passwordSalt = '0123456789abcdef0123456789abcdef';
-    memory = injectMemoryAuthority();
+    memory = injectMemoryAuthority({ accountOverrides, sessionOverrides, quotaStore });
     account.id = memory.seed.user({ username: account.username, email: account.email, password: {
       hash: await hashPassword(account.password, passwordSalt), salt: passwordSalt, algorithm: PASSWORD_HASH_ALGORITHM,
     } });
     memory.seed.vault(account.id, { chatId: '-1001234567890', title: 'Vault de prueba' });
+    await seedAuthority?.(memory);
     restoreState?.(stateDir);
     require('../../master-storage').masterStorageReady = () => false;
     https.request = function request(options, ...args) {

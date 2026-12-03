@@ -59,20 +59,4 @@ process.on('message', message => {
   process.send({ ack: true, clockOffset, xMeCalls });
 });
 
-if (process.argv.includes('--core-login')) {
-  // En el Cloud completo la guarda exterior enmascara R2. Aislar únicamente
-  // esa guarda permite comprobar el handler real con las demás capas y PG.
-  const guards = require('../../account-route-guards');
-  const mount = guards.mountAccountRouteGuards;
-  guards.mountAccountRouteGuards = (app, table, ctx) => {
-    const entry = ctx.entries.authPublicRegistrationHardening;
-    const post = entry.post;
-    entry.post = function (route, handlers) {
-      return post.call({ ...this, next: (path, ...stack) => this.next(path,
-        ...stack.filter(handler => path !== '/auth/login' || handler.name !== 'emailOnlyLogin')) }, route, handlers);
-    };
-    return mount(app, table, ctx);
-  };
-}
-
 require('./accounts-postgres.worker.cjs');

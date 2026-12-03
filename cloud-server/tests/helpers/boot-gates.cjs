@@ -15,7 +15,7 @@ const PASS_THROUGH = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'WIN
 
 // env: variables del Cloud a fijar (clave undefined = ausente). pgAllow: "host:puerto" de la instancia efímera verificada.
 // preloads: precargas extra de helpers/ (van antes de boot-gates-preload; p. ej. boot-stack-preload.cjs -> resultado.stack).
-async function bootCloud(env = {}, { timeoutMs = 60_000, pgAllow = '', preloads: extraPreloads = [] } = {}) {
+async function bootCloud(env = {}, { timeoutMs = 60_000, pgAllow = '', preloads: extraPreloads = [], memory = false } = {}) {
   if (findLocalSecretFiles(root).length) throw new Error('El arranque de prueba requiere un worktree limpio.');
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-boot-gates-'));
   const child_env = {};
@@ -40,6 +40,7 @@ async function bootCloud(env = {}, { timeoutMs = 60_000, pgAllow = '', preloads:
     BEATGALER_TEST_PG_ALLOW: pgAllow,
   });
   for (const [k, v] of Object.entries(env)) { if (v === undefined) delete child_env[k]; else child_env[k] = String(v); }
+  if (memory) Object.assign(child_env, require('./identity-memory-authority.cjs').memoryCloudEnv(), { BOOT_GATES_MEMORY: '1' });
   const preloads = ['catalog-net-guard.cjs', 'no-dotenv.cjs', 'pg-port-guard.cjs', ...extraPreloads, 'boot-gates-preload.cjs'];
   const args = [...preloads.flatMap((f) => ['--require', path.join(helpers, f)]), path.join(cloudDir, 'server.js')];
   let output = '';

@@ -1,12 +1,13 @@
 'use strict';
 
-// Caracterización (M4.1a) de las compuertas de arranque del catálogo en el server.js REAL (proceso hijo, modo JSON, sin PostgreSQL).
+// Compuertas de catálogo en server.js con autoridad de cuentas inyectada y sin pool real.
 // Fija HOY qué hace el arranque en cada combinación, para que M4.1 (ensamblado) no cambie ninguna compuerta.
 // Cubre G-b (Direct en producción sin G2), G-a sin PG, la guarda propia del gateway (G-c en producción) y G-e (línea de estado).
 // Producción se simula con BEATGALER_DEPLOYMENT_ENV=production (lo acepta directProd y evita las guardas de NODE_ENV=production).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bootCloud } = require('./helpers/boot-gates.cjs');
+const { bootCloud: boot } = require('./helpers/boot-gates.cjs');
+const bootCloud = env => boot(env, { memory: true });
 
 const DIRECT = { BEATGALER_CATALOG_DIRECT_ENABLED: 'true' };
 const PROD = { BEATGALER_DEPLOYMENT_ENV: 'production' };

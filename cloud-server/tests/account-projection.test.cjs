@@ -3,17 +3,10 @@
 // E5 · P6. The projection must give exactly the two current formats: the payload of `accountPublicPayload` (with the
 // lifecycle status on the routes that add it) and the body of `/auth/account/export`. The goldens run the current code.
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { test } = require('node:test');
-const passwordKdf = require('../password-kdf');
 const { accountPublicPayload } = require('../access-consumer-handlers');
-const { createAccountLifecycleRuntime } = require('../account-lifecycle');
 const { accountPayload, accountExport } = require('../account-projection');
-const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
-const { resolveRequest } = require('./helpers/session-fixtures.cjs');
+const { withCloud, account } = require('./helpers/composition-cloud.cjs');
 
 const SECRETS = {
   passwordHash: 'secret-password-hash-0001', passwordSalt: 'secret-salt-0002', mfaSecret: 'JBSWY3DPEHPK3PXP',
@@ -69,90 +62,25 @@ test('payload: golden against the current accountPublicPayload (fields, order, t
   }
 });
 
-const CLOCK = 1_800_000_000_000;
-const STATUS_TOKEN = 'projection-status-session';
-
-function lifecycleRuntime(dir, user, pool) {
-  const sessionHash = crypto.createHash('sha256').update(STATUS_TOKEN).digest('hex');
-  fs.writeFileSync(path.join(dir, 'accounts-data.json'), JSON.stringify({
-    users: [user], sessions: { [sessionHash]: { userId: user.id, createdAt: CLOCK - 1000, expiresAt: CLOCK + 1_000_000 } },
-  }));
-  return createAccountLifecycleRuntime({ dataDir: dir, pool, now: () => CLOCK, env: {} });
-}
-
-// The current lifecycle status through its public handler (POST /auth/lifecycle/status), without `ok`.
-async function currentStatus(runtime, dir, token = STATUS_TOKEN) {
-  const res = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; },
-    json(value) { this.body = value; return this; }, setHeader() { return this; }, getHeader() {} };
-  const req = await resolveRequest({ method: 'POST', path: '/auth/lifecycle/status', url: '/auth/lifecycle/status',
-    headers: { authorization: `Bearer ${token}` }, body: {} }, { dataDir: dir, now: () => CLOCK });
-  await runtime.api.state.lifecycleStatus(req, res);
-  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
-  const { ok, ...status } = res.body;
-  assert.equal(ok, true);
-  return status;
-}
-
-test('payload with the lifecycle status: golden against the current status and its decoration', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-projection-'));
-  try {
-    const user = currentUser();
-    const runtime = lifecycleRuntime(dir, user, createEmailVerificationFakePool([{ id: user.id, email: user.email }]));
-    const status = await currentStatus(runtime, dir);
-    const core = await accountPublicPayload(user, 'session-token', { vault: null, resolveUserPlan: async () => PLAN, userProvider });
-    // account-lifecycle.js, decorateUserPayload: `{ ...payload, user: { ...payload.user, ...status } }`.
-    const current = { ...core, user: { ...core.user, ...status } };
-    assert.equal(JSON.stringify(accountPayload(sourceOf(user, { plan: PLAN, token: 'session-token', vault: null, status }))),
-      JSON.stringify(current));
-    // Without an id the lifecycle does not decorate.
-    const anonymous = { ...user, id: '' };
-    const coreAnonymous = await accountPublicPayload(anonymous, 't', { vault: null, resolveUserPlan: async () => PLAN, userProvider });
-    assert.equal(JSON.stringify(accountPayload(sourceOf(anonymous, { plan: PLAN, token: 't', vault: null, status }))),
-      JSON.stringify(coreAnonymous));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('export: golden against the current /auth/account/export body', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-projection-export-'));
-  try {
-    const clock = 1_800_000_000_000;
-    const salt = '00112233445566778899aabbccddeeff';
-    const user = { ...currentUser({ mfaSecret: null }), passwordSalt: salt, passwordHash: await passwordKdf.hashPassword('export-pass', salt) };
-    const token = 'projection-session';
-    const sessionHash = crypto.createHash('sha256').update(token).digest('hex');
-    fs.writeFileSync(path.join(dir, 'accounts-data.json'), JSON.stringify({
-      users: [user], sessions: { [sessionHash]: { userId: user.id, createdAt: clock - 1000, expiresAt: clock + 1_000_000 } },
-    }));
-    fs.writeFileSync(path.join(dir, 'cloud-data.json'), JSON.stringify({
-      linkedAccounts: { install_b: { beatgalerAccountId: user.id }, install_a: { beatgalerAccountId: user.id } },
-    }));
-    const pool = createEmailVerificationFakePool([{ id: user.id, email: user.email }]);
-    const runtime = createAccountLifecycleRuntime({ dataDir: dir, pool, now: () => clock, env: {} });
-    const response = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; },
-      json(value) { this.body = value; return this; }, setHeader() { return this; }, getHeader() {} });
-    const request = (pathName, body) => resolveRequest({ method: 'POST', path: pathName, url: pathName,
-      headers: { authorization: `Bearer ${token}` }, body }, { dataDir: dir, now: () => clock });
-    const reauth = response();
-    await runtime.api.session.reauthenticate(await request('/auth/reauth', { password: 'export-pass' }), reauth);
-    assert.equal(reauth.statusCode, 200, JSON.stringify(reauth.body));
-    const exportReq = await request('/auth/account/export', { reauthToken: reauth.body.reauth_token });
-    const exported = response();
-    await runtime.api.data.exportAccount(exportReq, exported);
-    assert.equal(exported.statusCode, 200, JSON.stringify(exported.body));
-    const current = exported.body;
-    assert.ok(current.export.linked_installations.length > 0, 'the golden needs at least one installation');
-
-    const status = await currentStatus(runtime, dir, token);
-    const source = sourceOf(user, {
-      vault: null, status, receiptId: current.receipt_id, exportedAt: Date.parse(current.exported_at),
-      installationIds: current.export.linked_installations.map(row => row.installation_id),
-    });
-    assert.equal(JSON.stringify(accountExport(source)), JSON.stringify(current));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('the Cloud account payload and lifecycle endpoint share the authority status', async () => {
+  await withCloud(async (_app, send, { authority: { port } }) => {
+    const raw = await port.issue({ userId: account.id, proof: { kind: 'password', userId: account.id, generation: '1' } });
+    const headers = { authorization: `Bearer ${raw}` };
+    const call = async url => {
+      const response = await send('POST', url, { headers, body: {} });
+      assert.equal(response.status, 200, response.data);
+      return JSON.parse(response.data);
+    };
+    const { ok, ...status } = await call('/auth/lifecycle/status');
+    assert.equal(ok, true);
+    assert.equal(status.email_verified, true);
+    assert.equal(status.email_delivery_configured, false);
+    assert.equal(status.mfa_recovery_remaining, 0);
+    const view = await call('/auth/account');
+    assert.equal(view.user.id, account.id);
+    assert.equal(view.user.storage_ready, true);
+    assert.deepEqual(Object.fromEntries(Object.keys(status).map(key => [key, view.user[key]])), status);
+  });
 });
 
 // Fixed goldens: they fix the exact shape, also with a vault, which the export golden above does not reach.

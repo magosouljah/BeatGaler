@@ -7,9 +7,9 @@ const Module = require('node:module');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
 const { Api, errors } = require('telegram');
-const { createPostgresSessionPort } = require('../identity-store');
+const { createIdentityVaults } = require('../identity-vaults');
+const { createIdentityTransactions } = require('../identity-transaction');
 const master = require('../master-storage');
-const { createSessionAuthority } = require('../session-authority');
 const { createUserStorageLifecycle } = require('../user-storage-lifecycle');
 const { createSessionPoolDouble } = require('./helpers/session-fixtures.cjs');
 
@@ -24,7 +24,7 @@ const rpc = (code, message) => () => {
   throw new errors.RPCError(message, { className: 'channels.CreateChannel' }, code);
 };
 
-function fixture(t, { flush = async () => {}, timeouts, limit = 450, vaultCreationOpen = true } = {}) {
+function fixture(t, { timeouts, limit = 450, vaultCreationOpen = true } = {}) {
   const events = [];
   const telegram = { dialogs: [], total: null, sends: 0, create: null, writes: true };
   const pool = createSessionPoolDouble();
@@ -66,7 +66,7 @@ function fixture(t, { flush = async () => {}, timeouts, limit = 450, vaultCreati
     createPrivateUserStorageGroup: input => master.createPrivateUserStorageGroup({ ...input, timeouts }),
     validateStoredChatId: Number,
     storageGroupLimit: limit,
-    vaults: createSessionAuthority(createPostgresSessionPort({ pool, flush, vaultCreationOpen })).vaults,
+    vaults: createIdentityVaults({ pool, transactions: createIdentityTransactions({ pool }), creationOpen: vaultCreationOpen }),
     ensureEmptyIndexForStorage: async () => null,
     retry: { windowMs: 60, delayMs: 5 },
   });
@@ -165,43 +165,27 @@ test('closed: existing vaults and groups still work, and nothing is created, res
   assert.deepEqual(await box.ensure(), vault);
 });
 
-test('PostgreSQL down: read and flush never reach MASTER; begin never sends; assign never creates again', async t => {
-  let flush = down;
-  const box = fixture(t, { flush: () => flush() });
+test('PostgreSQL errors at read, admission and assignment never cause an extra MASTER send', async t => {
+  const box = fixture(t);
   box.pool.before.vault = down;
   await assert.rejects(box.ensure(), unavailable);
   delete box.pool.before.vault;
-  await assert.rejects(box.ensure(), unavailable);
   assert.deepEqual(box.events, []);
-  assert.equal(box.pool.acquired, 0, 'the legacy wait holds no client');
-  flush = async () => {};
+  assert.equal(box.pool.acquired, 0);
 
   box.pool.before.begin = down;
-  await assert.rejects(box.ensure(), unavailable);
+  await assert.rejects(box.ensure(), { code: 'IDENTITY_TX_ABORTED' });
   delete box.pool.before.begin;
   assert.deepEqual([box.telegram.sends, box.pool.attempts.size], [0, 0]);
 
-  // `assign` does not wait for the legacy queue, even if it fails after the search.
-  box.telegram.create = () => { flush = down; box.telegram.dialogs = [group]; box.telegram.create = null; return { chats: [group] }; };
   box.pool.before.assign = down;
-  await assert.rejects(box.ensure(), unavailable);
+  await assert.rejects(box.ensure(), { code: 'IDENTITY_TX_ABORTED' });
   assert.equal(box.pool.attempts.get(user.id).created_chat_id, null);
-  flush = async () => {};
   let failures = 2;
   box.pool.before.assign = async () => { if (failures-- > 0) await down(); };
   assert.equal((await box.ensure()).telegram_chat_id, chatId);
   assert.equal(box.telegram.sends, 1);
   assert.equal(box.pool.borrowed, 0);
-});
-
-test('a legacy failure after the send does not prevent saving the group', async t => {
-  let flush = async () => {};
-  const box = fixture(t, { flush: () => flush() });
-  box.telegram.create = () => { flush = down; return { chats: [group] }; };
-  let vault;
-  await assert.doesNotReject(async () => { vault = await box.ensure(); });
-  assert.equal(vault.telegram_chat_id, chatId);
-  assert.equal(box.pool.attempts.get(user.id).created_chat_id, chatId);
 });
 
 test('the witness recovers a lost acknowledgement of begin, assign and cancel, without another send', async t => {

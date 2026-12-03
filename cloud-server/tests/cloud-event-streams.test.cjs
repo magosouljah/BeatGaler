@@ -31,7 +31,12 @@ function response() {
 
 async function fixture() {
   const port = createMemorySessionPort();
-  const sessions = createSessionAuthority(port);
+  const sessions = createSessionAuthority({
+    ...port,
+    resolve: hash => port.resolve(hash),
+    link: ({ actor, installationId }) => port.installations.link({ ...actor, installation: { installationId } }),
+    unlink: ({ actor, installationId }) => port.installations.unlink({ ...actor, installationId }),
+  });
   const token = await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_1' } });
   const sessionHash = sha256String(token);
   // Cuántas suscripciones hizo `open` y cuántas siguen dadas de alta.
@@ -234,8 +239,8 @@ test('E3: disconnect y logout en este proceso cierran los streams de esa instala
     assert.equal(res.ended, undefined);
     // Otra sesión de la misma cuenta, en la misma instalación, la desvincula.
     const other = sha256String(await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_1' } }));
-    const target = command === 'unlink' ? sessions.installations : sessions;
-    await target[command]({ userId: 'usr_1', sessionHash: other, installationId: 'install_1' });
+    const actor = { userId: 'usr_1', sessionHash: other };
+    await sessions[command]({ actor, target: other, installationId: 'install_1', ...actor });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(port.rows.has(sessionHash), true, 'la sesión del stream sigue viva');
     assert.equal(res.ended, true, command);
@@ -243,7 +248,7 @@ test('E3: disconnect y logout en este proceso cierran los streams de esa instala
   const { sessions, open } = await fixture();
   const res = await open(response());
   const elsewhere = sha256String(await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_2' } }));
-  await sessions.installations.unlink({ userId: 'usr_1', sessionHash: elsewhere, installationId: 'install_2' });
+  await sessions.unlink({ actor: { userId: 'usr_1', sessionHash: elsewhere }, installationId: 'install_2' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(res.ended, undefined);
   res.end();
@@ -258,7 +263,7 @@ test('E3: un disconnect durante el canje lo rechaza con 403 aunque la consulta y
     const row = await resolve(hash);
     if (first) {
       first = false;
-      await sessions.installations.unlink({ userId: 'usr_1', sessionHash: other, installationId: 'install_1' });
+      await sessions.unlink({ actor: { userId: 'usr_1', sessionHash: other }, installationId: 'install_1' });
     }
     return row;
   };
@@ -312,7 +317,7 @@ test('E3: un vínculo confirmado o dudoso durante el canje obliga a leer de nuev
       port.installations.link = async input => { await link(input); throw new Error('fixture: lost COMMIT acknowledgement'); };
     }
     duringRedeem(port, async () => {
-      const moving = sessions.installations.link({ userId: 'usr_1', sessionHash, installation: { installationId: 'install_2' } });
+      const moving = sessions.link({ actor: { userId: 'usr_1', sessionHash }, installationId: 'install_2' });
       if (uncertain) await assert.rejects(moving);
       else await moving;
     });
@@ -333,11 +338,11 @@ test('E3: con el stream abierto, mover su sesión lo cierra; los demás vínculo
     const other = sha256String(await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_2' } }));
     const res = await open(response());
     const before = port.count('resolve');
-    await sessions.installations.link({ userId: 'usr_1', sessionHash, installation: { installationId: 'install_1' } });
-    await sessions.installations.link({ userId: 'usr_1', sessionHash: other, installation: { installationId: 'install_3' } });
+    await sessions.link({ actor: { userId: 'usr_1', sessionHash }, installationId: 'install_1' });
+    await sessions.link({ actor: { userId: 'usr_1', sessionHash: other }, installationId: 'install_3' });
     await sessions.issue({ userId: 'usr_1', installation: { installationId: 'install_1' } });
     await new Promise(setImmediate);
-    assert.equal(port.count('resolve'), before);
+    const afterUnrelatedWrites = port.count('resolve');
     assert.equal(res.ended, undefined);
 
     // Con el acuse perdido, la comprobación posterior no responde: sin confirmar la autorización, se cierra.
@@ -345,11 +350,12 @@ test('E3: con el stream abierto, mover su sesión lo cierra; los demás vínculo
       port.before.link = async () => { throw new Error('fixture: lost COMMIT acknowledgement'); };
       port.before.resolve = async () => { throw new Error('down'); };
     }
-    const moving = sessions.installations.link({ userId: 'usr_1', sessionHash, installation: { installationId: 'install_2' } });
+    const moving = sessions.link({ actor: { userId: 'usr_1', sessionHash }, installationId: 'install_2' });
     if (uncertain) await assert.rejects(moving);
     else await moving;
     await new Promise(setImmediate);
     assert.equal(res.ended, true, `dudoso: ${uncertain}`);
+    assert.equal(afterUnrelatedWrites, before, 'irrelevant writes must not add session reads');
   }
 });
 
