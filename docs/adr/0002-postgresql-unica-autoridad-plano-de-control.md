@@ -17,3 +17,5 @@
 **Estado.** Aceptada. Ejecutada M7.6b b0–b3; b4–b6 en espera.
 
 **Fuentes.** `cloud-server/control-plane-authority.js`, `cloud-server/control-plane-cutover-runtime.js`, `cloud-server/server.js`; `BeatGaler-arq/plan-maestro-20261121/ejecucion/DISENO-M7.6b.md`, `REPORTES/M7.6b-b2.md`, `REPORTES/M7.6b-b3.md`; `08-DECISIONES` (D17, X100–X103).
+
+**Sucesión X80-C E6 (2026-12-02, unión 2 · U3a).** El modo `json` y el cutover de arranque ya no existen: `server.js` exige `postgres` (`cloud-authority-boot.js`, `ACCOUNT_AUTHORITY_JSON_RETIRED`) y compone el puerto P9-B. Se borraron `control-plane-authority.js`, `control-plane-cutover-runtime.js`, `control-plane-json-compat.js`, `postgres-auth-multiprocess-compat.js`, `identity-store.js` y los adaptadores `identity-*-json.js`; `BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256` deja de exigirse en el preflight. El resto del texto es histórico.

@@ -62,3 +62,7 @@ Y la credencial de `catalog-runtime-db.env` si el rol/host difiere. Qué opción
 ## 8. Resumen de pasos NO VERIFICADOS
 
 Vía B completa (PITR/snapshot RDS); destino en instancia nueva con `pg-restore-s3-kms.sh`; frase/custodia; permisos del rol `beatgaler_catalog_rt` tras `--no-acl`; renombrado de la base restaurada y cambio de secreto/`/postgres` (§5); estado local D19; verify-bytes contra Telegram real; liberación de `restore_hold` sin journal (§6.3); restore del último dump nativo (no ensayado); RPO/RTO medidos (el simulacro de 500 beats, `deploy/backup/README.md:31`, no es prueba de producción).
+
+## Nota de sucesión — X80-C E6 (2026-12-02, unión 2 · U3a)
+
+Las cuentas ya no tienen archivos en `STATE_DIR`: `accounts-data.json`, `authz-session-bindings.json` y `session-security-state.json` no se leen ni se escriben (lo comprueba `cloud-server/tests/state-dir-account-writes.test.cjs` sobre el `server.js` real). Restaurar PostgreSQL restaura cuentas, sesiones y revocaciones; los archivos antiguos que queden en el disco no son autoridad. La línea D19 anterior describe la versión previa.

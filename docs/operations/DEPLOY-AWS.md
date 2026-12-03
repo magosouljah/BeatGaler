@@ -109,3 +109,9 @@ El comando es `cloud-server/scripts/close-all-sessions.cjs`. **Por defecto solo 
 ## Restauración de PostgreSQL
 
 Procedimiento, alcance y pasos pendientes de verificar: [POSTGRES-RESTORE.md](POSTGRES-RESTORE.md).
+
+## Nota de sucesión — X80-C E6 (2026-12-02, unión 2 · U3a)
+
+- Las cuentas, sesiones y vínculos viven solo en PostgreSQL: `BEATGALER_STATE_DIR` ya no contiene estado de cuentas (los JSON antiguos no se leen; prueba `state-dir-account-writes.test.cjs`). Las líneas anteriores sobre sesiones/vínculos en `STATE_DIR` y la revocación con `session-security-state.json` son de la versión previa.
+- `BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256` deja de exigirse (`scripts/v1-deploy-preflight.mjs`); la autoridad debe ser `postgres`.
+- Host tras el proxy: el Cloud usa solo la cabecera `Host` (nginx envía `Host $host`) y la compara con el host exacto de `BEATGALER_OAUTH_PUBLIC_BASE`; `X-Forwarded-Host` se ignora.

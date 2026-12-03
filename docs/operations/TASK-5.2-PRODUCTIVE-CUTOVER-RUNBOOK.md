@@ -1,5 +1,7 @@
 # Task 5.2 — Productive control-plane cutover runbook
 
+> **Histórico (X80-C E6 (2026-12-02, unión 2 · U3a)).** El Cloud ya no ejecuta el cutover JSON→PostgreSQL ni exige `BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256`; los módulos `control-plane-*` se borraron. Este runbook solo documenta la migración ya hecha; la recuperación vigente es `POSTGRES-RESTORE.md`.
+
 Status: **NOT APPROVED FOR PRODUCTION YET**.
 
 This runbook defines the required software/operational sequence for moving BeatGaler control-plane authority from legacy JSON to PostgreSQL. It does **not** prove or provide production infrastructure by itself.
