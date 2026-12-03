@@ -266,9 +266,10 @@ test('D8 completes inline through the initiating Web poll and requires its bound
   assert.equal(f.claimCompletion(reserved.ticket, evidence).claim, claim);
   assert.equal(f.claimCompletion(reserved.ticket, evidence), null);
   assert.equal(f.assertActive(claim, evidence, { admit: true }), true);
-  assert.equal(f.finish(claim, { ...result, permission: 'reauth-secret' }), true);
+  assert.equal(f.finish(claim, { ...result, permission: 'reauth-secret', permissionTtlMs: 300_000 }), true);
   const { ticket } = poll(f, start, { sessionHash });
-  assert.deepEqual(f.consume(ticket, delivery), { status: 'final', ok: true, installationId, permission: 'reauth-secret' });
+  assert.deepEqual(f.consume(ticket, delivery), { status: 'final', ok: true, installationId,
+    permission: 'reauth-secret', expiresInMs: 300_000, provider: boot.provider });
 });
 
 test('the installation limit is shared, D8 limits each session and expiry releases capacity', async () => {

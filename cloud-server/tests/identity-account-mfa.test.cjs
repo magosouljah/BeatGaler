@@ -110,7 +110,7 @@ test('lost answers: last code reauth and regenerate recover the same results acr
   const again = await settle(f.issue(await f.proof(last)));
   assert.equal(again.reauth_token, lost.reauth_token, 'same permit, not another one');
   assert.equal(again.expires_in_ms, lost.expires_in_ms - 1_000);
-  await assert.rejects(f.proof(last, actor, 'wrong password'), code('IDENTITY_PROOF_INVALID'));
+  await assert.rejects(f.proof(last, actor, 'wrong password'), code('IDENTITY_CREDENTIALS_INVALID'));
   await assert.rejects(f.issue(await f.proof(last, other), other), code('IDENTITY_PROOF_INVALID'));
 
   const batch = await f.regenerate(lost.reauth_token);

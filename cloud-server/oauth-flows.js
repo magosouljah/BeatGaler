@@ -209,18 +209,19 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
     return { claim: flow.claim, candidate: flow.candidate };
   }
 
-  function finish(claim, { ok, g, sessionHash, sessionToken, permission } = {}) {
+  function finish(claim, { ok, g, sessionHash, sessionToken, permission, permissionTtlMs } = {}) {
     const flow = find(claim?.flowId);
     if (!flow || flow.phase !== 'RECLAMADO' || flow.claim !== claim || typeof ok !== 'boolean') return false;
     if (ok) {
       if (!flow.admitted || !generation(g) || !nonempty(sessionHash)
           || (flow.expected && sessionHash !== flow.expected.sessionHash)
           || (flow.purpose === 'login' && !nonempty(sessionToken))
-          || (flow.purpose === 'reauth' && !nonempty(permission))) return false;
+          || (flow.purpose === 'reauth' && (!nonempty(permission) || !Number.isFinite(permissionTtlMs)
+            || permissionTtlMs <= 0 || permissionTtlMs > 900_000))) return false;
       flow.result = {
         ok, g, sessionHash, userId: flow.candidate.userId,
         ...(flow.purpose === 'login' ? { sessionToken } : {}),
-        ...(flow.purpose === 'reauth' ? { permission } : {}),
+        ...(flow.purpose === 'reauth' ? { permission, permissionUntil: now() + permissionTtlMs } : {}),
       };
     } else flow.result = RESTART;
     flow.phase = 'FINAL';
@@ -240,7 +241,7 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
     const ready = flow.phase === 'RECLAMADO' && flow.purpose === 'reauth' && flow.candidate && !flow.completing;
     if (flow.phase !== 'FINAL' && !ready) return PENDING;
     const ticket = Object.freeze({
-      flowId, epoch: flow.epoch, installationId: flow.installationId,
+      flowId, epoch: flow.epoch, installationId: flow.installationId, purpose: flow.purpose,
       userId: flow.result?.userId ?? flow.candidate?.userId,
       g: flow.result?.g ?? flow.candidate?.g,
       sessionHash: flow.result?.sessionHash ?? flow.expected?.sessionHash,
@@ -266,9 +267,12 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
         || evidence.sessionHash !== result.sessionHash || evidence.sessionLive !== true
         || evidence.installationId !== flow.installationId || evidence.associated !== true) return RESTART;
     const { sessionToken, permission } = result;
+    const expiresInMs = Math.floor(result.permissionUntil - now());
+    if (permission && expiresInMs <= 0) return RESTART;
     return {
       status: 'final', ok: true, installationId: flow.installationId,
-      ...(sessionToken ? { sessionToken } : {}), ...(permission ? { permission } : {}),
+      ...(sessionToken ? { sessionToken } : {}),
+      ...(permission ? { permission, expiresInMs, provider: flow.provider } : {}),
     };
   }
 

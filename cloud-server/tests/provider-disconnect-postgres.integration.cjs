@@ -1,131 +1,142 @@
 'use strict';
 
-// X132 con bloqueos reales: la desconexión de X y el cierre de la sesión que la pide se ordenan entre sí.
-// Usa la base efímera verificada por run-cloud-tests.mjs.
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
+const { randomBytes } = require('node:crypto');
+const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
 const { applyMigrations } = require('../postgres-migrations');
+const { sha256String } = require('../auth-helpers');
+const { createIdentityTransactions } = require('../identity-transaction');
+const { createPostgresAccounts } = require('../identity-accounts');
+const { createAccountOAuthRoutes } = require('../account-oauth-routes');
 const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
-const { createProviderIdentityAuthority } = require('../provider-identity-authority');
+const { listen, testGuards } = require('./helpers/account-b-http.cjs');
 
-
-// Detiene la transacción de la desconexión justo antes de la sentencia indicada y entrega su PID.
 function pausingPool(pool, before) {
-  const gate = {};
-  gate.reached = new Promise(resolve => { gate.arrive = resolve; });
-  gate.open = new Promise(resolve => { gate.release = resolve; });
-  return Object.assign(gate, {
+  const reached = Promise.withResolvers();
+  const open = Promise.withResolvers();
+  let paused = false;
+  return {
+    reached: reached.promise, release: open.resolve,
     async connect() {
       const client = await pool.connect();
       return new Proxy(client, {
         get(target, property) {
-          if (property === 'query') {
-            return async (...args) => {
-              if (before.test(String(args[0]).trim())) {
-                gate.arrive((await target.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
-                await gate.open;
-              }
-              return target.query(...args);
-            };
-          }
+          if (property === 'query') return async (sql, values) => {
+            if (!paused && before.test(sql.trim())) {
+              paused = true;
+              reached.resolve((await target.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+              await open.promise;
+            }
+            return client.query(sql, values);
+          };
           const value = target[property];
           return typeof value === 'function' ? value.bind(target) : value;
         },
       });
     },
-  });
+  };
 }
 
-// Termina cuando PostgreSQL confirma que `blocked` espera a `blocker`; el límite solo evita una prueba colgada.
 async function waitUntilBlocked(pool, blocked, blocker) {
-  for (const limit = Date.now() + 10_000; Date.now() < limit;) {
-    const { rows } = await pool.query('SELECT $2::int = ANY(pg_blocking_pids($1::int)) AS blocked', [blocked, blocker]);
-    if (rows[0].blocked) return;
+  for (let i = 0; i < 200; i += 1) {
+    const { rows: [row] } = await pool.query('SELECT $2::int = ANY(pg_blocking_pids($1::int)) AS blocked', [blocked, blocker]);
+    if (row.blocked) return;
+    await delay(10);
   }
-  assert.fail(`el proceso ${blocked} no llegó a esperar a ${blocker}`);
+  assert.fail('La operación no esperó el bloqueo de la sesión');
 }
 
-async function main() {
+test('X132: HTTP disconnect and session revocation serialize in PostgreSQL', { timeout: 30_000 }, async t => {
   const { url } = runnerDatabase();
   const pool = new Pool({ connectionString: url, ssl: false, max: 6 });
-  try {
-    await applyMigrations(pool);
-
-    const prepare = async id => {
-      const sessionHash = crypto.createHash('sha256').update(`session-${id}`).digest('hex');
-      await pool.query("INSERT INTO users(id,username,username_source) VALUES($1,$2,'x')", [`usr_${id}`, id]);
-      await pool.query(`INSERT INTO provider_identities(id,user_id,provider,provider_subject,profile)
-        VALUES($1,$2,'x',$3,'{}'::jsonb),($4,$2,'google',$5,'{}'::jsonb)`,
-      [`prv_x_${id}`, `usr_${id}`, `x-${id}`, `prv_g_${id}`, `g-${id}`]);
-      await pool.query("INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at) VALUES($1,$2,now(),now()+interval '1 hour')",
-        [sessionHash, `usr_${id}`]);
-      return { provider: 'x', userId: `usr_${id}`, sessionHash };
-    };
-    const state = async id => ({
-      ...(await pool.query('SELECT username,username_source FROM users WHERE id=$1', [`usr_${id}`])).rows[0],
-      providers: (await pool.query('SELECT provider FROM provider_identities WHERE user_id=$1 ORDER BY provider', [`usr_${id}`]))
-        .rows.map(row => row.provider),
-    });
-    const authority = (source, bridgeCalls) => createProviderIdentityAuthority({
-      pool: source, getBridge: () => ({ disconnectProviderByUserId(...args) { bridgeCalls.push(args); } }),
-    });
-
-    // Gana la desconexión: el cierre de la sesión espera a su COMMIT.
-    {
-      const input = await prepare('first');
-      const calls = [];
-      const paused = pausingPool(pool, /^COMMIT$/);
-      const disconnecting = authority(paused, calls).prepareDisconnect(input);
-      const disconnectPid = await paused.reached;
-      const closer = await pool.connect();
-      try {
-        const closerPid = (await closer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-        const closing = closer.query('DELETE FROM auth_sessions WHERE session_key_hash=$1', [input.sessionHash]);
-        await waitUntilBlocked(pool, closerPid, disconnectPid);
-        paused.release();
-        assert.equal((await disconnecting).connected, true);
-        assert.equal((await closing).rowCount, 1);
-      } finally {
-        paused.release();
-        closer.release();
-      }
-      const after = await state('first');
-      assert.match(after.username, /^first#\d{4}$/);
-      assert.deepEqual([after.username_source, after.providers], ['beatgaler', ['google']]);
-      assert.deepEqual(calls, [['usr_first', 'x', after.username]]);
-    }
-
-    // Gana el cierre: la desconexión espera, no encuentra la sesión y no cambia nada.
-    {
-      const input = await prepare('second');
-      const calls = [];
-      const before = await state('second');
-      const paused = pausingPool(pool, /^SELECT 1 FROM auth_sessions/);
-      const closer = await pool.connect();
-      try {
-        const closerPid = (await closer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-        await closer.query('BEGIN');
-        await closer.query('DELETE FROM auth_sessions WHERE session_key_hash=$1', [input.sessionHash]);
-        const disconnecting = authority(paused, calls).prepareDisconnect(input);
-        const refused = assert.rejects(disconnecting, { code: 'OAUTH_LINK_SESSION_INVALID' });
-        const disconnectPid = await paused.reached;
-        paused.release();
-        await waitUntilBlocked(pool, disconnectPid, closerPid);
-        await closer.query('COMMIT');
-        await refused;
-      } finally {
-        paused.release();
-        closer.release();
-      }
-      assert.deepEqual(await state('second'), before);
-      assert.deepEqual(calls, []);
-    }
-    console.log('provider-disconnect-postgres: PASS');
-  } finally {
-    await pool?.end();
-    // Sin FORCE: cerraría conexiones que aún terminan y emitiría un error sin manejar después del PASS.
+  t.after(() => pool.end());
+  await applyMigrations(pool);
+  const keyring = { key: randomBytes(32), keyVersion: 1 };
+  const signupPepper = randomBytes(32).toString('hex');
+  const port = source => createPostgresAccounts({ pool, keyring, signupPepper,
+    transactions: createIdentityTransactions({ pool: source }), commandOptions: { lockTimeoutMs: 3000 } });
+  const authority = port(pool);
+  async function seed(id) {
+    const userId = `usr_${id}`;
+    const token = `test-session-${id}`;
+    const actor = { userId, sessionHash: sha256String(token) };
+    await pool.query("INSERT INTO users(id,username,username_source) VALUES($1,$2,'x')", [userId, id]);
+    await pool.query(`INSERT INTO provider_identities(id,user_id,provider,provider_subject,profile)
+      VALUES($1,$2,'x',$3,'{}'::jsonb),($4,$2,'google',$5,'{}'::jsonb)`,
+    [`prv_x_${id}`, userId, `x-${id}`, `prv_g_${id}`, `g-${id}`]);
+    await pool.query("INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at) VALUES($1,$2,now(),now()+interval '1 hour')",
+      [actor.sessionHash, userId]);
+    const { generation } = await authority.accounts.inspectMfa(actor);
+    const permit = await authority.accounts.issueReauth({ actor, proof: { ...actor, kind: 'password', generation,
+      recoveryHash: null, factorId: null } });
+    return { actor, token, permit: permit.reauth_token };
   }
-}
+  const state = async userId => ({
+    ...(await pool.query('SELECT username,username_source FROM users WHERE id=$1', [userId])).rows[0],
+    providers: (await pool.query('SELECT provider FROM provider_identities WHERE user_id=$1 ORDER BY provider', [userId]))
+      .rows.map(row => row.provider),
+  });
+  async function disconnectOn(source, input) {
+    const { accounts } = port(source);
+    const server = await listen(createAccountOAuthRoutes({
+      ...testGuards({ async resolveActor(req) {
+        const sessionHash = sha256String(req.get('authorization') ?? '');
+        const session = await authority.sessions.resolve(sessionHash);
+        return session ? { userId: session.user_id, sessionHash } : null;
+      } }),
+      accounts, webOrigin: 'https://beatgaler.test',
+    }));
+    t.after(server.close);
+    return { response: server.request('/auth/oauth/disconnect', {
+      headers: { authorization: input.token }, body: { provider: 'x', reauthToken: input.permit },
+    }) };
+  }
+  const lockUser = /^SELECT id FROM users WHERE id = \$1 FOR NO KEY UPDATE$/;
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+  const first = await seed('first');
+  const committing = pausingPool(pool, /^COMMIT$/);
+  const waiting = pausingPool(pool, lockUser);
+  const firstRequest = await disconnectOn(committing, first);
+  let revoking;
+  try {
+    const disconnectPid = await Promise.race([committing.reached,
+      firstRequest.response.then(response => assert.fail(`Terminó antes de COMMIT: ${JSON.stringify(response.body)}`))]);
+    revoking = port(waiting).sessions.revoke({ actor: first.actor, target: first.actor.sessionHash });
+    const revokePid = await waiting.reached;
+    waiting.release();
+    await waitUntilBlocked(pool, revokePid, disconnectPid);
+  } finally {
+    waiting.release();
+    committing.release();
+    await Promise.allSettled([firstRequest.response, revoking]);
+  }
+  assert.equal((await firstRequest.response).status, 200);
+  assert.equal(await revoking, 1);
+  const after = await state(first.actor.userId);
+  assert.match(after.username, /^first#\d{4}$/);
+  assert.deepEqual([after.username_source, after.providers], ['beatgaler', ['google']]);
+
+  const second = await seed('second');
+  const before = await state(second.actor.userId);
+  const closing = pausingPool(pool, /^COMMIT$/);
+  const waitingDisconnect = pausingPool(pool, lockUser);
+  const closingSecond = port(closing).sessions.revoke({ actor: second.actor, target: second.actor.sessionHash });
+  let secondRequest;
+  try {
+    const revokePid = await closing.reached;
+    secondRequest = await disconnectOn(waitingDisconnect, second);
+    const disconnectPid = await Promise.race([waitingDisconnect.reached,
+      secondRequest.response.then(response => assert.fail(`No llegó al bloqueo: ${JSON.stringify(response.body)}`))]);
+    waitingDisconnect.release();
+    await waitUntilBlocked(pool, disconnectPid, revokePid);
+  } finally {
+    waitingDisconnect.release();
+    closing.release();
+    await Promise.allSettled([secondRequest?.response, closingSecond]);
+  }
+  assert.equal(await closingSecond, 1);
+  assert.equal((await secondRequest.response).status, 401);
+  assert.deepEqual(await state(second.actor.userId), before);
+});

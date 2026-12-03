@@ -1,7 +1,7 @@
 'use strict';
 
 const { digest, normalizeManualCode, safeEqualHex } = require('./pending-signup-runtime');
-const { retryDelay } = require('./auth-delivery-worker');
+const { retryDelay } = require('./account-mail-worker');
 
 const resetMessages = new Map([
   ['password_reset', 'If an account matches, password reset instructions will be sent.'],
