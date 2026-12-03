@@ -13,6 +13,8 @@ const http = require('node:http');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
+const { accountPage, proxyAccount } = require('./cuenta.cjs');
+
 const ROOT = path.resolve(__dirname, '..', '..');
 const CLOUD = path.join(ROOT, 'cloud-server');
 const HELPERS = path.join(CLOUD, 'tests', 'helpers');
@@ -62,7 +64,7 @@ function mailboxPage() {
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="refresh" content="3"><title>Bandeja de prueba</title>
 <style>body{font-family:system-ui,Arial;margin:2rem;max-width:44rem;background:#111;color:#eee}article{border:1px solid #444;border-radius:8px;padding:.5rem 1rem;margin:.75rem 0}
 .meta{color:#aaa;font-size:.85rem}.code{font-size:2rem;font-weight:700;letter-spacing:.2rem;user-select:all}h2{font-size:1.05rem;margin:.25rem 0}</style></head>
-<body><h1>Bandeja de correo de prueba</h1><p>Aquí llegan los correos de la app (nada sale de este PC). Se actualiza sola cada 3 segundos.</p>
+<body><h1>Bandeja de correo de prueba</h1><p>Aquí llegan los correos de la app (nada sale de este PC). Se actualiza sola cada 3 segundos. Lo que la Web no muestra (códigos de recuperación, sesiones, exportar y borrar la cuenta) está en <a href="/cuenta" style="color:#9cf">Acciones de cuenta</a>.</p>
 ${rows || '<p><i>Todavía no hay correos.</i></p>'}</body></html>`;
 }
 
@@ -323,6 +325,8 @@ async function main() {
     const m = /^\/oauth\/(google|x)\/(autorizar|continuar)$/.exec(u.pathname);
     if (m && m[2] === 'autorizar') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(providerPage(m[1], u.searchParams)); }
     if (m) return providerContinue(m[1], u.searchParams, res);
+    if (u.pathname === '/cuenta') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(accountPage()); }
+    if (u.pathname.startsWith('/api/')) return proxyAccount(req, res, u.pathname.slice(4), P.cloud);
     if (u.pathname === '/correo.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(mailbox)); }
     if (u.pathname === '/' || u.pathname === '/correo') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(mailboxPage()); }
     res.writeHead(404); return res.end();

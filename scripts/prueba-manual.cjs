@@ -282,6 +282,7 @@ async function main(argv) {
         '================ BeatGaler · PRUEBA MANUAL (todo es falso y local) ================',
         `  Abre la app:            http://127.0.0.1:${ports.web}`,
         `  Bandeja de correo:      http://127.0.0.1:${ports.aux}/correo   (también ${path.join(state.dir, 'correo.txt')})`,
+        `  Acciones de cuenta:     http://127.0.0.1:${ports.aux}/cuenta   (recuperación, sesiones, exportar y borrar)`,
         `  Cuenta con beats:       ${demo.email}  /  ${demo.password}`,
         '  Google y X son falsos: te piden un correo o un usuario inventado.',
         '  Para PARAR y borrarlo todo: Ctrl+C, escribe stop y pulsa Intro, o cierra esta ventana.',

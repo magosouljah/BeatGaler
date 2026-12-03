@@ -14,19 +14,20 @@ La primera vez tarda uno o dos minutos. Hace falta WSL con PostgreSQL 18: si su 
 
 - **la app**: `http://127.0.0.1:5170`;
 - **la bandeja de correo**: `http://127.0.0.1:5172/correo` (también en `correo.txt`, en el directorio que se indica);
+- **acciones de cuenta**: `http://127.0.0.1:5172/cuenta`, para lo que la Web de esta versión aún no muestra (códigos de recuperación, sesiones, exportar y borrar la cuenta). Usa la sesión abierta en la app;
 - una **cuenta de ejemplo** con 12 beats: `demo@prueba.local` y la contraseña que se muestra. Esos beats no tienen sonido. Sube un MP3 tuyo para oír algo.
 
 ## Qué probar (y qué debería verse)
 
 1. **Alta con correo**: crea una cuenta con un correo inventado. El código de 6 cifras aparece en la bandeja; al escribirlo entras en una Gallery vacía.
 2. **Inicio de sesión**: cierra la sesión y vuelve a entrar con el correo y la contraseña.
-3. **2.º factor**: en Ajustes activa la verificación en dos pasos con tu app de códigos (QR o clave). Guarda los códigos de recuperación. Al volver a entrar se pedirá el código. Un código de recuperación sirve una sola vez.
+3. **2.º factor**: en Ajustes activa la verificación en dos pasos con tu app de códigos (clave de configuración). La Web no enseña los códigos de recuperación: en *Acciones de cuenta* confirma tu identidad y pulsa «Nuevos códigos». Al volver a entrar se pedirá el código. Un código de recuperación sirve una sola vez.
 4. **Cambiar la contraseña**: pide confirmar tu identidad. Después vale la nueva y la antigua no.
 5. **Cambiar el correo**: pide confirmar tu identidad. El código llega al correo nuevo y el correo antiguo recibe un aviso. La sesión se cierra y se entra con el correo nuevo.
 6. **Restablecer la contraseña**: en «¿Olvidaste la contraseña?», el código llega a la bandeja y permite poner otra.
 7. **Google y X**: el botón abre una pestaña de un proveedor **falso**. En Google escribe o elige un correo; en X, un usuario. Al continuar, la pestaña dice «Connected to BeatGaler». La app entra sola o vincula el proveedor si ya tenías sesión.
-8. **Cerrar todas las sesiones**: con dos navegadores (o uno normal y otro privado), ciérralas desde uno. El otro vuelve a pedir el inicio de sesión.
-9. **Exportar y borrar la cuenta**: la exportación descarga tus datos. El borrado pide confirmar tu identidad y después ya no se puede entrar con esa cuenta.
+8. **Cerrar todas las sesiones** (en *Acciones de cuenta*): entra con dos navegadores (uno normal y otro privado). «Ver sesiones abiertas» lista las dos. «Cerrar TODAS» hace que ambos vuelvan a pedir el inicio de sesión.
+9. **Exportar y borrar la cuenta** (en *Acciones de cuenta*, tras confirmar tu identidad): la exportación descarga `beatgaler-export.json`. Tras el borrado ya no se puede entrar con esa cuenta.
 10. **Gallery** (cuenta de ejemplo o la tuya): sube un beat (botón o arrastrar) y comprueba que aparece la tarjeta. Pulsa play y verás avanzar la barra. Pon y quita tags y filtra por ellos. Envía un beat a la papelera, comprueba que sale de la lista, restáuralo o bórralo para siempre.
 
 ## Parar
