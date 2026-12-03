@@ -8,7 +8,10 @@
 // `json` and PostgreSQL unavailable fail before anything listens. Every step is injected so the order is testable; the
 // defaults are the product modules. Nothing here retries or reconnects: losing the lock closes the authority and exits.
 
-const { controlPlaneAuthorityName } = require('./control-plane-authority');
+// The declared account authority (the only read of BEATGALER_CONTROL_PLANE_AUTHORITY at boot).
+function controlPlaneAuthorityName(env) {
+  return String(env?.BEATGALER_CONTROL_PLANE_AUTHORITY || 'json').trim().toLowerCase();
+}
 const { listMigrations, applyMigrations, assertKnownMigrations } = require('./postgres-migrations');
 const { analyzeAccountPreflight } = require('./identity-account-preflight');
 const { readAccountPreflightSnapshot } = require('./account-preflight-reader');

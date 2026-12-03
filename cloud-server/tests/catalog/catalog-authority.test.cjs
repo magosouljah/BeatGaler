@@ -5,8 +5,6 @@ process.env.DIRECT_DIAGNOSTICS_DIR ||= require('node:path').join(require('node:o
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const authority = require('../../catalog/authority.js');
-const { mergeAuthSnapshotDelta } = require('../../postgres-auth-multiprocess-compat.js');
-const { PostgresControlPlaneRuntime } = require('../../postgres-control-plane-runtime');
 const { createUserStorageLifecycle } = require('../../user-storage-lifecycle.js');
 
 const ENV_ON = { BEATGALER_CATALOG_NATIVE_ENABLED: 'true' };
@@ -143,31 +141,6 @@ test('guardas §12: json + pool con activación/bibliotecas no arranca; re-cutov
   await assert.rejects(stagePostgresCutover(pool, { authRaw: JSON.stringify({ users: [], sessions: {} }), persistentRaw: JSON.stringify({}), cryptoConfig: { key: Buffer.alloc(32, 1), keyVersion: 1 } }),
     /CATALOG_NATIVE_RECUTOVER_REFUSED/);
   assert.equal(statements.filter((s) => /^(INSERT|UPDATE|DELETE)/i.test(s.trim())).length, 0);
-});
-
-test('un error del delta revierte la transacción, libera una vez y envenena la cola', async () => {
-  const failure = new Error('fixture: account delta failed');
-  const statements = [];
-  const client = {
-    async query(sql) {
-      statements.push(sql.split(/\s+/).slice(0, 2).join(' '));
-      if (sql.startsWith('INSERT INTO users')) throw failure;
-      return { rows: [], rowCount: 0 };
-    },
-    release() { statements.push('release'); },
-  };
-  const pool = { async connect() { return client; } };
-  const runtime = new PostgresControlPlaneRuntime({ pool });
-  const current = { users: [{ id: 'a', username: 'alpha#0001' }] };
-  const write = runtime.enqueue('auth snapshot delta', () =>
-    mergeAuthSnapshotDelta(pool, current, { key: Buffer.alloc(32, 7), keyVersion: 1 }, { users: [] }));
-  await assert.rejects(write, error => {
-    assert.match(error.message, /PostgreSQL control-plane durability failed/);
-    assert.equal(error.cause, failure);
-    return true;
-  });
-  assert.deepEqual(statements, ['BEGIN', 'INSERT INTO', 'ROLLBACK', 'release']);
-  await assert.rejects(runtime.flush(), error => error === runtime.poisoned);
 });
 
 test('rechazo en origen §6.2.1: el núcleo nunca sustituye un vault ni toca Telegram si ya existe (PASS 10)', async () => {

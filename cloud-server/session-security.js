@@ -1,7 +1,6 @@
 'use strict';
 
 const { sha256String: sha256, bearerTokenOptionalRequest: bearerToken } = require('./auth-helpers');
-const { assertSessionAuthorityInjected } = require('./identity-reader-guard');
 const { actorFromRequest, requestSession, sendAuthorityFailure, sendSessionInvalid, sendSessionUnavailable } = require('./session-authority');
 const crypto = require('node:crypto');
 
@@ -256,29 +255,8 @@ function createSessionSecurityRuntime({ sessions, randomBytes = crypto.randomByt
     cors(req, res, next) { augmentCorsHeaders(res); return next(); } };
 }
 
-function wrapSessionSecurityUse(routePathOrHandlers, handlers) {
-  const { app, next, ctx } = this;
-  const runtime = ctx?.entries.sessionSecurity?.runtime;
-  const state = ctx?.state.get(app) || {};
-  if (runtime && !state.sessionSecurityMiddlewareAttached) {
-    ctx.state.set(app, { ...state, sessionSecurityMiddlewareAttached: true });
-    next(runtime.cors, runtime.requestMiddleware);
-  }
-  return next(routePathOrHandlers, ...handlers);
-}
-
-function installSessionSecurity(ctx, { express, ...options } = {}) {
-  if (!ctx?.entries || ctx.entries.sessionSecurity) return ctx?.entries?.sessionSecurity?.runtime || null;
-  assertSessionAuthorityInjected('session-security', options.sessions);
-  const entry = ctx.entries.sessionSecurity = {};
-  const runtime = createSessionSecurityRuntime(options);
-  entry.runtime = runtime;
-  entry.json = options => express.json(options);
-  return runtime;
-}
-
 module.exports = {
   appendSetCookie, bearerToken, isWebClient, parseCookies, requestHost, clearBrowserCookies,
-  installSessionSecurity, wrapSessionSecurityUse, createSessionSecurityRuntime,
+  createSessionSecurityRuntime,
   SESSION_COOKIE, CSRF_COOKIE, BROWSER_SESSION_SENTINEL,
 };

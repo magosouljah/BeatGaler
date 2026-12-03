@@ -521,7 +521,6 @@ test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno he
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'golden-poison', 57);
     const cloud = await start('poison', { worker });
-    const error = { error: 'Control-plane persistence unavailable. Request was not acknowledged.' };
     await pool.query("ALTER TABLE auth_sessions ADD CONSTRAINT golden_auth_session_failure CHECK (user_id <> 'usr_golden-poison') NOT VALID");
     try {
       assert.deepEqual(json(await cloud.request('login', { body: loginBody(account), headers: browser }), 503), {
@@ -537,17 +536,17 @@ test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno he
     const session = cookieSession(login, json(login, 200, null));
     assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
 
-    // Veneno X80 (hasta E6): falla el COMMIT de MFA. Responde 503, sigue vivo y bloqueado, y las sesiones no cambian.
+    // X80 retirado (E6): falla la escritura de MFA. Solo ese comando responde 503; no hay veneno: el proceso sigue vivo,
+    // otro login de la misma cuenta confirma y la sesión anterior se conserva (x80-commit-isolation-postgres.integration.cjs).
     await pool.query("ALTER TABLE mfa_factors ADD CONSTRAINT golden_mfa_failure CHECK (user_id <> 'usr_golden-poison') NOT VALID");
     try {
       const setup = json(await cloud.request('mfa/setup', { headers: session.headers }), 200);
       const failed = await cloud.request('mfa/enable', { headers: session.headers, body: { code: totp(setup.secret) } });
-      assert.deepEqual(json(failed, 503), error);
-      const blocked = await cloud.request('login', { body: loginBody(account), headers: browser });
-      json(blocked, 503);
-      assert.equal(blocked.cookies.length, 0);
+      assert.equal(failed.status, 503);
+      const next = await cloud.request('login', { body: loginBody(account), headers: browser });
+      const other = cookieSession(next, json(next, 200, null));
       assert.equal(await Promise.race([cloud.exited, delay(500).then(() => 'vivo')]), 'vivo');
-      assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+      assert.deepEqual((await sessionHashes(pool, account)).sort(), [sha256(session.token), sha256(other.token)].sort());
     } finally {
       await pool.query('ALTER TABLE mfa_factors DROP CONSTRAINT golden_mfa_failure');
     }

@@ -19,7 +19,7 @@ CI publica las tablas como artefacto informativo `metrics`, incluso si el trinqu
 
 `--against <ref>` lee el baseline histórico con `git show` y rechaza aumentos de umbrales, umbrales eliminados o altas en el conjunto inicial de archivos F/M. CI usa el SHA base del PR o el SHA anterior al push. En un push inicial de rama o en una ejecución manual usa `HEAD^`. Una referencia anterior a la incorporación del trinquete permite su primera instalación.
 `classify-tests.mjs files` imputa todas las pruebas F/M a V1. El trinquete contrasta el total y el límite V1 con el baseline.
-- `identity-cost.cjs` — (M7.4-char) mide lecturas/análisis completos del almacén de identidad por petición autenticada (json y archivo virtual PG), sin base de datos: `node scripts/metrics/identity-cost.cjs [10,1000,10000] [iteraciones]`. Escribe solo en el directorio temporal.
+- `identity-cost.cjs` — (M7.4-char, **retirado en E6/X80-C**) medía lecturas del almacén de identidad JSON y del archivo virtual PG. Ese almacén ya no existe: la medición vigente es SQL y p95 por ruta en PG aislado (§10.3 de X80C-E5contratos).
 - `G1` (en `metrics.mjs patches`, trinquete) — accesos `.__beatgaler*` (estado oculto en Express/res/runtime) en el Cloud de producción, sin tests. Excluye `__beatgalerAuthBridge` (contrato del cargador) y `postgres-auth-multiprocess-compat.js`. Meta M7.5b: bajar hasta 0. S1/S2 miden definiciones `configureX`/`currentX`, no estos accesos.
 
 ## E1 — métricas que miden lo que dicen (2026-11-28)

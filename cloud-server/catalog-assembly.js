@@ -1,6 +1,5 @@
 'use strict';
 
-const { prepareControlPlaneCutover } = require('./control-plane-cutover-runtime');
 const accessRuntime = require('./access-runtime');
 const { createCatalogAuthority } = require('./catalog/authority');
 const catalogQueries = require('./catalog/queries');
@@ -126,4 +125,4 @@ async function assembleWorkerCatalog({ ctx, env }) {
   return { worker, gatewayRuntime, mediaGateway };
 }
 
-module.exports = { prepareControlPlaneCutover, assembleServerCatalog, assembleWorkerCatalog };
+module.exports = { assembleServerCatalog, assembleWorkerCatalog };

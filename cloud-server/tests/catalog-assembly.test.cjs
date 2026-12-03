@@ -126,7 +126,7 @@ test('Ensamblado del worker: sin cutover ni lectura de cuentas; conserva disponi
   const env = { BEATGALER_CATALOG_JOURNAL_DIR: ' fake-journal ' };
   const ctx = { pool: f.pool, config: readCatalogConfig(env) };
   const catalog = await f.assembly.assembleWorkerCatalog({ ctx, env });
-  assert.equal(f.assembly.prepareControlPlaneCutover, f.prepareControlPlaneCutover);
+  assert.equal(f.assembly.prepareControlPlaneCutover, undefined, 'E6: the retired account cutover is not exported');
   assert.deepEqual(f.order(), ['authority', 'availability', 'access', 'queries', 'commands', 'operations', 'gateway', 'journal', 'purge', 'worker']);
   assert.equal(f.input('authority').controlPlaneAuthority, 'postgres');
   assert.deepEqual(f.input('journal'), { dir: 'fake-journal' });

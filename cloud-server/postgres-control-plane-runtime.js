@@ -1,5 +1,8 @@
 'use strict';
 
+// Historical utilities of the JSON→PostgreSQL cutover (staging, restore and LAB tools only). E6 (X80-C) removed the
+// global write queue, its poison and flush: no Cloud process imports this module at boot.
+
 const { buildLegacyRows } = require('./legacy-import-executor');
 const { encryptSecretForStorage, decryptSecretFromStorage } = require('./secret-envelope');
 const { normalizeSecretKeyring } = require('./secret-keyring');
@@ -264,55 +267,6 @@ async function writeCutoverMarker(pool, snapshotSha256, state = 'READY') {
   [CUTOVER_ID, snapshotSha256, state]);
 }
 
-class PostgresControlPlaneRuntime {
-  // `pool` loads the initial data; `queuePool` runs the saves.
-  constructor({ pool, queuePool = pool, expectedSnapshotSha256, cryptoConfig }) {
-    this.pool = pool;
-    this.queuePool = queuePool;
-    this.expectedSnapshotSha256 = expectedSnapshotSha256;
-    this.cryptoConfig = cryptoConfig;
-    this.tail = Promise.resolve();
-    this.poisoned = null;
-  }
-
-  async initialize() {
-    await assertCutoverReady(this.pool, this.expectedSnapshotSha256);
-    const [auth, persistent] = await Promise.all([
-      loadAuthSnapshot(this.pool, this.cryptoConfig),
-      loadPersistentSnapshot(this.pool),
-    ]);
-    return { auth, persistent };
-  }
-
-  enqueue(label, work) {
-    if (this.poisoned) return Promise.reject(this.poisoned);
-    const operation = this.tail.then(async () => {
-      if (this.poisoned) throw this.poisoned;
-      try {
-        return await work();
-      } catch (error) {
-        const wrapped = new Error(`PostgreSQL control-plane durability failed during ${label}: ${error?.message || error}`);
-        wrapped.cause = error;
-        this.poisoned = wrapped;
-        throw wrapped;
-      }
-    });
-    this.tail = operation;
-    operation.catch(() => {});
-    return operation;
-  }
-
-  saveAuthSnapshot(snapshot) {
-    const captured = JSON.parse(JSON.stringify(snapshot));
-    return this.enqueue('auth snapshot', () => replaceAuthSnapshot(this.queuePool, captured, this.cryptoConfig));
-  }
-
-  async flush() {
-    await this.tail;
-    if (this.poisoned) throw this.poisoned;
-  }
-}
-
 module.exports = {
   CUTOVER_ID,
   COMPAT_STATE_KEY,
@@ -325,5 +279,4 @@ module.exports = {
   loadPersistentSnapshot,
   replacePersistentSnapshot,
   writeCutoverMarker,
-  PostgresControlPlaneRuntime,
 };

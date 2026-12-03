@@ -54,18 +54,16 @@ jobs:
           node --check cloud-server/auth-identity-preflight.js
           node --check cloud-server/scripts/auth-identity-preflight.cjs
           node --check cloud-server/account-lifecycle.js
+          node --check cloud-server/cloud-account-composition.js
+          node --check cloud-server/cloud-authority-boot.js
           node --check cloud-server/server-core.js
           node --check cloud-server/signup-activation-coordinator.js
-          node --check cloud-server/postgres-auth-multiprocess-compat.js
-          node --check cloud-server/control-plane-cutover-runtime.js
           node --check cloud-server/master-storage.js
           node --check cloud-server/server.js
           node --check cloud-server/tests/auth-public-registration-hardening.test.cjs
           node --check cloud-server/tests/auth-identity-preflight.test.cjs
           node --check cloud-server/tests/pending-signup-safety.test.mjs
           node --check cloud-server/tests/signup-activation-safety.test.cjs
-          node --check cloud-server/tests/server-core-auth-bridge-loader.test.cjs
-          node --check cloud-server/tests/postgres-auth-multiprocess-compat.test.cjs
           node --check cloud-server/tests/provider-identity-authority.test.cjs
           node --check cloud-server/tests/sensitive-auth-containment.test.cjs
           node --check cloud-server/tests/staged-email-change.test.cjs

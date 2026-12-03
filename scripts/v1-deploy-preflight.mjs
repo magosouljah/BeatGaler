@@ -53,9 +53,6 @@ export function assessProductionEnv(env = process.env, expectedSourceSha = null)
   equal('BEATGALER_HTTP_SOCKET_TIMEOUT_MS', '1800000');
   if (!SHA.test(String(env.BEATGALER_SOURCE_SHA || ''))) invalid.push('BEATGALER_SOURCE_SHA');
   else if (expectedSourceSha && env.BEATGALER_SOURCE_SHA !== expectedSourceSha) invalid.push('BEATGALER_SOURCE_SHA_MISMATCH');
-  if (!/^[0-9a-f]{64}$/.test(String(env.BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256 || ''))) {
-    invalid.push('BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256');
-  }
   const webOrigin = String(env.BILLING_WEB_ORIGIN || '');
   const cloudOrigin = String(env.BEATGALER_OAUTH_PUBLIC_BASE || '');
   if (webOrigin !== 'https://beatgaler.com') invalid.push('BILLING_WEB_ORIGIN');
@@ -109,8 +106,10 @@ export function assessStatic(sourceRoot = root) {
     webShaMarker: /source-sha\.txt/.test(read('deploy/web/install-web-production.sh')),
     cloudRuntime: /BEATGALER_DEPLOYMENT_ENV/.test(read('cloud-server/runtime-operability.js')) &&
       /\/readyz/.test(read('cloud-server/runtime-operability.js')),
-    cloudCutover: /BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256/.test(read('cloud-server/control-plane-authority.js')) &&
-      /resolveSecretEnvelopeKeyring/.test(read('cloud-server/control-plane-cutover-runtime.js')),
+    // E6 (X80-C): PostgreSQL is the only account authority; json is refused before anything listens.
+    cloudAccountAuthority: /ACCOUNT_AUTHORITY_JSON_RETIRED/.test(read('cloud-server/cloud-authority-boot.js')) &&
+      /assertAccountAuthorityConfig/.test(read('cloud-server/server.js')) &&
+      /resolveSecretEnvelopeKeyring/.test(read('cloud-server/server.js')),
     productionPolar: /POLAR_PRODUCTION_/.test(read('cloud-server/billing-polar-sandbox.js')),
     portalRoute: /\/billing\/portal/.test(read('cloud-server/server-core.js')),
     migration0018: existsSync(join(sourceRoot, 'cloud-server/migrations/0018_library_trash_purge.sql')),
