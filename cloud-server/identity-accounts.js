@@ -1041,4 +1041,4 @@ function createOAuthStart(pool, epoch) {
 }
 
 module.exports = { CONTRACT_CODES, MAX_COMMAND_ATTEMPTS, contractError, createAccountStore, createOAuthFlow,
-  createOAuthStart, createPostgresAccounts, inCommand, readDeliveryEvidence, readFlowEvidence };
+  createOAuthStart, guardEpoch, createPostgresAccounts, inCommand, readDeliveryEvidence, readFlowEvidence };

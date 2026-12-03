@@ -35,9 +35,12 @@ const { installProductiveTempAuthBoundary } = require("./productive-temp-auth-bo
 const { installSecurityHeaders } = require("./security-headers");
 const { installAuthAbuseControls } = require("./auth-abuse-controls");
 const { postgresConfig } = require("./postgres-runtime-config");
-const { createQueuePool, startPostgresControlPlane, installPostgresShutdown } = require("./postgres-bootstrap");
-const { controlPlaneAuthorityConfig } = require("./control-plane-authority");
+const { createQueuePool, openPostgresPools, installPostgresShutdown } = require("./postgres-bootstrap");
 const { acquireSingleCloudGuard } = require("./single-cloud-guard");
+const { bootAccountAuthority } = require("./cloud-authority-boot");
+const { createIdentityAuthority, signupPepperFrom } = require("./identity-authority");
+const { createPortAlerts } = require("./identity-port-alerts");
+const { publicRegistrationOpen } = require("./auth-public-registration-hardening");
 const accessGrants = require("./access-grant-runtime");
 const accessRuntime = require("./access-runtime");
 const webBillingRuntime = require("./billing-web-runtime");
@@ -71,15 +74,53 @@ async function start(boot) {
   let singleCloudGuard;
   let stopping = false;
 
+  let identityAuthority = null;
   if (pgConfig.enabled) {
-    const started = await startPostgresControlPlane({
-      env: getRuntimeEnv(),
-      onMigrationError: () => operationsRuntime.recordCondition('migration_failure'),
+    // E5 · P10 (cloud-authority-boot.js): exclusion → lock + epoch → schema and P7 preflight → migrate (0047) →
+    // exact schema and tombstones → compose the PostgreSQL account authority. Nothing migrates before the lock, and
+    // `json` or PostgreSQL unavailable stop here, before anything listens.
+    const runtime = guardContext.entries.runtime;
+    const env = getRuntimeEnv();
+    const portAlerts = createPortAlerts({ sink: event => console.error(`[identity] ${JSON.stringify(event)}`) });
+    const booted = await bootAccountAuthority({
+      env,
+      openPools: () => openPostgresPools({ env }),
+      acquireGuard: ({ onLost }) => acquireSingleCloudGuard(pgConfig, { onLost }),
+      migrate: async (migrationPool, migrations) => {
+        try {
+          return await require("./postgres-migrations").applyMigrations(migrationPool, migrations);
+        } catch (error) {
+          operationsRuntime.recordCondition('migration_failure');
+          throw error;
+        }
+      },
+      compose: async ({ pool: authorityPool, epoch }) => createIdentityAuthority({
+        pool: authorityPool, epoch,
+        keyring: await resolveSecretEnvelopeKeyring(env),
+        signupPepper: signupPepperFrom(env),
+        vaultCreationOpen: env.BEATGALER_VAULT_CREATION === 'open',
+        providerRegistrationOpen: publicRegistrationOpen(env),
+        alert: portAlerts.alert,
+      }),
+      // The authority is already closed (P5 empty, no new transaction) when this runs: drain HTTP and exit.
+      onLost: () => {
+        console.error('[control-plane] STOP-ENV CLOUD_AUTHORITY_LOCK_LOST');
+        process.exitCode = 1;
+        if (runtime.shutdown) {
+          runtime.shutdown('CLOUD_AUTHORITY_LOCK_LOST');
+        } else {
+          // Durante el arranque todavía no existe un servidor HTTP que pueda drenar.
+          setTimeout(() => process.exit(1), runtime.config.shutdownGraceMs + 5000).unref();
+        }
+        void closePostgres?.();
+      },
+      log: message => console.log(message),
     });
-    ({ pool, externalWaitPool } = started);
+    ({ pool, externalWaitPool, guard: singleCloudGuard, authority: identityAuthority } = booted);
     if (!externalWaitPool || externalWaitPool === pool) throw new Error("Distinct PostgreSQL external wait pool is required.");
     closePostgres = installPostgresShutdown(pool, process, { externalWaitPool, getQueuePool: () => queuePool, beforeClose: async () => {
       stopping = true;
+      identityAuthority?.close('SHUTDOWN');
       authDeliveryWorker?.stop?.();
       emailChangeNoticeWorker?.stop?.();
       await catalogGatewayRuntime?.close?.();
@@ -89,27 +130,6 @@ async function start(boot) {
   }
   configureRuntimeDependencies({ pool, postgresRequired: pgConfig.enabled });
   directPersistentAssignments.configure({ pool, externalWaitPool });
-
-  // Adquirir antes de cargar el snapshot de identidad del nuevo proceso.
-  if (pool && controlPlaneAuthorityConfig(getRuntimeEnv()).authority === 'postgres') {
-    const runtime = guardContext.entries.runtime;
-    try {
-      singleCloudGuard = await acquireSingleCloudGuard(pgConfig, { onLost: () => {
-        console.error('[control-plane] STOP-ENV CLOUD_AUTHORITY_LOCK_LOST');
-        process.exitCode = 1;
-        if (runtime.shutdown) {
-          runtime.shutdown('CLOUD_AUTHORITY_LOCK_LOST');
-        } else {
-          // Durante el arranque todavía no existe un servidor HTTP que pueda drenar.
-          setTimeout(() => process.exit(1), runtime.config.shutdownGraceMs + 5000).unref();
-        }
-        void closePostgres();
-      } });
-    } catch (error) {
-      await closePostgres();
-      throw error;
-    }
-  }
   const reservations = pool ? require('./pool-reservations').createPoolReservations({ max: pgConfig.max }) : null;
   const cutover = await prepareControlPlaneCutover({
     pool, env: getRuntimeEnv(), createQueuePool: () => {
@@ -127,6 +147,7 @@ async function start(boot) {
   }));
   prepareCloudBoot({
     guards: guardContext,
+    identity: identityAuthority ?? undefined,
     sessions,
     writeIdentityProviders: cutover.writeIdentityProviders,
     withIdentityClaim: require("./identity-claims").createIdentityClaim({

@@ -9,6 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
 const { Pool } = require('pg');
 const { createPostgresPool } = require('../postgres-runtime-config');
+const { assertAccountAuthorityConfig } = require('../cloud-authority-boot');
 const { createPersistentCheckoutService } = require('../billing-checkout-persistent');
 const { createBillingReconciliationService } = require('../billing-reconciliation');
 const { createDurableWebhookInbox } = require('../billing-webhook-durable');
@@ -284,6 +285,7 @@ async function startServer(t, { nodeEnv, authority, postgres, port }) {
   const baseInterrupt = process.listeners('SIGINT');
   class FakePool extends EventEmitter {
     constructor(options) { super(); this.options = options; constructed.push(this); }
+    async query() { return { rows: [] }; }
     async end() { this.closed = true; }
   }
   const settings = {
@@ -304,7 +306,19 @@ async function startServer(t, { nodeEnv, authority, postgres, port }) {
     './runtime-operability': { installRuntimeOperability() {}, configureRuntimeDependencies: configure('operability') },
     // La guarda real rechaza antes las tres combinaciones no permitidas; cada caso lo comprueba.
     './control-plane-authority': { controlPlaneAuthorityConfig: () => ({ authority }) },
-    './single-cloud-guard': { acquireSingleCloudGuard: async () => ({ assertHeld() {} }) },
+    './single-cloud-guard': { acquireSingleCloudGuard: async () => ({ epoch: 'e'.repeat(32), assertHeld() {} }) },
+    // E5 · P10: the real exclusion and the real pools; the lock, schema and migrations are the doubles of this file.
+    './cloud-authority-boot': { bootAccountAuthority: async ({ env, openPools, acquireGuard, compose, onLost }) => {
+      assertAccountAuthorityConfig(env);
+      const pools = await openPools();
+      const guard = await acquireGuard({ onLost });
+      events.push('authority composed');
+      return { ...pools, guard, authority: await compose({ ...pools, epoch: guard.epoch }) };
+    } },
+    './identity-port-alerts': { createPortAlerts: () => ({ alert() {} }) },
+    './identity-authority': {
+      createIdentityAuthority: ({ epoch }) => ({ epoch, isOpen: () => true, close() {} }), signupPepperFrom: () => 'pepper',
+    },
     './cloud-boot': { prepareCloudBoot: boot => { ({ sessions } = boot); }, prepareCloudCatalog() {} },
     './session-authority': { createSessionAuthority },
     './identity-sessions-json': { createJsonSessionPort },
@@ -369,26 +383,29 @@ const jsonInProduction = /forbidden with NODE_ENV=production/;
 
 // `earlier`: en la aplicación real, `control-plane-authority` ya rechaza esa configuración al preparar la autoridad. No se
 // puede alcanzar esta comprobación con ella. Estos casos prueban que, si esa guarda fallara, la segunda barrera también lo impide.
-for (const { name, rejected = false, earlier, events = [], ...scenario } of [
+for (const { name, rejected = false, earlier, events = [], pools, message, ...scenario } of [
   { name: 'producción sin pool y con el puerto JSON', nodeEnv: 'production', authority: 'json', postgres: false, port: 'json',
     rejected: true, earlier: jsonInProduction },
   // Es el caso que depende solo de `!pool`: la autoridad y el puerto son de PostgreSQL.
   { name: 'producción sin pool, aunque el puerto sea el de PG', nodeEnv: 'production', authority: 'postgres', postgres: false,
     port: 'postgres', rejected: true, earlier: /requires BEATGALER_POSTGRES_ENABLED=true/ },
+  // E5 · P10: con PostgreSQL, `json` se rechaza en la exclusión del arranque, antes de abrir ningún pool.
   { name: 'producción con pool y el puerto JSON', nodeEnv: 'production', authority: 'json', postgres: true, port: 'json',
-    rejected: true, earlier: /not allowed with BEATGALER_POSTGRES_ENABLED=true/ },
+    rejected: true, earlier: /not allowed with BEATGALER_POSTGRES_ENABLED=true/, pools: 0,
+    message: /^STOP-ENV ACCOUNT_AUTHORITY_JSON_RETIRED/ },
   { name: 'producción con pool y el puerto de PG', nodeEnv: 'production', authority: 'postgres', postgres: true, port: 'postgres',
-    events: ['provider authority', 'email notifier', 'core loaded', 'listening'] },
+    events: ['authority composed', 'provider authority', 'email notifier', 'core loaded', 'listening'] },
   { name: 'desarrollo sin pool y con el puerto JSON', nodeEnv: 'development', authority: 'json', postgres: false, port: 'json',
     events: ['email notifier', 'core loaded', 'listening'] },
 ]) {
   test(`server.js, dueños de las instalaciones: ${name} → ${rejected ? 'no arranca' : 'arranca'}`, async t => {
     const server = await startServer(t, scenario);
-    assert.equal(server.constructed.length, scenario.postgres ? 2 : 0, 'pools');
-    assert.equal(Boolean(server.sessions.json), scenario.port === 'json', 'puerto');
+    assert.equal(server.constructed.length, pools ?? (scenario.postgres ? 2 : 0), 'pools');
+    if (!message) assert.equal(Boolean(server.sessions.json), scenario.port === 'json', 'puerto');
     // Primero, la siguiente barrera: un rechazo debe ocurrir antes de ella, de cargar el núcleo y de escuchar.
     assert.deepEqual(server.events, events, `${name}: pasos posteriores a la comprobación`);
-    assert.equal(server.result, rejected ? OWNER_AUTHORITY_REQUIRED : 'started', name);
+    if (message) assert.match(server.result, message, name);
+    else assert.equal(server.result, rejected ? OWNER_AUTHORITY_REQUIRED : 'started', name);
     if (earlier) assert.throws(() => controlPlaneAuthorityConfig(server.settings), earlier);
     else assert.equal(controlPlaneAuthorityConfig(server.settings).authority, scenario.authority);
   });

@@ -89,12 +89,40 @@ if (process.argv[2] === '--child') {
     }));
   }
 
+  // E5 · P10: la autoridad de cuentas compuesta (puerto completo de §10), abierta.
+  const { PORT_METHODS } = require('../identity-authority');
+  function identityDouble({ open = true } = {}) {
+    const fns = names => Object.fromEntries(names.map(name => [name, () => {}]));
+    const port = { ...fns(PORT_METHODS.sessions), accounts: fns(PORT_METHODS.accounts),
+      installations: fns(PORT_METHODS.installations), vaults: fns(PORT_METHODS.vaults) };
+    return { port, isOpen: () => open };
+  }
+
   test('NODE_ENV=production con todas las entradas obligatorias: entrega el contexto sin avisos', withNodeEnv('production', () => {
     const guards = fullGuards();
-    prepareCloudBoot({ guards });
+    const identity = identityDouble();
+    prepareCloudBoot({ guards, identity });
     const { result, lines } = captureWarnings(takeCloudBoot);
     assert.equal(result.guards, guards);
+    assert.equal(result.identity, identity);
     assert.deepEqual(lines, []);
+  }));
+
+  test('NODE_ENV=production sin autoridad de cuentas PostgreSQL abierta: STOP antes de que server-core escuche', withNodeEnv('production', () => {
+    for (const identity of [undefined, identityDouble({ open: false })]) {
+      prepareCloudBoot({ guards: fullGuards(), identity });
+      assert.throws(takeCloudBoot, { message: /^STOP: cloud boot without an open PostgreSQL account authority/ });
+    }
+  }));
+
+  test('prepareCloudBoot rechaza un puerto incompleto o JSON en cualquier entorno', withNodeEnv(undefined, () => {
+    const partial = identityDouble();
+    delete partial.port.accounts.deleteAccount;
+    assert.throws(() => prepareCloudBoot({ identity: partial }), /accounts\.deleteAccount/);
+    const json = identityDouble();
+    json.port.json = true;
+    assert.throws(() => prepareCloudBoot({ identity: json }), /JSON account authority is retired/);
+    assert.throws(() => prepareCloudBoot({ identity: null }), /account authority port missing/);
   }));
 
   test('prepareCloudCatalog sin prepareCloudBoot: en producción lanza', withNodeEnv('production', () => {

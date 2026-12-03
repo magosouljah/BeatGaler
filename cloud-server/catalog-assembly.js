@@ -100,15 +100,11 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
   return { authority, queries, commands, operations, playback, media, purge, prefixPacks, direct, transportProvisioner };
 }
 
+// E5 · P10: the worker never migrates, never reads or decrypts accounts. catalog-worker.js checks the authority, the exact
+// schema and the live Cloud before calling this; here only the catalog is assembled.
 async function assembleWorkerCatalog({ ctx, env }) {
   const { pool, config: catalogConfig } = ctx;
-  const cutover = await prepareControlPlaneCutover({ pool, env });
-  if (cutover.authority !== 'postgres') {
-    console.error('[catalog-worker] refused: control-plane authority is not postgres');
-    await pool.end();
-    return null;
-  }
-  const authority = pool ? createCatalogAuthority({ pool, catalogConfig, controlPlaneAuthority: cutover.authority }) : null;
+  const authority = pool ? createCatalogAuthority({ pool, catalogConfig, controlPlaneAuthority: 'postgres' }) : null;
   if (!authority || !authority.config.nativeEnabled) {
     console.error('[catalog-worker] refused: native catalog flag is off');
     await pool.end();
