@@ -22,7 +22,8 @@ const { createAccountLifecycleRoutes } = require('./account-lifecycle');
 const { startAccountMailWorker } = require('./account-mail-worker');
 const { routerModule } = require('./account-modules-mount');
 const { createSessionAuthority, requestSession } = require('./session-authority');
-const { createSessionSecurityRuntime, clearBrowserCookies, isWebClient, parseCookies, SESSION_COOKIE, CSRF_COOKIE } =
+const { createSessionSecurityRuntime, clearBrowserCookies, isWebClient, parseCookies, requestHost: sessionRequestHost,
+  SESSION_COOKIE, CSRF_COOKIE } =
   require('./session-security');
 const { createDurableAuthAbuseControls } = require('./auth-durable-abuse-controls');
 const { createAuthAbuseControls } = require('./auth-abuse-controls');
@@ -165,9 +166,18 @@ function sesSender(notifier) {
   };
 }
 
+// A read that started inside a public delivery window resolves undefined once the window ends, so a slow read
+// cannot hold one of its slots (PUBLIC_DELIVERY_SATURATED) past the budget. The read itself is left to its pool.
+function withinBudget(work, ms) {
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, ms), undefined); });
+  void Promise.resolve(work).catch(() => {});
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 function createAccountComposition({
   identity, express, env = {}, pool = null, durableStore, storage, resolveUserPlan, registrationOpen,
-  sesNotifier = null, alert = () => {}, fetchImpl, requestHost = req => String(req.get('host') || '').toLowerCase(),
+  sesNotifier = null, alert = () => {}, fetchImpl, requestHost = sessionRequestHost,
   production = String(env.NODE_ENV || '').trim().toLowerCase() === 'production',
 } = {}) {
   if (!identity?.port || typeof identity.isOpen !== 'function' || identity.isOpen() !== true) {
@@ -302,7 +312,8 @@ function createAccountComposition({
     const left = () => Math.floor(remainingMs());
     if (left() <= 0) return undefined;
     let address = email;
-    if (!address && actor) address = (await accounts.profile({ userId: actor.userId, sessionHash: actor.sessionHash })).user?.email;
+    // X80-C policy (U1): the profile read is bounded by the same window; past it the request answers like any other.
+    if (!address && actor) address = (await withinBudget(accounts.profile({ userId: actor.userId, sessionHash: actor.sessionHash }), left()))?.user?.email;
     if (!address || left() <= 0) return undefined;
     return accounts.requestVerification({ actor: actor ? { userId: actor.userId, sessionHash: actor.sessionHash } : null,
       email: address, timeoutMs: left() });
@@ -337,5 +348,5 @@ function createAccountComposition({
   });
 }
 
-module.exports = { ENTRY_GUARDS, MFA_GUARDS, OAUTH_GUARDS, EMAIL_GUARDS, LIFECYCLE_GUARDS, ACCOUNT_RETENTION_DAYS, createAccountComposition, createProviderExchange,
+module.exports = { ENTRY_GUARDS, MFA_GUARDS, OAUTH_GUARDS, EMAIL_GUARDS, LIFECYCLE_GUARDS, ACCOUNT_RETENTION_DAYS, createAccountComposition, createProviderExchange, withinBudget,
   publicRegistrationOpen };

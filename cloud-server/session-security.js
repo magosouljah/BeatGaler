@@ -46,8 +46,10 @@ function appendSetCookie(res, value) {
   res.setHeader('Set-Cookie', items);
 }
 
+// X80-C policy: the Host header only. X-Forwarded-Host is never trusted (no allow-list exists); nginx forwards
+// Host $host, and every decision compares this value with an exact configured host (fail-closed otherwise).
 function requestHost(req) {
-  return String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').trim().toLowerCase();
+  return String(req?.headers?.host || '').trim().toLowerCase();
 }
 
 function cookieSameSite(req) {
