@@ -128,7 +128,10 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
   const tombstone = (db, userId) => db.query(
     "INSERT INTO account_tombstones(user_id, source, deleted_at) VALUES ($1, 'ACCOUNT_DELETE', now())", [userId],
   );
-  const begin = (fixture, limit = 450) => ({ userId: fixture.userId, attemptId: fixture.attemptId, limit });
+  // E5 §4.3: begin exige una admisión cerrada; cada usuario sembrado tiene una sesión viva con este hash.
+  const sessionHashOf = userId => require('node:crypto').createHash('sha256').update(`session:${userId}`).digest('hex');
+  const begin = (fixture, limit = 450) => ({ userId: fixture.userId, attemptId: fixture.attemptId, limit,
+    admission: { kind: 'account', proof: { sessionHash: sessionHashOf(fixture.userId) } } });
   const assign = (fixture, chatId = chat()) => ({ ...fixture, chatId, title: 'Vault', createdAt: date });
   const expectedVault = input => ({ status: 'assigned', vault: {
     telegram_chat_id: input.chatId, title: input.title, created_at: input.createdAt,
@@ -173,6 +176,8 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
       async function seed() {
         const userId = `vault-test-${randomUUID()}`;
         await a.query('INSERT INTO users(id) VALUES ($1)', [userId]);
+        await a.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at)
+          VALUES ($1, $2, now(), now() + interval '1 hour')`, [sessionHashOf(userId), userId]);
         userIds.add(userId);
         return { userId, attemptId: randomUUID() };
       }
