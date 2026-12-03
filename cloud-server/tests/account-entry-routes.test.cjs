@@ -106,7 +106,7 @@ const publicCases = [
   ['/auth/signup/status', {}, signupCookie],
   ['/auth/login', { email, password: initialPassword, beatgalerUserId: 'inst-a' }, web],
   ['/auth/password/reset/request', { email }, web],
-  ['/auth/password/reset/complete', { token: 'reset', newPassword: 'replacement' }, web],
+  ['/auth/password/reset/complete', { email, code: '123-456', newPassword: 'replacement' }, web],
 ];
 const protectedCases = [
   ['/auth/session', { beatgalerUserId: 'inst-a' }],
@@ -515,9 +515,9 @@ test('H4 (corte R1): reset/complete derives nothing for a dead token and revalid
   let outcome = null;
   const f = await fixture(t, {
     accounts: {
-      // The port contract: the token first, then the credential (identity-accounts.resetPassword).
-      async resetPassword({ token, password: credential }) {
-        if (token !== 'live-reset-token') throw failure('ACCOUNT_TOKEN_INVALID');
+      // The port contract: the account's email and its code first, then the credential (identity-accounts.resetPassword).
+      async resetPassword({ email: address, token, password: credential }) {
+        if (address !== 'owner@example.test' || token !== '123-456') throw failure('ACCOUNT_TOKEN_INVALID');
         const replacement = typeof credential === 'function' ? await credential({ userId: 'reset-owner' }) : credential;
         assert.ok(replacement.hash && replacement.salt);
         if (outcome) throw failure(outcome);
@@ -528,23 +528,27 @@ test('H4 (corte R1): reset/complete derives nothing for a dead token and revalid
   });
   const notified = [];
   f.sessions.watchRevocations(userId => notified.push(userId));
-  const reset = token => f.post('/auth/password/reset/complete', { token, newPassword: 'replacement secret' }, web);
+  const reset = (code, address = 'Owner@Example.test') => f.post('/auth/password/reset/complete',
+    { email: address, code, newPassword: 'replacement secret' }, web);
 
-  const dead = await reset('invented-token');
+  const dead = await reset('654-321');
   assert.equal(dead.status, 400);
   assert.equal(dead.body.code, 'PASSWORD_RESET_INVALID');
   assert.deepEqual(derived, [], 'no KDF for a token that does not exist');
   assert.deepEqual(notified, [], 'no stream is revalidated for a refused reset');
+  assert.equal((await reset('123-456', 'other@example.test')).status, 400, 'E2: the code is bound to its account');
+  assert.equal((await reset('123-456', 'not-an-email')).body.code, 'PASSWORD_RESET_INVALID');
+  assert.deepEqual(derived, []);
 
-  assert.equal((await reset('live-reset-token')).status, 200);
+  assert.equal((await reset('123-456')).status, 200);
   assert.deepEqual(notified, ['reset-owner']);
 
   outcome = 'IDENTITY_TX_TIMEOUT';
-  assert.equal((await reset('live-reset-token')).status, 503);
+  assert.equal((await reset('123-456')).status, 503);
   assert.deepEqual(notified, ['reset-owner'], 'a command that did not commit revokes nothing');
 
   outcome = 'IDENTITY_COMMIT_INDETERMINATE';
-  assert.equal((await reset('live-reset-token')).status, 503);
+  assert.equal((await reset('123-456')).status, 503);
   assert.deepEqual(notified, ['reset-owner', 'reset-owner'], 'an unknown COMMIT may have revoked: its owner only');
   assert.equal(derived.length, 3);
 });

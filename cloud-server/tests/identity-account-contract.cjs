@@ -294,11 +294,12 @@ covers(['requestReset', 'resetPassword', 'claimDelivery', 'completeDelivery'], '
   const secret = await mail(f.port, 'password_reset');
   assert.equal(secret.email, email);
   assert.equal(await f.port.accounts.claimDelivery(), null, 'nothing else queued');
-  await f.port.accounts.resetPassword({ token: secret.token, password: password('reset-2') });
+  assert.match(secret.token, /^[0-9]{3}-[0-9]{3}$/, 'E2: a short code like the signup one');
+  await f.port.accounts.resetPassword({ email, token: secret.token, password: password('reset-2') });
   for (const hash of [a.sessionHash, b.sessionHash]) assert.equal(await f.port.sessions.resolve(hash), null);
   assert.equal((await f.port.accounts.loginCandidate(email)).hash, password('reset-2').hash);
-  await assert.rejects(f.port.accounts.resetPassword({ token: secret.token, password: password('reset-3') }),
-    code('ACCOUNT_TOKEN_INVALID'));
+  await assert.rejects(f.port.accounts.resetPassword({ email, token: secret.token, password: password('reset-3') }),
+    code('ACCOUNT_TOKEN_INVALID'), 'single use');
   await assert.rejects(f.port.sessions.issue({ userId, proof: a.proof }), code('ACCOUNT_PROOF_STALE'));
 });
 
@@ -605,6 +606,77 @@ covers(['providerCandidate', 'completeProvider', 'confirmProviderDelivery'], 'li
   assert.equal((await f.port.sessions.resolve(actor.sessionHash)).installation_id, installationId);
 }, ['oauth']);
 
+// E2: a short reset code only works with its own account's email, five wrong codes invalidate it, a new request
+// replaces it, and it expires.
+covers(['requestReset', 'resetPassword', 'claimDelivery', 'completeDelivery'], 'a short reset code is bound to its account, limited to 5 wrong attempts and expires', async f => {
+  const victim = await account(f, 'codeowner');
+  const other = await account(f, 'codeother');
+  assert.deepEqual(await f.port.accounts.requestReset({ email: other.email }), { queued: true });
+  const otherCode = (await mail(f.port, 'password_reset')).token;
+  assert.deepEqual(await f.port.accounts.requestReset({ email: victim.email }), { queued: true });
+  const first = await mail(f.port, 'password_reset');
+  assert.match(first.token, /^[0-9]{3}-[0-9]{3}$/);
+  const digits = first.token.replace('-', '');
+  const wrong = String((Number(digits) + 1) % 1_000_000).padStart(6, '0');
+  // Bound to the account: the newest live code, typed with another account's email, resets neither account.
+  await assert.rejects(f.port.accounts.resetPassword({ email: other.email, token: first.token,
+    password: password('stolen') }), code('ACCOUNT_TOKEN_INVALID'), 'bound to its account');
+  assert.equal((await f.port.accounts.loginCandidate(victim.email)).hash, password('codeowner').hash);
+  assert.equal((await f.port.accounts.loginCandidate(other.email)).hash, password('codeother').hash);
+  // A new request replaces the previous code.
+  assert.deepEqual(await f.port.accounts.requestReset({ email: victim.email }), { queued: true });
+  const second = await mail(f.port, 'password_reset');
+  await assert.rejects(f.port.accounts.resetPassword({ email: victim.email, token: first.token === second.token ? wrong
+    : first.token, password: password('old-code') }), code('ACCOUNT_TOKEN_INVALID'));
+  // Four more wrong codes (five with the replaced one) invalidate the live code: then even the right one fails.
+  const miss = String((Number(second.token.replace('-', '')) + 7) % 1_000_000).padStart(6, '0');
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await assert.rejects(f.port.accounts.resetPassword({ email: victim.email, token: miss, password: password('guess') }),
+      code('ACCOUNT_TOKEN_INVALID'));
+  }
+  await assert.rejects(f.port.accounts.resetPassword({ email: victim.email, token: second.token,
+    password: password('late') }), code('ACCOUNT_TOKEN_INVALID'), 'invalidated after 5 wrong attempts');
+  assert.equal((await f.port.accounts.loginCandidate(victim.email)).hash, password('codeowner').hash);
+  // Four wrong attempts (the stolen one above and three more) leave the code usable; the dashless form is accepted.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await assert.rejects(f.port.accounts.resetPassword({ email: other.email, token: miss === otherCode.replace('-', '')
+      ? wrong : miss, password: password('guess') }), code('ACCOUNT_TOKEN_INVALID'));
+  }
+  await f.port.accounts.resetPassword({ email: other.email.toUpperCase(), token: otherCode.replace('-', ''),
+    password: password('other-2') });
+  assert.equal((await f.port.accounts.loginCandidate(other.email)).hash, password('other-2').hash);
+  // Expiry.
+  assert.deepEqual(await f.port.accounts.requestReset({ email: victim.email }), { queued: true });
+  const third = await mail(f.port, 'password_reset');
+  await f.expireAccountCodes(victim.userId);
+  await assert.rejects(f.port.accounts.resetPassword({ email: victim.email, token: third.token,
+    password: password('expired') }), code('ACCOUNT_TOKEN_INVALID'), 'expired');
+  assert.equal((await f.port.accounts.loginCandidate(victim.email)).hash, password('codeowner').hash);
+}, ['sql']);
+
+covers(['startEmailChange', 'confirmEmailChange'], 'a short email-change code locks after 5 wrong attempts and expires', async f => {
+  const { userId, email } = await account(f, 'codemover');
+  const actor = await signIn(f.port, email);
+  const newEmail = `code-${randomBytes(4).toString('hex')}@example.test`;
+  await f.port.accounts.startEmailChange({ actor: await permit(f.port, actor), newEmail });
+  const secret = await mail(f.port, 'email_change_confirmation');
+  assert.match(secret.token, /^[0-9]{3}-[0-9]{3}$/, 'E2: a short code like the signup one');
+  const miss = String((Number(secret.token.replace('-', '')) + 1) % 1_000_000).padStart(6, '0');
+  for (let attempt = 1; attempt < 5; attempt += 1) {
+    await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: miss }), code('EMAIL_CHANGE_INVALID'));
+  }
+  await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: miss }), code('EMAIL_CHANGE_LOCKED'));
+  await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: secret.token }),
+    error => ['EMAIL_CHANGE_INVALID', 'EMAIL_CHANGE_NOT_PENDING'].includes(error?.code), 'the right code no longer works');
+  assert.ok(await f.port.accounts.loginCandidate(email), 'the email did not change');
+  // A new request, then its code expires.
+  await f.port.accounts.startEmailChange({ actor: await permit(f.port, actor), newEmail });
+  const next = await mail(f.port, 'email_change_confirmation');
+  await f.expireAccountCodes(userId);
+  await assert.rejects(f.port.accounts.confirmEmailChange({ actor, token: next.token }), code('EMAIL_CHANGE_EXPIRED'));
+  assert.equal(await f.port.accounts.loginCandidate(newEmail), null);
+}, ['oauth', 'sql']);
+
 // ---- Lost COMMIT acknowledgements (§2): ev or seal decide; nothing applied stays indeterminate. ----
 
 covers(['issue', 'changePassword', 'requestReset', 'resetPassword', 'issueReauth', 'exportAccount', 'startEmailChange',
@@ -653,7 +725,7 @@ covers(['issue', 'changePassword', 'requestReset', 'resetPassword', 'issueReauth
   assert.deepEqual(await f.port.accounts.requestReset({ email: newEmail }), { queued: true });
   const reset = await mail(f.port, 'password_reset');
   f.loseNextCommit(true);
-  await f.port.accounts.resetPassword({ token: reset.token, password: password('witness-2') });
+  await f.port.accounts.resetPassword({ email: newEmail, token: reset.token, password: password('witness-2') });
   const fresh = await signIn(f.port, newEmail);
   // changePassword: ev = the replacement session.
   const replacementHash = freshHash();

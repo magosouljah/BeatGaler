@@ -170,6 +170,12 @@ function fixture(oauth) {
       creationOpen: true }),
     capabilityStatus: async hash => (await q('SELECT status FROM direct_capabilities WHERE capability_hash = $1', [hash]))
       .rows[0]?.status ?? null,
+    // E2: ages the account's reset code and email-change request past their expiry (sql feature).
+    expireAccountCodes: async userId => {
+      await q(`UPDATE account_tokens SET issued_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+        WHERE user_id = $1 AND kind = 'password_reset'`, [userId]);
+      await q("UPDATE auth_email_changes SET expires_at = now() - interval '1 minute' WHERE user_id = $1", [userId]);
+    },
     tokenExists: async hash => (await q('SELECT 1 FROM account_tokens WHERE token_hash = $1', [hash])).rowCount === 1,
   };
 }

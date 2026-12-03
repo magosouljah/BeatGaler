@@ -35,8 +35,8 @@ test('M7.1f: dos procesos y un reinicio: sesiones y clave salen de PostgreSQL; e
     const resetRequest = await a.post('password/reset/request', { email: resetAccount.email }, undefined, 202);
     assert.equal(resetRequest.delivery_configured, true);
     const delivery = (await a.delivered()).find(message => message.kind === 'password_reset' && message.to === resetAccount.email);
-    assert.match(delivery?.token, /^prt_/);
-    const reset = await a.post('password/reset/complete', { token: delivery.token, newPassword });
+    assert.match(delivery?.token, /^[0-9]{3}-[0-9]{3}$/);
+    const reset = await a.post('password/reset/complete', { email: resetAccount.email, code: delivery.token, newPassword });
     assert.deepEqual(reset, { ok: true, sessions_revoked: true });
     assert.deepEqual(await sessionHashes(pool, resetAccount), []);
     const { rows: [resetRow] } = await pool.query('SELECT password_hash, password_salt FROM users WHERE id=$1', [resetAccount.id]);

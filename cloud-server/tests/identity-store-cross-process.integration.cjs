@@ -100,7 +100,7 @@ test('X87: el cambio de correo en B revoca la sesión en A y A acepta el nuevo c
     await b.post('email/change/start', { email, reauthToken: proof }, tokenB, 202);
     await settledDeliveries(pool);
     const delivery = allMail().find(message => message.kind === 'email_change_confirmation' && message.to === email);
-    assert.match(delivery?.token, /^ecc_/);
+    assert.match(delivery?.token, /^[0-9]{3}-[0-9]{3}$/);
     const confirmed = await b.post('email/change/confirm', { token: delivery.token }, tokenB);
     assert.equal(confirmed.ok, true);
     assert.equal(confirmed.email, email);

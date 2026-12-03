@@ -17,7 +17,8 @@ const { PASSWORD_HASH_ALGORITHM, hashPassword } = require('./password-kdf');
 const { pgJson, pgText } = require('./identity-input');
 const { failure } = require('./identity-command');
 const { requireRowCount } = require('./identity-transaction');
-const { ACTIVE_PENDING_STATES, deterministicId, stableUserId } = require('./identity-primitives');
+const { ACTIVE_PENDING_STATES, deterministicId, digest, stableUserId } = require('./identity-primitives');
+const { formatManualCode, normalizeManualCode, randomManualCode } = require('./pending-signup-runtime');
 const { decryptSecretFromStorage, encryptSecretForStorage } = require('./secret-envelope');
 const { normalizeSecretKeyring } = require('./secret-keyring');
 const auth = require('./identity-account-auth');
@@ -30,6 +31,7 @@ const { createSealedCommand } = require('./identity-admission');
 const { bindInstallation, lockInstallation: lockInstallationRow, readOwner, unbindInstallation } = require('./identity-installations');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const RESET_CODE_LIMIT = 5;
 const MAX_SESSIONS_PER_ACCOUNT = 500;
 const OAUTH_RESERVATION_MS = 300_000;
 const HASH = /^[0-9a-f]{64}$/;
@@ -730,6 +732,18 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     state.verified = true;
   }
   const newToken = prefix => `${prefix}_${randomBytes(32).toString('base64url')}`;
+  // E2: reset and email-change codes are short (NNN-NNN, like the signup code). They are stored only as a keyed HMAC
+  // bound to the account (and to the request for an email change), compared in constant time, single use, short lived
+  // and invalidated after RESET_CODE_LIMIT / EMAIL_CHANGE_LIMIT wrong attempts.
+  const codeHash = (label, ...parts) => {
+    if (typeof signupPepper !== 'string' || !signupPepper) throw failure('IDENTITY_TX_ABORTED');
+    return digest(signupPepper, label, parts.join('\0'));
+  };
+  const typedCode = value => normalizeManualCode(pgText(value ?? '', { max: 64, field: 'token' }));
+  const changeCode = (userId, requestId) => {
+    const code = randomManualCode();
+    return { token: formatManualCode(code), tokenHash: codeHash('email-change-code', userId, requestId, code) };
+  };
   const noticeOf = noticeId => noticeId ?? `ntc_${randomUUID()}`;
 
   async function lockActor(tx, actor) {
@@ -781,8 +795,9 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     }
     const candidate = await read(deadline === null ? lookup : boundedLookup);
     if (!candidate) return { queued: false };
-    const token = newToken(kind === 'password_reset' ? 'prt' : 'evt');
-    const tokenHash = sha256String(token);
+    const code = kind === 'password_reset' ? randomManualCode() : null;
+    const token = code ? formatManualCode(code) : newToken('evt');
+    const tokenHash = code ? codeHash('password-reset-code', candidate.userId, code) : sha256String(token);
     const delivery = prepareMail({ kind, userId: candidate.userId, subjectRef: tokenHash, email: candidate.email, token,
       expiresAt: new Date(candidate.now + ttlMs) });
     const evidence = exists('SELECT 1 FROM account_tokens WHERE token_hash = $1', [tokenHash]);
@@ -800,6 +815,20 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     const candidate = await read(query => auth.tokenCandidate(query, kind, tokenHash));
     if (!candidate) throw failure('ACCOUNT_TOKEN_INVALID');
     return { ...candidate, tokenHash };
+  }
+
+  // E2: the reset form sends the account's email with the code. A wrong code is a saved rejection on that account's
+  // live code; the KDF runs only after a match.
+  async function resetOwner(email, token) {
+    const address = pgText(email ?? '', { max: 254, field: 'email' });
+    const code = typedCode(token);
+    const candidate = await read(query => auth.resetCandidate(query, address));
+    if (!candidate) throw failure('ACCOUNT_TOKEN_INVALID');
+    const tokenHash = code === null ? null : codeHash('password-reset-code', candidate.userId, code);
+    if (tokenHash !== null && auth.sameHash(candidate.tokenHash, tokenHash)) return { ...candidate, tokenHash };
+    settle(await command(candidate.userId, {}, tx => accountAuth.rejectResetCode(tx, { userId: candidate.userId,
+      tokenHash: candidate.tokenHash, limit: RESET_CODE_LIMIT, windowMs: resetTtlMs })));
+    throw failure('ACCOUNT_TOKEN_INVALID');
   }
 
   async function pendingChange(actor) {
@@ -1000,8 +1029,8 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     requestReset: input => requestVerification({ ...input, actor: null }, 'password_reset'),
     // `password` may be the derived credential or `async ({ userId }) => credential`: then the KDF runs only for a live
     // token, and the caller learns whose password it is.
-    async resetPassword({ token, password: supplied, noticeId }) {
-      const owner = await tokenOwner('password_reset', token);
+    async resetPassword({ email, token, password: supplied, noticeId }) {
+      const owner = await resetOwner(email, token);
       const password = typeof supplied === 'function' ? await supplied({ userId: owner.userId }) : supplied;
       return command(owner.userId, { evidence: exists(`SELECT 1 FROM users WHERE id = $1 AND password_hash = $2
         AND password_salt = $3`, [owner.userId, password?.hash, password?.salt]) },
@@ -1020,29 +1049,31 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       if (!current) throw failure('SESSION_INVALID');
       const next = normalizeEmail(pgText(newEmail, { max: 254, field: 'email' }));
       const requestId = `emc_${randomUUID()}`;
-      const token = newToken('ecc');
+      const { token, tokenHash } = changeCode(actor.userId, requestId);
       const delivery = prepareMail({ kind: 'email_change_confirmation', userId: actor.userId, subjectRef: requestId,
         email: next, token, expiresAt: new Date(await clock() + emailChangeTtlMs) });
       return command(actor.userId, { evidence: changeEvidence(actor.userId, requestId) },
         tx => accountAuth.startEmailChange(tx, { actor, oldEmail: current.email ? normalizeEmail(current.email) : null,
-          newEmail: next, requestId, tokenHash: sha256String(token), delivery }), actor);
+          newEmail: next, requestId, tokenHash, delivery }), actor);
     },
     async resendEmailChange({ actor }) {
       const prior = await pendingChange(actor);
       const requestId = `emc_${randomUUID()}`;
-      const token = newToken('ecc');
+      const { token, tokenHash } = changeCode(actor.userId, requestId);
       const delivery = prepareMail({ kind: 'email_change_confirmation', userId: actor.userId, subjectRef: requestId,
         email: prior.new_email, token, expiresAt: new Date(await clock() + emailChangeTtlMs) });
       return settle(await command(actor.userId, { evidence: changeEvidence(actor.userId, requestId) },
-        tx => accountAuth.resendEmailChange(tx, { actor, prior, requestId, tokenHash: sha256String(token), delivery }), actor));
+        tx => accountAuth.resendEmailChange(tx, { actor, prior, requestId, tokenHash, delivery }), actor));
     },
     async confirmEmailChange({ actor, token }) {
       const prior = await pendingChange(actor);
       const oldEmailNotice = prior.old_email ? prepareMail({ kind: 'email_changed_notice', userId: actor.userId,
         subjectRef: prior.request_id, email: prior.old_email, now: await clock() }) : null;
+      // A malformed code is still a wrong attempt: it gets a hash no code can match and counts like one.
+      const code = typedCode(token);
+      const tokenHash = codeHash('email-change-code', actor.userId, prior.request_id, code ?? `\0invalid:${randomUUID()}`);
       return settle(await command(actor.userId, { evidence: changeEvidence(actor.userId, prior.request_id) },
-        tx => accountAuth.confirmEmailChange(tx, { actor, prior,
-          tokenHash: sha256String(pgText(token, { max: 512, field: 'token' })), oldEmailNotice }), actor));
+        tx => accountAuth.confirmEmailChange(tx, { actor, prior, tokenHash, oldEmailNotice }), actor));
     },
 
     issueReauth: ({ actor, proof, epoch }) => command(actor?.userId, {

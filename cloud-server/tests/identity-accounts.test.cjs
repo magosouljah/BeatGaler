@@ -6,7 +6,7 @@
 // identity-account-contract-postgres.integration.cjs.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { randomBytes } = require('node:crypto');
+const { createHmac, randomBytes } = require('node:crypto');
 const { sha256String } = require('../auth-helpers');
 const { decryptSecretFromStorage } = require('../secret-envelope');
 const { normalizeSecretKeyring } = require('../secret-keyring');
@@ -347,6 +347,7 @@ test('a reset mail written by P2-A through the adapter carries what P2-C needs t
   const db = scripted([
     [/FOR NO KEY UPDATE/, () => ({ rows: [{ id: 'u1' }], rowCount: 1 })],
     [/INSERT INTO auth_delivery_outbox/, values => { outbox.push(values); return { rowCount: 1 }; }],
+    [/DELETE FROM account_tokens WHERE user_id = \$1 AND kind = 'password_reset'/, () => ({ rowCount: 0 })],
     [/INSERT INTO account_tokens/, () => ({ rowCount: 1 })],
     [/INSERT INTO account_notices/, () => ({ rowCount: 1 })],
     [/SET identity_command_id/, () => ({ rowCount: 1 })],
@@ -363,7 +364,10 @@ test('a reset mail written by P2-A through the adapter carries what P2-C needs t
   const secret = JSON.parse(decryptSecretFromStorage({ ciphertext: Buffer.from(ciphertext, 'base64'),
     nonce: Buffer.from(nonce, 'base64'), keyVersion }, { resolveKey: keyring.resolveKey, aad: `auth-delivery:${id}` }));
   assert.equal(secret.email, user.email, 'P2-C and the worker read `email`');
-  assert.equal(sha256String(secret.token), subjectRef, 'the subject is the token hash');
+  // E2: a short code (NNN-NNN) whose subject is its keyed hash, bound to the account; never the code itself.
+  assert.match(secret.token, /^[0-9]{3}-[0-9]{3}$/);
+  assert.equal(subjectRef, createHmac('sha256', 'pepper').update(`password-reset-code\0u1\0${secret.token.replace('-', '')}`)
+    .digest('hex'), 'the subject is the keyed code hash');
   assert.equal(outbox[0][11].getTime(), 1_000_000 + 15 * 60_000, 'expiry from the PostgreSQL clock');
 
   // P2-C claims that same row through the adapter's processor store.
