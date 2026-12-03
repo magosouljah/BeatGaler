@@ -4,12 +4,15 @@
 // (identity-installations.worker.cjs). Cada caso crea sus propias cuentas e instalaciones: la base es la misma para todo
 // el archivo.
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { Client } = require('pg');
 const { once } = require('node:events');
 const http = require('node:http');
 const { setTimeout: delay } = require('node:timers/promises');
 const { stableUserId } = require('../../signup-activation-coordinator');
-const { password, seedAccount, settledDeliveries, withAccountsPostgres } = require('./accounts-postgres.cjs');
+const { password, runnerDatabase, settledDeliveries, withAccountsPostgres } = require('./accounts-postgres.cjs');
 
+const { seedAccount } = require('./u4b-postgres.cjs');
 const { webHeaders, webAnswer, oauthCookie } = require('./web-client.cjs');
 
 let chatBase = 1_000_700_000;
@@ -85,13 +88,19 @@ async function startBarriers() {
 function withClouds(exercise) {
   return withAccountsPostgres(async ({ pool, start, allMail }) => {
     const barriers = await startBarriers();
+    // Los Clouds HTTP comparten un único titular real de la época del caso, incluso al reiniciar uno.
+    const epoch = randomBytes(16).toString('hex');
+    const guard = new Client({ connectionString: runnerDatabase().url, ssl: false,
+      application_name: `beatgaler-single-cloud-guard:${epoch}` });
     try {
+      await guard.connect();
+      await guard.query("SELECT pg_advisory_lock(x'424753434c4f5544'::bigint)");
       await exercise({
         pool, barriers,
         async cloud(name, { poolMax, env } = {}) {
           const worker = 'identity-installations.worker.cjs';
           chatBase += 1000;
-          const child = await start(name, { worker, poolMax, env, args: [`--barrier=${barriers.port}`, `--chat-base=${chatBase}`] });
+          const child = await start(name, { worker, poolMax, env, args: [`--barrier=${barriers.port}`, `--chat-base=${chatBase}`, `--guard-epoch=${epoch}`] });
           return Object.assign(child, {
             allMail,
             settledDeliveries: signupId => settledDeliveries(pool, signupId),
@@ -99,7 +108,7 @@ function withClouds(exercise) {
             async call(method, path, { token, body, headers, signal = AbortSignal.timeout(30_000) } = {}) {
               const response = await fetch(`http://127.0.0.1:${child.port}${path}`, {
                 method, signal,
-                headers: webHeaders(path, { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...headers }, body),
+                headers: webHeaders(path, { 'content-type': 'application/json', host: '127.0.0.1', ...(token && { authorization: `Bearer ${token}` }), ...headers }, body),
                 ...(method !== 'GET' && { body: JSON.stringify(body ?? {}) }),
               });
               return { path, status: response.status, cookies: response.headers.getSetCookie(), text: await response.text() };
@@ -108,9 +117,9 @@ function withClouds(exercise) {
         },
       });
     } finally {
-      await barriers.close();
+      try { await guard.end(); } finally { await barriers.close(); }
     }
-  }, { characterizeMultipleClouds: true });
+  });
 }
 
 function json(response, status = 200) {
@@ -135,16 +144,15 @@ const expireReservation = (pool, installationId) => pool.query(`UPDATE account_i
   SET reserved_until = now() - interval '1 second' WHERE installation_id = $1 AND user_id IS NULL`, [installationId]);
 const vaults = async (pool, userId) => (await pool.query('SELECT 1 FROM vaults WHERE user_id = $1', [userId])).rowCount;
 
-async function seedWithoutVault(pool, name, number) {
-  const account = await seedAccount(pool, name, number);
-  await pool.query('DELETE FROM vaults WHERE user_id = $1', [account.id]);
-  return account;
+function seedWithoutVault(pool, name, number) {
+  return seedAccount(pool, name, number, { vault: false });
 }
 
 // `subject` identifica al usuario de Google. Su correo es `<subject>@oauth.example.test`.
 async function startOAuth(cloud, subject, installationId, { provider = 'google', token, reauthToken } = {}) {
+  const host = '127.0.0.1';
   const startResponse = await cloud.call('POST', '/auth/oauth/start',
-    { token, body: { provider, beatgalerUserId: installationId, reauthToken } });
+    { token, headers: { host }, body: { provider, beatgalerUserId: installationId, reauthToken } });
   const started = json(startResponse);
   const cookie = oauthCookie(startResponse.cookies);
   assert.ok(cookie);
@@ -152,8 +160,8 @@ async function startOAuth(cloud, subject, installationId, { provider = 'google',
   return {
     token: `oauth:${started.flow_id}`,
     email: `${subject}@oauth.example.test`,
-    callback: options => cloud.call('GET', `/auth/oauth/${provider}/callback?${query}`, { ...options, headers: { ...options?.headers, cookie: options?.foreignBrowser ? '' : cookie } }),
-    poll: ({ foreignBrowser } = {}) => cloud.call('POST', '/auth/oauth/poll', { token, headers: { cookie: foreignBrowser ? '' : cookie }, body: { flowId: started.flow_id } }),
+    callback: options => cloud.call('GET', `/auth/oauth/${provider}/callback?${query}`, { ...options, headers: { host, ...options?.headers, cookie: options?.foreignBrowser ? '' : cookie } }),
+    poll: ({ foreignBrowser } = {}) => cloud.call('POST', '/auth/oauth/poll', { token, headers: { host, cookie: foreignBrowser ? '' : cookie }, body: { flowId: started.flow_id, beatgalerUserId: installationId } }),
   };
 }
 
@@ -169,7 +177,16 @@ async function startSignup(cloud, name, installationId) {
   const [message] = messages;
   const signup = { signup_id: registered.signup_id, continuation_secret: registered.continuation_secret };
   return {
-    email, credentials: signup, userId: stableUserId(registered.signup_id), token: `signup:${registered.signup_id}`,
+    email, credentials: signup, userId: stableUserId(registered.signup_id),
+    async reservationToken(pool) {
+      const { rows: [row] } = await pool.query('SELECT activation_id FROM pending_signups WHERE id=$1', [registered.signup_id]);
+      assert.ok(row.activation_id);
+      return `signup:${registered.signup_id}:${row.activation_id}`;
+    },
+    async expireLease(pool) {
+      assert.equal((await pool.query("UPDATE pending_signups SET activation_until=clock_timestamp()-interval '1 second' WHERE id=$1",
+        [registered.signup_id])).rowCount, 1);
+    },
     verify: () => cloud.call('POST', '/auth/signup/verify', { body: { ...signup, code: message.token } }),
     status: () => cloud.call('POST', '/auth/signup/status', { body: signup }),
     state: async pool => (await pool.query('SELECT status FROM pending_signups WHERE id = $1', [registered.signup_id])).rows[0].status,

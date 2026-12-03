@@ -5,9 +5,11 @@
 // Imprime TSV: N, arranque (ms), media/p95 de /auth/lifecycle/status y /auth/sessions, media de login (ruta de escritura).
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { seedAccount, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 
-const sizes = String(process.env.BEATGALER_M74_MEASURE_N || '').split(',').map(Number).filter(Number.isFinite);
+const { seedAccount } = require('./helpers/u4b-postgres.cjs');
+const sizes = String(process.env.BEATGALER_M74_MEASURE_N || '').split(',').filter(Boolean).map(Number)
+  .filter(n => Number.isSafeInteger(n) && n > 0);
 const p95 = values => [...values].sort((a, b) => a - b)[Math.floor(values.length * 0.95)];
 const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
 
@@ -17,7 +19,7 @@ test('M7.4-char: coste por petición autenticada con N cuentas (medición)', { s
     await withAccountsPostgres(async ({ pool, start }) => {
       const account = await seedAccount(pool, `m74-cost-${n}`, 5);
       await pool.query(`INSERT INTO users(id,username,username_source,email,password_hash,password_hash_algorithm,password_salt)
-        SELECT 'usr_fill_'||i,'fill'||i||'#0001','beatgaler','fill'||i||'@example.test',repeat('b',128),'scrypt',repeat('a',32)
+        SELECT 'usr_fill_'||i,'fill'||i||'#0001','beatgaler','fill'||i||'@example.test',repeat('b',128),'scrypt-v1',repeat('a',32)
         FROM generate_series(1,$1::int) i`, [Math.max(0, n - 1)]);
       await pool.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
         SELECT md5(i::text)||md5((i+1)::text),'usr_fill_'||i,now()-interval '1 hour',now()+interval '1 day' FROM generate_series(1,$1::int) i`, [Math.max(0, n - 1)]);
@@ -25,9 +27,9 @@ test('M7.4-char: coste por petición autenticada con N cuentas (medición)', { s
       const cloud = await start('cost');
       const bootMs = Date.now() - t0;
       const token = await signIn(cloud, account);
-      const time = async route => {
+      const time = async (route, body = {}) => {
         const samples = [];
-        for (let i = 0; i < 30; i += 1) { const t = process.hrtime.bigint(); await cloud.post(route, {}, token); samples.push(Number(process.hrtime.bigint() - t) / 1e6); }
+        for (let i = 0; i < 30; i += 1) { const t = process.hrtime.bigint(); await cloud.post(route, body, token); samples.push(Number(process.hrtime.bigint() - t) / 1e6); }
         return samples.slice(3);
       };
       const status = await time('lifecycle/status');

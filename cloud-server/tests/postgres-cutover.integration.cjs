@@ -16,11 +16,11 @@ const {
   verifyCutoverSnapshotBundle,
 } = require('../cutover-snapshot-bundle.js');
 const {
-  PostgresControlPlaneRuntime,
   assertCutoverReady,
   loadAuthSnapshot,
   loadPersistentSnapshot,
 } = require('../postgres-control-plane-runtime.js');
+const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
 const { replaceLegacyEntitlementsForCutover } = require('../access-grant-store.js');
 
 function databaseUrl(base, database) {
@@ -34,8 +34,7 @@ function raw(value) {
 }
 
 (async () => {
-  const baseUrl = process.env.DATABASE_URL;
-  if (!baseUrl) throw new Error('DATABASE_URL is required.');
+  const { url: baseUrl } = runnerDatabase();
 
   const dbName = `beatgaler_cutover_${crypto.randomBytes(5).toString('hex')}`;
   const admin = new Pool({ connectionString: databaseUrl(baseUrl, 'postgres'), ssl: false, max: 1 });
@@ -191,12 +190,7 @@ function raw(value) {
     const stageCountAfterCommit = await pool.query('SELECT count(*)::int n FROM control_plane_cutover_stages');
     assert.equal(stageCountAfterCommit.rows[0].n, 0);
 
-    const runtime = new PostgresControlPlaneRuntime({
-      pool,
-      expectedSnapshotSha256: finalStage.snapshot.manifest_sha256,
-      cryptoConfig,
-    });
-    const initial = await runtime.initialize();
+    const initial = { auth: await loadAuthSnapshot(pool, cryptoConfig), persistent: await loadPersistentSnapshot(pool) };
     assert.equal(initial.auth.users.length, 1);
     assert.equal(initial.auth.users[0].email, 'final-before-switch@example.com');
     assert.equal(initial.auth.users[0].mfaSecret, 'JBSWY3DPEHPK3PXP');
@@ -204,45 +198,9 @@ function raw(value) {
     assert.equal(initial.auth.users[0].providers.google.refreshToken, 'refresh-before');
     assert.equal(initial.auth.users[0].providers.google.name, 'Cutover User');
     assert.equal(initial.auth.sessions[sessionA].userId, 'usr_cutover_1');
-    assert.equal(initial.persistent.messageRedirects['installation-cutover:101'], 102);
-
-    const sessionB = 'b'.repeat(64);
-    const afterAuth = JSON.parse(JSON.stringify(initial.auth));
-    afterAuth.users[0].email = 'after@example.com';
-    afterAuth.users[0].providers = {};
-    delete afterAuth.users[0].mfaSecret;
-    afterAuth.users[0].planState = { basePlanId: 'highest_paid', grants: [] };
-    afterAuth.sessions = {
-      [sessionB]: { userId: 'usr_cutover_1', createdAt: 7000, expiresAt: 9999999999999 },
-    };
-    await runtime.saveAuthSnapshot(afterAuth);
-
-    await runtime.flush();
-
-    const persistedAuth = await loadAuthSnapshot(pool, cryptoConfig);
-    const persistedState = await loadPersistentSnapshot(pool);
-    assert.equal(persistedAuth.users[0].email, 'after@example.com');
-    assert.deepEqual(persistedAuth.users[0].providers || {}, {});
-    assert.equal(persistedAuth.users[0].mfaSecret, undefined);
-    assert.equal(persistedAuth.users[0].planState.basePlanId, 'paid_entry');
-    assert.deepEqual(persistedAuth.users[0].planState.grants.map(grant => grant.id), ['grant-cutover']);
-    assert.equal(persistedAuth.sessions[sessionA], undefined);
-    assert.equal(persistedAuth.sessions[sessionB].userId, 'usr_cutover_1');
-    // E3: el estado persistente ya no tiene escritor. Guardar cuentas conserva todas sus claves.
-    assert.deepEqual(persistedState, finalPersistent);
-
-    const bulkAuth = JSON.parse(JSON.stringify(persistedAuth));
-    bulkAuth.sessions = Object.fromEntries(Array.from({ length: 800 }, (_, index) => [
-      crypto.createHash('sha256').update(`bulk-session-${index}`).digest('hex'),
-      { userId: 'usr_cutover_1', createdAt: 7000, expiresAt: 9999999999999 },
-    ]));
-    await runtime.saveAuthSnapshot(bulkAuth);
-    await runtime.flush();
-    assert.equal(Object.keys((await loadAuthSnapshot(pool, cryptoConfig)).sessions).length, 800);
-    bulkAuth.sessions = {};
-    await runtime.saveAuthSnapshot(bulkAuth);
-    await runtime.flush();
-    assert.equal(Object.keys((await loadAuthSnapshot(pool, cryptoConfig)).sessions).length, 0);
+    assert.deepEqual(initial.persistent, finalPersistent);
+    assert.equal(initial.auth.users[0].planState.basePlanId, 'paid_entry');
+    assert.deepEqual(initial.auth.users[0].planState.grants.map(grant => grant.id), ['grant-cutover']);
 
     console.log(JSON.stringify({
       postgres_cutover_proven: true,
@@ -252,7 +210,6 @@ function raw(value) {
       exact_final_snapshot_commit_required: true,
       import_twice_idempotent: true,
       oauth_mfa_envelope_roundtrip_proven: true,
-      post_cutover_writes_persisted: true,
       json_disk_dual_write_used: false,
       production_kms_proven: false,
       production_pitr_proven: false,

@@ -6,12 +6,12 @@
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const test = require('node:test');
-const { emailHash } = require('../email-verification-authority');
 const { hashPassword } = require('../password-kdf');
 const { COMPAT_STATE_KEY, replacePersistentSnapshot } = require('../postgres-control-plane-runtime');
-const { login, password, seedAccount, sessionHashes, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { login, password, sessionHashes, settledDeliveries, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
+const { seedAccount } = require('./helpers/u4b-postgres.cjs');
 
-const invalidCredentials = 'Invalid email or password.';
+const invalidCredentials = 'Invalid username/email or password.';
 
 test('X108: dos Cloud guardan instalaciones distintas de la misma cuenta sin perder cambios', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
@@ -65,7 +65,7 @@ test('E2: tras cambiar la contraseña en B, A deja de emitir con la antigua (la 
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'cross-password', 1);
     await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())',
-      [account.id, emailHash(account.email)]);
+      [account.id, sha256(account.email)]);
     const a = await start('a');
     const b = await start('b');
     const tokenB = await signIn(b, account);
@@ -77,19 +77,17 @@ test('E2: tras cambiar la contraseña en B, A deja de emitir con la antigua (la 
 
     await rejectsLogin(b, account);
     await signIn(b, account, { secret: newPassword });
-    // La memoria de A conserva la clave antigua hasta reiniciar. `issue` la rechaza bajo el bloqueo del usuario y A aún
-    // no conoce la nueva.
-    await rejectsLogin(a, account, { secret: newPassword });
     const before = await sessionHashes(pool, account);
     await rejectsLogin(a, account);
     assert.deepEqual(await sessionHashes(pool, account), before);
+    await signIn(a, account, { secret: newPassword });
     await a.stop();
     await signIn(await start('a'), account, { secret: newPassword });
   }, { characterizeMultipleClouds: true });
 });
 
-test('X87: el cambio de correo en B revoca la sesión en A y A rechaza ambos correos hasta reiniciar', async () => {
-  await withAccountsPostgres(async ({ pool, start }) => {
+test('X87: el cambio de correo en B revoca la sesión en A y A acepta el nuevo correo de inmediato', async () => {
+  await withAccountsPostgres(async ({ pool, start, allMail }) => {
     const account = await seedAccount(pool, 'cross-email', 2);
     const email = 'cross-email-updated@example.test';
     const a = await start('a');
@@ -99,16 +97,22 @@ test('X87: el cambio de correo en B revoca la sesión en A y A rechaza ambos cor
     assert.equal((await a.post('lifecycle/status', {}, tokenA)).email_verified, false);
     const proof = await reauthenticate(b, tokenB);
     await b.post('email/change/start', { email, reauthToken: proof }, tokenB, 202);
-    const delivery = b.mail().find(message => message.kind === 'email_change_confirmation' && message.to === email);
-    assert.match(delivery?.token, /^emc_/);
+    await settledDeliveries(pool);
+    const delivery = allMail().find(message => message.kind === 'email_change_confirmation' && message.to === email);
+    assert.match(delivery?.token, /^ecc_/);
     const confirmed = await b.post('email/change/confirm', { token: delivery.token }, tokenB);
-    assert.deepEqual(confirmed, { ok: true, email, sessions_revoked: true, old_email_notified: true });
+    assert.equal(confirmed.ok, true);
+    assert.equal(confirmed.email, email);
+    assert.equal(confirmed.sessions_revoked, true);
+    await settledDeliveries(pool);
+    assert.equal(allMail().filter(mail => mail.kind === 'email_changed_notice' && mail.to === account.email).length, 1);
     const newTokenB = await signIn(b, account, { email });
     assert.equal((await b.post('lifecycle/status', {}, newTokenB)).email_verified, true);
 
     assert.equal((await a.post('lifecycle/status', {}, tokenA, 401)).code, 'SESSION_INVALID');
     await rejectsLogin(a, account);
-    await rejectsLogin(a, account, { email });
+    const liveToken = await signIn(a, account, { email });
+    assert.equal((await a.post('lifecycle/status', {}, liveToken)).email_verified, true);
     await a.stop();
     const restarted = await start('a');
     await rejectsLogin(restarted, account);
@@ -134,19 +138,19 @@ test('X87: el borrado de cuenta en B revoca la sesión que A ya conocía', async
   }, { characterizeMultipleClouds: true });
 });
 
-test('X87: una identidad insertada por SQL permanece invisible para A y B vivos', async () => {
+test('X87: una identidad insertada en PG se puede usar desde A y B vivos', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const a = await start('a');
     const b = await start('b');
     const late = await seedAccount(pool, 'cross-sql-insert', 4);
-    await rejectsLogin(a, late);
-    await rejectsLogin(b, late);
+    await signIn(a, late);
+    await signIn(b, late);
     await a.stop();
     await signIn(await start('a'), late);
   }, { characterizeMultipleClouds: true });
 });
 
-test('E2: tras actualizar la contraseña por SQL, A y B no emiten con la anterior y aceptan la nueva al reiniciar', async () => {
+test('E2: tras actualizar la contraseña por SQL, A y B no emiten con la anterior y aceptan la nueva sin reiniciar', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'cross-sql-update', 5);
     const a = await start('a');
@@ -158,10 +162,11 @@ test('E2: tras actualizar la contraseña por SQL, A y B no emiten con la anterio
     assert.equal(rowCount, 1);
 
     for (const cloud of [a, b]) {
-      await rejectsLogin(cloud, account, { secret: newPassword });
       await rejectsLogin(cloud, account);
     }
     assert.deepEqual(await sessionHashes(pool, account), []);
+    await signIn(a, account, { secret: newPassword });
+    await signIn(b, account, { secret: newPassword });
     await a.stop();
     const restarted = await start('a');
     await rejectsLogin(restarted, account);
