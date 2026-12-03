@@ -43,6 +43,7 @@ const anyAsync = () => new Proxy({}, { get: () => async () => ({}) });
 test('montaje completo: con operations+direct+playback+media+purge inyectados, las rutas T09/Direct B/T14/T15 responden (no 501); sin autoridad → 503 NOT_MOUNTED en todo /catalog/v1', async () => {
   const calls = [];
   const router = createCatalogRouter({
+    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), 
     authority: {}, queries: {}, commands: anyAsync(),
     operations: { async createOperation(a) { calls.push('transfer'); return { operationId: 'top-1', created: true }; }, async getOperation() { return { operationId: 'top-1' }; } },
     direct: { async issueSendTicket() { calls.push('ticket'); return { randomId: '-1' }; }, async listAttempts() { return { attempts: [] }; } },
@@ -62,7 +63,7 @@ test('montaje completo: con operations+direct+playback+media+purge inyectados, l
     assert.equal((await raw(port, 'POST', '/catalog/v1/library/restore-hold/release', { headers: W })).status, 200);
     assert.deepEqual(calls, ['transfer', 'ticket', 'round', 'access', 'purge']);
   } finally { server.close(); }
-  const off = createCatalogRouter({ authority: null, queries: null, authenticate: () => ({ id: 'u1' }) });
+  const off = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: null, queries: null, authenticate: () => ({ id: 'u1' }) });
   const s2 = await listen(off);
   try { const r = await raw(s2.port, 'GET', '/catalog/v1/context'); assert.deepEqual([r.status, r.body.code, r.body.detail.reason], [503, 'CATALOG_UNAVAILABLE', 'NOT_MOUNTED']); } finally { s2.server.close(); }
 });

@@ -104,7 +104,7 @@ test('rutas T15: POST /operations {kind: PURGE} → 202 ENUMERATING (ALL_TRASH |
     async cancelPurge(a) { calls.push(['cancel', a]); if (a.purgeId === 'op-purge-busy') throw new CatalogQueryError('PURGE_IN_FLIGHT', 409, 'x', { in_flight: 1 }); return { operationId: a.purgeId, status: 'CANCELLED' }; },
     async releaseRestoreHold(a) { calls.push(['hold', a]); return { restoreHold: false, journalEntries: 0 }; },
   };
-  const router = createCatalogRouter({ authority: {}, queries: {}, commands: fakeCmd(), operations: { async createOperation() { throw new Error('no debe llamarse para PURGE'); } }, purge: purgeMod, authenticate: () => ({ id: 'u1' }) });
+  const router = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: {}, queries: {}, commands: fakeCmd(), operations: { async createOperation() { throw new Error('no debe llamarse para PURGE'); } }, purge: purgeMod, authenticate: () => ({ id: 'u1' }) });
   const { server, port } = await listen(router);
   try {
     const W = { 'idempotency-key': 'k1', 'x-catalog-era': 'e1', 'x-catalog-epoch': '1', 'content-type': 'application/json' };
@@ -118,7 +118,7 @@ test('rutas T15: POST /operations {kind: PURGE} → 202 ENUMERATING (ALL_TRASH |
     r = await raw(port, 'POST', '/catalog/v1/operations/op-purge-busy/cancel', { headers: W }); assert.deepEqual([r.status, r.body.code], [409, 'PURGE_IN_FLIGHT']);
     r = await raw(port, 'POST', '/catalog/v1/library/restore-hold/release', { headers: W }); assert.deepEqual([r.status, r.body.restoreHold], [200, false]);
   } finally { server.close(); }
-  const bare = createCatalogRouter({ authority: {}, queries: {}, commands: fakeCmd(), operations: { async createOperation() { return {}; } }, authenticate: () => ({ id: 'u1' }) });
+  const bare = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: {}, queries: {}, commands: fakeCmd(), operations: { async createOperation() { return {}; } }, authenticate: () => ({ id: 'u1' }) });
   const s2 = await listen(bare);
   try { assert.equal((await raw(s2.port, 'POST', '/catalog/v1/operations', { headers: { 'idempotency-key': 'k', 'x-catalog-era': 'e', 'x-catalog-epoch': '1', 'content-type': 'application/json' }, body: { kind: 'PURGE' } })).status, 501); } finally { s2.server.close(); }
 });

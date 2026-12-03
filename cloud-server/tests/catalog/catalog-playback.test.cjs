@@ -83,7 +83,7 @@ test('rutas T14: rondas (start/next/consume/rebuild/release/get) con era/época,
     async neighbor(a) { calls.push(['neighbor', a]); return { setId: a.setId, beatId: a.direction === 'next' ? 'g2' : 'g0', slot: 2 }; },
   };
   const mediaMod = { async issueAccess(a) { calls.push(['access', a]); return { fileId: a.fileId, parts: [{ partIndex: 0, size: 16, direct: { chatId: '-1001', messageId: 7 } }] }; } };
-  const router = createCatalogRouter({ authority: {}, queries: {}, commands: fakeCmd(), playback, media: mediaMod, authenticate: (req, res) => { if (req.headers.authorization !== 'Bearer ok') { res.status(401).json({ code: 'UNAUTHENTICATED' }); return null; } return { id: 'u1' }; } });
+  const router = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: {}, queries: {}, commands: fakeCmd(), playback, media: mediaMod, authenticate: (req, res) => { if (req.headers.authorization !== 'Bearer ok') { res.status(401).json({ code: 'UNAUTHENTICATED' }); return null; } return { id: 'u1' }; } });
   const { server, port } = await listen(router);
   try {
     const H = { authorization: 'Bearer ok', 'x-catalog-era': 'e1', 'x-catalog-epoch': '1', 'content-type': 'application/json' };
@@ -109,7 +109,7 @@ test('rutas T14: rondas (start/next/consume/rebuild/release/get) con era/época,
     assert.equal((await raw(port, 'GET', `/catalog/v1/media/${'T'.repeat(43)}`, { headers: { authorization: 'Bearer ok' } })).status, 501);
     assert.equal((await raw(port, 'POST', '/catalog/v1/files/f-1/access', {})).status, 401);
   } finally { server.close(); }
-  const bare = createCatalogRouter({ authority: {}, queries: {}, commands: fakeCmd(), authenticate: () => ({ id: 'u1' }) });
+  const bare = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: {}, queries: {}, commands: fakeCmd(), authenticate: () => ({ id: 'u1' }) });
   const s2 = await listen(bare);
   try {
     assert.equal((await raw(s2.port, 'POST', '/catalog/v1/playback/rounds', { headers: { 'x-catalog-era': 'e', 'x-catalog-epoch': '1', 'content-type': 'application/json' }, body: {} })).status, 501);

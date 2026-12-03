@@ -45,8 +45,10 @@ function eraHeaders(req) {
 }
 const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 
-function createCatalogRouter({ authority = null, queries = null, commands = null, operations = null, direct = null, transportProvisioner = null, playback = null, media = null, purge = null, prefixPacks = null, authenticate, log = () => {} } = {}) {
+function createCatalogRouter({ authority = null, queries = null, commands = null, operations = null, direct = null, transportProvisioner = null, playback = null, media = null, purge = null, prefixPacks = null, authenticate, getActor, log = () => {} } = {}) {
   if (typeof authenticate !== 'function') throw new Error('createCatalogRouter requires authenticate(req, res) → user | null');
+  // E5 (PD): every catalog route, /dispatch included, needs the actor of the live session ({ userId, sessionHash }).
+  if (typeof getActor !== 'function') throw new Error('createCatalogRouter requires getActor(req, user) → actor | null');
   const router = express.Router();
   router.use(CATALOG_PREFIX, (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
@@ -59,8 +61,12 @@ function createCatalogRouter({ authority = null, queries = null, commands = null
   const handle = (fn) => async (req, res) => {
     const user = authenticate(req, res);
     if (!user) return; // 401 ya respondido por la autenticación existente
+    const actor = getActor(req, user);
+    if (!actor || actor.userId !== String(user.id) || !/^[0-9a-f]{64}$/.test(String(actor.sessionHash))) {
+      return res.status(401).json({ error: 'Session expired. Sign in again.' });
+    }
     try {
-      const result = await fn(req, res, String(user.id));
+      const result = await fn(req, res, String(user.id), actor);
       if (result && !res.headersSent) res.status(result.status || 200).json(result.body);
     } catch (error) {
       if (!(error instanceof CatalogAuthorityError) && !(error instanceof CatalogQueryError)) log('[catalog] unexpected error', error?.message || error);

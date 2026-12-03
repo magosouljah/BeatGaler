@@ -315,6 +315,7 @@ test('transformSession y POST /catalog/v1/direct/session emiten bootstrap y vín
     env, cutover: { authority: 'postgres' }, onGatewayConfigured() {},
   });
   const router = createCatalogRouter({
+    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), 
     authority, queries, direct, authenticate: () => ({ id: 'catalog-user' }),
   });
   const start = (body) => observeRoute(router, 'post', '/catalog/v1/direct/session', { body });
