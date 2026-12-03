@@ -2,7 +2,8 @@
 
 const { randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
-const { VAULT_OPERATIONS } = require("./session-authority");
+// E5: the operations of the PostgreSQL port (identity-vaults). `flush` only exists on the legacy port.
+const VAULT_OPERATIONS = ["read", "begin", "assign", "cancel"];
 
 const DEFINITIVE_MISSING_STORAGE_RE = /could not be found|group chat was deleted|supergroup chat was deleted|CHANNEL_INVALID|CHANNEL_PRIVATE|peer id invalid/i;
 
@@ -133,8 +134,12 @@ function createUserStorageLifecycle({
     if (!masterStorageReady()) {
       throw new Error("Master Telegram storage account is not configured. Run: node setup-master-account.js");
     }
-    // Until E5, the account itself can still be waiting in the legacy queue.
-    await vaults.flush();
+    // Legacy port only: the account itself can still be waiting in its queue. The PostgreSQL port has no queue and no flush;
+    // a port that declares `flush` with another type is refused.
+    if (vaults.flush !== undefined) {
+      if (typeof vaults.flush !== "function") throw new TypeError("vaults.flush must be a function.");
+      await vaults.flush();
+    }
 
     // A new ID for the only `begin` of this flight. `begun` is null until it is called, and "unknown" until it answers.
     const attempt = { userId, attemptId: randomUUID() };

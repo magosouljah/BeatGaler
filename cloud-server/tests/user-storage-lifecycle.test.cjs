@@ -20,7 +20,7 @@ const user = { id: "usr_one", username: "one" };
 const stored = { telegram_chat_id: "-1001234567890", title: "Vault", created_at: new Date(7) };
 const down = async () => { throw Object.assign(new Error("private SQL detail"), { code: "ECONNREFUSED" }); };
 
-function harness({ callbackMs = 1000, limit = 450, retry = { windowMs: 40, delayMs: 2 }, userExists, ...overrides } = {}) {
+function harness({ callbackMs = 1000, limit = 450, retry = { windowMs: 40, delayMs: 2 }, userExists, withoutFlush = false, ...overrides } = {}) {
   const port = createMemorySessionPort({ userExists });
   const events = [];
   const groups = new Map();
@@ -67,7 +67,8 @@ function harness({ callbackMs = 1000, limit = 450, retry = { windowMs: 40, delay
     masterStorageReady: () => true,
     managerBotUsername: "001BeatGaler",
     storageGroupLimit: limit,
-    vaults: createSessionAuthority(port).vaults,
+    // `withoutFlush`: the PostgreSQL port of E5 (identity-vaults) has no legacy queue and no flush.
+    vaults: withoutFlush ? (({ flush: _flush, ...rest }) => rest)(createSessionAuthority(port).vaults) : createSessionAuthority(port).vaults,
     ensureEmptyIndexForStorage: async () => null,
     now: () => clock++,
     ...(retry && { retry }),
@@ -853,7 +854,8 @@ test("the limit, the dependencies and the whole authority are validated at start
   for (const limit of [NaN, 1.5, 0, "450"]) assert.throws(() => harness({ limit }), /positive safe integer/);
   assert.throws(() => harness({ createPrivateUserStorageGroup: null }), /createPrivateUserStorageGroup must be a function/);
   const { vaults } = createSessionAuthority(createMemorySessionPort());
-  for (const name of Object.keys(vaults)) {
+  // E5: the four operations of the PostgreSQL port are required; `flush` (legacy only) is optional (see the E5 test).
+  for (const name of ["read", "begin", "assign", "cancel"]) {
     assert.throws(() => harness({ vaults: { ...vaults, [name]: undefined } }), new RegExp(`vaults.${name} must be a function`));
   }
 });
@@ -874,4 +876,12 @@ test("recovery classification never changes a vault", async () => {
   }
   assert.deepEqual(await harness().lifecycle.verifyForRecovery({ username: "one", vault: null }),
     { status: "unprovisioned", definitive: false });
+});
+
+test("E5: the PostgreSQL vault port (read/begin/assign/cancel, no flush) is accepted and creates without flushing", async () => {
+  const box = harness({ withoutFlush: true });
+  await succeeds(box.ensure({ admission: { kind: "account", proof: { sessionHash: "c".repeat(64) } } }));
+  assert.deepEqual(box.events, ["readVault", "search", "begin", "send", "assign"]);
+  const typed = harness({ vaults: { ...createSessionAuthority(createMemorySessionPort()).vaults, flush: "no" } });
+  await assert.rejects(typed.ensure(), /vaults\.flush must be a function/);
 });
