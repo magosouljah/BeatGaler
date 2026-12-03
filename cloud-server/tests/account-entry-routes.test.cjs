@@ -13,6 +13,8 @@ const { createDurableAuthAbuseControls } = require('../auth-durable-abuse-contro
 const { sha256String } = require('../auth-helpers');
 const { createEventStreams } = require('../cloud-event-streams');
 const { createIdentityAccountMfa } = require('../identity-account-mfa');
+const { createPostgresAccounts } = require('../identity-accounts');
+const { createPublicDeliveryWindow } = require('../identity-account-delivery');
 const { hashPassword } = require('../password-kdf');
 const { createMemoryFixture } = require('./helpers/identity-memory.cjs');
 
@@ -60,6 +62,7 @@ async function fixture(t, overrides = {}) {
     const app = express();
     app.disable('x-powered-by');
     app.use(security.cors);
+    overrides.configureApp?.(app);
     const streams = createEventStreams({ sessions, safeRequestId: value => value,
       authenticatedInstallation(req) {
         const { record } = requestSession(req);
@@ -134,6 +137,8 @@ test('HTTP B charges IP before parsing, session before CSRF, and parsing before 
     assert.equal((await hit('{')).status, 429, path);
     assert.deepEqual(f.calls, [ip], path);
     f.denied.delete(ip);
+    assert.equal((await hit('{', { ...headers, authorization: 'Bearer ' + 'x'.repeat(512) })).status, 400, path);
+    assert.deepEqual(f.calls, [ip], path);
 
     if (protectedCases.some(([name]) => name === path)) {
       const withoutCsrf = { ...headers, 'x-beatgaler-csrf': 'bad' };
@@ -149,6 +154,10 @@ test('HTTP B charges IP before parsing, session before CSRF, and parsing before 
     assert.ok(!f.calls.includes(target), path);
     assert.equal((await hit(JSON.stringify({ huge: 'x'.repeat(262144) }))).status, 413, path);
     assert.ok(!f.calls.includes(target), path);
+    if (path === '/auth/sessions/revoke') {
+      assert.equal((await hit({ session_id: 'ses_x', padding: 'x'.repeat(16384) })).status, 413, path);
+      assert.ok(!f.calls.includes(target), path);
+    }
 
     if (path === '/auth/password/reset/complete') continue; // This route limits by IP, with no account target.
     f.denied.add(target);
@@ -157,6 +166,27 @@ test('HTTP B charges IP before parsing, session before CSRF, and parsing before 
     assert.equal(limited.headers.get('retry-after'), '3', path);
     assert.equal(f.calls.filter(item => item === target).length, 1, path);
     f.denied.delete(target);
+  }
+});
+
+test('CORS preflight adds the Web and CSRF headers and restricts credentialed responses to explicit origins', async t => {
+  const origin = 'https://web.example.test';
+  const f = await fixture(t, { configureApp(app) {
+    app.options('/beatgaler-api/auth/account', (req, res) => {
+      res.set('Access-Control-Allow-Headers', 'Content-Type');
+      res.set('Access-Control-Allow-Origin', req.get('origin') === origin ? origin : '*');
+      res.sendStatus(204);
+    });
+  } });
+  for (const candidate of [origin, 'https://other.example.test']) {
+    const response = await fetch(f.base + '/auth/account', { method: 'OPTIONS', headers: {
+      origin: candidate, 'access-control-request-method': 'POST',
+      'access-control-request-headers': 'content-type, x-beatgaler-client, x-beatgaler-csrf',
+    } });
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('access-control-allow-origin'), candidate === origin ? origin : '*');
+    assert.equal(response.headers.get('access-control-allow-credentials'), candidate === origin ? 'true' : null);
+    assert.equal(response.headers.get('access-control-allow-headers'), 'Content-Type, X-BeatGaler-Client, X-BeatGaler-CSRF');
   }
 });
 
@@ -261,6 +291,113 @@ test('reset request returns the same 202 when its 1200 ms command expires', asyn
   assert.equal(commands[0].email, email);
   assert.ok(commands[0].timeoutMs > 0 && commands[0].timeoutMs <= 1200);
   assert.deepEqual(result.headers.getSetCookie(), []);
+});
+
+test('both public mail commands spend the same budget on pool checkout and never start late work', async t => {
+  const checkouts = [];
+  let transactions = 0;
+  let queries = 0;
+  let releases = 0;
+  const alerts = [];
+  const { accounts } = createPostgresAccounts({
+    keyring: { key: crypto.randomBytes(32), keyVersion: 1 },
+    signupPepper: 'test-only-password-budget',
+    pool: { connect() { const slot = deferred(); checkouts.push(slot); return slot.promise; } },
+    transactions: { async run() { transactions += 1; } },
+  });
+  const deliveryWindow = createPublicDeliveryWindow({ now: performance.now.bind(performance),
+    delay: ms => new Promise(resolve => setTimeout(resolve, ms)), deliveryConfigured: true,
+    alert: code => alerts.push(code),
+  });
+  const f = await fixture(t, {
+    accounts: { requestReset: accounts.requestReset },
+    dependencies: { deliveryWindow },
+    configureApp(app) {
+      app.post('/beatgaler-api/test-verification-window', async (_req, res) => {
+        const result = await deliveryWindow('email_verification', ({ remainingMs }) =>
+          accounts.requestVerification({ email, timeoutMs: Math.floor(remainingMs()) }));
+        res.status(result.status).json(result.body);
+      });
+    },
+  });
+  const [reset, verification] = await Promise.all([
+    f.post('/auth/password/reset/request', { email }, web),
+    f.post('/test-verification-window', {}, web),
+  ]);
+  assert.equal(reset.status, 202);
+  assert.equal(verification.status, 202);
+  assert.deepEqual(alerts, ['PUBLIC_DELIVERY_FAILED', 'PUBLIC_DELIVERY_FAILED']);
+  assert.equal(checkouts.length, 2);
+  const client = { async query() { queries += 1; return { rows: [] }; }, release() { releases += 1; } };
+  for (const checkout of checkouts) checkout.resolve(client);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releases, 2);
+  assert.equal(queries, 0);
+  assert.equal(transactions, 0);
+});
+
+test('both mail writers give the transaction only the budget remaining after the lookup', async () => {
+  const { accounts } = createPostgresAccounts({
+    keyring: { key: crypto.randomBytes(32), keyVersion: 1 },
+    signupPepper: 'test-only-password-budget',
+    pool: { async connect() { return {
+      async query({ text }) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        return { rows: [text.includes('clock_timestamp()') ? { now: Date.now() } : { userId: 'member', email }] };
+      },
+      release() {},
+    }; } },
+    transactions: { async run(_work, options) {
+      assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 1175);
+      assert.equal(options.maxAttempts, 1);
+      throw failure('IDENTITY_TX_TIMEOUT');
+    } },
+  });
+  for (const request of [accounts.requestReset, accounts.requestVerification]) {
+    await assert.rejects(request({ email, timeoutMs: 1200 }), { code: 'IDENTITY_TX_TIMEOUT' });
+  }
+});
+
+test('signup KDF can outlast the write budget without ever borrowing a transaction', async t => {
+  const started = deferred();
+  const resume = deferred();
+  const writes = [];
+  const now = Date.now();
+  const { accounts } = createPostgresAccounts({
+    keyring: { key: crypto.randomBytes(32), keyVersion: 1 },
+    signupPepper: 'test-only-signup-budget',
+    commandOptions: { timeoutMs: 100 },
+    async derivePassword(secret, salt) {
+      started.resolve();
+      await resume.promise;
+      return derive(secret, salt);
+    },
+    pool: { async query(text) {
+      return { rows: text.includes('clock_timestamp()') ? [{ now }] : [] };
+    } },
+    transactions: { async run(work, options) {
+      assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 100);
+      return work({ async query(text) {
+        if (text.startsWith('INSERT')) writes.push(text.split(' ')[2]);
+        if (text.includes('hashtext')) return { rows: [{ hash: 1 }] };
+        return { rowCount: 1, rows: text.includes('clock_timestamp()') ? [{ now }] : [] };
+      } });
+    } },
+  });
+  const f = await fixture(t, { accounts: {
+    register: accounts.register,
+    signupStatus: async () => ({ status: 'DELIVERY_PENDING', expires_at: new Date(now + 60000) }),
+  } });
+  const request = f.post('/auth/register', signup, web);
+  await Promise.race([started.promise, request.then(() => assert.fail('signup did not reach the KDF'))]);
+  try {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.deepEqual(writes, []);
+  } finally { resume.resolve(); }
+  const result = await request;
+  assert.equal(result.status, 202);
+  assert.ok(result.body.signup_id);
+  assert.deepEqual(writes, ['pending_signups', 'auth_delivery_outbox']);
 });
 
 test('logout closes an open stream when the authority confirms revocation', async t => {

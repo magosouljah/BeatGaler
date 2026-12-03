@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { fork } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { test } = require('node:test');
@@ -43,7 +44,7 @@ async function fixture(t, { derive = derivePassword, signupDerive = derivePasswo
   app.set('trust proxy', 'loopback');
   app.use(security.cors);
   app.use(createAccountEntryRoutes({ sessions, security, registrationOpen: () => true, deliveryConfigured: true,
-    durable: createDurableAuthAbuseControls({ pool, env: { BEATGALER_AUTH_SEND_TARGET_MAX: '2' } }),
+    durable: createDurableAuthAbuseControls({ pool, env: { BEATGALER_AUTH_SEND_TARGET_MAX: '3' } }),
     memory: createAuthAbuseControls({ env: {}, sleep: async () => {} }),
     ensureVault: async input => {
       admissions.push(input);
@@ -114,22 +115,30 @@ test('corte N5: misma clave recupera, otra clave preserva filas con y sin cuota,
     assert.deepEqual(result.cookies, []);
     assert.deepEqual(await f.outbox(id), mail);
   }
+  const firstRecovery = await register();
+  assert.equal(firstRecovery.status, 202);
+  assert.equal(firstRecovery.body.signup_id, id);
+  assert.notEqual(signupCookie(firstRecovery), signupCookie(first));
+  const firstRestoredRow = await f.signup(id);
+  const challengeState = ({ continuation_hash, updated_at, ...fields }) => fields;
+  assert.deepEqual(challengeState(firstRestoredRow), challengeState(before));
+  assert.deepEqual(await f.outbox(id), mail);
   await assertOpaque(await register({ password: other }));
-  assert.deepEqual(await f.signup(id), before);
+  assert.deepEqual(await f.signup(id), firstRestoredRow);
   await assertOpaque(await register({ password: other }));
-  assert.deepEqual(await f.signup(id), before);
+  assert.deepEqual(await f.signup(id), firstRestoredRow);
 
   const recovered = await register();
   assert.equal(recovered.status, 202);
   assert.equal(recovered.body.signup_id, id);
   const cookie = signupCookie(recovered);
-  assert.ok(cookie && cookie !== signupCookie(first));
+  assert.ok(cookie && cookie !== signupCookie(firstRecovery));
   const after = await f.signup(id);
   assert.notEqual(after.continuation_hash, before.continuation_hash);
-  const challengeState = ({ continuation_hash, updated_at, ...fields }) => fields;
   assert.deepEqual(challengeState(after), challengeState(before));
   assert.deepEqual(await f.outbox(id), mail);
   assert.equal((await f.post('/auth/signup/status', {}, signupCookie(first))).status, 400);
+  assert.equal((await f.post('/auth/signup/status', {}, signupCookie(firstRecovery))).status, 400);
 
   let latest = mail[0];
   for (let round = 0; round < 5; round += 1) {
@@ -188,6 +197,32 @@ test('FASE2 #10: la KDF de alta no consume el presupuesto de escritura del coman
   assert.equal((await f.outbox(result.body.signup_id)).length, 1);
 });
 
+test('dos procesos leen la revocación desde PostgreSQL sin reiniciar', async t => {
+  const f = await fixture(t);
+  const member = await f.seedUser('cross_process', original);
+  const candidate = await f.accounts.loginCandidate(member.email);
+  const presented = await f.sessions.issue({ userId: member.userId,
+    proof: { kind: 'password', userId: member.userId, generation: candidate.generation } });
+  const worker = fork(require.resolve('./account-entry-postgres.worker.cjs'), [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  t.after(() => worker.kill());
+  const ready = once(worker, 'message', { signal: AbortSignal.timeout(5000) });
+  worker.send({ url: runnerDatabase().url, key: keyring.key.toString('base64') });
+  const [{ port }] = await ready;
+  assert.ok(port);
+  const readRemote = token => fetch('http://127.0.0.1:' + port + '/auth/account', {
+    method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: '{}', signal: AbortSignal.timeout(3000),
+  });
+  const live = await readRemote(presented);
+  assert.equal(live.status, 200);
+  assert.equal((await live.json()).user.id, member.userId);
+  const ended = await f.post('/auth/logout', {}, undefined, { authorization: 'Bearer ' + presented });
+  assert.equal(ended.status, 200);
+  const rejected = await readRemote(presented);
+  assert.equal(rejected.status, 401);
+  assert.equal((await rejected.json()).code, 'SESSION_INVALID');
+});
+
 test('claim y finish exigen prueba de buzón además del ID, la continuación y el estado', async t => {
   const f = await fixture(t);
   const email = 'proof-' + randomUUID() + '@example.test';
@@ -241,6 +276,7 @@ test('H9: la reapertura conserva el ID y bloquea el trabajo y la continuación d
   const first = await f.post('/auth/register', body);
   const id = first.body.signup_id;
   const oldCookie = signupCookie(first);
+  const oldContinuation = decodeURIComponent(oldCookie.split('=')[1]).split('.')[1];
   const previousCode = f.openMail((await f.outbox(id))[0]).manual_code;
   assert.equal((await f.post('/auth/signup/verify', { code: previousCode }, oldCookie)).status, 202);
   const old = f.admissions[0].admission;
@@ -254,6 +290,7 @@ test('H9: la reapertura conserva el ID y bloquea el trabajo y la continuación d
   assert.equal(fresh.activation_id, null);
   assert.equal(fresh.challenge_failures, 0);
   assert.equal((await f.post('/auth/signup/verify', { code: previousCode }, oldCookie)).status, 400);
+  await assert.rejects(f.accounts.claimSignup({ signupId: id, continuation: oldContinuation }), code('SIGNUP_CONTINUATION_INVALID'));
   await assert.rejects(f.accounts.finishSignup({ signupId: id, activationId: old.activationId,
     sessionHash: '1'.repeat(64), sessionExpiresAt: Date.now() + 60000 }), code('SIGNUP_CONCESSION_LOST'));
   assert.deepEqual(await f.signup(id), fresh);

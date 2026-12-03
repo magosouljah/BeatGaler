@@ -135,7 +135,8 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
     return 'SIGNUP_EXPIRED';
   }
 
-  async function register({ email: rawEmail, usernameBase, password, installationId = null, mailAllowed }) {
+  async function register({ email: rawEmail, usernameBase, password, installationId = null, mailAllowed },
+    runCommand = work => work()) {
     const email = normalizeEmail(pgText(rawEmail, { max: 254, field: 'email' }));
     if (!validEmailAsProvided(email)) throw failure('EMAIL_INVALID');
     const base = pgText(usernameBase, { max: 20, field: 'usernameBase' }).trim().toLowerCase();
@@ -166,7 +167,7 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
         const passwordHash = await derivePassword(password, salt);
         next = { ...prepareChallenge(id, email, preparedAt, expiresAt), salt, passwordHash };
       }
-      return witnessed(tx => work(tx, { before, continuation, hash, recovered, newId, id, expiresAt, next }),
+      return runCommand(() => witnessed(tx => work(tx, { before, continuation, hash, recovered, newId, id, expiresAt, next }),
         async (tx, outcome) => {
           if (!outcome.created) return false;
           await lockIdentityKeys(tx, [emailKey(email)]);
@@ -177,7 +178,7 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
           const { row } = await witnessSignup(tx, id, recovered ? before.installation_id : installationId);
           return row?.archived_at == null && sameHash(row?.continuation_hash, hash) &&
             (row.status === 'ACTIVE' || row.expires_at > await store.now(tx));
-        });
+        }));
     }, async (tx, prepared) => {
       const { before, continuation, hash, recovered, newId, id, expiresAt, next } = prepared;
       await lockIdentityKeys(tx, [emailKey(email)]);
