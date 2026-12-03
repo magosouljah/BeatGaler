@@ -127,4 +127,11 @@ function createIdentityAuthority({ pool, epoch, keyring, signupPepper, proveH4 =
   });
 }
 
-module.exports = { PORT_METHODS, actorOf, assertCompletePort, createIdentityAuthority, proveCookieH4, signupPepperFrom };
+// E5 §4.3: the closed admission of a request with a live session (identity-vaults.begin). Login, OAuth and signup
+// admissions come from their own modules (A/B); a request without a session has none.
+function sessionAdmissionOf(req) {
+  const actor = actorOf(req);
+  return actor ? Object.freeze({ kind: 'account', proof: Object.freeze({ sessionHash: actor.sessionHash }) }) : undefined;
+}
+
+module.exports = { sessionAdmissionOf, PORT_METHODS, actorOf, assertCompletePort, createIdentityAuthority, proveCookieH4, signupPepperFrom };

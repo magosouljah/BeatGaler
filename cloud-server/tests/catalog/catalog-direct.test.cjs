@@ -20,7 +20,7 @@ const auth = (req, res) => { if (req.headers.authorization !== 'Bearer ok') { re
 
 test('POST /catalog/v1/direct/session/stop sin sesión devuelve 401', async () => {
   const router = createCatalogRouter({
-    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), 
+    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }),
     authority: {},
     queries: {},
     commands: fakeCmd(),

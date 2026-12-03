@@ -43,7 +43,7 @@ const anyAsync = () => new Proxy({}, { get: () => async () => ({}) });
 test('montaje completo: con operations+direct+playback+media+purge inyectados, las rutas T09/Direct B/T14/T15 responden (no 501); sin autoridad → 503 NOT_MOUNTED en todo /catalog/v1', async () => {
   const calls = [];
   const router = createCatalogRouter({
-    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), 
+    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }),
     authority: {}, queries: {}, commands: anyAsync(),
     operations: { async createOperation(a) { calls.push('transfer'); return { operationId: 'top-1', created: true }; }, async getOperation() { return { operationId: 'top-1' }; } },
     direct: { async issueSendTicket() { calls.push('ticket'); return { randomId: '-1' }; }, async listAttempts() { return { attempts: [] }; } },
