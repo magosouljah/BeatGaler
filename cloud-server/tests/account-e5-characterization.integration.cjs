@@ -5,13 +5,11 @@
 // Cada aserción que P10 debe invertir lleva «P10 INVIERTE (§…)». H8, H9, H10 y H11 quedan declarados en
 // account-e5-characterization.test.cjs. Solo con scripts/run-cloud-tests.mjs --integration y su centinela.
 //
-// El mismo archivo es el proceso del Cloud cuando recibe --e5-worker: añade dos barreras a las del arnés
+// El mismo archivo es el proceso del Cloud cuando recibe --e5-worker: añade una barrera a las del arnés
 // (helpers/identity-installations.worker.cjs) y después carga ese worker, que arranca server.js.
 //   hash:<clave>          después de derivar la clave nueva (cambio de clave y reset)
-//   revoke-read:<usuario> después de leer las sesiones que el reset va a revocar
 if (process.argv.includes('--e5-worker')) {
   const http = require('node:http');
-  const { Pool } = require('pg');
   const port = Number(process.argv.find(arg => arg.startsWith('--barrier=')).slice('--barrier='.length));
   const barrier = name => new Promise((resolve, reject) => {
     http.get({ host: '127.0.0.1', port, path: `/${encodeURIComponent(name)}`, agent: false }, res => {
@@ -27,12 +25,6 @@ if (process.argv.includes('--e5-worker')) {
     await barrier(`hash:${password}`);
     return hash;
   };
-  const { query } = Pool.prototype;
-  Pool.prototype.query = function revocationRead(text, values, ...rest) {
-    const result = query.call(this, text, values, ...rest);
-    if (text !== 'SELECT session_key_hash FROM auth_sessions WHERE user_id=$1') return result;
-    return result.then(async value => { await barrier(`revoke-read:${values[0]}`); return value; });
-  };
   require('./helpers/identity-installations.worker.cjs');
   return;
 }
@@ -42,8 +34,8 @@ const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const http = require('node:http');
 const test = require('node:test');
-const { setTimeout: delay } = require('node:timers/promises');
 const { markVerifiedEmail } = require('../email-verification-authority');
+const { emailKey } = require('../identity-keys');
 const { login, password, seedAccount, settledDeliveries, sha256, signIn, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 const { json, startOAuth, until } = require('./helpers/identity-clouds.cjs');
 
@@ -70,6 +62,7 @@ async function startBarriers() {
           early.catch(() => {});
           await Promise.race([early, until(() => hold.waiting.length >= 1, `${prefix}: no llegó`)]);
         },
+        waiting: () => hold.waiting.length,
         release() {
           holds.delete(hold);
           for (const res of hold.waiting.splice(0)) res.end('go');
@@ -102,12 +95,13 @@ function withCloud(exercise, { seed = async () => null } = {}) {
     } finally {
       await barriers.close();
     }
-  }, { characterizeMultipleClouds: true });
+  }); // un solo Cloud: titular real de la época (E5 §1.5), sin la excepción de varios Cloud
 }
 
 async function resetToken(cloud, email) {
   await cloud.post('password/reset/request', { email }, undefined, 202);
-  const mail = cloud.mail().filter(message => message.kind === 'password_reset' && message.to === email);
+  // El reset sale por la cola común (auth_delivery_outbox): se espera a que la entrega termine.
+  const mail = (await cloud.delivered()).filter(message => message.kind === 'password_reset' && message.to === email);
   assert.ok(mail.length > 0, `sin correo de reset para ${email}`);
   return mail.at(-1).token;
 }
@@ -121,7 +115,9 @@ const otherSaves = (cloud, token) => cloud.post('mfa/setup', {}, token);
 test('H1: un guardado de otra cuenta mientras el reset espera a PG no devuelve la clave antigua', { timeout: 150_000 }, async () => {
   await withCloud(async ({ barriers, cloud, seeded: { victim, otherToken } }) => {
     const token = await resetToken(cloud, victim.email);
-    const paused = barriers.hold(`revoke-read:${victim.id}`);
+    // P10 INVIERTE (§2.2): el reset ya no lee las sesiones aparte (clave y revocación van en una transacción de P9-B); se
+    // detiene tras derivar la clave nueva, antes de su transacción, y la otra cuenta escribe en PostgreSQL entretanto.
+    const paused = barriers.hold('hash:e5-h1-reset-password');
     const resetting = completeReset(cloud, token, 'e5-h1-reset-password');
     await paused.reach(resetting);
     await otherSaves(cloud, otherToken);
@@ -223,53 +219,58 @@ async function register(cloud, name, installationId) {
   return { email, response };
 }
 
-test('§3.2: el registro toma el cerrojo `pending-signup:<email>` durante la KDF y otro registro del mismo email espera', { timeout: 150_000 }, async () => {
+// Cerrojo de transacción de identity-keys: `pg_advisory_xact_lock(1, hashtext(clave))` (classid 1, objsubid 2).
+async function identityKeyLocks(pool, key) {
+  return (await pool.query(`SELECT l.pid, l.granted FROM pg_locks AS l WHERE l.locktype = 'advisory' AND l.objsubid = 2
+    AND l.classid = 1 AND l.objid::bigint = (hashtext($1)::bigint & 4294967295)
+    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`, [key])).rows;
+}
+
+// P10 INVIERTE (§3.2): ya no hay cerrojo de sesión `pending-signup:<email>`; la KDF corre sin ningún cerrojo de PostgreSQL y
+// la clave `email` de identity-keys solo se toma dentro de la transacción corta que escribe el alta.
+test('§3.2 (P10): la KDF del registro no retiene cerrojos de PostgreSQL; otro registro del mismo email no espera en PG', { timeout: 150_000 }, async () => {
   await withCloud(async ({ pool, barriers, cloud }) => {
     const name = 'e5-lock-register';
-    const key = `pending-signup:${name}@signup.example.test`;
+    const email = `${name}@signup.example.test`;
     const paused = barriers.hold(`hash:${name}-password`);
     const first = register(cloud, name, 'e5-lock-install-1').then(({ response }) => response);
     await paused.reach(first);
-    const [holder] = await advisory(pool, key);
-    assert.deepEqual([holder?.granted, holder?.application_name], [true, 'beatgaler-cloud'], 'la KDF corre con el cerrojo de sesión');
     const second = register(cloud, name, 'e5-lock-install-2').then(({ response }) => response);
-    // N3 (main 88122fb, pending-signup-service.js `begin`): las altas nuevas empiezan de una en una y las demás esperan en
-    // el proceso, sin cliente de PostgreSQL. El segundo registro ya no espera en pg_locks: solo está el del primero.
-    for (let i = 0; i < 20; i++) {
-      assert.deepEqual((await advisory(pool, key)).map(row => row.pid), [holder.pid], 'el segundo registro espera sin cliente de PG');
-      await delay(25);
-    }
+    await until(() => paused.waiting() >= 2, 'el segundo registro también llega a su KDF');
+    assert.deepEqual(await advisory(pool, `pending-signup:${email}`), [], 'sin el cerrojo de sesión heredado');
+    assert.deepEqual(await identityKeyLocks(pool, emailKey(email)), [], 'la KDF corre sin la clave del email');
     paused.release();
     assert.equal((await first).status, 202);
-    await second;
-    assert.deepEqual(await advisory(pool, key), [], 'el cerrojo se libera al terminar');
-    // P10 INVIERTE (§3.2): la clave pasa a `bg:email:<email>` en identity-keys, como `(1, hashtext)` y dentro de una TX corta, sin KDF.
+    assert.equal((await second).status, 202);
+    assert.deepEqual(await identityKeyLocks(pool, emailKey(email)), [], 'la clave se suelta con su transacción');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM pending_signups WHERE email_normalized = $1', [email])).rows[0].n, 1);
   });
 });
 
-test('§3.2: la activación conserva `signup-activation:<id>` mientras `begin` toma la capacidad en otra conexión', { timeout: 150_000 }, async () => {
+// P10 INVIERTE (§3.2, §4): sin cerrojo de alta: la activación se reserva con una concesión con plazo (activation_until) y
+// `begin` toma la capacidad `(2, 0)` en su propia transacción.
+test('§3.2 (P10): la activación se sostiene con su concesión, sin cerrojo de sesión, mientras `begin` toma la capacidad', { timeout: 150_000 }, async () => {
   await withCloud(async ({ pool, barriers, cloud }) => {
     const name = 'e5-lock-activate';
     const { email, response } = await register(cloud, name, 'e5-lock-install-3');
     const registered = json(response, 202);
     await settledDeliveries(pool, registered.signup_id);
-    const [message] = cloud.mail().filter(mail => mail.kind === 'email_verification' && mail.to === email);
+    const [message] = (await cloud.delivered()).filter(mail => mail.kind === 'email_verification' && mail.to === email);
     assert.ok(message, 'sin correo del alta');
     const paused = barriers.hold('commit:begin');
     const verifying = cloud.call('POST', '/auth/signup/verify', {
       body: { signup_id: registered.signup_id, continuation_secret: registered.continuation_secret, code: message.token },
     });
     await paused.reach(verifying);
-    const [activation] = await advisory(pool, `signup-activation:${registered.signup_id}`);
-    // E5 §3.2: la capacidad es la clave de dos enteros (2, 0).
+    assert.deepEqual(await advisory(pool, `signup-activation:${registered.signup_id}`), [], 'sin cerrojo de sesión de la activación');
+    const [lease] = (await pool.query('SELECT activation_until > clock_timestamp() AS live FROM pending_signups WHERE id = $1',
+      [registered.signup_id])).rows;
+    assert.equal(lease?.live, true, 'la concesión con plazo sostiene la activación');
     const [capacity] = (await pool.query(`SELECT l.pid, l.granted FROM pg_locks AS l WHERE l.locktype = 'advisory'
       AND l.objsubid = 2 AND l.classid = 2 AND l.objid = 0
       AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`)).rows;
-    assert.equal(activation?.granted, true, 'la activación mantiene su cerrojo de sesión');
     assert.equal(capacity?.granted, true, 'begin tiene la capacidad antes de su COMMIT');
-    assert.notEqual(activation.pid, capacity.pid, 'dos conexiones: el cerrojo de la activación y la TX de begin');
     paused.release();
     await verifying;
-    // P10 INVIERTE (§3.2, §4): sin cerrojo de alta (concesión con plazo) y la capacidad pasa a `(2, 0)` (P9-B).
   });
 });

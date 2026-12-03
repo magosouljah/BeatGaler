@@ -124,34 +124,34 @@ test('X80 retirado: el COMMIT de A no retiene /healthz ni a otra cuenta; aplicad
   for (const mode of ['applied', 'dropped', 'orphan']) {
     await t.test(mode, async () => {
       const a = `x80-a-${mode}`;
-      const b = `x80-b-${mode}`;
+      const b = `x80-b-${mode}`; // users.email is unique: every value carries the mode
       await admin.query('INSERT INTO users (id, email) VALUES ($1, $3), ($2, $4)', [a, b, `${a}@example.test`, `${b}@example.test`]);
       const proxy = await holdingProxy(url, mode);
       const proxied = poolOf(proxy.url, 1);
       try {
-        const viaA = sealed(proxied)(a, 'new-a');
+        const viaA = sealed(proxied)(a, `new-${a}`);
         void viaA.catch(() => {});
         await proxy.atCommit;
         const answer = await fetch(health);
         assert.equal(answer.status, 200, '/healthz while A waits at COMMIT');
-        const committedB = await sealed(admin)(b, 'new-b');
-        assert.deepEqual(await row(b), { email: 'new-b@example.test', identity_command_id: committedB.commandId });
+        const committedB = await sealed(admin)(b, `new-${b}`);
+        assert.deepEqual(await row(b), { email: `new-${b}@example.test`, identity_command_id: committedB.commandId });
         proxy.release();
         if (mode === 'applied') {
           const result = await viaA;
-          assert.deepEqual(await row(a), { email: 'new-a@example.test', identity_command_id: result.commandId });
+          assert.deepEqual(await row(a), { email: `new-${a}@example.test`, identity_command_id: result.commandId });
         } else {
           await assert.rejects(viaA, { code: 'IDENTITY_COMMIT_INDETERMINATE' });
           if (mode === 'dropped') assert.deepEqual(await row(a), { email: `${a}@example.test`, identity_command_id: null });
         }
         // No poison, no lost delta: B keeps its change and A's next command commits (after PostgreSQL ends an orphan).
-        assert.deepEqual(await row(b), { email: 'new-b@example.test', identity_command_id: committedB.commandId });
+        assert.deepEqual(await row(b), { email: `new-${b}@example.test`, identity_command_id: committedB.commandId });
         const again = await createSealedCommand(createIdentityTransactions({ pool: admin }),
           { lockTimeoutMs: 4000, statementTimeoutMs: 5000, timeoutMs: 6000 })({ user: a }, async tx => {
-          await tx.query('UPDATE users SET email = $2 WHERE id = $1', [a, 'retry-a@example.test']);
+          await tx.query('UPDATE users SET email = $2 WHERE id = $1', [a, `retry-${a}@example.test`]);
           return { commandId: tx.commandId };
         });
-        assert.deepEqual(await row(a), { email: 'retry-a@example.test', identity_command_id: again.commandId });
+        assert.deepEqual(await row(a), { email: `retry-${a}@example.test`, identity_command_id: again.commandId });
       } finally {
         await proxied.end().catch(() => {});
         await proxy.close();

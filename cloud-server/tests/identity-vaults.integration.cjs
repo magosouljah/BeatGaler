@@ -14,7 +14,6 @@ const { createIdentityVaults } = require('../identity-vaults');
 const { applyMigrations, listMigrations } = require('../postgres-migrations');
 const { deterministicId } = require('../legacy-import-executor');
 const { createNativeCli } = require('../catalog/native-cli');
-const { createSessionAuthority } = require('../session-authority');
 const { createUserStorageLifecycle } = require('../user-storage-lifecycle');
 const { createMasterDouble } = require('./helpers/master-double.cjs');
 
@@ -536,7 +535,10 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
     const groupChat = chat();
     let sends = 0;
     let send = async () => {};
-    const authority = api => createSessionAuthority({ vaults: { ...api, flush: async () => {} } }).vaults;
+    // P10 (U1): el ciclo de vida recibe los vaults del puerto tal cual (server.js → createCloudStorage); ya no hay `flush`
+    // ni envoltorio de session-authority. La duda del COMMIT llega como tal al ciclo y a la composición, que la deja
+    // pendiente; la ruta la responde 503 SESSION_AUTHORITY_UNAVAILABLE (account-sensitive-http).
+    const authority = api => api;
     const production = options => createIdentityVaults({
       pool: b, transactions: createIdentityTransactions({ pool: b }), creationOpen: true, ...options,
     });
@@ -560,7 +562,7 @@ test('autoridad del vault con PostgreSQL efímero verificado por el runner', { t
         if (cancels.length === 1) await fault.commit();
         if (result.error) throw result.error;
         return result.value;
-      } }).ensureAssigned(account, admitted), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
+      } }).ensureAssigned(account, admitted), { code: 'IDENTITY_COMMIT_INDETERMINATE' });
     } finally {
       await fault.close();
     }

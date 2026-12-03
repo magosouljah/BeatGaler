@@ -13,7 +13,8 @@ const { oauthCookie, webAnswer } = require('./helpers/web-client.cjs');
 
 const worker = 'identity-golden.worker.cjs';
 const invalid = { error: 'Invalid email or password.' };
-const unavailable = /^\{"error":"Authentication service is temporarily unavailable\. Please try again\.","code":"AUTH_SERVICE_UNAVAILABLE"/;
+// Contrato E5 §2: un fallo o una duda de PostgreSQL responde 503 SESSION_AUTHORITY_UNAVAILABLE (sustituye al AUTH_SERVICE_UNAVAILABLE heredado).
+const unavailable = /^\{"error":"Session validation is temporarily unavailable\.","code":"SESSION_AUTHORITY_UNAVAILABLE"\}$/;
 const bearer = token => ({ authorization: 'Bearer ' + token });
 const loginBody = account => ({ email: account.email, password, beatgalerUserId: account.installation });
 
@@ -40,10 +41,16 @@ async function deleteAccount(cloud, token) {
 
 // Lo que ve hoy una cuenta borrada en el proceso que la borró (antes de reiniciar) y lo que debe ver cualquier otro
 // arranque o proceso: ninguna vía devuelve una sesión válida de esa cuenta ni la reconstruye.
-async function assertBehavesDeleted(cloud, { pool, allMail }, account, label) {
+// `epochHeld: false` = dos Cloud vivos (doble del guard sin cerrojo, E5 §1.5): OAuth falla cerrado antes de la lápida.
+async function assertBehavesDeleted(cloud, { pool, allMail }, account, label, { epochHeld = true } = {}) {
   assert.deepEqual(json(await cloud.request('login', { body: loginBody(account) }), 401), invalid, label + ' login');
 
   const start = await cloud.request('oauth/start', { body: { provider: 'google', beatgalerUserId: 'install_tomb_g_' + label } });
+  if (!epochHeld) {
+    assert.equal(start.status, 503, start.text);
+    assert.match(start.text, unavailable);
+    return assertNoComeback({ pool, allMail }, account, label, cloud);
+  }
   const started = json(start, 200);
   // X133: el flujo lo termina y recoge el navegador que lo empezó; sin su cookie lo rechazaría la vinculación, no la lápida.
   const headers = { cookie: oauthCookie(start.cookies) };
@@ -57,6 +64,10 @@ async function assertBehavesDeleted(cloud, { pool, allMail }, account, label) {
     // Hecho previo al reinicio (se conserva): oauth/poll entrega un token sin fila en PG, que no abre sesión.
     assert.equal((await cloud.request('session', { headers: bearer(body.token), body: { beatgalerUserId: 'install_tomb_g_' + label } })).status, 401, label + ' oauth');
   }
+  return assertNoComeback({ pool, allMail }, account, label, cloud);
+}
+
+async function assertNoComeback({ pool, allMail }, account, label, cloud) {
   assert.deepEqual(await sessionHashes(pool, account), [], label + ' sin sesiones de la cuenta borrada');
 
   const reset = json(await cloud.request('password/reset/request', { body: { email: account.email } }), 202);
@@ -65,8 +76,8 @@ async function assertBehavesDeleted(cloud, { pool, allMail }, account, label) {
     body: { email: account.email, username_base: 'again', password, beatgalerUserId: 'install_tomb_again_' + label },
   }), 202);
   assert.equal(registered.status, 'CHECK_EMAIL');
-  // El correo del alta puede salir de cualquier proceso: se espera a su cola. El del reset no usa cola, así que esta espera
-  // fija deja ver un envío tardío, aunque no demuestra que nunca haya otro.
+  // Alta y reset salen por la cola común (cualquier proceso): se espera a que termine; la espera fija deja ver además un
+  // envío tardío, aunque no demuestra que nunca haya otro.
   await delay(300);
   await settledDeliveries(pool);
   assert.deepEqual(allMail().filter(mail => mail.to === account.email), [], label + ' ni reset ni alta envían correo');
@@ -121,9 +132,11 @@ test('X111: dos procesos: A borra y B (que ya conocía la cuenta) la rechaza; le
       await pool.query('ALTER TABLE account_tombstones_unavailable RENAME TO account_tombstones');
     }
     assert.deepEqual(await sessionHashes(pool, account), []);
+    // La lectura fallida es un fallo de PostgreSQL que el puerto avisa (con su sqlState), una vez; nada más.
+    assert.deepEqual(b.takeAlerts().map(({ event, sqlState }) => [event, sqlState]), [['IDENTITY_PORT_UNEXPECTED', '42P01']]);
     json(await b.request('login', { body: loginBody(other) }), 200);
 
-    await assertBehavesDeleted(b, context, account, 'b');
+    await assertBehavesDeleted(b, context, account, 'b', { epochHeld: false });
   }, { characterizeMultipleClouds: true }); // dos Cloud vivos a la vez: excepción histórica del arnés (M7.4d-d1)
 });
 

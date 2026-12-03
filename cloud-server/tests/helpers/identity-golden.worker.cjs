@@ -7,7 +7,6 @@ Object.assign(process.env, {
   BEATGALER_PENDING_SIGNUP_ENABLED: '1',
   BEATGALER_SIGNUP_PEPPER: 'identity-golden-fixture-pepper-32-bytes',
   BEATGALER_PUBLIC_REGISTRATION: '1',
-  BEATGALER_OAUTH_PUBLIC_BASE: 'http://127.0.0.1',
   GOOGLE_CLIENT_ID: 'fixture-google-client',
   GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
   X_CLIENT_ID: 'fixture-x-client',

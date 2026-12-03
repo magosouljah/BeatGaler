@@ -34,6 +34,8 @@ const PRODUCTION = {
   BEATGALER_SECRET_ENVELOPE_PROVIDER: 'aws-secrets-manager', BEATGALER_SECRET_ENVELOPE_KEY_B64: undefined,
   BEATGALER_AWS_SECRET_ENVELOPE_ID: 'fake-envelope', AWS_REGION: 'us-east-2',
   BEATGALER_SES_REGION: 'us-east-2', BEATGALER_SES_FROM_EMAIL: 'no-reply@example.test',
+  // U1: en producción el origen público de OAuth (y del Host aceptado) es obligatorio y HTTPS.
+  BEATGALER_OAUTH_PUBLIC_BASE: 'https://beatgaler.example.test',
 };
 const MISSING_BOOT = '[boot] server-core sin contexto de arranque';
 const boot = (env) => bootCloud({ ...PG_ENV, ...env }, {
@@ -59,6 +61,14 @@ test('(b) NODE_ENV=production: server.js real prepara el contexto, arranca y la 
   assert.equal(development.listening, true, development.output.slice(-1500));
   assert.ok(Array.isArray(production.stack) && production.stack.length > 20, 'firma de la pila ausente');
   assert.deepEqual(production.stack, development.stack);
+});
+
+test('producción sin origen público HTTPS de OAuth: STOP antes de escuchar', async () => {
+  for (const base of [undefined, 'http://beatgaler.example.test']) {
+    const refused = await boot({ ...PRODUCTION, BEATGALER_OAUTH_PUBLIC_BASE: base });
+    assert.equal(refused.listening, false, refused.output.slice(-1500));
+    assert.match(String(refused.failureMessage), /BEATGALER_OAUTH_PUBLIC_BASE must be an HTTPS origin/);
+  }
 });
 
 // E5 · P10: sin la pimienta del alta la autoridad no se compone; el proceso para con STOP y no llega a escuchar.
