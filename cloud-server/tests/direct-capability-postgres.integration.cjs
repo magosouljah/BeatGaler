@@ -64,8 +64,17 @@ function request(hashChar, objectId, overrides = {}) {
 
 async function main() {
   await applyMigrations(pool);
+  // E5 §8: issue admits the live actor session in its transaction, so the capability owner is a real live session.
+  await pool.query(`INSERT INTO users(id,username,username_source,email) VALUES($1,$2,'beatgaler',$3)`,
+    [userId, `dcap${suffix}#0001`, `${userId}@example.test`]);
+  await pool.query(`INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at)
+    VALUES($1,$2,now(),now() + interval '1 hour')`, [authSessionHash, userId]);
   const store = createPostgresStore(pool, { maxActivePerTenant: 2 });
   try {
+    const closedSession = { ...record('f', 'op-closed', 909), auth_session_hash: 'e'.repeat(64) };
+    await assert.rejects(store.issue(closedSession), { code: 'SESSION_INVALID' });
+    assert.equal((await pool.query('SELECT 1 FROM direct_capabilities WHERE capability_hash=$1', ['f'.repeat(64)])).rowCount, 0);
+
     await store.issue(record('a', 'op-a', 101));
 
     const wrongObject = await store.authorize(request('a', 102));

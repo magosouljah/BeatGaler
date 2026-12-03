@@ -6,6 +6,7 @@
 const { wrapRuntimeUse } = require('./runtime-operability');
 const { wrapSecurityHeadersUse } = require('./security-headers');
 const { wrapLegacyMediaUploadPost } = require('./legacy-media-upload-disable');
+const { wrapHttpContainmentPost, wrapHttpContainmentGet } = require('./http-containment');
 const { wrapProductiveTempAuthPost } = require('./productive-temp-auth-boundary');
 const { createAccountRouteGuards } = require('./account-request-adapter');
 
@@ -14,6 +15,8 @@ const ROUTE_GUARD_TABLE = Object.freeze([
   { id: 'runtime-operability', method: 'use', wrap: wrapRuntimeUse },
   { id: 'security-headers', method: 'use', wrap: wrapSecurityHeadersUse },
   { id: 'legacy-media-upload-disable', method: 'post', wrap: wrapLegacyMediaUploadPost },
+  { id: 'http-containment', method: 'post', wrap: wrapHttpContainmentPost },
+  { id: 'http-containment', method: 'get', wrap: wrapHttpContainmentGet },
   { id: 'productive-temp-auth-boundary', method: 'post', wrap: wrapProductiveTempAuthPost },
 ]);
 

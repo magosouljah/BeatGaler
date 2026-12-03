@@ -1,7 +1,7 @@
 "use strict";
 
 const { requiredEnv } = require('./runtime-env');
-const { sha256String: sha256, bearerTokenRequiredRequest: bearerToken } = require("./auth-helpers");
+const { admitSession } = require("./identity-admission");
 
 const DEFAULT_CAPABILITY_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TENANT_ACTIVE_CAP = 4;
@@ -162,6 +162,9 @@ function createPostgresStore(pool, { maxActivePerTenant = DEFAULT_TENANT_ACTIVE_
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        // E5 §8: U FOR SHARE and a fresh read of the actor session in this transaction. A capability is never issued to a
+        // closed session or an account with a tombstone, and a revocation that commits later finds this row.
+        await admitSession((sql, values) => client.query(sql, values), { userId: record.user_id, sessionHash: record.auth_session_hash });
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`direct-capability-tenant:${record.tenant_id}`]);
         await client.query("UPDATE direct_capabilities SET status='EXPIRED' WHERE tenant_id=$1 AND status IN ('ACTIVE','AUTHORIZED') AND expires_at < now()", [record.tenant_id]);
         const live = Number((await client.query("SELECT count(*)::int AS n FROM direct_capabilities WHERE tenant_id=$1 AND status IN ('ACTIVE','AUTHORIZED') AND expires_at >= now()", [record.tenant_id])).rows[0]?.n || 0);
@@ -274,72 +277,22 @@ function createPostgresStore(pool, { maxActivePerTenant = DEFAULT_TENANT_ACTIVE_
   };
 }
 
-// Runtime state lives in the instance ctx (ctx.entries.directCapability), never at module level:
-// two guard contexts in one process keep separate stores. Arguments are validated before any write.
-function installDirectCapabilityBoundary(ctx, options = {}) {
-  if (!ctx || typeof ctx.entries !== "object" || ctx.entries === null) {
-    throw new TypeError("installDirectCapabilityBoundary: a guard context with entries is required.");
-  }
+// X80-C U2: one store per composition, injected by the caller (no guard context, no HTTP wrapper). Password change,
+// reset, email change and account deletion revoke capabilities inside their own P2-A transaction.
+function createDirectCapabilityStore(options = {}) {
   if (options === null || typeof options !== "object") {
-    throw new TypeError("installDirectCapabilityBoundary: options must be an object.");
+    throw new TypeError("createDirectCapabilityStore: options must be an object.");
   }
-  if (options.store !== undefined && (!options.store || typeof options.store.revokeAuthSession !== "function")) {
-    throw new TypeError("installDirectCapabilityBoundary: options.store must implement revokeAuthSession.");
-  }
-  if (ctx.entries.directCapability) return ctx.entries.directCapability.runtime;
   const env = options.env || requiredEnv();
   const now = options.now || (() => Date.now());
   const maxActivePerTenant = Math.max(1, Math.min(16, Number(env.BEATGALER_DIRECT_TENANT_ACTIVE_CAP || DEFAULT_TENANT_ACTIVE_CAP)));
-  const store = options.store || (options.pool ? createPostgresStore(options.pool, { maxActivePerTenant }) : createMemoryStore({ now, maxActivePerTenant }));
-  const runtime = { store };
-
-  function revokeAuthOnSuccess(reason) {
-    return function revokeAuthOnSuccessResponse(req, res, next) {
-      const token = bearerToken(req);
-      const authSessionHash = token ? sha256(token) : "";
-      const originalJson = res.json.bind(res);
-      res.json = payload => {
-        const status = Number(res.statusCode || 200);
-        if (status < 200 || status >= 300) return originalJson(payload);
-        if (!authSessionHash) {
-          res.status(503);
-          return originalJson({
-            error: "DIRECT_CAPABILITY_REVOKE_FAILED: authenticated session revocation target is unavailable.",
-            code: "DIRECT_CAPABILITY_REVOKE_FAILED",
-          });
-        }
-        void store.revokeAuthSession({ authSessionHash, reason }).then(() => originalJson(payload)).catch(() => {
-          res.status(503);
-          originalJson({
-            error: "DIRECT_CAPABILITY_REVOKE_FAILED: session capability revocation could not be committed.",
-            code: "DIRECT_CAPABILITY_REVOKE_FAILED",
-          });
-        }).catch(next);
-        return res;
-      };
-      next();
-    };
-  }
-
-  ctx.entries.directCapability = { runtime, handlers: { revokeAuthOnSuccess } };
-  return runtime;
-}
-
-function wrapDirectCapabilityPost(routePath, handlers) {
-  const { next, ctx } = this;
-  const boundary = ctx?.entries.directCapability?.handlers;
-  if (!boundary) return next(routePath, ...handlers);
-  // Logout revokes capabilities in the same COMMIT as its session (identity-sessions).
-  if (routePath === "/auth/password/change") return next(routePath, boundary.revokeAuthOnSuccess("password_change"), ...handlers);
-  if (routePath === "/auth/account/delete") return next(routePath, boundary.revokeAuthOnSuccess("account_delete"), ...handlers);
-  return next(routePath, ...handlers);
+  return options.pool ? createPostgresStore(options.pool, { maxActivePerTenant }) : createMemoryStore({ now, maxActivePerTenant });
 }
 
 module.exports = {
   DEFAULT_CAPABILITY_TTL_MS,
   DEFAULT_TENANT_ACTIVE_CAP,
+  createDirectCapabilityStore,
   createMemoryStore,
   createPostgresStore,
-  installDirectCapabilityBoundary,
-  wrapDirectCapabilityPost,
 };
