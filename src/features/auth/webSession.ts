@@ -466,9 +466,12 @@ export async function beginMfaSetup(): Promise<{ secret: string; otpauth_url: st
   if (!token) throw new Error("Session expired. Sign in again.");
   return authRequest("/auth/mfa/setup", {}, token);
 }
-export async function enableMfa(code: string): Promise<void> {
+// Returns the one-time recovery codes issued on enable; the caller shows them once and never stores them.
+export async function enableMfa(code: string): Promise<string[]> {
   const token = getBeatGalerAuthToken(); if (!token) throw new Error("Session expired. Sign in again.");
-  await authRequest("/auth/mfa/enable", { code }, token);
+  const result = await authRequest("/auth/mfa/enable", { code }, token);
+  const codes: unknown = result?.recovery_codes;
+  return Array.isArray(codes) ? codes.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
 }
 export async function disableMfa(code: string): Promise<void> {
   const token = getBeatGalerAuthToken(); if (!token) throw new Error("Session expired. Sign in again.");
