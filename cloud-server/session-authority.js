@@ -93,8 +93,10 @@ function createSessionAuthority(port, { accounts = port.accounts, installations 
     return Object.fromEntries(names.map(name => [name, input => call(target, name, input)]));
   }
 
-  function notifyRevoked(userId) {
-    for (const watcher of watchers) watcher(userId == null ? null : String(userId));
+  // `change` (only from the writes below) says which session and installation a write touched; without it a watcher
+  // must assume anything of the user changed.
+  function notifyRevoked(userId, change = null) {
+    for (const watcher of watchers) watcher(userId == null ? null : String(userId), change);
   }
 
   async function changing(target, operation, input) {
@@ -102,7 +104,9 @@ function createSessionAuthority(port, { accounts = port.accounts, installations 
       return await target[operation](input);
     } finally {
       // A missing COMMIT acknowledgement can still leave sessions or installations changed.
-      notifyRevoked(input.actor?.userId ?? input.userId ?? null);
+      notifyRevoked(input.actor?.userId ?? input.userId ?? null, Object.freeze({ operation,
+        sessionHash: input.actor?.sessionHash ?? null,
+        installationId: input.installationId ?? input.installation?.installationId ?? null }));
     }
   }
 

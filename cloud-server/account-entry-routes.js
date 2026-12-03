@@ -158,7 +158,7 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
       if (error?.code === 'SESSION_INVALID') return ended();
       throw error;
     }
-    const payload = await entryAccountPayload(profile, resolveUserPlan);
+    const payload = await entryAccountPayload(profile, resolveUserPlan, { deliveryConfigured, retentionConfigured });
     const record = await sessions.resolve(hash);
     if (record?.user_id !== userId) return ended();
     if (res.destroyed) return;
@@ -253,7 +253,7 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
   add('/auth/account', {}, async (req, res) => {
     try {
       const profile = await accounts.profile(actorFromRequest(req));
-      const payload = await entryAccountPayload(profile, resolveUserPlan);
+      const payload = await entryAccountPayload(profile, resolveUserPlan, { deliveryConfigured, retentionConfigured });
       return res.json(isWebClient(req) ? payload : { ...payload, token: requestSession(req).presentedToken });
     } catch (error) { return security.respondAuthorityError(req, res, error); }
   });

@@ -15,7 +15,7 @@ if (mode === 'open' || mode === 'closed') {
     test(`composed Cloud logs the vault-creation setting ${setting} in its startup summary`, () => {
       const stdout = execFileSync(process.execPath, [...process.execArgv, __filename, setting], { encoding: 'utf8', timeout: 30_000 });
       assert.deepEqual(stdout.split(/\r?\n/).filter(line => line.includes('vault-creation=')), [
-        `[control-plane] authority=postgres accounts=injected-test vault-creation=${setting} email-delivery=disabled`,
+        `[control-plane] authority=postgres accounts=injected-test vault-creation=${setting} email-delivery=disabled direct-capabilities=injected-test`,
       ]);
     });
   }

@@ -47,6 +47,18 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     return session.installation_id === installationId && session.installation_linked_at ? null : NOT_AUTHORIZED;
   }
 
+  // Once open, only a write that can take this ticket's authorization away is checked: a new login of the same user, or a
+  // link of another session or to the ticket's own installation, cannot. A change without a description (revocations,
+  // account writes, an unknown outcome) is always checked. Until the stream opens every change of the user counts.
+  function mayRevoke(change, ticket) {
+    if (!change) return true;
+    if (change.operation === 'issue') return false;
+    if (change.operation === 'link') {
+      return change.sessionHash === ticket.sessionHash && change.installationId !== ticket.installationId;
+    }
+    return true;
+  }
+
   // After the stream opens, calls `end` if this ticket is no longer authorized or the authority cannot confirm it. It asks
   // every minute, and a check still pending after a minute also ends the stream. Returns `check` and `stop`.
   function watchStream(ticket, end) {
@@ -84,9 +96,10 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     // revalidates the stream against the session authority.
     let changes = 0;
     let stream = null;
-    const unwatch = sessions.watchRevocations(userId => {
+    const unwatch = sessions.watchRevocations((userId, change) => {
       if (userId !== null && userId !== ticket.userId) return;
       changes += 1;
+      if (stream && !mayRevoke(change, ticket)) return;
       void stream?.check();
     });
     res.once("close", () => { unwatch(); stream?.stop(); });

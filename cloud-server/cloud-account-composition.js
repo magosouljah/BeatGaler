@@ -295,7 +295,7 @@ function createAccountComposition({
     // A/C: reads and the DTO before the port confirms the delivery; cookies and DTO only after it (render).
     async prepareSessionDelivery({ req, ticket }) {
       const profile = await accounts.profile({ userId: ticket.userId, sessionHash: ticket.sessionHash });
-      const payload = await entryAccountPayload(profile, resolveUserPlan);
+      const payload = await entryAccountPayload(profile, resolveUserPlan, { deliveryConfigured });
       return (res, result) => {
         if (!result.sessionToken) return { ...payload, linked: true };
         let body;
