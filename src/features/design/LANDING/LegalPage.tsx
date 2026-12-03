@@ -5,7 +5,7 @@ import {SiteFooter} from "./SiteFooter";
 function Privacy() {
   return <>
     <p>This Privacy Policy explains how BeatGaler collects, uses, stores and protects information when you use its web application and associated cloud services.</p>
-    <h2>1. Who we are</h2><p>BeatGaler helps music producers store, organize, play and share their beats. The service operates from Mexico. Contact: <a href="mailto:nose@beatgaler.com">nose@beatgaler.com</a>.</p>
+    <h2>1. Who we are</h2><p>BeatGaler helps music producers store, organize, play and share their beats. The service operates from Mexico. Contact: <a href="mailto:support@beatgaler.com">support@beatgaler.com</a>.</p>
     <h2>2. Information we collect</h2>
     <h3>Account and third-party sign-in</h3><p>Account information may include your username, email and password hash. If you sign in with Google or X, we may receive an authorized account identifier, name, email or username, depending on the provider. We do not receive your Google or X password.</p>
     <h3>Content and cloud services</h3><p>We process uploaded audio, artwork, titles and other beat metadata to store and sync your collection and share content you choose to make public.</p>
@@ -15,15 +15,15 @@ function Privacy() {
     <p>When you use Google sign-in, BeatGaler uses your Google account identifier, verified email and any authorized profile information needed to identify, create or link your BeatGaler account and authenticate you. Account identity information is retained for as long as needed to maintain your account or meet applicable legal and security obligations. You can manage linked sign-in methods in Settings and request deletion by contacting us. Separately, the optional web YouTube publisher uses YouTube API Services where enabled; it is not yet generally available.</p>
     <h3>Data access and use</h3><p>When you connect YouTube, BeatGaler requests a temporary access token and reads the selected channel ID, name and thumbnail URL to identify the publishing destination. When you choose to upload, it sends your generated video, title, description, tags, category, visibility and any selected publication time to YouTube. YouTube returns a video ID used to display a link. These permissions support channel identification and the uploads you initiate, not browsing unrelated YouTube content.</p>
     <h3>Sharing and protection</h3><p>The web publisher sends authorized API requests directly from your browser to Google over HTTPS. The access token, channel details and returned video links are kept in browser memory during the publisher session. Google processes the authorization and uploads. The web publisher does not send its YouTube access token or channel information to BeatGaler's servers for storage. Access is limited to the authorized channel and user-initiated uploads; it does not collect viewing history or generate aggregate audience analytics. BeatGaler does not sell Google user data or use it for advertising, credit decisions, or AI model training.</p>
-    <h3>Retention and deletion</h3><p>The web publisher clears temporary YouTube session data when you close it, when the session expires, or when you disconnect. Disconnect also requests revocation from Google. If revocation fails, you can revoke access in Google account settings. You may also revoke the integration through Google directly. To request access to or deletion of associated data, contact <a href="mailto:nose@beatgaler.com">nose@beatgaler.com</a>. Disconnecting or deleting local data does not delete a video from YouTube; manage uploaded videos in YouTube Studio.</p>
+    <h3>Retention and deletion</h3><p>The web publisher clears temporary YouTube session data when you close it, when the session expires, or when you disconnect. Disconnect also requests revocation from Google. If revocation fails, you can revoke access in Google account settings. You may also revoke the integration through Google directly. To request access to or deletion of associated data, contact <a href="mailto:support@beatgaler.com">support@beatgaler.com</a>. Disconnecting or deleting local data does not delete a video from YouTube; manage uploaded videos in YouTube Studio.</p>
     <p>Google and YouTube access is subject to your authorization. BeatGaler's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
     <p>See the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>. You can revoke access through <a href="https://security.google.com/settings/security/permissions">Google account permissions</a> and request deletion of associated data by contacting us.</p>
     <h2>5. Sharing and storage</h2><p>Information may be processed by service providers to operate hosting, authentication, storage and payments, or disclosed when required by law. User content made public or sent to YouTube at your direction is shared according to that action. We apply reasonable security measures; no system is completely secure.</p>
-    <h2>6. Your rights and deletion</h2><p>You may request access, correction, deletion or objection to processing as permitted by applicable law. Contact <a href="mailto:nose@beatgaler.com">nose@beatgaler.com</a> to exercise these rights or request deletion of your account or stored data.</p>
+    <h2>6. Your rights and deletion</h2><p>You may request access, correction, deletion or objection to processing as permitted by applicable law. Contact <a href="mailto:support@beatgaler.com">support@beatgaler.com</a> to exercise these rights or request deletion of your account or stored data.</p>
     <h2>7. Children</h2><p>BeatGaler is not directed at children under 13 or the applicable minimum age. We do not knowingly collect personal information from children without required authorization.</p>
     <h2>8. International transfers</h2><p>Service providers may process data outside your country of residence.</p>
     <h2>9. Changes</h2><p>We will post updates to this policy here with a revised date.</p>
-    <h2>10. Contact</h2><p><a href="mailto:nose@beatgaler.com">nose@beatgaler.com</a></p>
+    <h2>10. Contact</h2><p><a href="mailto:support@beatgaler.com">support@beatgaler.com</a></p>
   </>;
 }
 function Terms(){
@@ -41,7 +41,7 @@ function Terms(){
     <h2>10. Termination</h2><p>You may stop using the Service and request account deletion. We may suspend or terminate access for violations, abuse or legal requirements.</p>
     <h2>11. Changes</h2><p>Updated Terms will be posted here with a revised date.</p>
     <h2>12. Governing law</h2><p>The laws of Mexico apply, subject to mandatory applicable protections and jurisdiction rules.</p>
-    <h2>13. Contact</h2><p><a href="mailto:nose@beatgaler.com">nose@beatgaler.com</a></p>
+    <h2>13. Contact</h2><p><a href="mailto:support@beatgaler.com">support@beatgaler.com</a></p>
   </>;
 }
 export default function LegalPage({kind}:{kind:"privacy"|"terms"}){

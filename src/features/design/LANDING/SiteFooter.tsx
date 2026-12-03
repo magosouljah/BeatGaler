@@ -4,7 +4,7 @@ export function SiteFooter() {
     <nav aria-label="Legal and support">
       <a href="/privacy">Privacy Policy</a>
       <a href="/terms">Terms of Service</a>
-      <a href="mailto:nose@beatgaler.com">Contact</a>
+      <a href="mailto:support@beatgaler.com">Contact</a>
     </nav>
   </footer>;
 }
