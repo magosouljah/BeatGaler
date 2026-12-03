@@ -163,7 +163,7 @@ async function start(boot) {
   prepareCloudCatalog(catalogServices);
   // T25: INDEX retirado del runtime. PostgreSQL es la única autoridad del catálogo; el arranque ya no fija, recupera ni publica INDEX
   // (los mensajes INDEX históricos permanecen intactos en Telegram, solo como archivo).
-  accessGrants.configure({ pool, authRuntime: cutover.runtime });
+  accessGrants.configure({ pool });
   accessRuntime.configure({ pool });
   if (pool) {
     const billing = await webBillingRuntime.configure({ env: getRuntimeEnv() });

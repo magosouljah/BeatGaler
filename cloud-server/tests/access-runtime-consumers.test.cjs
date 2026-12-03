@@ -197,7 +197,7 @@ async function observeMountedCloud(t) {
       },
     };
     access.configure({ pool });
-    grants.configure({ pool, authRuntime: {} });
+    grants.configure({ pool });
     try {
       const { plan } = await json('GET', '/plans/me', { headers });
       const { user: accountUser } = await json('POST', '/auth/account', { headers, body: {} });
