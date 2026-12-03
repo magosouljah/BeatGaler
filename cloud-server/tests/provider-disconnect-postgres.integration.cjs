@@ -23,13 +23,15 @@ function pausingPool(pool, before) {
       const client = await pool.connect();
       return new Proxy(client, {
         get(target, property) {
-          if (property === 'query') return async (sql, values) => {
-            if (!paused && before.test(sql.trim())) {
+          // The executor sends both strings ('BEGIN', 'COMMIT') and configs ({ text, values, queryMode }).
+          if (property === 'query') return async (...args) => {
+            const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
+            if (!paused && typeof text === 'string' && before.test(text.trim())) {
               paused = true;
               reached.resolve((await target.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
               await open.promise;
             }
-            return client.query(sql, values);
+            return target.query(...args);
           };
           const value = target[property];
           return typeof value === 'function' ? value.bind(target) : value;
@@ -55,7 +57,9 @@ test('X132: HTTP disconnect and session revocation serialize in PostgreSQL', { t
   await applyMigrations(pool);
   const keyring = { key: randomBytes(32), keyVersion: 1 };
   const signupPepper = randomBytes(32).toString('hex');
-  const port = source => createPostgresAccounts({ pool, keyring, signupPepper,
+  // Every unexpected error becomes SESSION_AUTHORITY_UNAVAILABLE plus an alert: none may happen here.
+  const alerts = [];
+  const port = source => createPostgresAccounts({ pool, keyring, signupPepper, alert: event => alerts.push(event),
     transactions: createIdentityTransactions({ pool: source }), commandOptions: { lockTimeoutMs: 3000 } });
   const authority = port(pool);
   async function seed(id) {
@@ -102,7 +106,7 @@ test('X132: HTTP disconnect and session revocation serialize in PostgreSQL', { t
   let revoking;
   try {
     const disconnectPid = await Promise.race([committing.reached,
-      firstRequest.response.then(response => assert.fail(`Terminó antes de COMMIT: ${JSON.stringify(response.body)}`))]);
+      firstRequest.response.then(response => assert.fail(`Terminó antes de COMMIT: ${JSON.stringify({ body: response.body, alerts })}`))]);
     revoking = port(waiting).sessions.revoke({ actor: first.actor, target: first.actor.sessionHash });
     const revokePid = await waiting.reached;
     waiting.release();
@@ -112,6 +116,7 @@ test('X132: HTTP disconnect and session revocation serialize in PostgreSQL', { t
     committing.release();
     await Promise.allSettled([firstRequest.response, revoking]);
   }
+  assert.deepEqual(alerts, []);
   assert.equal((await firstRequest.response).status, 200);
   assert.equal(await revoking, 1);
   const after = await state(first.actor.userId);
@@ -128,7 +133,7 @@ test('X132: HTTP disconnect and session revocation serialize in PostgreSQL', { t
     const revokePid = await closing.reached;
     secondRequest = await disconnectOn(waitingDisconnect, second);
     const disconnectPid = await Promise.race([waitingDisconnect.reached,
-      secondRequest.response.then(response => assert.fail(`No llegó al bloqueo: ${JSON.stringify(response.body)}`))]);
+      secondRequest.response.then(response => assert.fail(`No llegó al bloqueo: ${JSON.stringify({ body: response.body, alerts })}`))]);
     waitingDisconnect.release();
     await waitUntilBlocked(pool, disconnectPid, revokePid);
   } finally {
@@ -139,4 +144,5 @@ test('X132: HTTP disconnect and session revocation serialize in PostgreSQL', { t
   assert.equal(await closingSecond, 1);
   assert.equal((await secondRequest.response).status, 401);
   assert.deepEqual(await state(second.actor.userId), before);
+  assert.deepEqual(alerts, []);
 });
