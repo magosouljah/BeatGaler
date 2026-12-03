@@ -103,6 +103,8 @@ export default function SettingsPanel(props: Props) {
   const [accountBusy, setAccountBusy] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  // Loading the account is not a form: its failure must not replace, nor its success clear, a form's result.
+  const [accountLoadError, setAccountLoadError] = useState<string | null>(null);
   // The account form whose result is shown next to it (null: the general status at the bottom of the page).
   const [accountStatusForm, setAccountStatusForm] = useState<AccountForm | null>(null);
   const [planCatalog, setPlanCatalog] = useState<BeatGalerPlanDefinition[]>([]);
@@ -143,8 +145,8 @@ export default function SettingsPanel(props: Props) {
   ];
 
   const refreshAccount = async () => {
-    try { const value = await getBeatGalerAccountInfo(); setAccount(value); setAccountError(null); }
-    catch (e: any) { setAccountError(String(e?.message || e)); setAccountStatusForm(null); }
+    try { const value = await getBeatGalerAccountInfo(); setAccount(value); setAccountLoadError(null); }
+    catch (e: any) { setAccountLoadError(String(e?.message || e)); }
   };
 
   const refreshPlan = async () => {
@@ -579,11 +581,11 @@ export default function SettingsPanel(props: Props) {
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Multi-factor authentication</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, lineHeight: 1.5 }}>Use a 6-digit code from an authenticator app when signing in with your BeatGaler password.</div>{!account?.mfa_enabled && !mfaSecret && <button disabled={accountBusy} onClick={() => void beginMfa()} style={{ ...buttonStyle, marginTop: 12 }}>Enable MFA</button>}{mfaSecret && <div style={{ marginTop: 14, padding: 14, borderRadius: 9, background: "#181818", border: "1px solid #242424" }}><div style={{ color: "#aaa", fontSize: 11 }}>Add this secret to your authenticator app:</div><div style={{ marginTop: 8, padding: 9, borderRadius: 6, background: "#0d0d0d", color: "#eee", fontFamily: "monospace", wordBreak: "break-all", userSelect: "text" }}>{mfaSecret}</div><input inputMode="numeric" maxLength={6} placeholder="6-digit code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={{ ...fieldStyle, marginTop: 9 }}/><button disabled={accountBusy} onClick={() => void confirmMfa()} style={{ ...buttonStyle, marginTop: 9 }}>Confirm and enable</button></div>}{recoveryCodes && <MfaRecoveryCodes codes={recoveryCodes} buttonStyle={buttonStyle} onDone={() => setRecoveryCodes(null)}/>}{account?.mfa_enabled && !recoveryCodes && <div style={{ marginTop: 12 }}><div style={{ color: "#7b9b7b", fontSize: 11 }}>MFA is enabled.</div>{!showDisableMfaConfirm ? <button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(true); }} style={{ ...buttonStyle, marginTop: 10, color: "#c98787" }}>Disable MFA</button> : <div style={{ marginTop: 10, padding: 12, border: "1px solid #2a2222", background: "#151111", borderRadius: 8 }}><div style={{ color: "#777", fontSize: 10, lineHeight: 1.45, marginBottom: 8 }}>Confirm disabling MFA with one current authenticator code.</div><input autoFocus inputMode="numeric" maxLength={6} placeholder="6-digit authenticator code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={fieldStyle}/><div style={{ display: "flex", gap: 8, marginTop: 8 }}><button disabled={accountBusy} onClick={() => void turnOffMfa()} style={{ ...buttonStyle, color: "#c98787" }}>Confirm disable</button><button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(false); }} style={buttonStyle}>Cancel</button></div></div>}</div>}{formStatus("mfa")}</>)}
 
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Current access</div>
-            {account?.plan ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{account.plan.label}</div>{planStatus(account.plan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}{accountError && accountStatusForm === null && <div style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>Could not refresh account access. Showing the last known state.</div>}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>Account access unavailable.</div>}
+            {account?.plan ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{account.plan.label}</div>{planStatus(account.plan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}{accountLoadError && <div style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>Could not refresh account access. Showing the last known state.</div>}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>Account access unavailable.</div>}
             <button onClick={() => setActive("plan")} style={{ ...buttonStyle, marginTop: 12 }}>View plans</button>
           </>)}
 
-          {accountStatusForm === null && accountMessage && <div style={{ marginBottom: 14, color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}{accountStatusForm === null && accountError && <div style={{ marginBottom: 14, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(accountError)}</div>}
+          {accountStatusForm === null && accountMessage && <div style={{ marginBottom: 14, color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}{[accountStatusForm === null ? accountError : null, accountLoadError].filter((text, index, all): text is string => !!text && all.indexOf(text) === index).map(text => <div key={text} style={{ marginBottom: 14, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(text)}</div>)}
           <button disabled={accountBusy} onClick={() => void onDisconnectTelegram()} style={{ ...buttonStyle, width: "100%", color: "#c98787" }}>Sign out of BeatGaler</button>
         </>}
 

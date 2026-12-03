@@ -326,4 +326,14 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     inForm("password", "Enter your current password.");
     expect(calls("/auth/password/change")).toHaveLength(0);
   });
+  it("no borra el mensaje de un formulario cuando la cuenta termina de cargar después", async () => {
+    const loaded = Promise.withResolvers<Response>();
+    routes["/auth/account"] = () => loaded.promise;
+    await mount();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Connect with X"]')!.click());
+    expect(host.querySelector('[data-account-status="x"]')?.textContent).toContain("Add a usable sign-in method");
+    await act(async () => { loaded.resolve(reply({ user: account })); await loaded.promise; });
+    expect(host.querySelector('[data-account-status="x"]')?.textContent).toContain("Add a usable sign-in method");
+    expect(calls("/auth/oauth/start")).toHaveLength(0);
+  });
 });
