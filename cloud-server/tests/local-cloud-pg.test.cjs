@@ -28,6 +28,7 @@ function fixture(t, { denyWrites = false, gated = false } = {}) {
   fs.mkdirSync(state);
   const log = path.join(tmp, 'db-writes');
   const startupGate = path.join(tmp, 'start');
+  const pepperLog = path.join(tmp, 'signup-pepper');
 
   fs.writeFileSync(path.join(pg, 'index.js'), `
     const fs = require('node:fs');
@@ -95,6 +96,8 @@ function fixture(t, { denyWrites = false, gated = false } = {}) {
     assert.equal(env.BEATGALER_DIRECT_TRANSPORT, 'false');
     assert.equal(env.AWS_EC2_METADATA_DISABLED, 'true');
     assert.equal(env.BEATGALER_STATE_DIR, process.cwd());
+    assert.match(env.BEATGALER_SIGNUP_PEPPER, /^[a-f0-9]{64}$/);
+    fs.writeFileSync(${JSON.stringify(pepperLog)}, env.BEATGALER_SIGNUP_PEPPER);
     console.log(env.DATABASE_URL);
     console.error(env.BEATGALER_SECRET_ENVELOPE_KEY_B64);
     (async () => {
@@ -123,7 +126,7 @@ function fixture(t, { denyWrites = false, gated = false } = {}) {
   };
   const args = extra => ['-e', `require(${JSON.stringify(launcher)}).main(process.argv.slice(1), { root: ${JSON.stringify(root)} });`,
     '--', '--state-parent', state, ...extra];
-  return { root, state, log, env, args, startupGate };
+  return { root, state, log, env, args, startupGate, pepperLog };
 }
 
 async function refused(t, { url, env, stateParent, message, extra = [] }) {
@@ -218,11 +221,12 @@ function launch(t, args, env, stdin = 'pipe') {
   };
 }
 
-function start(t, { keep = false, ipv6 = false, port = 0, gated = false } = {}) {
+function start(t, { keep = false, ipv6 = false, port = 0, gated = false, env: extraEnv = {} } = {}) {
   const f = fixture(t, { gated });
   const env = {
     ...f.env, UNRELATED_PARENT_SETTING: 'discard-me', BEATGALER_PUBLIC_REGISTRATION: '1',
     ...(ipv6 && { BEATGALER_CLOUD_TEST_ADMIN_URL: `postgres://lab:${password}@[::1]:55432/postgres` }),
+    ...extraEnv,
   };
   const run = launch(t, f.args(['--port', String(port), ...(keep ? ['--keep'] : [])]), env);
   return { ...f, ...run };
@@ -331,6 +335,22 @@ test('--keep conserva una segunda base aleatoria; acepta PostgreSQL IPv6', { tim
     databases.push(await checkCleanup(run, { keep: true }));
   }
   assert.notEqual(...databases);
+});
+
+test('pepper de alta efímero: 32 bytes, distinto por ejecución y nunca el heredado', { timeout: 15_000 }, async t => {
+  const peppers = [];
+  for (let i = 0; i < 2; i++) {
+    const run = start(t, { env: { BEATGALER_SIGNUP_PEPPER: 'inherited-pepper' } });
+    await run.ready();
+    run.child.stdin.end();
+    const { stdout, stderr } = await run.result();
+    await checkCleanup(run);
+    const [pepper] = await dbWrites(run.pepperLog);
+    assert.match(pepper, /^[a-f0-9]{64}$/);
+    assert.ok(!stdout.includes(pepper) && !stderr.includes(pepper), 'el pepper no se imprime');
+    peppers.push(pepper);
+  }
+  assert.notEqual(...peppers);
 });
 
 test('puerto HTTP ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
