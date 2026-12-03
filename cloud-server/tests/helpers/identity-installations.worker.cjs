@@ -137,10 +137,18 @@ globalThis.fetch = async (input, init) => {
 // Los COMMIT que crean o borran una sesión, los que guardan un proveedor y los de cada comando del vault. La prueba puede
 // perder el acuse, con el COMMIT aplicado o sin enviarlo.
 const rejected = code => Object.assign(new DatabaseError('fixture: rejected', 10, 'error'), { severity: 'ERROR', code });
+const VAULT_READ = /^SELECT v\.telegram_chat_id[^]* FROM vaults AS v WHERE/;
 const { query } = Client.prototype;
 Client.prototype.query = function barrierQuery(input, ...rest) {
   const text = String(typeof input === 'string' ? input : input?.text ?? '');
   const values = input?.values ?? rest[0];
+  // Lo último que hace quien busca su vault en PostgreSQL antes de decidir si se une a una creación en curso. La lectura
+  // sale fuera de transacción por deadlineQuery (identity-transaction.js): pool.connect y la consulta en ese cliente, no
+  // pool.query; por eso se observa aquí. La pausa cuenta dentro del plazo de 5 s de esa lectura y retiene su cliente.
+  if (VAULT_READ.test(text)) return query.call(this, input, ...rest).then(async value => {
+    await barrier(`vault-read:${values[0]}`);
+    return value;
+  });
   if (text.startsWith('BEGIN')) this.watchedChange = null;
   if (text.startsWith('INSERT INTO auth_sessions')) this.watchedChange = 'issue';
   if (/^DELETE FROM auth_sessions WHERE (?:user_id|session_key_hash) =/.test(text)) this.watchedChange = 'logout';
@@ -168,13 +176,6 @@ const { connect } = Pool.prototype;
 Pool.prototype.connect = function trackedConnect(...args) {
   pools.add(this);
   return connect.apply(this, args);
-};
-// Lo último que hace quien busca su vault en PostgreSQL antes de decidir si se une a una creación en curso.
-const poolQuery = Pool.prototype.query;
-Pool.prototype.query = function observedQuery(...args) {
-  const result = poolQuery.apply(this, args);
-  if (!/^SELECT v\.telegram_chat_id[^]* FROM vaults AS v WHERE/.test(String(args[0]))) return result;
-  return result.then(async value => { await barrier(`vault-read:${args[1][0]}`); return value; });
 };
 let abandoned = 0;
 diagnostics.subscribe('http.server.request.start', ({ response }) => {
