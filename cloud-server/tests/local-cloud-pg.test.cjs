@@ -345,7 +345,7 @@ test('pepper de alta efímero: 32 bytes, distinto por ejecución y nunca el here
     run.child.stdin.end();
     const { stdout, stderr } = await run.result();
     await checkCleanup(run);
-    const pepper = fs.readFileSync(run.pepperLog, 'utf8');
+    const [pepper] = await dbWrites(run.pepperLog);
     assert.match(pepper, /^[a-f0-9]{64}$/);
     assert.ok(!stdout.includes(pepper) && !stderr.includes(pepper), 'el pepper no se imprime');
     peppers.push(pepper);
