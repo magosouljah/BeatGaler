@@ -14,7 +14,7 @@ const { createDurableRateLimitStore, opaque } = require('./auth-durable-abuse-co
 const MAX_CODE_FAILURES_PER_EMAIL = 25;
 const CODE_FAILURE_WINDOW_MS = 60 * 60_000;
 
-const ACTIVE_PENDING_STATES = new Set(['NEW','DELIVERY_PENDING','CODE_SENT','VERIFIED','ACTIVATING','PROVISIONING','RETRYABLE']);
+const { ACTIVE_PENDING_STATES } = require('./identity-primitives');
 const FINAL_PENDING_STATES = new Set(['ACTIVE','EXPIRED','CANCELLED']);
 
 function normalizeBase(value) {
@@ -50,9 +50,7 @@ function requirePepper(env = requiredEnv()) {
   return pepper;
 }
 
-function digest(pepper, kind, value) {
-  return crypto.createHmac('sha256', pepper).update(`${kind}\0${String(value || '')}`).digest('hex');
-}
+const { digest } = require('./identity-primitives');
 
 function safeEqualHex(left, right) {
   try {

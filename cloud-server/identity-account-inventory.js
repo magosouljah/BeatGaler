@@ -1,7 +1,7 @@
 'use strict';
 
 const { isDeepStrictEqual } = require('node:util');
-const { stableUserId } = require('./signup-activation-coordinator');
+const { stableUserId } = require('./identity-primitives');
 const { sha256String } = require('./auth-helpers');
 
 function ownsProvisional(user, signupId) {

@@ -12,11 +12,7 @@ function coded(message, code, extras = {}) {
   return Object.assign(new Error(message), { code, ...extras });
 }
 
-function stableUserId(signupId) {
-  const value = String(signupId || '').trim();
-  if (!value) throw coded('Signup id is required.', 'SIGNUP_ID_REQUIRED');
-  return `usr_${crypto.createHash('sha256').update(`signup\0${value}`).digest('hex').slice(0, 24)}`;
-}
+const { stableUserId } = require('./identity-primitives');
 
 function normalizeUsernameBase(value) {
   const base = String(value || '').trim().toLowerCase().replace(/[^a-z0-9._]/g, '').slice(0, 20);

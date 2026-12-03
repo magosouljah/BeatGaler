@@ -3,10 +3,7 @@
 const crypto = require('crypto');
 const SECRET_KEY_VERSION_COLUMN = ['secret', 'key', 'version'].join('_');
 
-function deterministicId(prefix, ...parts) {
-  const digest = crypto.createHash('sha256').update(parts.map(value => String(value ?? '')).join('\0')).digest('hex').slice(0, 24);
-  return `${prefix}_${digest}`;
-}
+const { deterministicId } = require('./identity-primitives');
 
 function msToDate(value) {
   const n = Number(value || 0);

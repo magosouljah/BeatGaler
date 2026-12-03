@@ -1,9 +1,6 @@
 'use strict';
 
-function retryDelay(attempt) {
-  const power = Math.max(0, Math.min(6, Number(attempt || 1) - 1));
-  return Math.min(60 * 60 * 1000, 60_000 * (2 ** power));
-}
+const { retryDelay } = require('./identity-primitives');
 
 function createAuthDeliveryWorker({
   service,
