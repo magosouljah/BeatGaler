@@ -159,7 +159,9 @@ test('H4/X133: solo el navegador iniciador completa y recoge el OAuth', { timeou
     const flow = await startOAuth(cloud, 'e5-h4-victim', 'e5-h4-installation');
     assert.equal((await flow.callback({ foreignBrowser: true })).status, 400);
     assert.equal((await flow.callback()).status, 200, 'la petición ajena no consume la vuelta');
-    assert.equal((await flow.poll({ foreignBrowser: true })).status, 400);
+    // B: sin la cookie del flujo el poll responde `pending` (no consume ni entrega nada); solo el iniciador lo recoge.
+    const foreign = await flow.poll({ foreignBrowser: true });
+    assert.deepEqual([foreign.status, JSON.parse(foreign.text), foreign.cookies], [200, { ok: true, pending: true }, []]);
     assert.match(json(await flow.poll()).token, /^[A-Za-z0-9_-]{43}$/);
   });
 });
