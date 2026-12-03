@@ -25,7 +25,8 @@ const { createSessionAuthority, requestSession } = require('./session-authority'
 const { createSessionSecurityRuntime, clearBrowserCookies, isWebClient, parseCookies, requestHost: sessionRequestHost,
   SESSION_COOKIE, CSRF_COOKIE } =
   require('./session-security');
-const { createDurableAuthAbuseControls } = require('./auth-durable-abuse-controls');
+const { createDurableAuthAbuseControls, withTargetConcurrency } = require('./auth-durable-abuse-controls');
+const { deadlineQuery } = require('./identity-transaction');
 const { createAuthAbuseControls } = require('./auth-abuse-controls');
 const { createPublicDeliveryWindow } = require('./identity-account-delivery');
 const { entryAccountPayload } = require('./access-consumer-handlers');
@@ -199,7 +200,9 @@ function createAccountComposition({
   const sessions = createSessionAuthority(port);
   const accounts = sessions.accounts;
   const security = createSessionSecurityRuntime({ sessions });
-  const durable = createDurableAuthAbuseControls({ pool, env, ...(durableStore ? { store: durableStore } : {}) });
+  // R1: the quota statements have the executor's deadline, and one target holds at most a few pool clients at once.
+  const durable = withTargetConcurrency(createDurableAuthAbuseControls({ pool: pool && { query: deadlineQuery(pool) }, env,
+    ...(durableStore ? { store: durableStore } : {}) }));
   const memory = createAuthAbuseControls({ env });
   const deliveryConfigured = typeof sesNotifier === 'function';
   const deliveryWindow = createPublicDeliveryWindow({ now: () => performance.now(), delay, deliveryConfigured, alert,

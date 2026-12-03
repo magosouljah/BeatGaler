@@ -8,7 +8,7 @@
 // Losing the lock calls `close(reason)`: P5 is emptied synchronously, every new read or transaction of the authority is
 // refused (SESSION_AUTHORITY_UNAVAILABLE through the port translation) and nothing reconnects in place.
 
-const { createIdentityTransactions } = require('./identity-transaction');
+const { createIdentityTransactions, deadlineQuery } = require('./identity-transaction');
 const { createOAuthStart, createPostgresAccounts, readFlowEvidence } = require('./identity-accounts');
 const { createOAuthFlows } = require('./oauth-flows');
 const { createIdentityInstallations } = require('./identity-installations');
@@ -51,12 +51,14 @@ function assertCompletePort(port) {
   return port;
 }
 
-// The pool every account read and transaction uses: once closed, it refuses before asking PostgreSQL.
+// The pool every account read and transaction uses: once closed, it refuses before asking PostgreSQL. A read outside a
+// transaction has the executor's deadline (deadlineQuery): a hung connection fails it and loses its client.
 function gatedPool(pool, isOpen) {
   const closed = () => Object.assign(new Error('IDENTITY_AUTHORITY_CLOSED'), { code: 'IDENTITY_AUTHORITY_CLOSED' });
+  const bounded = deadlineQuery(pool);
   return Object.freeze({
     connect: () => (isOpen() ? pool.connect() : Promise.reject(closed())),
-    query: (...args) => (isOpen() ? pool.query(...args) : Promise.reject(closed())),
+    query: (...args) => (isOpen() ? bounded(...args) : Promise.reject(closed())),
   });
 }
 

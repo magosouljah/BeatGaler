@@ -100,7 +100,9 @@ function targetIdentity(req, runtime) {
     if (info?.userId) return `user:${info.userId}`;
   } catch {}
   const body = req.accountInput ?? req.body ?? {};
-  const values = [body.email, body.identifier, body.username, body.beatgalerUserId, body.flowId, body.provider];
+  // The routers publish the installation as `installationId`. `provider` is never a target: every anonymous OAuth start
+  // shares it, so 20 starts in ten minutes would close Google or X sign-in to everyone (corte-accounts-load, 3).
+  const values = [body.email, body.identifier, body.username, body.beatgalerUserId, body.installationId, body.flowId];
   const value = values.map(normalized).find(Boolean);
   // X139: a field that is not text, when none is, shares one key: its attempts count there and by IP.
   if (!value && values.some(item => item != null && item !== '' && typeof item !== 'string')) return 'invalid-input';
@@ -233,6 +235,66 @@ function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEn
     store, routePolicy: route => routePolicy(route, env) };
 }
 
+// R1 (X80-C corte): at most `max` requests of one target (the key of its quota: account, email or signup) go past this
+// stage at once; the others wait here, in memory and without a PostgreSQL client, up to `queueMs` and then get 503.
+// One account whose rows are locked or whose connections hang then holds at most `max` clients of the pool, and the
+// rest of the accounts keep theirs (corte-accounts-load.integration.cjs, 2a-2c).
+function withTargetConcurrency(controls, { runtime = null, max = 3, queueMs = 2000, queueMax = 64 } = {}) {
+  const lanes = new Map();
+  function busy(res) {
+    res.setHeader?.('Retry-After', '1');
+    return res.status(503).json({ error: 'This account is busy. Please retry.', code: 'ACCOUNT_BUSY' });
+  }
+  function leave(key, lane) {
+    const waiter = lane.waiting.shift();
+    if (waiter) return waiter.admit();
+    lane.active -= 1;
+    if (lane.active === 0 && lanes.get(key) === lane) lanes.delete(key);
+  }
+  function target(path, req, res, next) {
+    const key = routeTarget(String(path || ''), req, runtime);
+    if (!key) return controls.target(path, req, res, next);
+    let lane = lanes.get(key);
+    if (!lane) lanes.set(key, lane = { active: 0, waiting: [] });
+    const enter = () => {
+      let left = false;
+      const release = () => {
+        if (left) return;
+        left = true;
+        leave(key, lane);
+      };
+      res.once('finish', release);
+      res.once('close', release);
+      return controls.target(path, req, res, next);
+    };
+    if (lane.active < max) {
+      lane.active += 1;
+      return enter();
+    }
+    if (lane.waiting.length >= queueMax) return busy(res);
+    const waiter = {};
+    const drop = () => {
+      const index = lane.waiting.indexOf(waiter);
+      if (index < 0) return false;
+      lane.waiting.splice(index, 1);
+      clearTimeout(waiter.timer);
+      return true;
+    };
+    waiter.timer = setTimeout(() => { if (drop()) busy(res); }, queueMs);
+    // The slot passes from the request that left to this one: `active` does not change.
+    waiter.admit = () => {
+      clearTimeout(waiter.timer);
+      void Promise.resolve(enter()).catch(error => next(error));
+    };
+    res.once('close', drop);
+    lane.waiting.push(waiter);
+    return undefined;
+  }
+  return Object.freeze({ ...controls, target,
+    middlewareFor: (path, req, res, next) => controls.ip(path, req, res, () => target(path, req, res, next)),
+    inFlight: key => lanes.get(key)?.active ?? 0 });
+}
+
 function installDurableAuthAbuseControls(ctx, options = {}) {
   if (!ctx?.entries || ctx.entries.durableAuthAbuse || !options.pool) return null;
   ctx.entries.durableAuthAbuse = {};
@@ -269,4 +331,5 @@ module.exports = {
   createDurableAuthAbuseControls,
   installDurableAuthAbuseControls,
   wrapDurableAuthAbusePost,
+  withTargetConcurrency,
 };

@@ -12,6 +12,12 @@ const { createPortAlerts } = require('../identity-port-alerts');
 const EPOCH = 'a'.repeat(32);
 const HASH = 'b'.repeat(64);
 
+// pg's Pool.query is connect + client.query + release: the reads of the authority take that path (deadlineQuery).
+function readsThroughClient(pool) {
+  pool.connect = async () => ({ query: (...args) => pool.query(...args), release() {} });
+  return pool;
+}
+
 function countingPool() {
   const pool = { connects: 0, queries: 0 };
   pool.connect = async () => {
@@ -74,7 +80,8 @@ test('al cerrar (cerrojo perdido) vacía P5 de forma síncrona y ninguna lectura
   // Abierta: la lectura sí pregunta a PostgreSQL (y falla aquí porque el doble no tiene base).
   await assert.rejects(authority.port.resolve(HASH), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
   const before = { queries: pool.queries, connects: pool.connects };
-  assert.equal(before.queries, 1);
+  // A read outside a transaction takes its own client with a deadline (identity-transaction deadlineQuery).
+  assert.equal(before.queries + before.connects, 1);
 
   authority.close('CLOUD_AUTHORITY_LOCK_LOST');
   assert.equal(cleared, 1, 'P5 se vacía en la misma llamada, sin await');
@@ -145,6 +152,7 @@ test('el puerto compuesto envía sus alertas por el limitador (una por causa y v
     pool.queries += 1;
     throw Object.assign(new Error('fixture'), { code: '08006' });
   };
+  readsThroughClient(pool);
   const { authority } = compose({ pool, alert: limited.alert });
   for (let i = 0; i < 5; i += 1) await assert.rejects(authority.port.resolve(HASH), { code: 'SESSION_AUTHORITY_UNAVAILABLE' });
   assert.equal(pool.queries, 5);
@@ -166,6 +174,7 @@ test('el motor P5 compuesto exige la cookie del flujo: sin ella no reclama el st
     if (/pg_current_snapshot|snapshot/i.test(String(sql))) return { rows: [{ snapshot: '10:10:', valid: true, epoch: EPOCH }] };
     return { rows: [{ valid: true }] };
   };
+  readsThroughClient(pool);
   const { authority } = compose({ pool, proveH4: undefined });
   const started = await authority.oauthFlows.start({ purpose: 'login', provider: 'google', installationId: 'install-a' });
   assert.equal(authority.oauthFlows.claimCallback({ state: started.state, provider: 'google', proof: 'other' }), null);

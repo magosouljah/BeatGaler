@@ -83,6 +83,39 @@ async function acquire(pool, budget) {
   }
 }
 
+// R1 (X80-C corte): a statement outside any transaction under the executor's rule. One deadline includes acquiring the
+// client; past it the client is destroyed, never returned with its statement pending. Without it a hung connection keeps
+// the request and its pool client forever (the load test measured it: corte-accounts-load.integration.cjs, 2c).
+function deadlineQuery(pool, timeoutMs = 5000) {
+  return (...args) => withDeadline(timeoutMs, async budget => {
+    // As pool.query, a failure to connect reaches the caller as it is (its sqlState decides the answer and the alert);
+    // only the deadline becomes IDENTITY_TX_TIMEOUT. A client that arrives after the deadline goes back unused.
+    let abandoned = false;
+    let client;
+    try {
+      client = await budget.wait(Promise.resolve(pool.connect()).then(acquired => {
+        if (abandoned) acquired.release();
+        return acquired;
+      }));
+    } catch (error) {
+      abandoned = true;
+      throw error;
+    }
+    let failed;
+    try {
+      const running = Promise.resolve(client.query(...args));
+      running.catch(() => {});
+      return await budget.wait(running);
+    } catch (error) {
+      failed = error;
+      throw error;
+    } finally {
+      // As pg's own pool.query: an error, the deadline included, destroys the client.
+      client.release(failed);
+    }
+  });
+}
+
 async function useTransaction(pool, budget, timeouts, commandId, work, witness) {
   const client = await acquire(pool, budget);
   let dirty = false;
@@ -247,4 +280,4 @@ function createIdentityTransactions({ pool }) {
   };
 }
 
-module.exports = { createIdentityTransactions, requireRowCount, userWitness };
+module.exports = { createIdentityTransactions, deadlineQuery, requireRowCount, userWitness };
