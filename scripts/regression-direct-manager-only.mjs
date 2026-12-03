@@ -145,7 +145,16 @@ if (!ts.isReturnStatement(existing.thenStatement.statements?.at(-1))) fail('Exis
 const candidate = one(nodes(assign, node => ts.isVariableDeclaration(node) && node.name.getText() === 'candidateResult'), 'persistent candidate query');
 before(existing, candidate, 'Existing ownership must win before candidate selection.');
 const assignText = querySql(assign, 'client');
-for (const sql of ['pg_advisory_xact_lock', 'FOR UPDATE', 'v.transport_bot_id=tb.id', 'tb.quarantined=false AND tb.rotation_pending=false', 'ORDER BY COUNT(v.id) ASC,tb.id ASC', "transport_membership_state='pending'"]) {
+// E5 §3.2: both first-assignment takes are the two-integer key (3, 0) through lockAssignment(client), each one checked.
+for (const name of ['assignIfMissing', 'syncTransportBots']) {
+  const take = requireCall(block(assignmentStore, name), 'lockAssignment');
+  if (compact(take.arguments[0]) !== 'client') fail(`${name} must take the (3, 0) assignment lock on its transaction client.`);
+}
+if (!/const ASSIGNMENT_LOCK = Object\.freeze\(\[3, 0\]\);/.test(read('cloud-server', 'identity-admission.js'))) {
+  fail('The Direct assignment lock must stay the two-integer key (3, 0).');
+}
+if (/pg_advisory_xact_lock\(hashtext/.test(assignText)) fail('The Direct assignment lock must not return to a bigint key.');
+for (const sql of ['FOR UPDATE', 'v.transport_bot_id=tb.id', 'tb.quarantined=false AND tb.rotation_pending=false', 'ORDER BY COUNT(v.id) ASC,tb.id ASC', "transport_membership_state='pending'"]) {
   if (!assignText.includes(sql)) fail(`Persistent assignment lost ${sql}.`);
 }
 if (/direct_leases|leasesForBot|leaseNextBot|state\.queue/.test(assignText)) fail('Ephemeral sessions/FIFO must not decide PostgreSQL ownership.');

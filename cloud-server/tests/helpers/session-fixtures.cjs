@@ -224,7 +224,8 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
     const vault = current(vaults, staged.vaults, userId);
     const attempt = current(attempts, staged.attempts, userId);
     const one = row => ({ rows: row ? [row] : [], rowCount: row ? 1 : 0 });
-    if (text.includes('pg_advisory_xact_lock') && text.includes('vault-creation-capacity')) {
+    // E5 §3.2: the capacity is the two-integer key (2, 0).
+    if (text === 'SELECT pg_advisory_xact_lock($1::integer, $2::integer)' && values[0] === 2 && values[1] === 0) {
       await before.begin?.();
       return one({});
     }

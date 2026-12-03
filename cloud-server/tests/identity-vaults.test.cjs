@@ -78,7 +78,9 @@ function poolDouble(options = {}) {
             step = 'live';
             result = options.tombstone ? rows() : rows({});
           } else if (text.includes('pg_advisory_xact_lock')) {
-            step = 'capacity';
+            // E5 §3.2: only the two-integer key (2, 0) is the capacity; any other take is a different step.
+            const twoKey = text === 'SELECT pg_advisory_xact_lock($1::integer, $2::integer)';
+            step = twoKey && JSON.stringify(values) === '[2,0]' ? 'capacity' : `other-lock:${JSON.stringify(values ?? [])}`;
             result = rows({});
           } else if (text.includes(' AS occupied')) {
             step = 'begin-state';

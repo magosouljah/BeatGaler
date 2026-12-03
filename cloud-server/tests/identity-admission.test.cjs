@@ -129,7 +129,7 @@ test('an account admission with a stale generation fails, and begin then creates
   await assert.rejects(vaults.begin({ userId: 'u1', attemptId: ACTIVATION, limit: 10,
     admission: { kind: 'account', proof: { generation: '3' } } }), { code: 'IDENTITY_PROOF_INVALID' });
   assert.equal(vaultDb.saw(/INSERT INTO vault_creations/), false);
-  assert.equal(vaultDb.saw(/vault-creation-capacity/), false, 'the admission precedes the capacity lock');
+  assert.equal(vaultDb.saw(/pg_advisory_xact_lock/), false, 'the admission precedes the capacity lock');
 });
 
 test('an account admission by session reads the live session; with an epoch it also checks the guard', async () => {
