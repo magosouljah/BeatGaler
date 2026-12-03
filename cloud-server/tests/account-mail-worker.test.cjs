@@ -6,6 +6,7 @@ const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { startAccountMailWorker } = require('../account-mail-worker');
 const { createDeliveryProcessor } = require('../identity-account-delivery');
+const { digest } = require('../pending-signup-runtime');
 const { createDeliveryDouble } = require('./helpers/identity-delivery-double.cjs');
 
 function fixture() {
@@ -32,7 +33,7 @@ function fixture() {
     db, accounts, completions, secret, count: () => [sweeps, setups],
     run: deps => startAccountMailWorker({ accounts, intervalMs: 2, now: () => at,
       clearExpiredSetups() { setups += 1; }, ...deps }),
-    advance: ms => { at += ms; }, row: () => db.snapshot()[0],
+    advance: ms => { at += ms; }, time: () => at, row: () => db.snapshot()[0],
   };
 }
 
@@ -114,4 +115,47 @@ test('H10: a late worker cannot complete a newer worker claim', async t => {
   assert.equal(f.row().state, 'SENDING');
   assert.equal(await f.accounts.completeDelivery(current, { ok: true }), true);
   assert.equal(f.row().state, 'SENT');
+});
+
+test('H10: an ACTIVE signup never sends a stale verification or returns to CODE_SENT', async t => {
+  const signupPepper = 'fixture-pepper';
+  const secret = { email: 'signup@example.test', manual_code: '123456', link_token: 'fixture-link' };
+  const current = { signupId: 'test-signup', status: 'ACTIVE', email: secret.email,
+    expiresAt: new Date(60_000), challengeExpiresAt: new Date(60_000), deleted: false,
+    linkHash: digest(signupPepper, 'link', secret.link_token), codeHash: digest(signupPepper, 'code', secret.manual_code) };
+  const db = createDeliveryDouble([{ id: 'stale-mail', signupId: current.signupId, kind: 'signup_verification',
+    state: 'PENDING', attempts: 0, secret }], {
+    readCurrent: () => current,
+    markSignupSent: () => { current.status = 'CODE_SENT'; },
+  });
+  const processor = createDeliveryProcessor({ store: db.store, decrypt: async input => input,
+    signupPepper, createClaimId: randomUUID, alert: assert.fail });
+  const sent = [];
+  const worker = startAccountMailWorker({
+    accounts: { claimDelivery: processor.claim, completeDelivery: processor.complete, cleanup() {} },
+    send: message => sent.push(message), clearExpiredSetups() {}, intervalMs: 2,
+  });
+  t.after(worker.stop);
+  await until(() => ['CANCELLED', 'SENT'].includes(db.snapshot()[0].state));
+  await worker.stop();
+  assert.deepEqual(sent, [], 'a signup already activated cannot send its old challenge');
+  assert.equal(db.snapshot()[0].state, 'CANCELLED');
+  assert.equal(current.status, 'ACTIVE');
+});
+
+test('worker sweeps its setup cache and token port every 60000 ms even without SES', async t => {
+  const f = fixture();
+  let ticks = 0;
+  const worker = f.run({ send: null, now: () => { ticks += 1; return f.time(); } });
+  t.after(worker.stop);
+  await until(() => ticks >= 4);
+  assert.deepEqual(f.count(), [1, 1]);
+  f.advance(59_999);
+  const prior = ticks;
+  await until(() => ticks > prior + 1);
+  assert.deepEqual(f.count(), [1, 1]);
+  f.advance(1);
+  await until(() => f.count()[0] === 2);
+  await worker.stop();
+  assert.deepEqual(f.count(), [2, 2]);
 });

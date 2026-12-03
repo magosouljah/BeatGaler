@@ -3,12 +3,14 @@
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
 const { sha256String } = require('../auth-helpers');
 const { applyMigrations } = require('../postgres-migrations');
 const { createIdentityTransactions } = require('../identity-transaction');
 const { createPostgresAccounts } = require('../identity-accounts');
 const { createAccountEmailRoutes } = require('../account-email-routes');
+const { startAccountMailWorker } = require('../account-mail-worker');
 const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
 const { listen, testGuards } = require('./helpers/account-b-http.cjs');
 
@@ -61,9 +63,18 @@ test('X77: HTTP staged change counts each refusal and never certifies the wrong 
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, { ok: true, email: 'next@example.test', sessions_revoked: true, old_email_notified: false });
   assert.equal(await sessions.resolve(actor.sessionHash), null);
-  const notice = await accounts.claimDelivery();
-  assert.deepEqual({ kind: notice.kind, secret: notice.secret },
-    { kind: 'email_changed_notice', secret: { email: 'old@example.test' } });
-  const { rows: [verified] } = await pool.query('SELECT email_hash FROM user_email_verifications WHERE user_id=$1', [userId]);
-  assert.equal(verified.email_hash, sha256String('next@example.test'));
+  const sent = [];
+  const alerts = [];
+  const worker = startAccountMailWorker({ accounts, clearExpiredSetups() {}, intervalMs: 10,
+    send: async message => sent.push(message), alert: code => alerts.push(code) });
+  t.after(worker.stop);
+  for (let attempt = 0; attempt < 200 && !sent.length && !alerts.length; attempt += 1) await delay(10);
+  await worker.stop();
+  assert.deepEqual(alerts, []);
+  assert.deepEqual(sent, [{ kind: 'email_changed_notice', secret: { email: 'old@example.test' } }]);
+  const proof = await pool.query('SELECT email_hash FROM user_email_verifications WHERE user_id=$1', [userId]);
+  assert.deepEqual(proof.rows, [{ email_hash: sha256String('next@example.test') }],
+    'H10: sending the old-address notice cannot recreate proof for the previous address');
+  const outbox = await pool.query("SELECT state FROM auth_delivery_outbox WHERE user_id=$1 AND kind='email_changed_notice'", [userId]);
+  assert.deepEqual(outbox.rows, [{ state: 'SENT' }]);
 });

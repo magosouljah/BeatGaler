@@ -26,6 +26,7 @@ async function oauthApp(t) {
   let phase;
   let lostAck = false;
   let expiredAtCommit = false;
+  let gate;
   const effects = [];
   const notices = [];
   const oauthFlows = createOAuthFlows({ now: () => now, proveH4: proveAccountOAuthCookie,
@@ -52,7 +53,11 @@ async function oauthApp(t) {
       if (!oauthFlows.verified(claim, { userId, g, providerSubject: 'profile-google' }, evidence(claim))) {
         throw failure('OAUTH_FLOW_INVALID');
       }
-      return { userId };
+      return { userId: phase === 'prepare' ? null : userId };
+    },
+    async prepareProvider() {
+      effects.push('prepare');
+      throw failure('SESSION_AUTHORITY_UNAVAILABLE');
     },
     async completeProvider({ claim }) {
       effects.push('complete');
@@ -66,6 +71,11 @@ async function oauthApp(t) {
     async confirmProviderDelivery({ ticket }) {
       effects.push('confirm');
       if (phase === 'delivery') throw failure('IDENTITY_TX_TIMEOUT');
+      if (gate) {
+        const wait = gate;
+        gate = null;
+        await wait;
+      }
       return oauthFlows.consume(ticket, await Promise.resolve(evidence(ticket)));
     },
   };
@@ -136,8 +146,28 @@ async function oauthApp(t) {
   return { effects, notices, start, callback, poll, request: server.request, failAt: name => { phase = name; },
     clear: () => oauthFlows.clear(), changeEpoch: () => { liveEpoch = foreignEpoch; },
     changeGeneration: () => { g = '2'; }, expireAtCommit: () => { expiredAtCommit = true; },
-    delayAck: () => { lostAck = true; } };
+    delayAck: () => { lostAck = true; }, pauseDelivery: wait => { gate = wait; } };
 }
+
+test('H3: disconnect without recent reauth has no command or revocation effect', async t => {
+  const effects = [];
+  const server = await listen(createAccountOAuthRoutes({
+    ...testGuards({ resolveActor: async () => ({ userId: 'owner', sessionHash: 'live-session' }) }),
+    webOrigin: origin,
+    accounts: { disconnectProvider: async input => { effects.push(input); return { ok: true }; } },
+    notifyRevoked: userId => effects.push(userId),
+  }));
+  t.after(server.close);
+  const call = body => server.request('/auth/oauth/disconnect', { body });
+  const refusal = await call({ provider: 'x' });
+  assert.equal(refusal.status, 401);
+  assert.deepEqual(refusal.body, { code: 'REAUTH_REQUIRED',
+    error: 'Recent reauthentication is required before disconnecting a sign-in provider.' });
+  assert.deepEqual(effects, []);
+  assert.equal((await call({ provider: 'x', reauthToken: 'test-permit' })).status, 200);
+  assert.deepEqual(effects, [{ actor: { userId: 'owner', sessionHash: 'live-session',
+    permitHash: sha256String('test-permit') }, provider: 'x' }, 'owner']);
+});
 
 test('H4: same host and per-flow cookie are required for callback and poll', async t => {
   const app = await oauthApp(t);
@@ -167,7 +197,7 @@ test('H4: same host and per-flow cookie are required for callback and poll', asy
 
 test('H3: a callback refusal becomes final without completing an account', async t => {
   const app = await oauthApp(t);
-  for (const [phase, status] of [['exchange', 400], ['identity', 400], ['candidate', 503], ['reserve', 400], ['vault', 503]]) {
+  for (const [phase, status] of [['exchange', 400], ['identity', 400], ['candidate', 503], ['reserve', 400], ['prepare', 503], ['vault', 503]]) {
     app.failAt(phase);
     const flow = await app.start();
     const callback = await app.callback(flow);
@@ -222,9 +252,35 @@ test('H4: delivery checks fresh G and epoch and RAM disappears at restart', asyn
   app.changeEpoch();
   assert.equal((await app.poll(second)).status, 400);
   const third = await app.start();
+  assert.equal((await app.callback(third)).status, 200);
   app.clear();
   assert.equal((await app.callback(third)).status, 400);
   assert.deepEqual((await app.poll(third)).body, { ok: true, pending: true });
+});
+
+test('H4: concurrent tabs reserve only one delivery and independent flows still work', async t => {
+  const app = await oauthApp(t);
+  const first = await app.start();
+  const second = await app.start();
+  assert.equal((await app.callback(first)).status, 200);
+  assert.equal((await app.callback(second)).status, 200);
+  let resume;
+  app.pauseDelivery(new Promise(resolve => { resume = resolve; }));
+  const initial = app.poll(first);
+  try {
+    for (let attempt = 0; attempt < 100 && !app.effects.includes('confirm'); attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.ok(app.effects.includes('confirm'));
+    assert.deepEqual((await app.poll(first)).body, { ok: true, pending: true });
+    assert.equal(app.effects.filter(effect => effect === 'confirm').length, 1);
+  } finally {
+    resume();
+    await initial;
+  }
+  assert.equal((await initial).status, 200);
+  assert.equal((await app.poll(second)).body.ok, true);
+  assert.equal(app.effects.filter(effect => effect === 'confirm').length, 2);
 });
 
 test('expiration immediately before COMMIT blocks the effect', async t => {
@@ -305,6 +361,10 @@ test('H5: a setup from another session cannot replace the TOTP factor or its rec
   const permit = (await post('reauth', body, 'other')).body;
   assert.ok(permit.reauth_token);
   assert.deepEqual((await post('reauth', body, 'other')).body, permit);
+  assert.equal(f.state.codes.has(sha256String(body.recoveryCode)), false, 'the recovery code was spent');
+  const replay = await post('reauth', body, 'first');
+  assert.equal(replay.status, 401, 'another session cannot recover the receipt or spend the same code');
+  assert.equal(replay.body.code, 'REAUTH_FAILED');
   const regenerate = { reauthToken: permit.reauth_token };
   const codes = (await post('mfa/recovery/regenerate', regenerate, 'other')).body;
   assert.equal(codes.recovery_codes.length, 8);
