@@ -1,8 +1,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
 const Module = require('module');
 const test = require('node:test');
 const { Api } = require('telegram');
@@ -90,43 +88,33 @@ test('MASTER recovery verifies dialogs and disconnects with a fake Telegram clie
 
 test('login fails closed for an invalid vault binding without replacing it', async t => {
   const invalidChatId = 'invalid-vault-binding';
-  const invalidUser = { id: 'usr_invalid_vault', username: 'invalid-vault', email: 'invalid-vault@example.test' };
-  const write = fs.writeFileSync;
-  let accountsFile;
-  const seed = t.mock.method(fs, 'writeFileSync', (file, contents, ...options) => {
-    const state = process.env.BEATGALER_STATE_DIR;
-    if (state && file === path.join(state, 'accounts-data.json') &&
-        path.basename(state).startsWith('beatgaler-composition-')) {
-      const fixture = JSON.parse(contents);
-      const fixtureUser = fixture.users.find(user => user.id === account.id);
-      assert.ok(fixtureUser);
-      fixture.users.push({ ...fixtureUser, ...invalidUser, storageChatId: invalidChatId });
-      accountsFile = file;
-      contents = JSON.stringify(fixture);
-      seed.mock.restore(); // Subsequent application writes must be left intact.
-    }
-    return write(file, contents, ...options);
-  });
-
+  const invalidEmail = 'invalid-vault@example.test';
+  let invalidUserId;
   const storage = require('../master-storage');
   const verify = t.mock.method(storage, 'verifyPrivateUserStorageGroup', async () => { throw new Error('CHANNEL_INVALID'); });
   const create = t.mock.method(storage, 'createPrivateUserStorageGroup', async () => ({
     botApiChatId: '-1009876543210', title: 'Unexpected replacement',
   }));
   const cleanup = t.mock.method(storage, 'ensurePrivateUserStorageBotAbsent', async () => {});
-  await withCloud(async (_app, send) => {
-    assert.ok(accountsFile, 'the isolated composition must seed the invalid vault');
+  await withCloud(async (_app, send, memory) => {
     const login = (email, beatgalerUserId) => send('POST', '/auth/login', {
       headers: { 'x-beatgaler-client': 'web', origin: 'http://127.0.0.1' },
       body: { email, password: account.password, beatgalerUserId },
     });
     assert.equal((await login(account.email, account.beatgalerUserId)).status, 200);
-    const rejected = await login(invalidUser.email, 'invalid-vault-installation');
+    const rejected = await login(invalidEmail, 'invalid-vault-installation');
     assert.equal(rejected.status, 503, rejected.data);
     assert.equal(rejected.headers['set-cookie'], undefined);
-    const persisted = JSON.parse(fs.readFileSync(accountsFile, 'utf8'));
-    assert.equal(persisted.users.find(user => user.id === invalidUser.id).storageChatId, invalidChatId);
+    assert.equal((await memory.authority.port.vaults.read(invalidUserId)).telegram_chat_id, invalidChatId);
     assert.deepEqual([verify, create, cleanup].map(mock => mock.mock.callCount()), [0, 0, 0]);
+  }, {
+    async seedAuthority({ seed }) {
+      const { hashPassword, PASSWORD_HASH_ALGORITHM } = require('../password-kdf');
+      const salt = '0123456789abcdef0123456789abcdef';
+      const password = { hash: await hashPassword(account.password, salt), salt, algorithm: PASSWORD_HASH_ALGORITHM };
+      invalidUserId = seed.user({ username: 'invalid-vault', email: invalidEmail, password });
+      seed.vault(invalidUserId, { chatId: invalidChatId });
+    },
   });
 });
 

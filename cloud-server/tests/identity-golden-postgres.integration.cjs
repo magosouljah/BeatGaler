@@ -9,7 +9,6 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { hashPassword } = require('../password-kdf');
 const { markVerifiedEmail } = require('../email-verification-authority');
 const { decryptSecretFromStorage } = require('../secret-envelope');
-const { tempSeed } = require('../provider-identity-authority');
 const { password, seedAccount, sessionHashes, sha256, withAccountsPostgres } = require('./helpers/accounts-postgres.cjs');
 const { webAnswer } = require('./helpers/web-client.cjs');
 
@@ -380,8 +379,7 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
   await withAccountsPostgres(async ({ pool, start }) => {
     const second = await seedAccount(pool, 'golden-x-existing', 52);
     await markVerifiedEmail(pool, second.id, second.email);
-    const a = await start('oauth-a', { worker, args: ['--chat-base=1000000220'] });
-    const b = await start('oauth-b', { worker, args: ['--chat-base=1000000320'] });
+    let a = await start('oauth-a', { worker, args: ['--chat-base=1000000220'] });
 
     const providers = async id => (await pool.query('SELECT provider,provider_subject,profile,access_token_ciphertext,access_token_nonce,refresh_token_ciphertext,refresh_token_nonce,secret_key_version FROM provider_identities WHERE user_id=$1 ORDER BY provider', [id])).rows;
     const googleEmail = 'google-golden@example.test';
@@ -392,10 +390,12 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
     const [googleProvider] = await providers(googleUser.id);
     assert.equal(googleProvider.provider_subject, 'golden-google');
     assert.equal(googleProvider.profile.email, googleEmail);
-    for (const token of ['access', 'refresh']) {
-      assert.equal(decrypt({ ciphertext: googleProvider[token + '_token_ciphertext'], nonce: googleProvider[token + '_token_nonce'],
-        keyVersion: googleProvider.secret_key_version }, 'provider:google:' + googleUser.id + ':' + token), 'fake-' + token + '-google');
+    for (const column of ['access_token_ciphertext', 'access_token_nonce', 'refresh_token_ciphertext',
+      'refresh_token_nonce', 'secret_key_version']) {
+      assert.equal(googleProvider[column], null, column);
     }
+    assert.equal(googleProvider.profile.accessToken, undefined);
+    assert.equal(googleProvider.profile.refreshToken, undefined);
     assert.equal((await sessionHashes(pool, googleUser)).length, 1);
     assert.equal(await installationOwner(pool, 'install_golden_google'), googleUser.id);
     const polled = await a.request('oauth/poll', { body: { flowId: google.flowId, beatgalerUserId: 'install_golden_google_poll' }, headers: withFlow(google, browser) });
@@ -411,6 +411,8 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
     // Hecho actual: oauth/poll no vincula la instalación que envía; solo la del inicio del flujo.
     assert.equal(await installationOwner(pool, 'install_golden_google_poll'), null);
 
+    await a.stop();
+    const b = await start('oauth-b', { worker, args: ['--chat-base=1000000320'] });
     const returningGoogle = await startOAuth(b, 'google', 'install_golden_google_b');
     await callback(b, 'google', returningGoogle, 'google');
     const returned = web(await b.request('oauth/poll', { body: { flowId: returningGoogle.flowId }, headers: withFlow(returningGoogle) }), 200);
@@ -418,6 +420,8 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
     assert.equal(await installationOwner(pool, 'install_golden_google_b'), googleUser.id);
     assert.equal((await sessionHashes(pool, googleUser)).length, 2);
 
+    await b.stop();
+    a = await start('oauth-a-resumed', { worker, args: ['--chat-base=1000000420'] });
     const xFirst = await startOAuth(a, 'x', 'install_golden_x_first');
     await callback(a, 'x', xFirst, 'first');
     const first = (await pool.query("SELECT id, email FROM users WHERE username='goldenhandle'")).rows[0];
@@ -468,12 +472,12 @@ test('M7.5n-n0 · OAuth Google/X, adopción, reconciliación de handle y descone
     assert.deepEqual(await providers(second.id), []);
     const unlinked = await userRow(pool, second.id);
     assert.equal(unlinked.username_source, 'beatgaler');
-    // El nombre temporal lo elige PostgreSQL (semilla por id) y el puente lo adopta antes del handler de server-core.
-    assert.equal(unlinked.username, 'stalehandle#' + String(tempSeed(second.id)).padStart(4, '0'));
+    // El nombre temporal de PostgreSQL usa la semilla del ID de la cuenta.
+    assert.equal(unlinked.username, 'stalehandle#' + String(Number.parseInt(sha256('x-recycle\0' + second.id).slice(0, 8), 16) % 10_000).padStart(4, '0'));
     const local = json(await a.request('account', { headers: secondAuth }), 200);
     assert.deepEqual(local.user.providers.x, { connected: false });
     assert.equal(local.user.username, unlinked.username);
-  }, { characterizeMultipleClouds: true }); // dos Cloud vivos a la vez (A y B): excepción histórica del arnés (M7.4d-d1)
+  });
 });
 
 test('M7.5n-n0 · confirmación de correo adopta el usuario en el Cloud que responde', async () => {
@@ -504,10 +508,10 @@ test('M7.5n-n0 · confirmación de correo adopta el usuario en el Cloud que resp
   });
 });
 
-test('M7.5n-n0 · R2 rechaza el username en el handler aun aislando la guarda exterior', async () => {
+test('R2: the composed login rejects username credentials', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'golden-r2', 56);
-    const cloud = await start('r2', { worker, args: ['--core-login'] });
+    const cloud = await start('r2', { worker });
     assert.deepEqual(json(await cloud.request('login', {
       body: { identifier: 'goldenr2#0001', password, beatgalerUserId: account.installation }, headers: browser,
     }), 401), { error: 'Invalid email or password.' });
@@ -517,7 +521,7 @@ test('M7.5n-n0 · R2 rechaza el username en el handler aun aislando la guarda ex
   });
 });
 
-test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno heredado sí, pero conserva las sesiones', async () => {
+test('a rejected login or MFA commit stays isolated and a committed session survives restart', async () => {
   await withAccountsPostgres(async ({ pool, start }) => {
     const account = await seedAccount(pool, 'golden-poison', 57);
     const cloud = await start('poison', { worker });
@@ -542,7 +546,13 @@ test('M7.5n-n0/E2 · un fallo real al emitir la sesión no envenena nada; uno he
     try {
       const setup = json(await cloud.request('mfa/setup', { headers: session.headers }), 200);
       const failed = await cloud.request('mfa/enable', { headers: session.headers, body: { code: totp(setup.secret) } });
-      assert.equal(failed.status, 503);
+      assert.equal(failed.status, 503, failed.text);
+      assert.deepEqual(failed.cookies, []);
+      assert.doesNotMatch(failed.text, /golden_mfa_failure|23514/);
+      assert.deepEqual(await sessionHashes(pool, account), [sha256(session.token)]);
+      assert.deepEqual((await pool.query('SELECT user_id FROM mfa_factors WHERE user_id=$1', [account.id])).rows, []);
+      json(await cloud.request('account', { headers: session.headers }), 200);
+      // No poison: the process stays alive, another login of the same account commits and the earlier session is kept.
       const next = await cloud.request('login', { body: loginBody(account), headers: browser });
       const other = cookieSession(next, json(next, 200, null));
       assert.equal(await Promise.race([cloud.exited, delay(500).then(() => 'vivo')]), 'vivo');

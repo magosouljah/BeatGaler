@@ -1,86 +1,56 @@
 'use strict';
-
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
-const { setImmediate, setTimeout } = require('node:timers/promises');
-const test = require('node:test');
+const { test } = require('node:test');
 const { account, withCloud } = require('./helpers/composition-cloud.cjs');
-const { prepareSessionCutover } = require('./helpers/composition-postgres-bridge.cjs');
-const { createSessionPoolDouble } = require('./helpers/session-fixtures.cjs');
+const { sha256String } = require('../auth-helpers');
+const { failure } = require('../identity-command');
 
-test('Login waits for the session COMMIT and the next request can read the session', async () => {
-  const commitStarted = Promise.withResolvers();
-  const releaseCommit = Promise.withResolvers();
-  const pool = createSessionPoolDouble();
-  pool.before.sessionCommit = async () => {
-    commitStarted.resolve();
-    await releaseCommit.promise;
-  };
-  let loginResponseStarted = false;
-  let runtime;
-
-  const express = require('express');
-  const originalSend = express.response.send;
-  let restore;
-  try {
-    await withCloud(async (_app, send) => {
-      const loginBody = { email: account.email, password: account.password, beatgalerUserId: account.beatgalerUserId };
-      const response = send('POST', '/auth/login', { body: loginBody });
-      try {
-        await Promise.race([commitStarted.promise, response.then(() => assert.fail('Login responded before the session COMMIT started'))]);
-        await setImmediate();
-        assert.equal(loginResponseStarted, false, 'Login responded while the session COMMIT was pending');
-        assert.equal(pool.borrowed, 1, 'Login uses only its own transaction client');
-        assert.equal(pool.rows.size, 0);
-      } finally {
-        releaseCommit.resolve();
-        await response;
-      }
-
-      const login = await response;
-      assert.equal(login.status, 200);
-      const { token } = JSON.parse(login.data);
-      assert.equal(pool.rows.get(createHash('sha256').update(token).digest('hex')).user_id, account.id);
-      const next = await send('POST', '/auth/session', {
-        headers: { authorization: `Bearer ${token}` },
-        body: { beatgalerUserId: account.beatgalerUserId },
-      });
-      assert.equal(next.status, 200);
-      assert.equal(JSON.parse(next.data).user.id, account.id);
-
-      // E2: `issue` waits for pending legacy writes without holding a client.
-      const legacyWrite = Promise.withResolvers();
-      void runtime.enqueue('fixture legacy write', () => legacyWrite.promise);
-      const waiting = send('POST', '/auth/login', { body: loginBody });
-      try {
-        await setTimeout(500);
-        assert.equal(pool.borrowed, 0, 'Login borrowed a client while a legacy write was pending');
-        assert.equal(pool.rows.size, 1, 'Login issued a session before the legacy write finished');
-      } finally {
-        legacyWrite.resolve();
-        await waiting;
-      }
-      assert.equal((await waiting).status, 200);
-      assert.equal(pool.rows.size, 2);
-      assert.equal(pool.borrowed, 0);
-    }, {
-      prepare(stateDir) {
-        restore = prepareSessionCutover(stateDir, {
-          pool,
-          onRuntime(value) {
-            runtime = value;
-            // Observe the handler's response without the additional global barrier.
-            express.response.send = function observedSend(body) {
-              if (this.req.path === '/auth/login') loginResponseStarted = true;
-              return originalSend.call(this, body);
-            };
-          },
-        });
+test('composed login withholds its credentials until the authority confirms and confines an uncertain write', async () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let rawIssue;
+  let nextOutcome = 'pending';
+  await withCloud(async (_app, send, { authority: { port } }) => {
+    const body = { email: account.email, password: account.password, beatgalerUserId: account.beatgalerUserId };
+    const login = () => send('POST', '/auth/login', { headers: { 'x-beatgaler-client': 'web' }, body });
+    let delivered = false;
+    const pending = login().then(response => { delivered = true; return response; });
+    try {
+      await Promise.race([entered.promise, pending.then(() => assert.fail('the login bypassed authority issuance'))]);
+      const health = await send('GET', '/healthz');
+      assert.equal(health.status, 200);
+      assert.equal(delivered, false, 'the response must wait for the command acknowledgement');
+    } finally {
+      release.resolve();
+    }
+    const confirmed = await pending;
+    assert.equal(confirmed.status, 200, confirmed.data);
+    assert.equal(JSON.parse(confirmed.data).token, undefined);
+    const cookie = confirmed.headers['set-cookie'][0].split(';', 1)[0];
+    const rawToken = cookie.split('=')[1];
+    assert.equal((await port.resolve(sha256String(rawToken))).user_id, account.id);
+    const rejected = await login();
+    assert.equal(rejected.status, 503, rejected.data);
+    assert.equal(rejected.headers['set-cookie'], undefined);
+    assert.equal(JSON.parse(rejected.data).token, undefined);
+    assert.doesNotMatch(rejected.data, /fixture SQL detail|IDENTITY_COMMIT_INDETERMINATE/);
+    assert.equal((await login()).status, 200, 'the next command can proceed');
+    assert.equal((await port.resolve(sha256String(rawToken))).user_id, account.id);
+  }, {
+    requestTimeoutMs: 10_000,
+    seedAuthority(memory) { rawIssue = memory.reopen().sessions.issue; },
+    sessionOverrides: {
+      async issue(input) {
+        if (nextOutcome === 'pending') {
+          entered.resolve();
+          await release.promise;
+          nextOutcome = 'indeterminate';
+        } else if (nextOutcome === 'indeterminate') {
+          nextOutcome = 'healthy';
+          throw Object.assign(failure('IDENTITY_COMMIT_INDETERMINATE'), { message: 'fixture SQL detail' });
+        }
+        return rawIssue(input);
       },
-      requestTimeoutMs: 15_000,
-    });
-  } finally {
-    express.response.send = originalSend;
-    restore?.();
-  }
+    },
+  });
 });
