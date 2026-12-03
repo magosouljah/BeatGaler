@@ -69,4 +69,23 @@ function mountAccountModules(app, { identity, modules, extra = {} } = {}) {
   return inventory;
 }
 
-module.exports = { appRoutes, mountAccountModules };
+// Adaptador para los módulos de A y B, que exportan fábricas `create*Routes(deps) → express.Router` sin prefijo.
+// Las rutas se leen del propio router y cada una debe tener su cadena de guardas del inventario (inventario-C.md de A/B):
+// una ruta del router sin entrada, o una entrada sin ruta, detiene el montaje. El router se monta una vez en la raíz.
+function routerModule(name, router, guardsByRoute) {
+  if (typeof router !== 'function' || !Array.isArray(router.stack)) throw fail(`module ${name} is not an Express router`);
+  const found = [...appRoutes({ router })];
+  const listed = Object.keys(guardsByRoute ?? {});
+  const unlisted = found.filter(key => !listed.includes(key));
+  const absent = listed.filter(key => !found.includes(key));
+  if (unlisted.length || absent.length) {
+    throw fail(`module ${name} inventory mismatch (unlisted: ${unlisted.join(', ') || '-'}; absent: ${absent.join(', ') || '-'})`);
+  }
+  const routes = found.map(key => {
+    const [method, ...path] = key.split(' ');
+    return { method, path: path.join(' '), guards: guardsByRoute[key] };
+  });
+  return Object.freeze({ name, routes, mount(app) { app.use(router); } });
+}
+
+module.exports = { appRoutes, mountAccountModules, routerModule };

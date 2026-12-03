@@ -60,3 +60,20 @@ test('rechaza autoridad cerrada, rutas duplicadas, rutas ya montadas y rutas dec
   assert.throws(() => mountAccountModules(express(), { identity: identity(), modules: [moduleOf('A', [{ ...route, guards: [''] }])] }),
     /invalid route/);
 });
+
+test('routerModule adapta las fábricas de A/B (express.Router) y exige su inventario de guardas ruta a ruta', async () => {
+  const { routerModule } = require('../account-modules-mount');
+  const router = express.Router();
+  router.post('/auth/mfa/setup', (_req, res) => res.json({ ok: true }));
+  router.get('/auth/oauth/:provider/callback', (_req, res) => res.json({ ok: true }));
+  const guards = { 'POST /auth/mfa/setup': ['I', 'A', 'S!', 'CSRF', 'P256', 'B', 'Q'],
+    'GET /auth/oauth/:provider/callback': ['I', 'A', 'F'] };
+  const app = express();
+  const inventory = mountAccountModules(app, { identity: identity(), modules: [routerModule('B', router, guards)] });
+  assert.deepEqual(inventory, ['GET /auth/oauth/:provider/callback :: B :: I > A > F',
+    'POST /auth/mfa/setup :: B :: I > A > S! > CSRF > P256 > B > Q']);
+  assert.equal((await call(app, 'POST', '/auth/mfa/setup')).status, 200);
+  assert.throws(() => routerModule('B', router, { 'POST /auth/mfa/setup': ['I'] }), /unlisted: GET \/auth\/oauth/);
+  assert.throws(() => routerModule('B', router, { ...guards, 'POST /auth/reauth': ['I'] }), /absent: POST \/auth\/reauth/);
+  assert.throws(() => routerModule('B', () => {}, guards), /not an Express router/);
+});
