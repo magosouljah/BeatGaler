@@ -175,13 +175,16 @@ function stopChild(child, ms) {
 }
 
 async function start(values) {
+  // Orden: primero las negativas que no dependen de lo instalado (entorno, argumentos, puertos, URL del laboratorio) y
+  // después las dependencias; así cada negativa es la misma en cualquier máquina. Nada se crea antes de writeRegistry.
   guardEnvironment(process.env);
-  requirements();
-  await cleanLeftovers({ explicit: false });
   const base = Number(values.puerto);
   if (!Number.isInteger(base) || base < 1024 || base > 65000) throw new Refusal('--puerto debe estar entre 1024 y 65000.');
   const beats = Number(values.beats);
   if (!Number.isInteger(beats) || beats < 0 || beats > 200) throw new Refusal('--beats debe estar entre 0 y 200.');
+  // Limpiar restos de una ejecución cortada necesita pg (borra su base) y libera sus puertos antes de comprobarlos.
+  if (readRegistry()) requirements();
+  await cleanLeftovers({ explicit: false });
   const ports = { web: base, cloud: base + 1, aux: base + 2, telegram: base + 3 };
   await checkPorts(ports);
 
@@ -190,6 +193,7 @@ async function start(values) {
   Object.assign(lab, custom ? {} : LAB_DEFAULT);
   const target = adminTarget(lab, { local: true });
   if (REAL_VALUE.test(target.url.href)) throw new Refusal('la URL de PostgreSQL no es local.');
+  requirements();
   const state = { pid: process.pid, lab, startedAt: new Date().toISOString(), children: [] };
   if ((await probe(target.url.hostname.replace(/^\[|\]$/g, ''), target.port)) === 'free') {
     if (custom) throw new Refusal(`no hay PostgreSQL en el puerto ${target.port}.`);
