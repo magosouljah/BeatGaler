@@ -128,7 +128,8 @@ function createUserStorageLifecycle({
   }
 
   // `beforeCreate` is the caller's own check. It runs after an empty search, right before `begin`.
-  async function provision(user, userId, flight, beforeCreate) {
+  // `admission` (E5 §4.3) is the closed proof of the actor that identity-vaults.begin requires; the caller supplies it.
+  async function provision(user, userId, flight, beforeCreate, admission) {
     if (!masterStorageReady()) {
       throw new Error("Master Telegram storage account is not configured. Run: node setup-master-account.js");
     }
@@ -153,7 +154,7 @@ function createUserStorageLifecycle({
       signal.throwIfAborted();
       begun = "unknown";
       try {
-        ({ status: begun } = await vaults.begin({ ...attempt, limit: storageGroupLimit }));
+        ({ status: begun } = await vaults.begin({ ...attempt, limit: storageGroupLimit, admission }));
       } catch (error) {
         if (error?.code === "SESSION_INVALID") begun = "deleted";
         throw error;
@@ -195,13 +196,13 @@ function createUserStorageLifecycle({
     return currentVault(userId);
   }
 
-  async function launch(user, userId, flight, beforeCreate) {
-    const vault = usable(await provision(user, userId, flight, beforeCreate));
+  async function launch(user, userId, flight, beforeCreate, admission) {
+    const vault = usable(await provision(user, userId, flight, beforeCreate, admission));
     await ensureEmptyIndexForStorage(vault);
     return vault;
   }
 
-  function startFlight(user, userId, beforeCreate) {
+  function startFlight(user, userId, beforeCreate, admission) {
     const flight = { refused: false };
     provisioningFlights.set(userId, flight);
     const end = outcome => {
@@ -213,7 +214,7 @@ function createUserStorageLifecycle({
       }
     };
     flight.result = Promise.resolve()
-      .then(() => launch(user, userId, flight, beforeCreate))
+      .then(() => launch(user, userId, flight, beforeCreate, admission))
       .then(vault => { end({ failed: false }); return vault; }, error => { end({ failed: true, error }); throw error; });
     return flight;
   }
@@ -221,7 +222,7 @@ function createUserStorageLifecycle({
   // Returns the vault that the authority confirmed. `vault` is the one that it returned for this same request, if any.
   // Requests that overlap a flight never repeat it, even if it ends while one of them is still reading the authority.
   // Only its owner returns its vault. The others read the authority again, because the vault may have changed since.
-  async function ensureAssigned(user, { vault = null, beforeCreate } = {}) {
+  async function ensureAssigned(user, { vault = null, beforeCreate, admission } = {}) {
     const userId = userKey(user);
     if (vault) return usable(vault);
     const request = { userId, outcome: null, stale: false };
@@ -236,7 +237,7 @@ function createUserStorageLifecycle({
         // This absence can be older than a vault assigned since. Each extra read needs the end of another flight.
         if (request.stale) continue;
         const joined = provisioningFlights.get(userId);
-        const flight = joined ?? startFlight(user, userId, beforeCreate);
+        const flight = joined ?? startFlight(user, userId, beforeCreate, admission);
         try {
           const vault = await flight.result;
           if (!joined) return vault;

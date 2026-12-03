@@ -15,7 +15,8 @@ const chatId = '-1001234567890';
 const at = new Date('2026-12-01T12:34:56.789Z');
 const vault = { telegram_chat_id: chatId, title: 'Vault', created_at: at };
 const base = { userId, attemptId };
-const beginInput = { ...base, limit: 450 };
+// E5 §4.3: begin exige una admisión cerrada; aquí, la sesión viva del actor.
+const beginInput = { ...base, limit: 450, admission: { kind: 'account', proof: { sessionHash: 'c'.repeat(64) } } };
 const assignInput = { ...base, chatId, title: vault.title, createdAt: at.getTime() };
 const unavailable = { code: 'SESSION_AUTHORITY_UNAVAILABLE', message: 'SESSION_AUTHORITY_UNAVAILABLE' };
 const aborted = { code: 'IDENTITY_TX_ABORTED', message: 'IDENTITY_TX_ABORTED' };
@@ -77,6 +78,9 @@ function poolDouble(options = {}) {
           } else if (text.startsWith('SELECT 1 FROM users')) {
             step = 'live';
             result = options.tombstone ? rows() : rows({});
+          } else if (text.includes('FROM auth_sessions s JOIN users u')) {
+            step = 'admit';
+            result = options.revoked ? rows() : rows({ session_key_hash: 'c'.repeat(64) });
           } else if (text.includes('pg_advisory_xact_lock')) {
             // E5 §3.2: only the two-integer key (2, 0) is the capacity; any other take is a different step.
             const twoKey = text === 'SELECT pg_advisory_xact_lock($1::integer, $2::integer)';
@@ -189,7 +193,7 @@ test('begin bloquea usuario, comprueba lápida, bloquea capacidad y decide assig
     const db = poolDouble(options);
     assert.deepEqual(await db.api.begin(beginInput), expected);
     const insert = expected.status === 'create' ? ['insert-attempt'] : [];
-    assert.deepEqual(db.steps, ['lock', 'live', 'capacity', 'begin-state', ...insert, 'stamp', 'commit']);
+    assert.deepEqual(db.steps, ['lock', 'live', 'admit', 'capacity', 'begin-state', ...insert, 'stamp', 'commit']);
     assert.equal(db.held(), 0);
     assert.deepEqual(db.releases, [false]);
   }
@@ -394,4 +398,15 @@ test('errores de PG y validación usan códigos seguros; entradas inválidas no 
   }
   assert.equal(db.reads(), 0);
   assert.deepEqual(db.releases, []);
+});
+
+test('E5 §4.3: begin sin admisión no toca el pool; con la sesión revocada no llega a la capacidad ni inserta', async () => {
+  for (const admission of [undefined, null]) {
+    const db = poolDouble();
+    await assert.rejects(db.api.begin({ ...beginInput, admission }), { code: 'IDENTITY_INPUT_INVALID' });
+    assert.deepEqual(db.steps, []);
+  }
+  const db = poolDouble({ revoked: true });
+  await assert.rejects(db.api.begin(beginInput), { code: 'SESSION_INVALID' });
+  assert.ok(!db.steps.includes('capacity') && !db.steps.includes('insert-attempt'), db.steps.join());
 });

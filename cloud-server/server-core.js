@@ -496,6 +496,14 @@ const userStorageLifecycle = createUserStorageLifecycle({
   logger: console,
 });
 
+// E5 §4.3: a request with a live session admits by that session. Login and OAuth admissions (password generation,
+// provider proof, signup concession) come from the A/B modules mounted in unión 2; legacy callers without one are
+// refused by identity-vaults.begin before Telegram is asked to create anything.
+function sessionAdmission(req) {
+  const actor = actorOf(req);
+  return actor ? { kind: "account", proof: { sessionHash: actor.sessionHash } } : undefined;
+}
+
 async function ensureUserStorage(user, options) {
   return userStorageLifecycle.ensureAssigned(user, options);
 }
@@ -768,7 +776,7 @@ app.post("/auth/session", async (req, res) => {
     await sessions.installations.check({ userId: user.id, installationId });
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     const vault = await criticalPathTrace.step(req, "auth_ensure_storage",
-      () => ensureUserStorage(user, { vault: requestVault(req) }));
+      () => ensureUserStorage(user, { vault: requestVault(req), admission: sessionAdmission(req) }));
     if (res.destroyed) return;
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     await sessions.installations.link({ userId: user.id, sessionHash: own.innerHash, installation: { installationId } });

@@ -2,7 +2,7 @@
 
 const { createUserCommand, failure } = require('./identity-command');
 const { requireRowCount } = require('./identity-transaction');
-const { deterministicId } = require('./legacy-import-executor');
+const { deterministicId } = require('./identity-primitives');
 const { ADMISSION_ERRORS, admitBegin, lockCapacity } = require('./identity-admission');
 
 const INVALID = 'SESSION_INVALID';
@@ -72,12 +72,14 @@ function createIdentityVaults({ pool, transactions, creationOpen = false }) {
     checkUser(userId);
     checkAttempt(attemptId);
     if (!Number.isSafeInteger(limit) || limit < 1) throw failure(ABORTED);
+    // E5 §4.3 (FASE2 punto 8): the admission is mandatory. Without one nothing is read and Telegram is never authorized.
+    if (admission === undefined || admission === null) throw failure('IDENTITY_INPUT_INVALID');
 
     const confirm = async (tx, result) => result.status !== 'create'
       || (await readAttempt(tx, userId))?.attempt_id === attemptId;
     return command(userId, { missingUser: invalidSession, confirm }, async tx => {
-      // E5 §4.3 (P9-B, not wired until P10): a closed admission proves the actor before Telegram may be asked to create.
-      if (admission !== undefined) await admitBegin(tx, { userId, admission, leaseMs });
+      // E5 §4.3: a closed admission proves the actor before Telegram may be asked to create.
+      await admitBegin(tx, { userId, admission, leaseMs });
       // User lock and fresh tombstone check come first. Read capacity in a new statement after this wait.
       // E5 §3.2: the capacity is the two-integer key (2, 0), the last shared lock of a vault command.
       await lockCapacity(tx);

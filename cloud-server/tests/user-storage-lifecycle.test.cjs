@@ -167,11 +167,13 @@ test("adopting a group needs no check, attempt or capacity, and carries no attem
 
 test("creating: legacy wait → empty search → check → begin → one send → assign with the same attempt", async () => {
   const box = harness();
-  const vault = await succeeds(box.ensure({ beforeCreate: async () => { box.events.push("check"); } }));
+  // E5 §4.3: the caller's closed admission reaches begin unchanged.
+  const admission = { kind: "account", proof: { sessionHash: "c".repeat(64) } };
+  const vault = await succeeds(box.ensure({ admission, beforeCreate: async () => { box.events.push("check"); } }));
   assert.deepEqual(box.events, ["readVault", "flush", "search", "check", "begin", "send", "assign"]);
   const [begin] = box.inputs("begin");
   assert.match(begin.attemptId, UUID);
-  assert.deepEqual(begin, { userId: user.id, attemptId: begin.attemptId, limit: 450 });
+  assert.deepEqual(begin, { userId: user.id, attemptId: begin.attemptId, limit: 450, admission });
   assert.deepEqual(box.inputs("assign"), [{
     userId: user.id, chatId: "-1009000000001", title: "one [BG:usr_one]", createdAt: 1000, attemptId: begin.attemptId,
   }]);
