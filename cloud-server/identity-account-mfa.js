@@ -146,7 +146,7 @@ function createIdentityAccountMfa({ bump, keyring: config, reauthTtlMs = 300_000
     }
     const expected = Buffer.from(candidate.hash, 'hex');
     const actual = Buffer.from(await derivePassword(password, candidate.salt), 'hex');
-    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw failure('IDENTITY_PROOF_INVALID');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw failure('IDENTITY_CREDENTIALS_INVALID');
     return { ...factorProof(candidate, code), kind: 'password' };
   }
 
