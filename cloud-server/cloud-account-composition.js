@@ -30,6 +30,7 @@ const { createAuthAbuseControls } = require('./auth-abuse-controls');
 const { createPublicDeliveryWindow } = require('./identity-account-delivery');
 const { entryAccountPayload } = require('./access-consumer-handlers');
 const { pgText } = require('./identity-input');
+const { formatManualCode } = require('./pending-signup-runtime');
 
 const PUBLIC = 'IPd > IPm > A > S? > CSRF n/a';
 const ENTRY = 'IPd > IPm > A > S! > CSRF';
@@ -151,13 +152,14 @@ function createProviderExchange(configs, fetchImpl = fetch) {
   };
 }
 
-// Mail of the worker (B) through SES. `null` keeps the worker to its cleanup only.
+// Mail of the worker (B) through SES. `null` keeps the worker to its cleanup only. The signup code travels in the outbox
+// as its six digits and reaches the mail as in main, `NNN-NNN` (verify accepts both).
 function sesSender(notifier) {
   if (typeof notifier !== 'function') return null;
   return async ({ kind, secret }, { signal }) => {
     const signup = kind === 'signup_verification';
     const sending = notifier({ kind: signup ? 'email_verification' : kind, to: secret?.email,
-      token: signup ? secret?.manual_code : secret?.token });
+      token: signup ? formatManualCode(secret?.manual_code) : secret?.token });
     await new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(failure('SES_TIMEOUT'));
       signal?.addEventListener('abort', () => reject(failure('SES_TIMEOUT')), { once: true });
@@ -349,4 +351,4 @@ function createAccountComposition({
 }
 
 module.exports = { ENTRY_GUARDS, MFA_GUARDS, OAUTH_GUARDS, EMAIL_GUARDS, LIFECYCLE_GUARDS, ACCOUNT_RETENTION_DAYS, createAccountComposition, createProviderExchange, withinBudget,
-  publicRegistrationOpen };
+  publicRegistrationOpen, sesSender };

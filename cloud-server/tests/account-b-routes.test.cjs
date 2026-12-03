@@ -154,7 +154,7 @@ test('H3: disconnect without recent reauth has no command or revocation effect',
   const server = await listen(createAccountOAuthRoutes({
     ...testGuards({ resolveActor: async () => ({ userId: 'owner', sessionHash: 'live-session' }) }),
     webOrigin: origin,
-    accounts: { disconnectProvider: async input => { effects.push(input); return { ok: true }; } },
+    accounts: { disconnectProvider: async input => { effects.push(input); return { ok: true, connected: true }; } },
     notifyRevoked: userId => effects.push(userId),
   }));
   t.after(server.close);
@@ -164,7 +164,9 @@ test('H3: disconnect without recent reauth has no command or revocation effect',
   assert.deepEqual(refusal.body, { code: 'REAUTH_REQUIRED',
     error: 'Recent reauthentication is required before disconnecting a sign-in provider.' });
   assert.deepEqual(effects, []);
-  assert.equal((await call({ provider: 'x', reauthToken: 'test-permit' })).status, 200);
+  const done = await call({ provider: 'x', reauthToken: 'test-permit' });
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.body, { ok: true }, 'main contract: connected from the port stays internal');
   assert.deepEqual(effects, [{ actor: { userId: 'owner', sessionHash: 'live-session',
     permitHash: sha256String('test-permit') }, provider: 'x' }, 'owner']);
 });

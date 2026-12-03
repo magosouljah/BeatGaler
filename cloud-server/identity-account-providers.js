@@ -15,6 +15,17 @@ function temporaryName(handle, userId, offset) {
   return `${base}#${String((seed + offset) % 10_000).padStart(4, '0')}`;
 }
 
+// A new account from Google gets a BeatGaler handle as in main (server-core uniqueUsername): the email's local part (or
+// the name), lowercased, [a-z0-9._] up to 20; `google.<hex>` when shorter than 3. The suffix is stable per user and
+// `offset` moves it past a taken name.
+function googleName(identity, userId, offset) {
+  const preferred = identity?.email ? String(identity.email).split('@')[0] : identity?.name;
+  let base = String(preferred || '').trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9._]/g, '').slice(0, 20);
+  if (base.length < 3) base = `google.${sha256String(`google-base\0${userId}`).slice(0, 6)}`;
+  const seed = Number.parseInt(sha256String(`google-name\0${userId}`).slice(0, 8), 16);
+  return `${base}#${String((seed + offset) % 10_000).padStart(4, '0')}`;
+}
+
 function requireWebFlow(flow, provider) {
   if (flow?.clientKind !== 'web' || flow.provider !== provider ||
       !['login', 'link'].includes(flow.purpose) || !flow.id || !flow.installationId) {
@@ -63,6 +74,10 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
       if (input.name) keys.push(nameKey(input.name));
       if (before.target?.username) keys.push(nameKey(before.target.username));
       if (temporary) keys.push(nameKey(temporary));
+      // Only the completion of a new Google account (its provisional target) names it; X brings its own handle.
+      const generatedName = provider === 'google' && !linking && before.target?.provisionalId
+        ? googleName(identity, before.target.id, offset) : null;
+      if (generatedName) keys.push(nameKey(generatedName));
       await lockIdentityKeys(tx, keys);
       const fixesEmail = !!input.email && !before.target?.email && !before.emailOwner;
       const userIds = [before.target?.id, before.owner?.id, before.nameOwner?.id,
@@ -83,11 +98,15 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
           throw failure('X_HANDLE_NOT_RECLAIMABLE');
         }
       }
+      if (generatedName && await store.nameOwner(tx, generatedName)) {
+        offset++;
+        throw failure('IDENTITY_SET_CHANGED');
+      }
       const provisional = lockProvisional ? await lockProvisional(tx, current) : null;
       const installation = await store.lockInstallation(tx, flow.installationId);
       await requireOAuthEpoch(tx.query.bind(tx), flow.authorityEpoch);
       requireWebFlow(flow, provider);
-      return work(tx, { input, current, fixesEmail, displaced, temporary, installation, linking, provisional });
+      return work(tx, { input, current, fixesEmail, displaced, temporary, installation, linking, provisional, generatedName });
     });
   }
 
@@ -122,7 +141,7 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
 
   async function completeProvider({ candidate, flow, sessionHash, tokenExpiresAt = null }) {
     return withProviderSet(candidate, flow, async (tx, plan) => {
-      const { input, current, fixesEmail, displaced, temporary, installation, linking } = plan;
+      const { input, current, fixesEmail, displaced, temporary, installation, linking, generatedName } = plan;
       const { target, owner } = current;
       if (!target || target.id !== candidate.userId || target.generation !== candidate.generation || target.deleted) {
         throw failure('IDENTITY_PROOF_INVALID');
@@ -150,7 +169,9 @@ function createIdentityAccountProviders({ store, bump, createUserId = () => `usr
       if (fixesEmail) await store.clearEmailProofs(tx, target.id);
       if (temporary) await store.writeName(tx, displaced.id, temporary, 'beatgaler');
       await store.completeIdentity(tx, target.id, {
-        email: fixesEmail ? input.email : null, username: input.name, usernameSource: input.name ? 'x' : null,
+        email: fixesEmail ? input.email : null,
+        username: input.name ?? (provisional ? generatedName : null),
+        usernameSource: input.name ? 'x' : (provisional && generatedName ? 'beatgaler' : null),
         clearProvisional: provisional,
       });
       const now = await store.now(tx);

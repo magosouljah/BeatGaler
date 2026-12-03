@@ -269,9 +269,10 @@ function createAccountOAuthRoutes(deps) {
   }, async (req, res) => {
     const actor = actorWithPermit(req);
     try {
-      const result = await accounts.disconnectProvider({ actor, provider: req.accountInput.provider });
+      await accounts.disconnectProvider({ actor, provider: req.accountInput.provider });
       notifyRevoked(actor.userId);
-      return res.json(result);
+      // Contrato público de main: `{ ok: true }`, haya habido o no vínculo (`connected` del puerto es interno).
+      return res.json({ ok: true });
     } catch (error) {
       if (error?.code === 'IDENTITY_COMMIT_INDETERMINATE') notifyRevoked(actor.userId);
       throw error;

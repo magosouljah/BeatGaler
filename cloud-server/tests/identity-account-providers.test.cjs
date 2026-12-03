@@ -98,7 +98,7 @@ function setup() {
       Object.assign(data.users[id], { username, usernameSource });
     },
     completeIdentity({ data }, id, patch) {
-      if (patch.username) data.users[id].username = patch.username;
+      if (patch.username) Object.assign(data.users[id], { username: patch.username, usernameSource: patch.usernameSource });
       if (patch.email) data.users[id].email = patch.email;
       if (patch.clearProvisional) data.users[id].provisionalId = null;
     },
@@ -156,6 +156,29 @@ test('X transfers only at completion and rolls back rejected completion', async 
   assert.equal(h.state.users['new-user'].provisionalId, null);
   assert.deepEqual(h.state.link.profile, { id: '123', username: 'recycled', profileSyncedAt: 100 });
   assert.equal(h.state.session.userId, 'new-user');
+});
+
+test('a new Google account gets a BeatGaler handle from its email, as in main; a taken handle moves its suffix', async () => {
+  const h = setup();
+  h.state.link = null;
+  h.state.installation = { token: 'oauth:flow', until: 200 };
+  const google = { ...flow, provider: 'google' };
+  const identity = { sub: 'g-1', email: 'Person.Name+tag@Example.test', email_verified: true };
+  const candidate = await h.service.providerCandidate({ provider: 'google', flow: google, raw: identity });
+  const proof = await h.service.prepareProvider({ candidate, flow: google });
+  assert.equal(h.state.users['new-user'].username, null, 'nothing is named before completion');
+  // The first handle it would try is already taken: completion must not reuse it.
+  const first = structuredClone(h.state);
+  await h.complete(google, proof);
+  const taken = h.state.users['new-user'].username;
+  assert.match(taken, /^person.nametag#\d{4}$/);
+  assert.equal(h.state.users['new-user'].usernameSource, 'beatgaler');
+  Object.assign(h.state, first);
+  h.state.users.other = { id: 'other', username: taken, generation: '1', provisionalId: null };
+  await h.complete(google, proof);
+  const moved = h.state.users['new-user'].username;
+  assert.match(moved, /^person.nametag#\d{4}$/);
+  assert.notEqual(moved, taken);
 });
 
 test('ownership set is read again after locks including prior absence', async () => {

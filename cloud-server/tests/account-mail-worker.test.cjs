@@ -159,3 +159,16 @@ test('worker sweeps its setup cache and token port every 60000 ms even without S
   await worker.stop();
   assert.deepEqual(f.count(), [2, 2]);
 });
+
+test('the SES sender mails the signup code as main did (NNN-NNN) and never sends one that is not six digits', async () => {
+  const { sesSender } = require('../cloud-account-composition');
+  const sent = [];
+  const send = sesSender(async message => { sent.push(message); });
+  const signal = new AbortController().signal;
+  await send({ kind: 'signup_verification', secret: { email: 'new@example.test', manual_code: '244478', link_token: 'l' } }, { signal });
+  await send({ kind: 'password_reset', secret: { email: 'old@example.test', token: 'prt_x' } }, { signal });
+  assert.deepEqual(sent, [{ kind: 'email_verification', to: 'new@example.test', token: '244-478' },
+    { kind: 'password_reset', to: 'old@example.test', token: 'prt_x' }]);
+  await assert.rejects(send({ kind: 'signup_verification', secret: { email: 'new@example.test', manual_code: '24447' } }, { signal }));
+  assert.equal(sent.length, 2);
+});
