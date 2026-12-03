@@ -449,10 +449,15 @@ export async function resendBeatGalerEmailChange(): Promise<void> {
 export async function confirmBeatGalerEmailChange(code: string): Promise<void> {
   const token = getBeatGalerAuthToken();
   if (!token) throw new Error("Session expired. Sign in again.");
-  await authRequest("/auth/email/change/confirm", { code }, token);
+  const result = await authRequest("/auth/email/change/confirm", { code }, token);
   clearLocalSessionState();
   try { await platform.cloudAuth.syncSession(null, getResolvedCloudApiBase()); } catch {}
-  window.dispatchEvent(new Event("beatgaler:account-logged-out"));
+  // E3: the contract (E5 §2, confirm) closes every session of the account, this one included. Say so on the sign-in page.
+  const email = typeof result?.email === "string" ? result.email : "";
+  window.dispatchEvent(new CustomEvent("beatgaler:account-logged-out", { detail: {
+    email,
+    notice: `Your sign-in email is now ${email || "the new address"}. For your security every session was signed out, this one too. Sign in with the new email.`,
+  } }));
 }
 
 export async function changeBeatGalerPassword(currentPassword: string, newPassword: string, reauthToken = ""): Promise<void> {

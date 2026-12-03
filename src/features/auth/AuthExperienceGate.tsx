@@ -147,7 +147,9 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   }, [checking, account, phase]);
 
   useEffect(() => {
-    const handleLoggedOut = () => {
+    const handleLoggedOut = (event: Event) => {
+      // E3: a sign-out the account caused itself (e.g. email change) explains why and keeps the address to sign in with.
+      const detail = (event as CustomEvent<{ notice?: string; email?: string } | null>).detail;
       authRunRef.current += 1;
       setActiveWebAccountId(null);
       flushSync(() => setAccount(null));
@@ -155,8 +157,8 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       setPhase("login");
       setBusy(false);
       setError(null);
-      setNotice(null);
-      setIdentifier("");
+      setNotice(typeof detail?.notice === "string" ? detail.notice : null);
+      setIdentifier(typeof detail?.email === "string" ? detail.email : "");
       setPassword("");
       setMfaCode("");
       setUseRecoveryCode(false);
@@ -339,7 +341,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     if (newPassword !== confirmNewPassword) { setError("Passwords do not match."); return; }
     setBusy(true); setError(null); setNotice(null);
     try {
-      await publicAuthRequest("/auth/password/reset/complete", { token: resetToken.trim(), newPassword });
+      await publicAuthRequest("/auth/password/reset/complete", { email: email.trim(), code: resetToken.trim(), newPassword });
       setPassword("");
       setNewPassword("");
       setConfirmNewPassword("");
@@ -436,7 +438,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
           : phase === "signup-verify" ? "Enter the code we sent to finish creating your account."
           : phase === "mfa" ? "Use your authenticator or one unused recovery code."
             : phase === "reset-request" ? "We will send reset instructions without revealing whether an account exists."
-                : phase === "reset-complete" ? "Paste the reset code and set a new password."
+                : phase === "reset-complete" ? "Enter the 6-digit code from the email and set a new password."
                   : phase === "offline" ? "Your saved session was kept. Retry when your connection is back."
                     : "Sign in to your BeatGaler account."}
       </p>
@@ -527,7 +529,8 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       </form>}
 
       {phase === "reset-complete" && <form className="bg-auth-form" onSubmit={completeReset}>
-        <UiField id="auth-reset-token" label="Reset code" autoFocus value={resetToken} onChange={event => setResetToken(event.target.value)} autoComplete="one-time-code" required />
+        <UiField id="auth-reset-email-confirm" label="Email" type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
+        <UiField id="auth-reset-token" name="code" label="Reset code" autoFocus value={resetToken} onChange={event => setResetToken(formatSignupVerificationCode(event.target.value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
         <UiField id="auth-reset-new-password" label="New password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
         <UiField id="auth-reset-confirm-password" label="Confirm new password" type="password" value={confirmNewPassword} onChange={event => setConfirmNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
         <UiButton type="submit" variant="primary" fullWidth loading={busy}>Reset password</UiButton>
