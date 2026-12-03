@@ -2,6 +2,7 @@ import { platform } from "../../platform";
 import { playTrace } from "../playback/playTrace";
 import { getWebAccountGeneration, setActiveWebAccountId } from "./activeWebAccount";
 import { installWebFetchBoundary } from "./webFetchBoundary";
+import { rotateWebClientId } from "../../lib/webClientId";
 import { WEB_SESSION_MARKER_KEY, WEB_CSRF_SESSION_KEY as CSRF_KEY } from "./webSessionBootstrap";
 
 const TOKEN_KEY = "beatgaler:account-session:v1";
@@ -158,10 +159,14 @@ export async function getBeatGalerInstallationId(): Promise<string> {
   return platform.account.getInstallationId();
 }
 
+// The session of this browser ended (sign-out, revoked, expired or replaced). The server keeps the installation bound
+// to the old account, and only a live session of that account may use it; the next sign-in, with any account, starts
+// on a new installation, as it would after clearing the browser data.
 function clearLocalSessionState(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(WEB_SESSION_MARKER_KEY);
   try { sessionStorage.removeItem(CSRF_KEY); } catch {}
+  rotateWebClientId();
 }
 
 async function authRequest(path: string, body: Record<string, unknown> = {}, token?: string, onDispatched?: () => void): Promise<any> {
@@ -241,6 +246,7 @@ export type PendingBeatGalerSignup = {
 };
 
 export async function registerBeatGalerAccount(usernameBase: string, email: string, password: string): Promise<BeatGalerAccount | PendingBeatGalerSignup> {
+  await settleBeatGalerLogout();
   const result = await authRequest("/auth/register", { usernameBase, email, password, beatgalerUserId: await getBeatGalerInstallationId() });
   if (result?.signup_pending) return result as PendingBeatGalerSignup;
   return await storeSession(result);
@@ -286,7 +292,7 @@ export async function loginBeatGalerAccount(
   mfaCode = "",
   signInPrewarmOptions?: SignInPrewarm,
 ): Promise<BeatGalerAccount> {
-  if (logoutBeatGalerAccountInFlight) await logoutBeatGalerAccountInFlight;
+  await settleBeatGalerLogout();
   const prewarm = signInPrewarmOptions?.enabled() && typeof window !== "undefined"
     && (typeof navigator === "undefined" || navigator.onLine !== false)
     ? signInPrewarmOptions : null;
@@ -507,6 +513,12 @@ export async function disconnectOAuthProvider(provider: OAuthProvider, reauthTok
 }
 
 let logoutBeatGalerAccountInFlight: Promise<void> | null = null;
+
+// A sign-in that starts while the sign-out is still ending would carry the old session cookie and installation
+// ("Session invalid"); every entry waits for it, as password sign-in already did.
+export async function settleBeatGalerLogout(): Promise<void> {
+  if (logoutBeatGalerAccountInFlight) await logoutBeatGalerAccountInFlight;
+}
 
 export function logoutBeatGalerAccount(): Promise<void> {
   if (logoutBeatGalerAccountInFlight) return logoutBeatGalerAccountInFlight;

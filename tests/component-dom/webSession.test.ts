@@ -8,6 +8,8 @@ import {
   getBeatGalerInstallationId,
   storeWebCookieSession,
   restoreBeatGalerSession,
+  logoutBeatGalerAccount,
+  revokeAllBeatGalerSessions,
 } from "../../src/features/auth/webSession";
 
 const playTraceCalls = vi.hoisted(() => [] as string[]);
@@ -142,6 +144,61 @@ describe("Web session", () => {
 
     await expect(restoreBeatGalerSession()).rejects.toMatchObject({ code: "CLOUD_UNREACHABLE", kind: "network" });
     expect(localStorage.getItem(TOKEN_KEY)).toBe("legacy-web-token");
+  });
+
+  // E5: the server keeps an installation bound to its account; a browser whose session ended must not offer that
+  // installation to the next account (INSTALLATION_CONFLICT), so it starts a new one, as clearing the cache does.
+  function installationRecorder(sessionAnswer: () => Response) {
+    const sent: Array<[string, string]> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const route = String(input).slice(SAME_ORIGIN_API.length);
+      sent.push([route, JSON.parse(String(init?.body || "{}")).beatgalerUserId]);
+      if (route === "/auth/session") return sessionAnswer();
+      if (route === "/auth/logout") return new Response(JSON.stringify({ ok: true }));
+      if (route === "/auth/sessions/revoke-all") return new Response(JSON.stringify({ ok: true, revoked_count: 2 }));
+      if (route === "/auth/login") {
+        return new Response(JSON.stringify({ ok: true, csrf_token: "c", user: { id: "other-user", username: "o#1", storage_ready: true } }));
+      }
+      throw new Error(`Unexpected request: ${route}`);
+    }));
+    return sent;
+  }
+
+  it("signs the next account in on a new installation after sign-out, and signs out with the old one", async () => {
+    localStorage.setItem(WEB_SESSION_MARKER_KEY, "1");
+    const before = await getBeatGalerInstallationId();
+    const sent = installationRecorder(() => new Response("{}"));
+    await logoutBeatGalerAccount();
+    const after = await getBeatGalerInstallationId();
+    expect(after).toMatch(/^beatgaler-web-/);
+    expect(after).not.toBe(before);
+    expect(await getBeatGalerInstallationId()).toBe(after);
+    await loginBeatGalerAccount("other@example.test", "password");
+    expect(sent).toEqual([["/auth/logout", before], ["/auth/login", after]]);
+    vi.unstubAllGlobals();
+  });
+
+  it("starts a new installation when the server revoked or expired the session, not on a network failure", async () => {
+    localStorage.setItem(WEB_SESSION_MARKER_KEY, "1");
+    const first = await getBeatGalerInstallationId();
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network unavailable"); }));
+    await expect(restoreBeatGalerSession()).rejects.toMatchObject({ code: "CLOUD_UNREACHABLE" });
+    expect(await getBeatGalerInstallationId()).toBe(first);
+
+    const sent = installationRecorder(() => new Response(JSON.stringify({ error: "Session invalid. Sign in again.", code: "SESSION_INVALID" }), { status: 401 }));
+    await expect(restoreBeatGalerSession()).resolves.toBeNull();
+    expect(await getBeatGalerInstallationId()).not.toBe(first);
+    expect(sent).toEqual([["/auth/session", first]]);
+    vi.unstubAllGlobals();
+  });
+
+  it("starts a new installation after closing all sessions from this browser", async () => {
+    localStorage.setItem(WEB_SESSION_MARKER_KEY, "1");
+    const first = await getBeatGalerInstallationId();
+    installationRecorder(() => new Response("{}"));
+    await expect(revokeAllBeatGalerSessions()).resolves.toBe(2);
+    expect(await getBeatGalerInstallationId()).not.toBe(first);
+    vi.unstubAllGlobals();
   });
 });
 
