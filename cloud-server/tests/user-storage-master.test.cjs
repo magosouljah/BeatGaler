@@ -70,7 +70,11 @@ function fixture(t, { flush = async () => {}, timeouts, limit = 450, vaultCreati
     ensureEmptyIndexForStorage: async () => null,
     retry: { windowMs: 60, delayMs: 5 },
   });
-  return { pool, telegram, events, warn, ensure: options => lifecycle.ensureAssigned(user, options) };
+  // E5 §4.3: begin exige admisión; el usuario tiene una sesión viva en el doble y la petición la presenta.
+  const sessionHash = 'd'.repeat(64);
+  pool.rows.set(sessionHash, { session_key_hash: sessionHash, user_id: user.id, created_at: Date.now(), expires_at: Date.now() + 600_000 });
+  const admission = { kind: 'account', proof: { sessionHash } };
+  return { pool, telegram, events, warn, ensure: options => lifecycle.ensureAssigned(user, { admission, ...options }) };
 }
 
 test('creates once, saves the attempt before sending, and the next request only reads', async t => {

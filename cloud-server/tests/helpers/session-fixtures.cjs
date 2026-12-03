@@ -316,6 +316,14 @@ function createSessionPoolDouble({ userExists = () => true } = {}) {
         if (text.startsWith('INSERT INTO account_installations AS i (installation_id, reserved_until')) await before.reserve?.(values[0]);
         if (text.startsWith('SELECT 1 FROM account_installations')) await before.renew?.(values[0]);
         if (text.startsWith('SELECT id FROM users')) await before.userLock?.(values[0]);
+        // E5 §4.3: la admisión de begin por sesión (identity-account-auth.requireSession) lee la sesión viva del doble.
+        if (text.includes('FROM auth_sessions s JOIN users u') && text.includes('s.session_key_hash = $2')) {
+          const row = rows.get(values[1]);
+          return live(row) && row.user_id === values[0]
+            ? { command: 'SELECT', rowCount: 1, rows: [{ session_key_hash: row.session_key_hash, expires_at: new Date(row.expires_at),
+              installation_id: row.installation_id ?? null }] }
+            : { command: 'SELECT', rowCount: 0, rows: [] };
+        }
         const applied = applyInstallation(text, values, staged) ?? await applyVault(text, values, stagedVaults);
         if (applied) return { command, ...applied };
         if (text.startsWith('WITH old AS (')) {
