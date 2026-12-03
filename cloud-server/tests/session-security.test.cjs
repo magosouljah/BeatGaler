@@ -38,6 +38,7 @@ async function fixture(t) {
   });
   const payload = { ok: true, token: a, account: { token: a, user: { id: userId } } };
   app.post('/issue', (req, res) => security.sendSession(req, res, payload, a));
+  app.post('/issue-at', express.json(), (req, res) => security.sendSession(req, res, payload, a, { expiresAt: new Date(Date.now() + req.body.inMs) }));
   const pass = (_path, _req, _res, next) => next();
   app.use(createAccountEntryRoutes({ sessions, security, durable: { ip: pass, target: pass }, memory: { ip: pass, target: pass },
     registrationOpen: () => true, deliveryConfigured: false, resolveUserPlan: async () => 'test',
@@ -56,6 +57,14 @@ async function fixture(t) {
 }
 
 const web = { 'x-beatgaler-client': 'web', origin: 'https://app.example.test' };
+
+test('session cookies keep main\'s fixed Max-Age whatever this process believes about the expiry (PostgreSQL decides it)', async t => {
+  const f = await fixture(t);
+  const maxAge = async inMs => (await f.call('/issue-at', web, { inMs })).headers.getSetCookie()
+    .map(cookie => Number(/; Max-Age=(\d+);/.exec(cookie)[1]));
+  // A clock ahead or behind PostgreSQL (expiry seen as past, near or beyond 30 days) never changes the cookie.
+  for (const inMs of [30 * 86_400_000 + 5000, 9_500, -86_400_000]) assert.deepEqual(await maxAge(inMs), [2592000, 2592000]);
+});
 const auth = token => ({ ...web, cookie: SESSION_COOKIE + '=' + token + '; ' + CSRF_COOKIE + '=csrf',
   'x-beatgaler-csrf': 'csrf' });
 

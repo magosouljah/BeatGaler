@@ -310,6 +310,18 @@ test('store shapes: both installation spellings, closed signup columns and milli
     { code: 'IDENTITY_INPUT_INVALID' });
 });
 
+test('S1: every new session first closes the expired ones and those past the newest 499, with their capabilities', async () => {
+  const db = scripted([[/INSERT INTO auth_sessions/, () => ({ rowCount: 1 })]]);
+  const store = createAccountStore({ pool: {}, transactions: transactionsOn(db) });
+  await store.insertSession(db.tx, { userId: 'u1', sessionHash: HASH, installationId: 'inst-1' });
+  assert.equal(db.log.length, 2);
+  const [prune, insert] = db.log;
+  assert.match(prune.sql, /expires_at <= statement_timestamp\(\)[\s\S]*ORDER BY created_at DESC, session_key_hash DESC OFFSET \$2/);
+  assert.match(prune.sql, /DELETE FROM auth_sessions s USING old[\s\S]*UPDATE direct_capabilities c SET status='REVOKED'[\s\S]*revoke_reason='session_limit'/);
+  assert.deepEqual(prune.values, ['u1', 499]);
+  assert.match(insert.sql, /^INSERT INTO auth_sessions/);
+});
+
 test('a reset mail written by P2-A through the adapter carries what P2-C needs to claim it', async () => {
   const user = { userId: 'u1', email: 'reset@example.test' };
   const outbox = [];

@@ -243,6 +243,39 @@ test('login and password change use real asynchronous scrypt and persist the new
   assert.equal(stored.hash, crypto.scryptSync('new password', Buffer.from(stored.salt, 'hex'), 64).toString('hex'));
 });
 
+test('R2: every login denial keeps the public contract of main, and a username never reaches the account', async t => {
+  const mfa = createIdentityAccountMfa({ keyring: { key: Buffer.alloc(32, 9), keyVersion: 1 } });
+  const looked = [];
+  const f = await fixture(t, { seedDerive: hashPassword, dependencies: { provePassword: mfa.provePassword, derivePassword: hashPassword } });
+  const port = f.sessions.accounts;
+  const loginCandidate = port.loginCandidate.bind(port);
+  port.loginCandidate = address => { looked.push(address); return loginCandidate(address); };
+  const denied = { error: 'Invalid email or password.' };
+  const login = body => f.post('/auth/login', { password: initialPassword, beatgalerUserId: 'inst-a', ...body }, web);
+  for (const body of [{ email, password: 'incorrect' }, { email: 'nobody@example.test' }]) {
+    const answer = await login(body);
+    assert.deepEqual([answer.status, answer.body, answer.headers.getSetCookie()], [401, denied, []]);
+  }
+  for (const body of [{ identifier: 'member#1234' }, { email: 'member#1234' }, {}]) {
+    const answer = await login(body);
+    assert.deepEqual([answer.status, answer.body, answer.headers.getSetCookie()],
+      [401, { ...denied, code: 'EMAIL_LOGIN_REQUIRED' }, []]);
+  }
+  assert.deepEqual(looked, [email, 'nobody@example.test']);
+});
+
+test('lifecycle status and the account carry email_verified_at from the port (ISO date or null)', async t => {
+  const f = await fixture(t);
+  const headers = cookieAuth(f.token);
+  const status = await f.post('/auth/lifecycle/status', {}, headers);
+  assert.equal(status.status, 200);
+  assert.equal(status.body.email_verified, true);
+  assert.match(status.body.email_verified_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  const account = await f.post('/auth/account', {}, headers);
+  assert.equal(account.status, 200);
+  assert.equal(account.body.user.email_verified_at, status.body.email_verified_at);
+});
+
 test('a password change paused in KDF rechecks the actor after another runtime revokes it', async t => {
   const entered = deferred();
   const release = deferred();

@@ -185,11 +185,13 @@ function createSessionSecurityRuntime({ sessions, randomBytes = crypto.randomByt
     return next();
   }
 
-  function sendSession(req, res, payload, token, { status = 200, expiresAt } = {}) {
+  // The cookies keep main's fixed Max-Age (2592000). PostgreSQL alone decides when the session ends (a later request
+  // answers 401 and clears them); deriving Max-Age from this process's clock would drop a valid session when the clock
+  // runs ahead of PostgreSQL, or keep the cookie a second longer than the session when it lags.
+  function sendSession(req, res, payload, token, { status = 200 } = {}) {
     if (!isWebClient(req)) return res.status(status).json({ ...payload, token });
     const csrf = randomBytes(24).toString('base64url');
-    const seconds = expiresAt == null ? SESSION_COOKIE_MAX_AGE_SECONDS
-      : Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000));
+    const seconds = SESSION_COOKIE_MAX_AGE_SECONDS;
     appendSetCookie(res, sessionCookie(token, req, seconds));
     appendSetCookie(res, csrfCookie(csrf, req, seconds));
     const { token: _token, ...body } = payload;

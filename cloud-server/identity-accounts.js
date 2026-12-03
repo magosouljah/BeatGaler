@@ -30,6 +30,7 @@ const { createSealedCommand } = require('./identity-admission');
 const { bindInstallation, lockInstallation: lockInstallationRow, unbindInstallation } = require('./identity-installations');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_SESSIONS_PER_ACCOUNT = 500;
 const OAUTH_RESERVATION_MS = 300_000;
 const HASH = /^[0-9a-f]{64}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
@@ -379,6 +380,20 @@ function createAccountStore({ pool, transactions, commandOptions = {} }) {
     },
     async insertSession(tx, { userId, sessionHash, installationId = null, expiresAt = null, clientKind = 'web' }) {
       if (!HASH.test(String(sessionHash))) throw failure('IDENTITY_INPUT_INVALID');
+      // S1 (main 7acbd44): before a new session, the account's expired ones and those beyond the newest
+      // MAX_SESSIONS_PER_ACCOUNT - 1 close with their capabilities. Every caller holds the user lock U.
+      await tx.query(`WITH old AS (
+        SELECT session_key_hash FROM auth_sessions WHERE user_id=$1 AND expires_at <= statement_timestamp()
+        UNION ALL
+        (SELECT session_key_hash FROM auth_sessions WHERE user_id=$1 AND expires_at > statement_timestamp()
+         ORDER BY created_at DESC, session_key_hash DESC OFFSET $2)
+      ), closed AS (
+        DELETE FROM auth_sessions s USING old WHERE s.session_key_hash=old.session_key_hash
+        RETURNING s.session_key_hash
+      )
+      UPDATE direct_capabilities c SET status='REVOKED', revoked_at=now(), revoke_reason='session_limit'
+      FROM closed WHERE c.auth_session_hash=closed.session_key_hash AND c.user_id=$1 AND c.status IN ('ACTIVE', 'AUTHORIZED')`,
+      [userId, MAX_SESSIONS_PER_ACCOUNT - 1]);
       requireRowCount(await tx.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at,
           installation_id, client_kind, last_seen_at)
         VALUES ($1, $2, statement_timestamp(), COALESCE(to_timestamp($3::float8 / 1000),

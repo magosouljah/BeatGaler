@@ -1,18 +1,18 @@
 'use strict';
 
 // Comando de operador (decisión del propietario, 2-12): cierra TODAS las sesiones existentes, porque no hay forma fiable
-// de separar las de la app de escritorio. Es el cierre normal: revocadas en el estado local de session-security
-// (también tras reiniciar), borradas de PostgreSQL y con sus capacidades de Direct revocadas.
+// de separar las de la app de escritorio. Es el cierre normal de la autoridad PostgreSQL (X80-C/E6: no hay estado local de
+// sesiones): una sola transacción borra las sesiones y revoca sus capacidades de Direct; cada Cloud lo ve en su
+// siguiente petición, porque resuelve cada sesión en PostgreSQL.
 //
-// Por defecto SOLO cuenta. Cerrar exige `--execute`, con el Cloud PARADO (su memoria y su archivo de estado volverían a
-// escribir lo anterior), una sola vez en el despliegue final y con autorización. Repetirlo no cambia nada.
+// Por defecto SOLO cuenta. Cerrar exige `--execute`, una sola vez en el despliegue final y con autorización. Repetirlo
+// no cambia nada. `STATE_FILE_FOUND` solo avisa de un archivo heredado de session-security, que ya nadie lee ni escribe.
 // No lee ningún archivo de configuración: solo el entorno del proceso. En producción, con el entorno y el usuario del
 // servicio:  sudo -u ec2-user /usr/local/bin/beatgaler-start close-sessions [--execute]   (docs/operations/DEPLOY-AWS.md)
 // No se puede deshacer: las sesiones cerradas no vuelven, y cada usuario debe volver a entrar.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createSessionSecurityRuntime } = require('../session-security');
 
 const REASON = 'operator_close_all';
 const STATE_FILE = 'session-security-state.json';
@@ -49,18 +49,15 @@ async function closeAllSessions(pool, { dataDir, execute = false, uid } = {}) {
   const { stateFileFound } = checkStateDir(dataDir, uid === undefined ? {} : { uid });
   const found = await pool.query('SELECT session_key_hash FROM auth_sessions ORDER BY session_key_hash');
   const hashes = found.rows.map(row => String(row.session_key_hash));
-  const security = createSessionSecurityRuntime({ dataDir });
   const report = {
     DRY_RUN: !execute,
     STATE_FILE_FOUND: stateFileFound,
     SESSIONS_FOUND: hashes.length,
-    LOCAL_ALREADY_REVOKED: hashes.filter(hash => security.isRevoked(hash)).length,
+    LOCAL_ALREADY_REVOKED: 0, // retirado con el estado local (E6); se conserva el campo del informe
     SESSIONS_CLOSED: 0,
   };
   if (!execute || !hashes.length) return report;
 
-  // Primero el estado local: si PostgreSQL falla después, ya no se aceptan, y repetir el comando termina el cierre.
-  security.close(hashes);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

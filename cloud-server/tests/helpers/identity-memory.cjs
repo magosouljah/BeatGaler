@@ -178,7 +178,9 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
       return { user: { id: user.id, username: user.username, usernameSource: user.usernameSource, email: user.email,
         createdAt: user.createdAt, hasPassword: Boolean(user.password), mfaEnabled: false, providers: {} },
       vault: vault ? { telegram_chat_id: vault.chatId, title: vault.title } : null,
-      status: { email_verified: verified(s, user), mfa_recovery_remaining: 0 } };
+      // Como el puerto PostgreSQL (identity-accounts.profile): la fecha de la verificación vigente, o null.
+      status: { email_verified: verified(s, user),
+        email_verified_at: verified(s, user) ? new Date(user.verifiedAt ?? 0).toISOString() : null, mfa_recovery_remaining: 0 } };
     }),
     changePassword: ({ actor, proof, email, password, replacementHash, noticeId }) => command(s => {
       if (!HASH.test(String(replacementHash)) || replacementHash === actor.sessionHash) throw failure('IDENTITY_INPUT_INVALID');
@@ -278,7 +280,8 @@ function createMemoryFixture({ pending = [] } = {}) {
     user({ username, email, password = null, verified = true }) {
       const id = `mem-user-${++ids}`;
       store.data.users.set(id, { id, username, usernameSource: 'manual', email, createdAt: clock, password,
-        generation: 1, provisionalId: null, verifiedEmailHash: verified && email ? sha256String(email.trim().toLowerCase()) : null });
+        generation: 1, provisionalId: null, verifiedEmailHash: verified && email ? sha256String(email.trim().toLowerCase()) : null,
+        verifiedAt: verified && email ? clock : null });
       return id;
     },
     installation(userId, installationId) {

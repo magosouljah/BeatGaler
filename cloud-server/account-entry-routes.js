@@ -20,7 +20,10 @@ const { MAX_NEW_INSTALLATION_ID_LENGTH } = require('./postgres-storable');
 
 const signupAccepted = Object.freeze({ ok: true, signup_pending: true, status: 'CHECK_EMAIL',
   message: 'If this address can be used, verification instructions will be sent.' });
-const loginDenied = Object.freeze({ error: 'Invalid username/email or password.' });
+// Contrato público de main (R2, login solo por email): el 401 no distingue la causa y un identificador que no es email
+// responde igual con EMAIL_LOGIN_REQUIRED, sin consultar la cuenta.
+const loginDenied = Object.freeze({ error: 'Invalid email or password.' });
+const emailLoginRequired = Object.freeze({ ...loginDenied, code: 'EMAIL_LOGIN_REQUIRED' });
 const resetInvalid = Object.freeze({ error: 'Reset link is invalid or expired.', code: 'PASSWORD_RESET_INVALID' });
 const resetPolicy = Object.freeze({ error: 'New password must be 8-200 characters.', code: 'PASSWORD_RESET_INVALID_PASSWORD' });
 const reauthRequired = Object.freeze({
@@ -96,6 +99,7 @@ function rejectInput(path, res, error) {
       installationId: 'INSTALLATION_INVALID' }[invalidField];
     if (code) return signupError(res, { code });
   }
+  if (path === '/auth/login' && invalidField === 'email') return res.status(401).json(emailLoginRequired);
   if (path.startsWith('/auth/signup/')) return signupError(res, {
     code: invalidField === 'challenge' ? 'SIGNUP_CODE_FORMAT_INVALID' : 'SIGNUP_CONTINUATION_INVALID',
   });
@@ -163,8 +167,7 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
     if (record?.user_id !== userId) return ended();
     if (res.destroyed) return;
     if (details) boundaries.clearSignupCookie(res);
-    return security.sendSession(req, res, details ? { ...details, ...payload, account: payload } : payload,
-      token, { expiresAt: record.expires_at });
+    return security.sendSession(req, res, details ? { ...details, ...payload, account: payload } : payload, token);
   }
 
   add('/auth/register', { ...publicWeb, beforeBody: [requireWebHeader, registrationGate], body: registrationBody }, async (req, res) => {
@@ -319,7 +322,7 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
         const live = await sessions.resolve(sha256String(token));
         if (live?.user_id !== actor.userId) return security.respondAuthorityError(req, res, { code: 'SESSION_INVALID' });
         if (res.destroyed) return;
-        return security.sendSession(req, res, { ok: true, session_rotated: true }, token, { expiresAt: result.expiresAt });
+        return security.sendSession(req, res, { ok: true, session_rotated: true }, token);
       } finally { sessions.notifyRevoked(actor.userId); }
     } catch (error) {
       if (error?.code === 'ACCOUNT_PROOF_STALE') return res.status(401).json({ error: 'Current password is incorrect.' });
