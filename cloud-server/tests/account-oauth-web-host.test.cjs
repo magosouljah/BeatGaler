@@ -240,3 +240,18 @@ test('H6: the link permit is spent only after its flow is reserved; a failed per
   assert.equal(linked.response.status, 200, linked.response.text);
   assert.equal(app.permits.length, 1, 'a reserved link flow spends its permit once');
 });
+
+test('H7: without a session to deliver to, the poll answers 401 and keeps the flow', async t => {
+  const app = await cloud(t);
+  const flow = await app.start();
+  assert.equal((await returnToWeb(app, flow, await app.callback(flow))).status, 200);
+  app.state.sessionGone = true;
+  const refused = await app.poll(flow);
+  assert.equal(refused.status, 401, refused.text);
+  assert.equal(refused.body.code, 'SESSION_INVALID');
+  assert.deepEqual(app.effects, ['candidate', 'complete'], 'the delivery is not confirmed');
+  app.state.sessionGone = false;
+  const delivered = await app.poll(flow);
+  assert.equal(delivered.status, 200, 'the flow was not consumed');
+  assert.deepEqual(app.effects, ['candidate', 'complete', 'confirm']);
+});
