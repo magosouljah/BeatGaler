@@ -28,7 +28,8 @@ const ignoresBearer = new Set([
   '/auth/login', '/auth/register', '/auth/signup/verify', '/auth/signup/resend',
   '/auth/signup/status', '/webhooks/polar',
 ]);
-const sessionEnding = ['POST /auth/sessions/revoke-all', 'POST /auth/logout'];
+// Se observan al final y en este orden: desvincular el vault (A, X80-C) cambia lo que ven las rutas de instalación.
+const sessionEnding = ['POST /telegram/disconnect', 'POST /auth/sessions/revoke-all', 'POST /auth/logout'];
 const fallback = 'GET /catalog/v1/context';
 const relevantHeaders = [
   'content-type', 'x-content-type-options', 'x-frame-options', 'referrer-policy',

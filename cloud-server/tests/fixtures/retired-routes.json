@@ -30,17 +30,6 @@
       "vary": "Origin",
       "set-cookie": false
     },
-    "p03": {
-      "content-type": "application/json; charset=utf-8",
-      "x-content-type-options": "nosniff",
-      "x-frame-options": "DENY",
-      "referrer-policy": "no-referrer",
-      "permissions-policy": "camera=(), microphone=(), geolocation=()",
-      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      "cache-control": "no-store",
-      "pragma": "no-cache",
-      "set-cookie": false
-    },
     "p04": {
       "content-type": "application/json; charset=utf-8",
       "x-content-type-options": "nosniff",
@@ -90,22 +79,6 @@
       "vary": "Origin",
       "set-cookie": false
     },
-    "p07": {
-      "content-type": "text/html; charset=utf-8",
-      "x-content-type-options": "nosniff",
-      "x-frame-options": "DENY",
-      "referrer-policy": "no-referrer",
-      "permissions-policy": "camera=(), microphone=(), geolocation=()",
-      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      "cache-control": "no-store",
-      "pragma": "no-cache",
-      "access-control-allow-origin": "http://127.0.0.1",
-      "access-control-allow-credentials": "true",
-      "access-control-allow-headers": "Content-Type, Authorization, Idempotency-Key, If-Match, X-Catalog-Era, X-Catalog-Epoch, X-BeatGaler-Installation-Id, X-BeatGaler-CSRF, X-BeatGaler-Project-Operation, X-BeatGaler-Project-Session, X-BeatGaler-Project-Generation, X-BeatGaler-Project-Beat, X-BeatGaler-Project-Kind, X-BeatGaler-Project-Thread, X-BeatGaler-Client",
-      "access-control-allow-methods": "GET, POST, PATCH, PUT, OPTIONS",
-      "vary": "Origin",
-      "set-cookie": false
-    },
     "p08": {
       "content-type": "application/json; charset=utf-8",
       "x-content-type-options": "nosniff",
@@ -120,13 +93,29 @@
       "access-control-allow-methods": "GET, POST, PATCH, PUT, OPTIONS",
       "vary": "Origin",
       "set-cookie": false
+    },
+    "p09": {
+      "content-type": "text/plain; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": "camera=(), microphone=(), geolocation=()",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "cache-control": "no-store",
+      "pragma": "no-cache",
+      "access-control-allow-origin": "http://127.0.0.1",
+      "access-control-allow-credentials": "true",
+      "access-control-allow-headers": "Content-Type, Authorization, Idempotency-Key, If-Match, X-Catalog-Era, X-Catalog-Epoch, X-BeatGaler-Installation-Id, X-BeatGaler-CSRF, X-BeatGaler-Project-Operation, X-BeatGaler-Project-Session, X-BeatGaler-Project-Generation, X-BeatGaler-Project-Beat, X-BeatGaler-Project-Kind, X-BeatGaler-Project-Thread, X-BeatGaler-Client",
+      "access-control-allow-methods": "GET, POST, PATCH, PUT, OPTIONS",
+      "vary": "Origin",
+      "set-cookie": false
     }
   },
   "retired": {
     "GET /library/upsert": [[404,"p01","html:c4d2a65c84ef811867ab2239e68ec3901417c3aef6cb64830e51ac1e33d56f45"],[404,"p01","html:c4d2a65c84ef811867ab2239e68ec3901417c3aef6cb64830e51ac1e33d56f45"]],
     "POST /library/upsert": [[404,"p01","html:2d739055b52721fe46d5efea2dc1303a83fee94cb5317ed080c3fbe074698914"],[404,"p01","html:2d739055b52721fe46d5efea2dc1303a83fee94cb5317ed080c3fbe074698914"]],
-    "GET /auth/register": [[404,"p02","html:9f4e80dbee0b8058d160b58ca81a4824bb5a2178326d95f077cac878beb0136d"],[401,"p03",{"code":"string","error":"string"}]],
-    "GET /auth/login": [[404,"p02","html:ba3fcccae1b4c42708c7f9c240e845cc61eadb7f7eaeaf1d4f29fc69001c017b"],[401,"p03",{"code":"string","error":"string"}]],
+    "GET /auth/register": [[404,"p02","html:9f4e80dbee0b8058d160b58ca81a4824bb5a2178326d95f077cac878beb0136d"],[401,"p04",{"code":"string","error":"string"}]],
+    "GET /auth/login": [[404,"p02","html:ba3fcccae1b4c42708c7f9c240e845cc61eadb7f7eaeaf1d4f29fc69001c017b"],[401,"p04",{"code":"string","error":"string"}]],
     "GET /auth/session": [[404,"p02","html:66d6d50b5a1b726a761c3c910889765d793b1c22921c2cf7e04624bef9de25a7"],[404,"p02","html:66d6d50b5a1b726a761c3c910889765d793b1c22921c2cf7e04624bef9de25a7"]],
     "GET /auth/oauth/start": [[404,"p02","html:8718ae1b9bc9ebf73f4e85f9c03a279280a33070417c78cc76de734b41f9bcbe"],[404,"p02","html:8718ae1b9bc9ebf73f4e85f9c03a279280a33070417c78cc76de734b41f9bcbe"]],
     "GET /auth/oauth/poll": [[404,"p02","html:14d69a72b81f28fe87f2063bc0a363b08674d7b0efd665a4c09699e29f9876e2"],[404,"p02","html:14d69a72b81f28fe87f2063bc0a363b08674d7b0efd665a4c09699e29f9876e2"]],
@@ -194,22 +183,22 @@
     "POST /telegram/connect/status": [[404,"p01","html:c35fd88458c9a8150edd9d3aea1a0b6dc8c6db80da28b68d839b0940f22b31fc"],[404,"p01","html:c35fd88458c9a8150edd9d3aea1a0b6dc8c6db80da28b68d839b0940f22b31fc"]]
   },
   "live": {
-    "POST /auth/register": [[503,"p04",{"code":"string","error":"string","request_id":"string"}],[401,"p03",{"code":"string","error":"string"}]],
-    "POST /auth/login": [[200,"p05",{"csrf_token":"string","ok":"boolean","session_transport":"string","user":{"email":"string","email_delivery_configured":"boolean","email_verified":"boolean","email_verified_at":"null","has_password":"boolean","id":"string","mfa_enabled":"boolean","mfa_recovery_remaining":"number","official_username":"boolean","plan":{"access_source":"string","base_plan_id":"string","effective_plan_id":"string","effective_until":"null","entitlements":{"bulk_youtube_upload":"string","early_access":"boolean","upload_project":"boolean"},"label":"string","quotas":{"max_active_devices":"number","max_beats":"number","max_project_zip_bytes":"number","max_simultaneous_sessions":"number","youtube_uploads_per_day":"number","youtube_uploads_per_month":"number"},"referral":{"reward_days":"number","reward_plan_id":"string","rewarded_referrals_per_month":"number"}},"providers":{"google":{"connected":"boolean"},"x":{"connected":"boolean"}},"retention_policy_configured":"boolean","storage_ready":"boolean","username":"string","username_source":"string"}}],[401,"p03",{"code":"string","error":"string"}]],
-    "POST /auth/session": [[401,"p05",{"code":"string","error":"string","request_id":"string"}],[200,"p05",{"csrf_token":"string","ok":"boolean","session_transport":"string","user":{"email":"string","email_delivery_configured":"boolean","email_verified":"boolean","email_verified_at":"null","has_password":"boolean","id":"string","mfa_enabled":"boolean","mfa_recovery_remaining":"number","official_username":"boolean","plan":{"access_source":"string","base_plan_id":"string","effective_plan_id":"string","effective_until":"null","entitlements":{"bulk_youtube_upload":"string","early_access":"boolean","upload_project":"boolean"},"label":"string","quotas":{"max_active_devices":"number","max_beats":"number","max_project_zip_bytes":"number","max_simultaneous_sessions":"number","youtube_uploads_per_day":"number","youtube_uploads_per_month":"number"},"referral":{"reward_days":"number","reward_plan_id":"string","rewarded_referrals_per_month":"number"}},"providers":{"google":{"connected":"boolean"},"x":{"connected":"boolean"}},"retention_policy_configured":"boolean","storage_ready":"boolean","username":"string","username_source":"string"}}]],
-    "POST /auth/oauth/start": [[400,"p04",{"error":"string"}],[400,"p04",{"error":"string"}]],
-    "POST /auth/oauth/poll": [[400,"p04",{"error":"string"}],[400,"p04",{"error":"string"}]],
-    "POST /auth/logout": [[401,"p05",{"code":"string","error":"string","request_id":"string"}],[200,"p05",{"ok":"boolean"}]],
+    "POST /auth/register": [[400,"p04",{"code":"string","error":"string"}],[401,"p04",{"code":"string","error":"string"}]],
+    "POST /auth/login": [[200,"p05",{"csrf_token":"string","ok":"boolean","session_transport":"string","user":{"email":"string","has_password":"boolean","id":"string","mfa_enabled":"boolean","official_username":"boolean","plan":{"access_source":"string","base_plan_id":"string","effective_plan_id":"string","effective_until":"null","entitlements":{"bulk_youtube_upload":"string","early_access":"boolean","upload_project":"boolean"},"label":"string","quotas":{"max_active_devices":"number","max_beats":"number","max_project_zip_bytes":"number","max_simultaneous_sessions":"number","youtube_uploads_per_day":"number","youtube_uploads_per_month":"number"},"referral":{"reward_days":"number","reward_plan_id":"string","rewarded_referrals_per_month":"number"}},"providers":{"google":{"connected":"boolean"},"x":{"connected":"boolean"}},"storage_ready":"boolean","username":"string","username_source":"string"}}],[401,"p04",{"code":"string","error":"string"}]],
+    "POST /auth/session": [[401,"p04",{"code":"string","error":"string"}],[200,"p05",{"csrf_token":"string","ok":"boolean","session_transport":"string","user":{"email":"string","has_password":"boolean","id":"string","mfa_enabled":"boolean","official_username":"boolean","plan":{"access_source":"string","base_plan_id":"string","effective_plan_id":"string","effective_until":"null","entitlements":{"bulk_youtube_upload":"string","early_access":"boolean","upload_project":"boolean"},"label":"string","quotas":{"max_active_devices":"number","max_beats":"number","max_project_zip_bytes":"number","max_simultaneous_sessions":"number","youtube_uploads_per_day":"number","youtube_uploads_per_month":"number"},"referral":{"reward_days":"number","reward_plan_id":"string","rewarded_referrals_per_month":"number"}},"providers":{"google":{"connected":"boolean"},"x":{"connected":"boolean"}},"storage_ready":"boolean","username":"string","username_source":"string"}}]],
+    "POST /auth/oauth/start": [[403,"p04",{"code":"string","error":"string"}],[403,"p04",{"code":"string","error":"string"}]],
+    "POST /auth/oauth/poll": [[403,"p04",{"code":"string","error":"string"}],[403,"p04",{"code":"string","error":"string"}]],
+    "POST /auth/logout": [[401,"p04",{"code":"string","error":"string"}],[200,"p05",{"ok":"boolean"}]],
     "POST /events/ticket": [[401,"p06",{"error":"string"}],[200,"p06",{"expires_in_ms":"number","ok":"boolean","ticket":"string"}]],
     "POST /telegram/connect/start": [[401,"p06",{"error":"string"}],[200,"p06",{"connected":"boolean","manager_only":"boolean","storage_ready":"boolean"}]],
-    "POST /telegram/disconnect": [[401,"p06",{"error":"string"}],[200,"p06",{"ok":"boolean"}]],
-    "GET /auth/oauth/:provider/callback": [[400,"p07","html:871a45bf351eb117178cbed56422a86240036ab53284dcf796699c92fce41b39"],[400,"p07","html:871a45bf351eb117178cbed56422a86240036ab53284dcf796699c92fce41b39"]],
+    "POST /telegram/disconnect": [[401,"p06",{"code":"string","error":"string"}],[200,"p08",{"ok":"boolean"}]],
+    "GET /auth/oauth/:provider/callback": [[400,"p09","text:871a45bf351eb117178cbed56422a86240036ab53284dcf796699c92fce41b39"],[400,"p09","text:871a45bf351eb117178cbed56422a86240036ab53284dcf796699c92fce41b39"]],
     "GET /telegram/connect/status": [[401,"p06",{"error":"string"}],[403,"p06",{"error":"string"}]]
   },
   "controls": {
     "GET /auth/health": [[200,"p04",{"account_auth":"boolean","master_group_limit":"number","master_storage_ready":"boolean","ok":"boolean","storage_mode":"string"}],[200,"p04",{"account_auth":"boolean","master_group_limit":"number","master_storage_ready":"boolean","ok":"boolean","storage_mode":"string"}]],
     "GET /transport/status": [[200,"p04",{"bots":[],"direct":"boolean","ok":"boolean","operations":"number","sessions":"number"}],[200,"p04",{"bots":[],"direct":"boolean","ok":"boolean","operations":"number","sessions":"number"}]],
     "GET /catalog/v1/context": [[503,"p08",{"code":"string","detail":{"reason":"string"},"error":"string"}],[503,"p08",{"code":"string","detail":{"reason":"string"},"error":"string"}]],
-    "POST /auth/sessions": [[401,"p04",{"code":"string","error":"string","request_id":"string"}],[200,"p04",{"ok":"boolean","sessions":[{"client_kind":"string","created_at":"string","current":"boolean","expires_at":"string","id":"string","installation_id":"string","last_seen_at":"string"}]}]]
+    "POST /auth/sessions": [[401,"p04",{"code":"string","error":"string"}],[200,"p04",{"ok":"boolean","sessions":[{"client_kind":"string","created_at":"string","current":"boolean","expires_at":"string","id":"string","installation_id":"string","last_seen_at":"string"}]}]]
   }
 }
