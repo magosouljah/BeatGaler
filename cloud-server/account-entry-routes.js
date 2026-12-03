@@ -291,14 +291,14 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
     const installationId = req.accountInput.installationId || req.accountInput.installationHeader;
     if (!installationId) return res.status(400).json({ error: 'beatgalerUserId is required.' });
     try {
-      // E5: 403 when the installation is no longer this account's (main: authenticatedInstallation, same texts).
+      // E5: 403 when the installation is no longer this account's (main: authenticatedInstallation).
       if (await sessions.unlink({ actor, installationId }) === false) {
         return res.status(403).json({ error: 'This installation is not authorized for the signed-in account.' });
       }
       return res.json({ ok: true });
     } catch (error) {
-      if (error?.code === 'INSTALLATION_CONFLICT') return res.status(403).json({ error: 'This installation belongs to another account.' });
-      if (error?.code === 'INSTALLATION_NOT_AUTHORIZED') {
+      // Same refusal as /events/ticket for a session whose installation another account now holds.
+      if (error?.code === 'INSTALLATION_CONFLICT' || error?.code === 'INSTALLATION_NOT_AUTHORIZED') {
         return res.status(403).json({ error: 'This installation is not authorized for the signed-in account.' });
       }
       return security.respondAuthorityError(req, res, error);

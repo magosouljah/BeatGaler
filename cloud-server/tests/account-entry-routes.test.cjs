@@ -264,13 +264,13 @@ test('R2: every login denial keeps the public contract of main, and a username n
   assert.deepEqual(looked, [email, 'nobody@example.test']);
 });
 
-test('E5: /telegram/disconnect answers 403 with the texts of main when the installation is no longer of this account', async t => {
+test('E5: /telegram/disconnect answers 403 when the installation is no longer of this account (held by another or by none)', async t => {
   const f = await fixture(t);
   const headers = cookieAuth(f.token);
   const other = f.seed.user({ username: 'other#0001', email: 'other@example.test' });
   f.seed.installation(other, 'inst-a');
   const foreign = await f.post('/telegram/disconnect', { beatgalerUserId: 'inst-a' }, headers);
-  assert.deepEqual([foreign.status, foreign.body], [403, { error: 'This installation belongs to another account.' }]);
+  assert.deepEqual([foreign.status, foreign.body], [403, { error: 'This installation is not authorized for the signed-in account.' }]);
   f.seed.installation(f.userId, 'inst-a');
   const own = await f.post('/telegram/disconnect', { beatgalerUserId: 'inst-a' }, headers);
   assert.deepEqual([own.status, own.body], [200, { ok: true }]);
