@@ -267,8 +267,15 @@ function createAccountComposition({
     if (!cfg?.clientId) throw failure('OAUTH_CONFIG_REQUIRED');
     return { clientId: cfg.clientId, authUrl: cfg.authUrl, callbackUrl: cfg.callbackUrl };
   };
+  // The Web hosts that start and collect flows (BEATGALER_ALLOWED_ORIGINS, HTTPS only); the callback returns to them.
+  const webOrigins = [...new Set(String(env.BEATGALER_ALLOWED_ORIGINS || '').split(',').map(value => {
+    try {
+      const url = new URL(value.trim());
+      return url.protocol === 'https:' ? url.origin : '';
+    } catch { return ''; }
+  }).filter(Boolean))];
   const oauth = {
-    oauthFlows, webOrigin: origin, requestHost, epoch, getProviderConfig,
+    oauthFlows, webOrigin: origin, webOrigins, requestHost, epoch, getProviderConfig,
     exchangeProvider: createProviderExchange(configs, fetchImpl),
     async reserveProviderInstallation({ claim, candidate }) {
       const status = await sessions.installations.reserve({ installationId: claim.installationId,

@@ -1,5 +1,6 @@
 'use strict';
 
+const { performance } = require('node:perf_hooks');
 const { addRoute, actorWithPermit, authorityUnavailable, failure, permitBody, permitHeader,
   sendError, textInput, unavailableCodes,
 } = require('./account-sensitive-http');
@@ -13,6 +14,15 @@ const restart = [400, null, 'OAuth sign-in request expired. Start again.'];
 const startInvalid = [400, 'OAUTH_START_INVALID', 'OAuth sign-in request is invalid.'];
 const browserRequired = [403, 'OAUTH_BROWSER_REQUIRED', 'Authentication service is temporarily unavailable. Please try again.'];
 const pending = { ok: true, pending: true };
+// The Web starts and collects through its own host (https://beatgaler.com/beatgaler-api), but the provider returns to
+// BEATGALER_OAUTH_PUBLIC_BASE (https://api.beatgaler.com), which never receives a `__Host-` cookie of the Web host. A
+// callback without the cookie on the public host is therefore sent once to the Web host that started the flow, before the
+// code is exchanged (as in 79cc584, oauth-browser-binding.js). Only the Host header counts; X-Forwarded-Host never does.
+const WEB_API_PATH = '/beatgaler-api';
+const RETURN_MARK = 'beatgaler_return';
+// Longer than the flow and its result, which last ten minutes each.
+const FLOW_TTL_MS = 25 * 60 * 1000;
+const MAX_TRACKED_FLOWS = 30_000;
 
 function proveAccountOAuthCookie({ expectedHash, proof }) {
   return typeof proof === 'string' && FLOW_ID.test(proof) && sameHash(secretHash(proof), expectedHash);
@@ -79,10 +89,26 @@ function decodeCallbackQuery(req) {
 function createAccountOAuthRoutes(deps) {
   const { express, accounts, oauthFlows, webOrigin, requestHost, epoch, getProviderConfig, exchangeProvider,
     reserveProviderInstallation, ensureProviderVault, verifyProviderReauth, completeProviderReauth,
-    prepareSessionDelivery, notifyRevoked,
+    prepareSessionDelivery, notifyRevoked, webOrigins = [], now = () => performance.now(),
   } = deps;
   const origin = new URL(webOrigin);
   if (origin.protocol !== 'https:' || origin.origin !== webOrigin) throw new TypeError('OAuth requires an HTTPS Web origin');
+  // The Web hosts that serve this Cloud under WEB_API_PATH (BEATGALER_ALLOWED_ORIGINS), besides the callback host.
+  const webHosts = new Map();
+  for (const value of webOrigins) {
+    const web = new URL(value);
+    if (web.protocol !== 'https:' || web.origin !== value) throw new TypeError('OAuth requires HTTPS Web origins');
+    if (web.host !== origin.host) webHosts.set(web.host, web.origin);
+  }
+  const allowedHost = host => host === origin.host || webHosts.has(host);
+  // Flow ID → the Web origin its callback returns to (only for flows started on a Web host). Oldest first.
+  const returns = new Map();
+  const forgetExpired = map => {
+    for (const [id, entry] of map) {
+      if (entry.until > now() && map.size < MAX_TRACKED_FLOWS) break;
+      map.delete(id);
+    }
+  };
   const router = express.Router();
   const route = (path, spec, handler) => addRoute(router, deps, { path, ...spec }, handler);
   const providerField = read => textInput(read, 'provider', 16, { normalize: provider });
@@ -102,7 +128,7 @@ function createAccountOAuthRoutes(deps) {
   const oauthCookies = { read: req => req.get('cookie'), decode: flowCookies };
   const requireWeb = (req, res, next) => {
     oauthHeaders(res);
-    if (req.accountInput.client !== 'web' || req.accountInput.host !== origin.host) return sendError(res, browserRequired);
+    if (req.accountInput.client !== 'web' || !allowedHost(req.accountInput.host)) return sendError(res, browserRequired);
     return next();
   };
   const reauthScope = [401, 'REAUTH_SCOPE_DENIED', 'Recent reauthentication belongs to a different session.'];
@@ -155,6 +181,11 @@ function createAccountOAuthRoutes(deps) {
     const flow = await oauthFlows.start(input);
     const payload = { ok: true, ...(purpose === 'reauth' ? { purpose } : {}), flow_id: flow.flowId,
       authorization_url: authorizationUrl(cfg, flow, purpose, name) };
+    const startOrigin = webHosts.get(req.accountInput.host);
+    if (startOrigin) {
+      forgetExpired(returns);
+      returns.set(flow.flowId, { origin: startOrigin, until: now() + FLOW_TTL_MS });
+    }
     setFlowCookie(res, flow.flowId, flow.cookie, 600);
     req.beatgalerOAuthStarted?.(payload);
     return res.json(payload);
@@ -174,9 +205,19 @@ function createAccountOAuthRoutes(deps) {
     },
   }, async (req, res) => {
     const { host, provider: name, state, oauthCookies: cookies, code } = req.accountInput;
-    const proof = cookies.get(state?.slice(0, 43));
-    const claim = host === origin.host ? oauthFlows.claimCallback({ provider: name, state, proof }) : null;
+    const flowId = state?.slice(0, 43);
+    const proof = cookies.get(flowId);
+    const returnTo = flowId ? returns.get(flowId) : undefined;
+    if (!proof && host === origin.host && returnTo && returnTo.until > now() && req.query[RETURN_MARK] === undefined) {
+      // Once, before anything is exchanged: the Web host keeps this browser's cookie.
+      returns.delete(flowId);
+      const query = new URLSearchParams(String(req.originalUrl ?? req.url).split('?')[1] ?? '');
+      query.set(RETURN_MARK, '1');
+      return res.redirect(303, `${returnTo.origin}${WEB_API_PATH}/auth/oauth/${name}/callback?${query}`);
+    }
+    const claim = allowedHost(host) ? oauthFlows.claimCallback({ provider: name, state, proof }) : null;
     if (!claim) return res.status(400).type('text').send(expiredCallback);
+    returns.delete(claim.flowId);
     let changedUser;
     try {
       if (!code) throw failure('OAUTH_FLOW_INVALID');
