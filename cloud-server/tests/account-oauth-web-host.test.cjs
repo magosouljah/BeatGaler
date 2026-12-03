@@ -187,3 +187,21 @@ test('H1: the Host header decides; X-Forwarded-Host and unknown hosts are refuse
   assert.equal(local.response.status, 200);
   assert.equal((await app.callback(local)).status, 400);
 });
+
+test('H2: an owned poll never spends the durable quota; a poll without its flow cookie does', async t => {
+  const app = await cloud(t);
+  const flow = await app.start();
+  for (let i = 0; i < 40; i += 1) {
+    const owned = await app.poll(flow);
+    assert.equal(owned.status, 200, `owned poll ${i + 1}: ${owned.text}`);
+    assert.deepEqual(owned.body, { ok: true, pending: true });
+  }
+  const statuses = [];
+  for (let i = 0; i < 25; i += 1) statuses.push((await app.poll(flow, { cookie: '' })).status);
+  assert.ok(statuses.includes(429), `polls without a valid flow keep the strict quota: ${statuses.join(',')}`);
+  // A valid cookie for this flow does not buy free polls for another flow ID.
+  const other = await app.start();
+  const foreign = [];
+  for (let i = 0; i < 25; i += 1) foreign.push((await app.poll(other, { flowId: flow.id })).status);
+  assert.ok(foreign.includes(429), `a mismatched flow pays the strict quota: ${foreign.join(',')}`);
+});

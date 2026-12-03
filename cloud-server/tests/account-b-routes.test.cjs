@@ -28,7 +28,6 @@ async function oauthApp(t) {
   let expiredAtCommit = false;
   let gate;
   const effects = [];
-  const notices = [];
   const oauthFlows = createOAuthFlows({ now: () => now, proveH4: proveAccountOAuthCookie,
     readStart: async () => ({ epoch: liveEpoch, snapshot: '14:14:' }) });
   const fixture = createMemoryFixture();
@@ -83,12 +82,6 @@ async function oauthApp(t) {
     const session = req.get('authorization');
     return session ? { userId, installationId, sessionHash: session === 'owner' ? sessionHash : 'foreign-session' } : null;
   } });
-  const ipQuota = guards.ipQuota;
-  guards.ipQuota = path => (req, res, next) => {
-    req.beatgalerOAuthStarted = payload => notices.push(['started', payload.flow_id]);
-    req.beatgalerOAuthDelivering = () => notices.push(['delivering']);
-    return ipQuota(path)(req, res, next);
-  };
   const server = await listen(createAccountOAuthRoutes({
     ...guards, accounts, oauthFlows, webOrigin: origin, requestHost: req => req.get('host'), epoch,
     getProviderConfig: provider => ({ clientId: 'test-client', authUrl: 'https://provider.test/authorize',
@@ -143,7 +136,7 @@ async function oauthApp(t) {
     return server.request('/auth/oauth/poll', { headers: { ...browser, cookie },
       body: { flowId: flow.id, beatgalerUserId: install } });
   }
-  return { effects, notices, start, callback, poll, request: server.request, failAt: name => { phase = name; },
+  return { effects, start, callback, poll, request: server.request, failAt: name => { phase = name; },
     clear: () => oauthFlows.clear(), changeEpoch: () => { liveEpoch = foreignEpoch; },
     changeGeneration: () => { g = '2'; }, expireAtCommit: () => { expiredAtCommit = true; },
     delayAck: () => { lostAck = true; }, pauseDelivery: wait => { gate = wait; } };
@@ -194,7 +187,6 @@ test('H4: same host and per-flow cookie are required for callback and poll', asy
   assert.equal((await app.poll(first)).body.ok, true);
   assert.deepEqual((await app.poll(first)).body, { ok: true, pending: true });
   assert.deepEqual(app.effects, ['exchange', 'candidate', 'reserve', 'vault', 'complete', 'commit', 'confirm']);
-  assert.deepEqual(app.notices, [['started', first.id], ['started', second.id], ['delivering']]);
 });
 
 test('H3: a callback refusal becomes final without completing an account', async t => {

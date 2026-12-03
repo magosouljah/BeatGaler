@@ -250,6 +250,13 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
     return { status: ready ? 'ready' : 'reserved', ticket };
   }
 
+  // Whether this browser's cookie proves a live flow (any phase). Reserves nothing; the poll limiter of the routes uses it
+  // to count an owned poll per flow instead of in the durable quotas.
+  function owns({ flowId, proof } = {}) {
+    const flow = typeof flowId === 'string' ? find(flowId) : null;
+    return Boolean(flow) && proves(flow, proof);
+  }
+
   function releasePoll(ticket) {
     const flow = find(ticket?.flowId);
     if (!flow || flow.ticket !== ticket) return false;
@@ -278,7 +285,7 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
 
   return {
     start, claimCallback, verified, claimCompletion, assertActive, finish,
-    reservePoll, releasePoll, consume, cleanup, clear,
+    reservePoll, releasePoll, consume, cleanup, clear, owns,
   };
 }
 

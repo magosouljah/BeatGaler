@@ -22,6 +22,10 @@ const WEB_API_PATH = '/beatgaler-api';
 const RETURN_MARK = 'beatgaler_return';
 // Longer than the flow and its result, which last ten minutes each.
 const FLOW_TTL_MS = 25 * 60 * 1000;
+// N1: the client collects every 0.9 s for up to ten minutes (667 times). A poll that proves its flow cookie counts here, per
+// flow and in memory, instead of in the durable quotas (which would stop it after about 18 s): this many plus one per
+// second. Polls without a valid flow keep the strict durable quotas.
+const POLL_BURST = 200;
 const MAX_TRACKED_FLOWS = 30_000;
 
 function proveAccountOAuthCookie({ expectedHash, proof }) {
@@ -103,6 +107,8 @@ function createAccountOAuthRoutes(deps) {
   const allowedHost = host => host === origin.host || webHosts.has(host);
   // Flow ID → the Web origin its callback returns to (only for flows started on a Web host). Oldest first.
   const returns = new Map();
+  // Flow ID → its owned polls. Oldest first.
+  const ownedPolls = new Map();
   const forgetExpired = map => {
     for (const [id, entry] of map) {
       if (entry.until > now() && map.size < MAX_TRACKED_FLOWS) break;
@@ -187,7 +193,6 @@ function createAccountOAuthRoutes(deps) {
       returns.set(flow.flowId, { origin: startOrigin, until: now() + FLOW_TTL_MS });
     }
     setFlowCookie(res, flow.flowId, flow.cookie, 600);
-    req.beatgalerOAuthStarted?.(payload);
     return res.json(payload);
   });
 
@@ -254,7 +259,54 @@ function createAccountOAuthRoutes(deps) {
     return res.type('html').send('<html><body><h2>Connected to BeatGaler</h2><p>You can close this window and return to the app.</p></body></html>');
   });
 
-  route('/auth/oauth/poll', {
+  // H2: the owned poll. Before the IP quota (and so before the parser) only the cookies can say which flow this browser
+  // owns; the body's flowId is checked against it once parsed, and a poll for another flow pays the strict quotas then.
+  function ownedFlow(req) {
+    for (const [id, proof] of flowCookies(req.get('cookie'))) {
+      if (proof && oauthFlows.owns({ flowId: id, proof })) return id;
+    }
+    return null;
+  }
+  function pollWait(id) {
+    let entry = ownedPolls.get(id);
+    if (!entry) {
+      forgetExpired(ownedPolls);
+      entry = { startedAt: now(), polls: 0, until: now() + FLOW_TTL_MS };
+      ownedPolls.set(id, entry);
+    }
+    const wait = entry.startedAt + (entry.polls - POLL_BURST + 1) * 1000 - now();
+    if (wait > 0) return wait;
+    entry.polls += 1;
+    return 0;
+  }
+  const pollDeps = {
+    ...deps,
+    ipQuota: path => {
+      const strict = deps.ipQuota(path);
+      return (req, res, next) => {
+        const id = ownedFlow(req);
+        if (!id) return strict(req, res, next);
+        const wait = pollWait(id);
+        if (wait) {
+          res.set('Retry-After', String(Math.max(1, Math.ceil(wait / 1000))));
+          return res.status(429).json({ error: 'Too many authentication attempts. Please retry later.', code: 'AUTH_RATE_LIMITED' });
+        }
+        req.accountOwnedPoll = id;
+        return next();
+      };
+    },
+    bodyGuards: path => {
+      const strictIp = deps.ipQuota(path);
+      const strict = deps.bodyGuards(path);
+      return (req, res, next) => {
+        if (!req.accountOwnedPoll) return strict(req, res, next);
+        if (req.body?.flowId === req.accountOwnedPoll) return next();
+        return strictIp(req, res, error => (error ? next(error) : strict(req, res, next)));
+      };
+    },
+  };
+
+  addRoute(router, pollDeps, { path: '/auth/oauth/poll',
     session: 'optional', early: { ...webFields, oauthCookies }, earlyGuards: [requireWeb], invalid: restart,
     body: { flowId: textInput(req => req.body?.flowId, 'flowId', 43, { optional: true }), installationId: install },
   }, async (req, res) => {
@@ -296,7 +348,7 @@ function createAccountOAuthRoutes(deps) {
     const payload = result.permission ? { ok: true, purpose: 'reauth', provider: result.provider,
       reauth_token: result.permission, expires_in_ms: result.expiresInMs } : render(res, result);
     setFlowCookie(res, flowId, '', 0);
-    req.beatgalerOAuthDelivering?.();
+    ownedPolls.delete(flowId);
     return res.json(payload);
   });
 

@@ -186,8 +186,6 @@ function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEn
   let cleanupCounter = 0;
 
   async function stage(routePath, req, res, next, check) {
-    // It already counts in its own flow (oauth-browser-binding.js, N1).
-    if (routePath === '/auth/oauth/poll' && req.beatgalerOwnedOAuthPoll === true) return next();
     const policy = routePolicy(routePath, env);
     let blocked = null;
     try {
