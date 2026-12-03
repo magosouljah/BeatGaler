@@ -31,6 +31,13 @@ function sameHash(actual, expected) {
   return typeof actual === 'string' && HASH.test(actual) && safeEqualHex(actual, expected);
 }
 
+// The password KDF (password-kdf, scrypt) gives 64 bytes: 128 hex digits, not the 64 of the SHA-256 digests above.
+const PASSWORD_HASH = /^[a-f0-9]{128}$/;
+function samePasswordHash(actual, expected) {
+  return typeof actual === 'string' && PASSWORD_HASH.test(actual) && typeof expected === 'string' &&
+    PASSWORD_HASH.test(expected) && safeEqualHex(actual, expected);
+}
+
 function requireContinuation(row, continuationHash) {
   if (!row || row.archived_at != null || !sameHash(row.continuation_hash, continuationHash)) {
     throw failure('SIGNUP_CONTINUATION_INVALID');
@@ -156,7 +163,7 @@ function createIdentitySignups({ store, prepareDelivery, enqueue, cancelDeliveri
       const hash = continuationHash(continuation);
       const open = before && UNVERIFIED.has(before.status) && before.verified_at == null &&
         before.expires_at > preparedAt && !(before.activation_until > preparedAt);
-      const recovered = open && before.password_salt && sameHash(before.password_hash,
+      const recovered = open && before.password_salt && samePasswordHash(before.password_hash,
         await derivePassword(password, before.password_salt));
       const newId = !before || before.status === 'ACTIVE';
       const id = newId ? createSignupId() : before.id;

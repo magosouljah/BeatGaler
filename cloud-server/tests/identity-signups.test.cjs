@@ -8,6 +8,7 @@ const { createDeliveryDouble } = require('./helpers/identity-delivery-double.cjs
 const { stableUserId } = require('../signup-activation-coordinator');
 const { digest } = require('../pending-signup-runtime');
 const { sha256String } = require('../auth-helpers');
+const { hashPassword } = require('../password-kdf');
 
 const email = 'person@example.test';
 const password = 'original-password';
@@ -15,7 +16,7 @@ const pepper = 'synthetic pepper';
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const sessionHash = 'a'.repeat(64);
 
-function setup() {
+function setup({ derivePassword = async (value, salt) => sha256String(value + salt).repeat(2) } = {}) { // 128 hex, como scrypt
   let seq = 0;
   let nextId = 0;
   let deliveryId = 0;
@@ -137,7 +138,7 @@ function setup() {
   };
   const service = createIdentitySignups({
     store, prepareDelivery, pepper, createSignupId: () => controls.forcedId ?? `signup_${++nextId}`,
-    derivePassword: async (value, salt) => sha256String(value + salt),
+    derivePassword,
     random: size => Buffer.alloc(size, ++seq),
     enqueue: (tx, delivery) => secretDelivery.enqueue(tx.data.deliveries, delivery),
     cancelDeliveries: (tx, filter) => secretDelivery.cancelDeliveries(tx.data.deliveries, filter),
@@ -184,6 +185,16 @@ test('live registration recovery requires the current password and preserves N5 
     scope: 'signup-code-failures:email', windowMs: 3_600_000 });
   await assert.rejects(h.verify(recovered), { code: 'SIGNUP_CHALLENGE_LOCKED' });
   assert.equal(h.state.rows.get(signup.signup_id).challenge_failures, 1);
+});
+
+test('recovery works with the real password KDF (scrypt, 128 hex digits): the same password resumes the signup', async () => {
+  const h = setup({ derivePassword: hashPassword });
+  const signup = await h.register();
+  assert.match(h.state.rows.get(signup.signup_id).password_hash, /^[a-f0-9]{128}$/);
+  assert.deepEqual(await h.register({ password: 'another-password' }), { accepted: true, created: false });
+  const recovered = await h.register({ mailAllowed: false });
+  assert.equal(recovered.signup_id, signup.signup_id);
+  assert.notEqual(recovered.continuation, signup.continuation);
 });
 
 test('archival retains ACTIVE ID, revokes secrets, and commits with the replacement', async () => {

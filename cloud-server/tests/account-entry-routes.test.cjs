@@ -95,7 +95,7 @@ async function fixture(t, overrides = {}) {
     }
     return { post, sessions, token, base };
   }
-  return { ...await open(f.port), open: () => open(f.reopen()), userId, calls, denied };
+  return { ...await open(f.port), open: () => open(f.reopen()), userId, calls, denied, seed: f.seed };
 }
 
 const signup = { email: 'new@example.test', username_base: 'new_member', password: 'new member password' };
@@ -262,6 +262,20 @@ test('R2: every login denial keeps the public contract of main, and a username n
       [401, { ...denied, code: 'EMAIL_LOGIN_REQUIRED' }, []]);
   }
   assert.deepEqual(looked, [email, 'nobody@example.test']);
+});
+
+test('E5: /telegram/disconnect answers 403 with the texts of main when the installation is no longer of this account', async t => {
+  const f = await fixture(t);
+  const headers = cookieAuth(f.token);
+  const other = f.seed.user({ username: 'other#0001', email: 'other@example.test' });
+  f.seed.installation(other, 'inst-a');
+  const foreign = await f.post('/telegram/disconnect', { beatgalerUserId: 'inst-a' }, headers);
+  assert.deepEqual([foreign.status, foreign.body], [403, { error: 'This installation belongs to another account.' }]);
+  f.seed.installation(f.userId, 'inst-a');
+  const own = await f.post('/telegram/disconnect', { beatgalerUserId: 'inst-a' }, headers);
+  assert.deepEqual([own.status, own.body], [200, { ok: true }]);
+  const gone = await f.post('/telegram/disconnect', { beatgalerUserId: 'inst-a' }, headers);
+  assert.deepEqual([gone.status, gone.body], [403, { error: 'This installation is not authorized for the signed-in account.' }]);
 });
 
 test('lifecycle status and the account carry email_verified_at from the port (ISO date or null)', async t => {

@@ -290,6 +290,25 @@ test('logout with an installation unlinks only the association it deleted', asyn
   assert.equal(await logout('inst-2'), false, 'another association survives');
 });
 
+test('E5: /telegram/disconnect refuses an installation another account holds; false when no one does', async () => {
+  const unlink = async owner => {
+    const db = scripted([
+      [/SELECT installation_id FROM auth_sessions/, () => ({ rows: [{ installation_id: 'inst-1' }], rowCount: 1 })],
+      [/SELECT s\.session_key_hash, s\.expires_at/, () => ({ rows: [{ session_key_hash: HASH }], rowCount: 1 })],
+      [/FOR NO KEY UPDATE/, () => ({ rows: [{ id: 'u1' }], rowCount: 1 })],
+      [/DELETE FROM account_installations/, () => ({ rowCount: owner === 'u1' ? 1 : 0 })],
+      [/SELECT i\.user_id FROM account_installations/, () => ({ rows: owner ? [{ user_id: owner }] : [], rowCount: owner ? 1 : 0 })],
+      [/SET identity_command_id/, () => ({ rowCount: 1 })],
+    ]);
+    const { sessions } = createPostgresAccounts({ pool: scripted([]), transactions: transactionsOn(db), keyring: KEYRING,
+      signupPepper: 'pepper' });
+    return sessions.unlink({ actor: { userId: 'u1', sessionHash: HASH }, installationId: 'inst-1' });
+  };
+  assert.equal(await unlink('u1'), true);
+  assert.equal(await unlink(null), false, 'no longer linked');
+  await assert.rejects(unlink('u2'), { code: 'INSTALLATION_CONFLICT' });
+});
+
 test('store shapes: both installation spellings, closed signup columns and milliseconds', async () => {
   const db = scripted([
     [/FROM account_installations WHERE installation_id = \$1$/, () => ({

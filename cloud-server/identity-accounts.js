@@ -27,7 +27,7 @@ const { createIdentityAccountProviders } = require('./identity-account-providers
 const { createIdentitySignups } = require('./identity-signups');
 const { emailKey, lockIdentityKeys } = require('./identity-keys');
 const { createSealedCommand } = require('./identity-admission');
-const { bindInstallation, lockInstallation: lockInstallationRow, unbindInstallation } = require('./identity-installations');
+const { bindInstallation, lockInstallation: lockInstallationRow, readOwner, unbindInstallation } = require('./identity-installations');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS_PER_ACCOUNT = 500;
@@ -874,7 +874,8 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         return true;
       }, actor);
     },
-    // /telegram/disconnect: unlinks the installation of the actor's own session. False if it was no longer linked.
+    // /telegram/disconnect: unlinks the installation of the actor's own session. False if it was no longer linked;
+    // INSTALLATION_CONFLICT if another account holds it.
     unlink({ actor, installationId }) {
       return command(actor?.userId, {}, async tx => {
         await lockActor(tx, actor);
@@ -883,7 +884,11 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
           AND expires_at > statement_timestamp() FOR NO KEY UPDATE`, [actor.userId, actor.sessionHash]);
         if (rows.length !== 1) throw failure('SESSION_INVALID');
         if (rows[0].installation_id !== installationId) throw failure('INSTALLATION_NOT_AUTHORIZED');
-        return viaInstallations(tx, query => unbindInstallation(query, { installationId, userId: actor.userId }));
+        if (await viaInstallations(tx, query => unbindInstallation(query, { installationId, userId: actor.userId }))) return true;
+        // E5 (/telegram/disconnect): another account holds it now (403); false if it was no longer linked at all.
+        const owner = await viaInstallations(tx, query => readOwner(query, installationId));
+        if (owner != null && owner !== actor.userId) throw failure('INSTALLATION_CONFLICT');
+        return false;
       }, actor);
     },
     revokeAll({ actor }) {

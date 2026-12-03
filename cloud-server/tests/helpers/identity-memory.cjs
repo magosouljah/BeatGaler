@@ -148,7 +148,9 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
     unlink: ({ actor, installationId }) => command(s => {
       requireSession(s, actor);
       if (s.sessions.get(actor.sessionHash).installationId !== installationId) throw failure('INSTALLATION_NOT_AUTHORIZED');
-      if (s.installations.get(installationId)?.userId !== actor.userId) return false;
+      const owner = s.installations.get(installationId)?.userId;
+      if (owner != null && owner !== actor.userId) throw failure('INSTALLATION_CONFLICT');
+      if (owner == null) return false;
       s.installations.delete(installationId);
       return true;
     }),
