@@ -166,6 +166,9 @@ function createAccountComposition({
   if (!identity.mfa || typeof identity.mfa.provePassword !== 'function' || typeof identity.mfa.factorProof !== 'function') {
     throw stop('the account authority does not expose its P2-B proofs');
   }
+  if (typeof identity.verifyProviderReauth !== 'function' || typeof identity.completeProviderReauth !== 'function') {
+    throw stop('the account authority does not expose the D8 provider reauth');
+  }
   if (typeof storage?.ensureAssigned !== 'function') throw stop('user storage lifecycle missing');
   if (typeof resolveUserPlan !== 'function' || typeof registrationOpen !== 'function') throw stop('Access/registration missing');
   if (!durableStore && !pool) throw stop('durable auth quotas require PostgreSQL');
@@ -267,11 +270,8 @@ function createAccountComposition({
       await storage.ensureAssigned({ id: candidate.userId }, { admission });
     },
     verifyProviderReauth: input => identity.verifyProviderReauth(input),
-    // D8 (pendiente): issuing the provider permit and admitting the flow must share one transaction of P9-B, and the
-    // port has no command for it yet. Fail closed: no permit is issued or delivered; the client keeps polling until expiry.
-    async completeProviderReauth() {
-      throw failure('SESSION_AUTHORITY_UNAVAILABLE');
-    },
+    // D8: permit and admission of the verified flow in one transaction of P9-B (identity-accounts.completeProviderReauth).
+    completeProviderReauth: input => identity.completeProviderReauth(input),
     // A/C: reads and the DTO before the port confirms the delivery; cookies and DTO only after it (render).
     async prepareSessionDelivery({ req, ticket }) {
       const profile = await accounts.profile({ userId: ticket.userId, sessionHash: ticket.sessionHash });

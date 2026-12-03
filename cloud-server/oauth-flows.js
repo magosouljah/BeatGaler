@@ -241,7 +241,7 @@ function createOAuthFlows({ proveH4, readStart, now = () => performance.now(), r
     const ready = flow.phase === 'RECLAMADO' && flow.purpose === 'reauth' && flow.candidate && !flow.completing;
     if (flow.phase !== 'FINAL' && !ready) return PENDING;
     const ticket = Object.freeze({
-      flowId, epoch: flow.epoch, installationId: flow.installationId, purpose: flow.purpose,
+      flowId, epoch: flow.epoch, installationId: flow.installationId, purpose: flow.purpose, provider: flow.provider,
       userId: flow.result?.userId ?? flow.candidate?.userId,
       g: flow.result?.g ?? flow.candidate?.g,
       sessionHash: flow.result?.sessionHash ?? flow.expected?.sessionHash,

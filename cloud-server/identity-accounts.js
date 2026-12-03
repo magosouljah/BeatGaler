@@ -1085,10 +1085,51 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         LIMIT 100 FOR UPDATE SKIP LOCKED)`)).rowCount, commandOptions)),
   };
 
+  // D8 (B inventory, oauth/poll `ready`): the callback verified the provider subject of a reauth flow; the poll of the
+  // session that started it now completes it in ONE transaction: U of the actor → its live session → the provider
+  // identity of that subject at the live epoch → the permit (account_tokens) → P5 admits the flow in the synchronous
+  // beforeCommit with evidence read in this same transaction (epoch, G, session, subject). P5 keeps the permit
+  // (finish ok:true) only after the COMMIT is acknowledged or witnessed; a refusal before that finishes the flow ok:false.
+  async function completeProviderReauth({ ticket, actor } = {}) {
+    if (!oauthFlows || ticket?.purpose !== 'reauth' || typeof ticket.flowId !== 'string' || typeof ticket.provider !== 'string'
+        || typeof actor?.userId !== 'string' || actor.userId !== ticket.userId || actor.sessionHash !== ticket.sessionHash) {
+      throw failure('OAUTH_FLOW_INVALID');
+    }
+    const probe = { provider: ticket.provider, expected: { sessionHash: ticket.sessionHash } };
+    const before = await read(query => readFlowEvidence(query, probe, { userId: ticket.userId }));
+    const completion = oauthFlows.claimCompletion(ticket, before);
+    if (!completion) throw failure('OAUTH_FLOW_INVALID');
+    const { claim, candidate } = completion;
+    let evidence = null;
+    let issued;
+    try {
+      issued = await command(actor.userId, {
+        evidence: (tx, value) => exists(`SELECT 1 FROM account_tokens WHERE token_hash = $1 AND kind = 'reauth'`,
+          [sha256String(String(value?.reauth_token))])(tx),
+        beforeCommit: () => {
+          if (!evidence || oauthFlows.assertActive(claim, evidence, { admit: true }) !== true) throw failure('OAUTH_FLOW_INVALID');
+        },
+      }, async tx => {
+        evidence = null;
+        const permit = await mfa.issueReauth(tx, { actor, epoch: claim.epoch, proof: { kind: 'provider',
+          provider: claim.provider, subject: candidate.providerSubject, userId: candidate.userId,
+          sessionHash: actor.sessionHash, generation: candidate.g } });
+        evidence = await readFlowEvidence(tx.query, claim, { userId: candidate.userId });
+        return permit;
+      }, actor);
+    } catch (error) {
+      oauthFlows.finish(claim, { ok: false });
+      throw error;
+    }
+    if (!oauthFlows.finish(claim, { ok: true, g: candidate.g, sessionHash: actor.sessionHash,
+      permission: issued.reauth_token, permissionTtlMs: issued.expires_in_ms })) throw failure('OAUTH_FLOW_INVALID');
+    return { ok: true };
+  }
+
   // P2-B proofs of this same instance (keyring, KDF, setups in RAM): the composition hands them to A and B (E5 §10).
   const proofs = Object.freeze({ provePassword: mfa.provePassword, factorProof: mfa.factorProof,
     clearExpiredSetups: mfa.clearExpiredSetups });
-  return { sessions, accounts, mfa: proofs };
+  return { sessions, accounts, mfa: proofs, completeProviderReauth };
 }
 
 // P5's readStart: the epoch (checked as the live guard holder) and the exact autocommit snapshot, before any flow exists.

@@ -61,7 +61,9 @@ function createMemoryAuthority() {
     port, oauthFlows, epoch: EPOCH, actorOf,
     mfa: Object.freeze({ provePassword: mfa.provePassword, factorProof: mfa.factorProof,
       clearExpiredSetups: mfa.clearExpiredSetups }),
+    // D8 needs the P5 evidence and the guard epoch of PostgreSQL: here both fail closed.
     verifyProviderReauth: unavailable,
+    completeProviderReauth: unavailable,
     isOpen: () => open,
     closedReason: () => (open ? null : 'CLOSED'),
     close() { open = false; oauthFlows.clear(); },
