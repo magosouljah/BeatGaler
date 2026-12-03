@@ -14,14 +14,14 @@ La primera vez tarda uno o dos minutos. Hace falta WSL con PostgreSQL 18: si su 
 
 - **la app**: `http://127.0.0.1:5170`;
 - **la bandeja de correo**: `http://127.0.0.1:5172/correo` (también en `correo.txt`, en el directorio que se indica);
-- **acciones de cuenta**: `http://127.0.0.1:5172/cuenta`, para lo que la Web de esta versión aún no muestra (códigos de recuperación, sesiones, exportar y borrar la cuenta). Usa la sesión abierta en la app;
+- **acciones de cuenta**: `http://127.0.0.1:5172/cuenta`, para lo que la Web de esta versión aún no tiene (generar nuevos códigos de recuperación, sesiones, exportar y borrar la cuenta). Usa la sesión abierta en la app;
 - una **cuenta de ejemplo** con 12 beats: `demo@prueba.local` y la contraseña que se muestra. Esos beats no tienen sonido. Sube un MP3 tuyo para oír algo.
 
 ## Qué probar (y qué debería verse)
 
 1. **Alta con correo**: crea una cuenta con un correo inventado. El código de 6 cifras aparece en la bandeja; al escribirlo entras en una Gallery vacía.
 2. **Inicio de sesión**: cierra la sesión y vuelve a entrar con el correo y la contraseña.
-3. **2.º factor**: en Ajustes activa la verificación en dos pasos con tu app de códigos (clave de configuración). La Web no enseña los códigos de recuperación: en *Acciones de cuenta* confirma tu identidad y pulsa «Nuevos códigos». Al volver a entrar se pedirá el código. Un código de recuperación sirve una sola vez.
+3. **2.º factor**: en Ajustes activa la verificación en dos pasos con tu app de códigos (clave de configuración). Al activarla, la Web muestra una sola vez los 8 códigos de recuperación (Copiar, Descargar .txt) y pide confirmar que los guardaste. Para generar otros nuevos: en *Acciones de cuenta* confirma tu identidad y pulsa «Nuevos códigos». Al volver a entrar se pedirá el código. Un código de recuperación sirve una sola vez.
 4. **Cambiar la contraseña**: pide confirmar tu identidad. Después vale la nueva y la antigua no.
 5. **Cambiar el correo**: pide confirmar tu identidad. El código llega al correo nuevo y el correo antiguo recibe un aviso. La sesión se cierra y se entra con el correo nuevo.
 6. **Restablecer la contraseña**: en «¿Olvidaste la contraseña?», el código llega a la bandeja y permite poner otra.
