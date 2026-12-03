@@ -13,6 +13,7 @@ require('./no-dotenv.cjs');
 const { findLocalSecretFiles } = require('./local-secret-files.cjs');
 
 const { webHeaders, webAnswer, oauthCookie } = require('./web-client.cjs');
+const { injectMemoryAuthority, memoryCloudEnv } = require('./identity-memory-authority.cjs');
 
 const cloudDir = path.resolve(__dirname, '../..');
 const account = {
@@ -34,11 +35,12 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
   const originalHttpsRequest = https.request;
   let restoreListen;
   let server;
+  let memory;
   try {
     process.env = {
       NODE_ENV: 'development',
-      BEATGALER_CONTROL_PLANE_AUTHORITY: 'json',
-      BEATGALER_POSTGRES_ENABLED: 'false',
+      // E5 · P10: the only authority server.js accepts; the P8-A memory port is injected below (no pool is opened).
+      ...memoryCloudEnv(),
       BEATGALER_STATE_DIR: stateDir,
       BEATGALER_PUBLIC_REGISTRATION: '1',
       BEATGALER_DIRECT_TRANSPORT: 'false',
@@ -53,25 +55,15 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
     };
     prepare?.(stateDir);
 
-    // El registro compuesto exige pending signup con PostgreSQL. Solo se
-    // siembra el usuario con un vault ficticio ya asignado. El login emite la sesión.
-    const { hashPassword } = require('../../password-kdf');
+    // El alta exige PostgreSQL. En el puerto de memoria P8-A solo se siembra el usuario con un vault ficticio ya
+    // asignado; el login de A emite la sesión.
+    const { hashPassword, PASSWORD_HASH_ALGORITHM } = require('../../password-kdf');
     const passwordSalt = '0123456789abcdef0123456789abcdef';
-    fs.writeFileSync(path.join(stateDir, 'accounts-data.json'), JSON.stringify({
-      users: [{
-        id: account.id,
-        username: account.username,
-        email: account.email,
-        passwordSalt,
-        passwordHash: await hashPassword(account.password, passwordSalt),
-        createdAt: 1,
-        storageChatId: '-1001234567890',
-        storageChatTitle: 'Vault de prueba',
-        storageCreatedAt: 1,
-        providers: {},
-      }],
-      sessions: {},
-    }));
+    memory = injectMemoryAuthority();
+    account.id = memory.seed.user({ username: account.username, email: account.email, password: {
+      hash: await hashPassword(account.password, passwordSalt), salt: passwordSalt, algorithm: PASSWORD_HASH_ALGORITHM,
+    } });
+    memory.seed.vault(account.id, { chatId: '-1001234567890', title: 'Vault de prueba' });
     restoreState?.(stateDir);
     require('../../master-storage').masterStorageReady = () => false;
     https.request = function request(options, ...args) {
@@ -135,7 +127,7 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
     console.log(`Arranque compuesto hasta listen: ${elapsedMs()} ms.`);
     assert.equal(process.exitCode || 0, 0, 'Falló el arranque compuesto.');
     if (inMemory) {
-      await exercise(app);
+      await exercise(app, undefined, memory);
       assert.deepEqual(attempts, [], 'El Cloud en memoria no debe intentar conexiones.');
       return;
     }
@@ -166,7 +158,7 @@ async function withCloud(exercise, { inMemory = false, prepare, restoreState, re
       // Tests that already explicitly model Web transport inspect the actual response.
       if (Object.hasOwn(request.headers || {}, 'x-beatgaler-client')) return response;
       return { ...response, data: JSON.stringify(webAnswer(url, response.headers['set-cookie'], payload)) };
-    });
+    }, memory);
     assert.ok(attempts.length > 0, 'El guard debe observar las peticiones del humo.');
     const unexpected = attempts.filter(({ api, host, port: targetPort, allowed }) => {
       if (!allowed || host !== '127.0.0.1') return true;

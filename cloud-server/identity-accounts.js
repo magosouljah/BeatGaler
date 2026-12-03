@@ -1085,7 +1085,10 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         LIMIT 100 FOR UPDATE SKIP LOCKED)`)).rowCount, commandOptions)),
   };
 
-  return { sessions, accounts };
+  // P2-B proofs of this same instance (keyring, KDF, setups in RAM): the composition hands them to A and B (E5 §10).
+  const proofs = Object.freeze({ provePassword: mfa.provePassword, factorProof: mfa.factorProof,
+    clearExpiredSetups: mfa.clearExpiredSetups });
+  return { sessions, accounts, mfa: proofs };
 }
 
 // P5's readStart: the epoch (checked as the live guard holder) and the exact autocommit snapshot, before any flow exists.
