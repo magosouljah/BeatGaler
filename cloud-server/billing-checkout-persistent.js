@@ -1,6 +1,7 @@
 'use strict';
 
 const { createExternalWaitLock } = require('./postgres-external-wait');
+const { admitSession } = require('./identity-admission');
 
 const crypto = require('crypto');
 
@@ -220,9 +221,32 @@ function createPersistentCheckoutService({
     }
   }
 
-  async function createSession({ user, request, successUrl, returnUrl }) {
-    const userId = requiredText(user?.id, 'authenticated user id');
-    const email = user?.email == null ? null : requiredText(user.email, 'authenticated user email');
+  // E5 §8: the actor (userId + session hash) is admitted on the external client BEFORE anything is created in Polar,
+  // and again before any URL is delivered. The provider receives the email of the first admission; a second admission
+  // that fails, or that sees another email, delivers nothing (the row stays as it is and is reconciled).
+  async function admit(client, actor) {
+    try {
+      return await admitSession((sql, values) => client.query(sql, values), actor);
+    } catch (error) {
+      if (error?.code === 'SESSION_INVALID') {
+        throw new PersistentCheckoutError('Session expired. Sign in again.', 'SESSION_INVALID');
+      }
+      throw error;
+    }
+  }
+
+  async function deliver(client, actor, first, row) {
+    const second = await admit(client, actor);
+    if ((second.email ?? null) !== (first.email ?? null)) {
+      throw new PersistentCheckoutError('The account email changed during checkout. Start again.',
+        'BILLING_CHECKOUT_REQUEST_CONFLICT');
+    }
+    return row;
+  }
+
+  async function createSession({ actor, request, successUrl, returnUrl }) {
+    const userId = requiredText(actor?.userId, 'authenticated user id');
+    requiredText(actor?.sessionHash, 'authenticated session', /^[0-9a-f]{64}$/);
     const requestId = requiredText(
       request?.requestId ?? request?.checkoutRequestId,
       'requestId',
@@ -251,6 +275,8 @@ function createPersistentCheckoutService({
     });
 
     return withUserLock(userId, async client => {
+      const first = await admit(client, { userId, sessionHash: actor.sessionHash });
+      const email = first.email == null ? null : requiredText(first.email, 'authenticated user email');
       await loadCustomerOwnership(client, userId);
       await assertNoLiveSubscription(client, userId);
 
@@ -276,7 +302,7 @@ function createPersistentCheckoutService({
           );
         }
         if (existing.state === 'OPEN' && existing.provider_checkout_id && existing.checkout_url) {
-          return publicRow(existing, { recovered: true });
+          return deliver(client, actor, first, publicRow(existing, { recovered: true }));
         }
         if (existing.state === 'CREATING') {
           await client.query(`
@@ -354,6 +380,7 @@ function createPersistentCheckoutService({
 
       const checkoutId = requiredText(checkout?.id, 'provider checkout id');
       const checkoutUrl = normalizeProviderCheckoutUrl(checkout?.url);
+      let opened;
       try {
         const saved = await client.query(`
           UPDATE billing_checkout_requests
@@ -376,7 +403,7 @@ function createPersistentCheckoutService({
           throw new Error('checkout request state changed before provider result could be persisted');
         }
         await persistCustomerBestEffort(client, userId);
-        return publicRow(saved.rows[0]);
+        opened = publicRow(saved.rows[0]);
       } catch (error) {
         throw new PersistentCheckoutError(
           'Checkout was created externally but its local persistence is uncertain.',
@@ -385,6 +412,7 @@ function createPersistentCheckoutService({
           error,
         );
       }
+      return deliver(client, actor, first, opened);
     });
   }
 

@@ -23,6 +23,8 @@ test('production checkout scopes customer lookup and refuses a Sandbox request r
       if (sql.includes('FROM billing_checkout_requests') && sql.includes('request_id=$2')) {
         return { rows: [{ provider: 'polar', provider_environment: 'sandbox' }] };
       }
+      if (sql.includes('FOR SHARE')) return { rows: [{ id: values[0] }], rowCount: 1 };
+      if (sql.includes('FROM auth_sessions s JOIN users u')) return { rows: [{ email: 'a@example.test' }], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
     release() {},
@@ -31,7 +33,7 @@ test('production checkout scopes customer lookup and refuses a Sandbox request r
   const checkout = createPersistentCheckoutService({ pool, externalWaitPool: pool, adapter: productionAdapter,
     allowedCallbackOrigins: ['https://app.example.test'] });
   await assert.rejects(checkout.createSession({
-    user: { id: 'user-a', email: 'a@example.test' },
+    actor: { userId: 'user-a', sessionHash: 'a'.repeat(64) },
     request: { requestId: 'request-123', offerId: 'paid_entry_monthly_v1' },
     successUrl: 'https://app.example.test/success',
     returnUrl: 'https://app.example.test/settings',

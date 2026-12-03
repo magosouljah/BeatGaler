@@ -35,6 +35,7 @@ const webCheckoutRuntime = require("./billing-web-checkout-runtime");
 const { createCheckoutHandlers } = require("./billing-web-checkout-route");
 const webPortalRuntime = require("./billing-web-portal-runtime");
 const { createPortalHandlers } = require("./billing-web-portal-route");
+const { actorOf } = require("./identity-authority");
 const webhookRuntime = require("./billing-webhook-runtime");
 const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
@@ -679,12 +680,14 @@ app.get("/plans/me", createPlanMeHandler({
 
 const webCheckoutHandlers = createCheckoutHandlers({
   getUser: sessionUser,
+  getActor: actorOf,
   currentCheckout: webCheckoutRuntime.current,
 });
 app.post("/billing/checkout", webCheckoutHandlers.create);
 app.get("/billing/checkout/:requestId", webCheckoutHandlers.get);
 const webPortalHandlers = createPortalHandlers({
   getUser: sessionUser,
+  getActor: actorOf,
   currentPortal: webPortalRuntime.current,
 });
 app.get("/billing/portal/availability", webPortalHandlers.availability);

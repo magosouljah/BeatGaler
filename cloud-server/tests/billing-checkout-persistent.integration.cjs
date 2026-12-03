@@ -84,9 +84,13 @@ const callbacks = Object.freeze({
   returnUrl: 'https://app.beatgaler.test/settings/billing',
 });
 
+// E5 §8: el checkout admite al actor; cada usuario de prueba tiene una sesión viva con este hash derivado.
+const sessionHashOf = userId => require('node:crypto').createHash('sha256').update(`session:${userId}`).digest('hex');
+const actorOf = userId => ({ userId, sessionHash: sessionHashOf(userId) });
+
 function checkoutInput(userId, requestId, offerId = 'paid_entry_monthly_v1') {
   return {
-    user: { id: userId, email: `${userId}@example.invalid` },
+    actor: actorOf(userId),
     request: { requestId, offerId },
     ...callbacks,
   };
@@ -120,6 +124,8 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       userCounter += 1;
       const id = `${prefix}_${userCounter}`;
       await pool.query('INSERT INTO users(id,email) VALUES ($1,$2)', [id, `${id}@example.invalid`]);
+      await pool.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at)
+        VALUES ($1, $2, now(), now() + interval '1 hour')`, [sessionHashOf(id), id]);
       return id;
     }
 
@@ -175,6 +181,7 @@ test('persistent checkout is cross-process idempotent and fail-closed in Postgre
       const service = makeService(pool, externalWaitPool, h.adapter);
       const handlers = createCheckoutHandlers({
         getUser: req => req.authUser || null,
+        getActor: req => (req.authUser ? actorOf(req.authUser.id) : null),
         currentCheckout: () => ({ service, callbackUrls: callbacks }),
       });
       async function invoke(handler, req) {

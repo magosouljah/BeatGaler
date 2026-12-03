@@ -58,7 +58,8 @@ test('checkout rejects a caller-selected plan before starting a checkout session
   const checkout = { state: 'OPEN' };
   const createSession = t.mock.fn(async () => checkout);
   const currentCheckout = t.mock.fn(() => ({ service: { createSession } }));
-  const { create } = createCheckoutHandlers({ getUser: () => user, currentCheckout });
+  const actor = { userId: 'usr_test', sessionHash: 'a'.repeat(64) };
+  const { create } = createCheckoutHandlers({ getUser: () => user, getActor: () => actor, currentCheckout });
   const response = () => ({
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },
@@ -78,5 +79,6 @@ test('checkout rejects a caller-selected plan before starting a checkout session
   assert.equal(accepted.statusCode, 200);
   assert.deepEqual(accepted.body, { ok: true, checkout });
   assert.equal(createSession.mock.callCount(), 1);
-  assert.deepEqual(createSession.mock.calls[0].arguments, [{ user, request: offerRequest }]);
+  // E5 §8: el servicio recibe el actor (no el email del objeto usuario): lo admite y toma el email de PostgreSQL.
+  assert.deepEqual(createSession.mock.calls[0].arguments, [{ actor, request: offerRequest }]);
 });

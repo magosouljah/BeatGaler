@@ -71,13 +71,16 @@ test('checkout espera capacidad sin pedir el pool principal ni llamar a Polar', 
   const externalWaitPool = offlinePool(t, sql => {
     if (sql.includes('pg_advisory_lock')) locks += 1;
     if (sql.includes("SET state='OPEN'")) return row({ state: 'OPEN', provider_checkout_id: 'checkout_1' });
+    // E5 §8: la admisión del actor va por el mismo cliente externo (U FOR SHARE y la sesión viva).
+    if (sql.includes('FOR SHARE')) return row({ id: 'checkout-user' });
+    if (sql.includes('FROM auth_sessions s JOIN users u')) return row({ email: 'listener@example.test' });
     return lockQuery(sql) || empty;
   });
   const service = createPersistentCheckoutService({ pool, externalWaitPool,
     allowedCallbackOrigins: ['https://app.example.test'],
     adapter: { ...provider, getCheckoutOffer: id => ({ id }),
       async createCheckout() { calls += 1; return { id: 'checkout_1', url: 'https://sandbox.polar.test/checkout/1' }; } } });
-  const input = { user: { id: 'checkout-user' }, request: { offerId: 'paid_entry_monthly_v1', requestId: 'request-123' },
+  const input = { actor: { userId: 'checkout-user', sessionHash: 'a'.repeat(64) }, request: { offerId: 'paid_entry_monthly_v1', requestId: 'request-123' },
     successUrl: 'https://app.example.test/success', returnUrl: 'https://app.example.test/return' };
   await whileFull(externalWaitPool, async () => {
     await assert.rejects(service.createSession(input), capacity);

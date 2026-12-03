@@ -1,5 +1,7 @@
 'use strict';
 
+const sessionHashOf = userId => require('node:crypto').createHash('sha256').update(`session:${userId}`).digest('hex');
+
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const test = require('node:test');
@@ -74,6 +76,9 @@ test('aislamiento y serialización de las esperas externas con PostgreSQL efíme
     const id = kind + '_' + n;
     const email = id + '@example.test';
     await pool.query('INSERT INTO users(id, email) VALUES ($1, $2)', [id, email]);
+    // E5 §8: el checkout admite al actor; cada usuario sembrado tiene una sesión viva.
+    await pool.query(`INSERT INTO auth_sessions (session_key_hash, user_id, created_at, expires_at)
+      VALUES ($1, $2, now(), now() + interval '1 hour')`, [sessionHashOf(id), id]);
     if (kind === 'direct') {
       await pool.query("INSERT INTO vaults(id, user_id, telegram_chat_id, transport_bot_id, index_bootstrap_pending) VALUES ($1, $2, $3, 'Bot20', true)",
         ['v-' + id, id, '-100' + (10000 + n)]);
@@ -118,7 +123,7 @@ test('aislamiento y serialización de las esperas externas con PostgreSQL efíme
           headers: { 'webhook-id': id, 'webhook-signature': 'offline-fixture', 'webhook-timestamp': '1' },
         });
       },
-      checkout: user => checkout.createSession({ user, request: { offerId: 'paid_entry_monthly_v1', requestId: 'request_' + user.id },
+      checkout: user => checkout.createSession({ actor: { userId: user.id, sessionHash: sessionHashOf(user.id) }, request: { offerId: 'paid_entry_monthly_v1', requestId: 'request_' + user.id },
         successUrl: 'https://app.example.test/success', returnUrl: 'https://app.example.test/return' }),
       reconcile: user => reconciliation.reconcileUser({ userId: user.id, reconciliationId: 'reconcile_' + user.id }),
       direct: user => provisioner.ensureForUser({ userId: user.id }),

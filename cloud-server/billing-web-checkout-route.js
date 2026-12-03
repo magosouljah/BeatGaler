@@ -3,6 +3,9 @@
 const { PersistentCheckoutError } = require('./billing-checkout-persistent');
 
 function checkoutError(res, error) {
+  if (error instanceof PersistentCheckoutError && error.code === 'SESSION_INVALID') {
+    return res.status(401).json({ error: 'Session expired. Sign in again.' });
+  }
   if (!(error instanceof PersistentCheckoutError)) {
     return res.status(503).json({ error: 'Checkout is unavailable.', code: 'BILLING_CHECKOUT_UNAVAILABLE' });
   }
@@ -17,10 +20,16 @@ function checkoutError(res, error) {
   return res.status(status).json({ error: error.message, code, ...details });
 }
 
-function createCheckoutHandlers({ getUser, currentCheckout }) {
+// E5 §8: `getActor(req)` is the session that session-security resolved ({ userId, sessionHash }); the service admits it
+// in PostgreSQL before Polar and before delivering the URL. Without an actor nothing is created.
+function createCheckoutHandlers({ getUser, getActor, currentCheckout }) {
+  if (typeof getActor !== 'function') throw new TypeError('Checkout requires the request actor.');
   async function create(req, res) {
     const user = getUser(req);
-    if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
+    const actor = getActor(req);
+    if (!user || !actor || actor.userId !== String(user.id)) {
+      return res.status(401).json({ error: 'Session expired. Sign in again.' });
+    }
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
         Object.keys(body).some(key => !['offerId', 'requestId'].includes(key)) ||
@@ -31,7 +40,7 @@ function createCheckoutHandlers({ getUser, currentCheckout }) {
     if (!runtime) return res.status(503).json({ error: 'Checkout is unavailable.', code: 'BILLING_CHECKOUT_UNAVAILABLE' });
     try {
       const result = await runtime.service.createSession({
-        user: { id: user.id, email: user.email }, request: body, ...runtime.callbackUrls,
+        actor, request: body, ...runtime.callbackUrls,
       });
       return res.json({ ok: true, checkout: result });
     } catch (error) { return checkoutError(res, error); }
