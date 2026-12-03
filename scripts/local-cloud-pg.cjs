@@ -74,6 +74,8 @@ function cloudEnv(env, target, db, stateDir, port) {
     BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: randomBytes(32).toString('hex'),
     BEATGALER_SECRET_ENVELOPE_PROVIDER: 'development',
     BEATGALER_SECRET_ENVELOPE_KEY_B64: randomBytes(32).toString('base64'),
+    // La autoridad de cuentas no arranca sin pepper de alta: uno efímero por ejecución, nunca heredado.
+    BEATGALER_SIGNUP_PEPPER: randomBytes(32).toString('hex'),
     BEATGALER_STATE_DIR: stateDir,
     BEATGALER_PUBLIC_REGISTRATION: '0', BEATGALER_PENDING_SIGNUP_ENABLED: '0',
     BEATGALER_DIRECT_TRANSPORT: 'false', BEATGALER_DIRECT_REQUIRED: 'false',
