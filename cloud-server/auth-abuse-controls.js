@@ -2,6 +2,7 @@
 
 const { requiredEnv } = require('./runtime-env');
 const crypto = require("crypto");
+const { isIP } = require("node:net");
 
 const AUTH_ROUTES = new Set([
   "/auth/login",
@@ -23,7 +24,8 @@ function requestIp(req) {
   // Use Express' resolved IP identity (or the socket fallback). Do not trust a
   // client-controlled X-Forwarded-For header unless Express itself is later
   // configured with an explicit trusted-proxy policy.
-  return req.ip || req.socket?.remoteAddress || "unknown";
+  const ip = req.ip || req.socket?.remoteAddress;
+  return typeof ip === "string" && isIP(ip) ? ip : "invalid";
 }
 
 function opaque(value) {
@@ -61,11 +63,12 @@ function createAuthAbuseControls(options = {}) {
   }
 
   function dimensions(req) {
-    const body = req.body || {};
+    const body = req.accountInput ?? req.body ?? {};
     // The first field that is text. If none is but one was sent, it shares one key: its attempts still count (X139).
     const first = values => values.map(normalized).find(Boolean) || (values.some(value => value != null && value !== "" && typeof value !== "string") ? INVALID : "");
-    const account = first([body.identifier, body.email, body.username, body.beatgalerUserId]);
-    const tenant = first([body.tenantId, body.tenant_id, body.beatgalerUserId, req.headers?.["x-beatgaler-installation-id"]]);
+    const account = req.beatgalerSessionSecurity?.userId || first([body.email, body.identifier, body.username, body.beatgalerUserId]);
+    const tenant = first([body.installationId, body.tenantId, body.tenant_id, body.beatgalerUserId,
+      body.installationHeader, req.accountInput ? null : req.headers?.["x-beatgaler-installation-id"]]);
     // Anyone can sign up with someone else's email, so it must not be limited by email alone (N4).
     const from = /^\/auth\/register\/?$/i.test(String(req.path || "")) ? `|ip:${requestIp(req)}` : "";
     return {
@@ -92,10 +95,16 @@ function createAuthAbuseControls(options = {}) {
     return true;
   }
 
-  async function middleware(req, res, next) {
+  function ip(route, req, res, next) {
+    if (!AUTH_ROUTES.has(route)) return next();
+    if (!consume(`ip:${opaque(requestIp(req))}`, ipMax).allowed) return tooMany(res);
+    return next();
+  }
+
+  async function target(route, req, res, next) {
+    if (!AUTH_ROUTES.has(route)) return next();
     const dims = dimensions(req);
-    // In order: a request rejected by address must not use up the other limits or their memory.
-    if (![[dims.ip, ipMax], [dims.account, accountMax], [dims.tenant, tenantMax]].every(([key, limit]) => consume(key, limit).allowed)) {
+    if (![[dims.account, accountMax], [dims.tenant, tenantMax]].every(([key, limit]) => consume(key, limit).allowed)) {
       return tooMany(res);
     }
 
@@ -116,56 +125,23 @@ function createAuthAbuseControls(options = {}) {
     };
     res.once?.("finish", record);
     res.once?.("close", record);
-    next();
+    return next();
   }
 
   return {
-    middleware,
+    ip, target,
+    middleware: (req, res, next) => ip(req.path, req, res, () => target(req.path, req, res, next)),
     rejectInvalidBody,
     dimensions,
     constants: { windowMs, ipMax, accountMax, tenantMax, baseDelayMs, maxDelayMs },
   };
 }
 
-// Counters live per instance (ctx.entries.authAbuse.controls). The only process-level record is
-// which Express modules already carry the express.json patch: the patch mutates that shared module
-// object and is ctx-independent, so it must be applied once per module, not once per ctx (B8).
-const jsonPatchedModules = new WeakSet();
-
-function installAuthAbuseControls(ctx, { express, ...options } = {}) {
+function installAuthAbuseControls(ctx, options = {}) {
   if (!ctx || typeof ctx.entries !== "object" || ctx.entries === null) {
     throw new TypeError("installAuthAbuseControls: a guard context with entries is required.");
   }
-  if (!express || (typeof express !== "object" && typeof express !== "function") || typeof express.json !== "function") {
-    throw new TypeError("installAuthAbuseControls: options.express with a json() factory is required.");
-  }
-  if (ctx.entries.authAbuse) return;
-  const controls = createAuthAbuseControls(options);
-  ctx.entries.authAbuse = { controls };
-  if (jsonPatchedModules.has(express)) return;
-  jsonPatchedModules.add(express);
-  const originalJson = express.json;
-
-  express.json = function patchedJson(...args) {
-    const parser = originalJson.apply(this, args);
-    return function guardedJson(req, res, next) {
-      parser(req, res, error => {
-        if (!error) return next();
-        // X139: this callback runs outside Express. If the answer itself fails, hand that failure over as an internal error,
-        // without the original's type or status.
-        try {
-          if (controls.rejectInvalidBody(req, res)) return undefined;
-          const status = Number(error.status || error.statusCode || 400);
-          if (status === 413 || error.type === "entity.too.large") {
-            return res.status(413).json({ error: "Request body is too large." });
-          }
-          return res.status(400).json({ error: "Malformed JSON body." });
-        } catch (cause) {
-          return next(new Error("The rejected body could not be answered.", { cause }));
-        }
-      });
-    };
-  };
+  ctx.entries.authAbuse ??= { controls: createAuthAbuseControls(options) };
 }
 
 function wrapAuthAbusePost(routePath, handlers) {

@@ -25,8 +25,8 @@ async function accountPublicPayload(user, token, { vault, resolveUserPlan, userP
       official_username: user.usernameSource === 'x',
       email: user.email || null,
       storage_ready: !!vault,
-      has_password: !!currentCredential(user).passwordHash,
-      mfa_enabled: !!user.mfaSecret,
+      has_password: user.hasPassword ?? !!currentCredential(user).passwordHash,
+      mfa_enabled: user.mfaEnabled ?? !!user.mfaSecret,
       plan,
       providers: {
         google: google ? { connected: true, email: google.email || null, name: google.name || null } : { connected: false },
@@ -34,6 +34,13 @@ async function accountPublicPayload(user, token, { vault, resolveUserPlan, userP
       },
     },
   };
+}
+
+async function entryAccountPayload({ user, vault }, resolveUserPlan) {
+  const { token: _token, ...payload } = await accountPublicPayload(user, undefined, {
+    vault, resolveUserPlan, userProvider: (account, provider) => account.providers?.[provider],
+  });
+  return payload;
 }
 
 function createAccountHandler({ getUser, getVault, bearerToken, resolveUserPlan, userProvider, syncIdentity = async () => {} }) {
@@ -47,4 +54,4 @@ function createAccountHandler({ getUser, getVault, bearerToken, resolveUserPlan,
   };
 }
 
-module.exports = { createPlanMeHandler, createAccountHandler, accountPublicPayload };
+module.exports = { createPlanMeHandler, createAccountHandler, accountPublicPayload, entryAccountPayload };

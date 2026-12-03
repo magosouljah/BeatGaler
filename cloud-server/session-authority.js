@@ -71,65 +71,51 @@ async function renewRequestInstallation(req) {
   await req.beatgalerRenewInstallation();
 }
 
-// The only session, installation and vault interface for HTTP consumers. The port (PostgreSQL, or JSON until E6) is the
-// authority. The local E5 lists can only reject what the port accepts. Nothing is kept between calls.
-function createSessionAuthority(port) {
-  const rejections = new Set();
+function actorFromRequest(req) {
+  const session = requestSession(req);
+  return session ? { userId: session.userId, sessionHash: session.innerHash } : null;
+}
+
+// The port owns session and installation decisions. Local watchers revalidate after potential changes.
+function createSessionAuthority(port, { accounts = port.accounts, installations = port.installations, vaults = port.vaults } = {}) {
   const watchers = new Set();
 
-  async function call(operation, input, target = port) {
+  async function call(target, operation, input) {
     try {
       return await target[operation](input);
     } catch (error) {
+      if (error?.code === 'ACCOUNT_PROOF_STALE') throw error;
       throw authorityFailure(error);
     }
   }
 
   function forward(names, target) {
-    return Object.fromEntries(names.map(name => [name, input => call(name, input, target)]));
+    return Object.fromEntries(names.map(name => [name, input => call(target, name, input)]));
   }
 
-  // Without `link`, something was withdrawn and any session of this user may be affected. With `link`, only that session
-  // can lose an installation, and others may recover theirs.
-  function notifyRevoked(userId, link = null) {
-    for (const watcher of [...watchers]) watcher(String(userId), link);
+  function notifyRevoked(userId) {
+    for (const watcher of watchers) watcher(userId == null ? null : String(userId));
   }
 
-  async function notifying(operation, input, { target, link } = {}) {
+  async function changing(target, operation, input) {
     try {
-      return await call(operation, input, target);
+      return await target[operation](input);
     } finally {
-      // An indeterminate COMMIT may have made the change, so watchers must ask again.
-      notifyRevoked(input.userId, link);
+      // A missing COMMIT acknowledgement can still leave sessions or installations changed.
+      notifyRevoked(input.actor?.userId ?? input.userId ?? null);
     }
   }
 
   return Object.freeze({
-    json: port.json,
-    installations: Object.freeze({
-      ...forward(INSTALLATION_OPERATIONS, port.installations),
-      unlink: input => notifying('unlink', input, { target: port.installations }),
-      link: input => notifying('link', input, {
-        target: port.installations, link: { sessionHash: input.sessionHash, installationId: input.installation?.installationId },
-      }),
-    }),
-    // Every failure except SESSION_INVALID leaves the result unknown: `user-storage-lifecycle` depends on that. An
-    // operation that the port lacks stays missing, so identity-reader-guard refuses to start.
-    vaults: Object.freeze(forward(VAULT_OPERATIONS.filter(name => typeof port.vaults?.[name] === 'function'), port.vaults)),
-    async resolve(sessionHash) {
-      const record = await call('resolve', sessionHash);
-      // Read the lists after the authority answers: a local revocation may finish meanwhile.
-      const rejected = record && [...rejections].some(rejects => rejects(sessionHash, String(record.user_id)));
-      return record && !rejected ? record : null;
-    },
-    // Signing in can return an installation to another session of the same user. A signup has no earlier session.
-    issue: input => (input.installation ? notifying('issue', input, { link: {} }) : call('issue', input)),
-    revoke: input => notifying('revoke', input),
-    revokeAll: input => notifying('revokeAll', input),
-    list: userId => call('list', userId),
-    rejectWhen(rejects) { rejections.add(rejects); },
-    // Synchronous: whether a local list (sign-out, reset, deletion) already closed this session (X135).
-    rejects: (sessionHash, userId) => [...rejections].some(rejects => rejects(sessionHash, String(userId))),
+    ...forward(['resolve', 'list'], port),
+    accounts,
+    installations,
+    vaults,
+    issue: input => changing(port, 'issue', input),
+    revoke: input => changing(port, 'revoke', input),
+    revokeAll: input => changing(port, 'revokeAll', input),
+    link: input => changing(port, 'link', input),
+    unlink: input => changing(port, 'unlink', input),
     notifyRevoked,
     watchRevocations(watcher) {
       watchers.add(watcher);
@@ -140,6 +126,6 @@ function createSessionAuthority(port) {
 
 module.exports = {
   SESSION_TTL_MS, SESSION_OPERATIONS: OPERATIONS, INSTALLATION_OPERATIONS, VAULT_OPERATIONS, createSessionAuthority,
-  installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionInvalid,
+  actorFromRequest, installationRefusal, renewRequestInstallation, requestSession, sendAuthorityFailure, sendSessionInvalid,
   sendSessionUnavailable, sessionVault,
 };

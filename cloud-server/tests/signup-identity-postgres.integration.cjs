@@ -1,168 +1,400 @@
 'use strict';
 
-// H9, N5 y X137 con los bloqueos, los tipos y los índices reales de PostgreSQL.
-// Usa la base efímera verificada por run-cloud-tests.mjs.
 const assert = require('node:assert/strict');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
+const express = require('express');
 const { Pool } = require('pg');
-const { applyMigrations } = require('../postgres-migrations');
 const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
-const { createPendingSignupRuntime, activationLockKey, digest } = require('../pending-signup-runtime');
-const { createPendingSignupService } = require('../pending-signup-service');
-const { createIdentityClaim, emailKey, lockIdentityKey } = require('../identity-claims');
+const { applyMigrations } = require('../postgres-migrations');
+const { createIdentityTransactions } = require('../identity-transaction');
+const { createPostgresAccounts } = require('../identity-accounts');
+const { createAccountEntryRoutes } = require('../account-entry-routes');
+const { createSessionAuthority } = require('../session-authority');
+const { createSessionSecurityRuntime } = require('../session-security');
+const { createAuthAbuseControls } = require('../auth-abuse-controls');
+const { createDurableAuthAbuseControls } = require('../auth-durable-abuse-controls');
+const { decryptSecretFromStorage } = require('../secret-envelope');
+const { verifyPasswordCredential } = require('../password-kdf');
+const { emailKey, lockIdentityKeys } = require('../identity-keys');
+const { sha256String } = require('../auth-helpers');
 
+const original = 'original-password';
+const other = 'different-password';
+const keyring = { key: randomBytes(32), keyVersion: 1 };
+const derivePassword = async (password, salt) => sha256String(password + ':' + salt).repeat(2);
+const signupCookie = data => data.cookies.find(cookie => cookie.startsWith('__Host-beatgaler_signup='))?.split(';')[0];
+const code = expected => error => error?.code === expected;
 
-async function mailboxProof(pool) {
-  const runtime = createPendingSignupRuntime({
-    pool, keyring: { key: Buffer.alloc(32, 7), keyVersion: 1 }, env: { BEATGALER_SIGNUP_PEPPER: 'p'.repeat(32) },
-  });
-  const input = { email: 'alta@example.test', usernameBase: 'reciente', password: 'clave-inventada' };
-  const started = await runtime.create(input);
-  const access = { signupId: started.signup_id, continuationSecret: started.continuation_secret };
-  const row = async () => (await pool.query('SELECT status,verified_at FROM pending_signups WHERE id=$1', [started.signup_id])).rows[0];
-  const set = (status, verified) => pool.query(
-    "UPDATE pending_signups SET status=$2,verified_at=CASE WHEN $3::boolean THEN now() END WHERE id=$1", [started.signup_id, status, verified]);
-
-  const db = await pool.connect();
-  try {
-    await db.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [activationLockKey(started.signup_id)]);
-    for (const status of ['VERIFIED', 'RETRYABLE']) {
-      await set(status, false);
-      await assert.rejects(runtime.claimActivation({ ...access, db }), { code: 'SIGNUP_NOT_VERIFIED' });
-      assert.deepEqual(await row(), { status, verified_at: null });
-    }
-    for (const status of ['PROVISIONING', 'ACTIVE', 'RETRYABLE']) {
-      await set('DELIVERY_PENDING', false);
-      await assert.rejects(runtime.setActivationState(started.signup_id, status, { db }), { code: 'SIGNUP_ACTIVATION_PENDING' });
-    }
-    await set('RETRYABLE', true);
-    assert.equal((await runtime.claimActivation({ ...access, db })).claimed, true);
-    await runtime.setActivationState(started.signup_id, 'PROVISIONING', { db });
-    await runtime.setActivationState(started.signup_id, 'RETRYABLE', { db, errorCode: 'PRUEBA' });
-  } finally {
-    await db.query('SELECT pg_advisory_unlock_all()');
-    db.release();
-  }
-  await runtime.resend(access);
-  assert.deepEqual(await row(), { status: 'DELIVERY_PENDING', verified_at: null });
-
-  // Mientras otra conexión la activa, no se puede empezar de nuevo; después, sí.
-  const holder = await pool.connect();
-  try {
-    await holder.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [activationLockKey(started.signup_id)]);
-    await assert.rejects(runtime.create(input), { code: 'SIGNUP_ACTIVATION_PENDING' });
-    await holder.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [activationLockKey(started.signup_id)]);
-  } finally {
-    holder.release();
-  }
-  assert.equal((await runtime.create(input)).signup_id, started.signup_id);
-}
-
-// N5 (puente de main hasta P10): sin prueba de buzón, otra clave sustituye el alta en el mismo ID solo con cuota; los códigos
-// fallidos cuentan por email en una ventana de una hora, también el correcto queda bloqueado dentro de ella.
-async function replacementAndCodeQuota(pool) {
-  const env = { BEATGALER_SIGNUP_PEPPER: 'q'.repeat(32) };
-  const runtime = createPendingSignupRuntime({ pool, keyring: { key: Buffer.alloc(32, 9), keyVersion: 1 }, env });
-  const service = createPendingSignupService({ pool, runtime, env });
-  const email = 'n5@example.test';
-  const row = async () => (await pool.query(
-    'SELECT id,status,password_hash,continuation_hash,manual_code_hash FROM pending_signups WHERE email_normalized=$1', [email])).rows[0];
-  // Un código conocido para el reto vigente: el real solo viaja cifrado en el outbox.
-  const knownCode = () => pool.query('UPDATE pending_signups SET manual_code_hash=$2 WHERE email_normalized=$1',
-    [email, digest(env.BEATGALER_SIGNUP_PEPPER, 'code', '123456')]);
-  let password = 0;
-  const begin = replaceAllowed => service.begin({ email, usernameBase: 'npuente', password: `clave-n5-${password += 1}-x`, replaceAllowed });
-
-  const first = await begin(true);
-  assert.equal(first.created, true);
-  const before = await row();
-  const refused = await begin(false);
-  assert.deepEqual([refused.created, refused.reason, refused.signup_id], [false, 'pending_exists', undefined], 'sin cuota: 202 habitual');
-  assert.deepEqual(await row(), before, 'sin cuota no cambia nada');
-
-  const replaced = await begin(true);
-  assert.deepEqual([replaced.created, replaced.signup_id], [true, first.signup_id], 'con cuota sustituye en el mismo ID');
-  const after = await row();
-  assert.notEqual(after.password_hash, before.password_hash);
-  assert.notEqual(after.continuation_hash, before.continuation_hash);
-  await assert.rejects(runtime.verify({ signupId: first.signup_id, continuationSecret: first.continuation_secret, challenge: '123-456' }),
-    { code: 'SIGNUP_CONTINUATION_INVALID' }, 'la continuación anterior deja de valer');
-
-  let current = replaced;
-  const wrong = () => runtime.verify({ signupId: current.signup_id, continuationSecret: current.continuation_secret, challenge: '000-000' });
-  for (let round = 0; round < 5; round += 1) {
-    if (round) current = await begin(true);
-    await knownCode();
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
-      await assert.rejects(wrong(), { code: attempt < 5 ? 'SIGNUP_CHALLENGE_INVALID' : 'SIGNUP_CHALLENGE_LOCKED' });
-    }
-  }
-  current = await begin(true);
-  await knownCode();
-  const right = () => runtime.verify({ signupId: current.signup_id, continuationSecret: current.continuation_secret, challenge: '123-456' });
-  await assert.rejects(right(), { code: 'SIGNUP_CHALLENGE_LOCKED' }, '25 fallos en la hora bloquean también el correcto');
-  await pool.query(`UPDATE auth_rate_limit_buckets SET window_started_at=now() - interval '2 hours', expires_at=now() - interval '1 hour'
-    WHERE scope='signup-code-failures:email'`);
-  assert.equal((await right()).verified, true, 'vencida la ventana, el código correcto vale');
-
-  const proven = await row();
-  const late = await begin(true);
-  assert.deepEqual([late.created, late.reason], [false, 'pending_exists'], 'con prueba de buzón ya no se sustituye');
-  assert.deepEqual(await row(), proven);
-}
-
-async function identityClaims(pool) {
-  const withIdentityClaim = createIdentityClaim({ pool, flush: async () => {} });
-  const insert = (client, id, email) => client.query(
-    "INSERT INTO users(id,username,username_source,email) VALUES($1,$2,'beatgaler',$3)", [id, `${id}#0001`, email]);
-  const email = 'Compartido@example.test';
-
-  // Otro proceso tiene la clave y todavía no ha confirmado: la comprobación espera y después lo ve.
-  const other = await pool.connect();
-  try {
-    await other.query('BEGIN');
-    await lockIdentityKey(other, emailKey(email));
-    await insert(other, 'usr_other', email);
-    const { pid } = (await other.query('SELECT pg_backend_pid() AS pid')).rows[0];
-    const answer = withIdentityClaim(claim => claim.emailAvailable(email.toLowerCase(), 'usr_new'));
-    for (const limit = Date.now() + 10_000; ;) {
-      const { rows } = await pool.query('SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))', [pid]);
-      if (rows[0].waiting) break;
-      assert.ok(Date.now() < limit, 'la comprobación no llegó a esperar la clave');
-    }
-    await other.query('COMMIT');
-    assert.equal(await answer, false);
-  } finally {
-    other.release();
-  }
-  assert.equal(await withIdentityClaim(claim => claim.emailAvailable(email, 'usr_other')), true, 'el suyo está disponible');
-  assert.equal(await withIdentityClaim(claim => claim.usernameAvailable('USR_OTHER#0001', 'usr_new')), false);
-  await assert.rejects(insert(pool, 'usr_new', email.toUpperCase()), { code: '23505' });
-
-  // Al terminar, también con un error, no queda ninguna clave.
-  await assert.rejects(withIdentityClaim(async claim => {
-    await claim.emailAvailable('otro@example.test', 'usr_new');
-    throw new Error('rechazado');
-  }), /rechazado/);
-  const { rows } = await pool.query(`SELECT count(*)::int AS held FROM pg_locks l JOIN pg_database d ON d.oid=l.database
-    WHERE l.locktype='advisory' AND d.datname=current_database()`);
-  assert.equal(rows[0].held, 0);
-}
-
-async function main() {
+async function fixture(t, { derive = derivePassword, signupDerive = derivePassword, commandOptions } = {}) {
   const { url } = runnerDatabase();
-  const pool = new Pool({ connectionString: url, ssl: false, max: 4 });
-  try {
-    await applyMigrations(pool);
-    await mailboxProof(pool);
-    await replacementAndCodeQuota(pool);
-    await identityClaims(pool);
-    console.log('signup identity PostgreSQL integration passed');
-  } finally {
-    await pool?.end();
+  const pool = new Pool({ connectionString: url, ssl: false, max: 3, connectionTimeoutMillis: 3000 });
+  t.after(() => pool.end());
+  await applyMigrations(pool);
+  const transactions = createIdentityTransactions({ pool });
+  const port = createPostgresAccounts({ pool, transactions, keyring, signupPepper: 'test-only-signup-pepper',
+    derivePassword: signupDerive, commandOptions });
+  const sessions = createSessionAuthority(port.sessions, { accounts: port.accounts });
+  const security = createSessionSecurityRuntime({ sessions });
+  const admissions = [];
+  const app = express();
+  app.set('trust proxy', 'loopback');
+  app.use(security.cors);
+  app.use(createAccountEntryRoutes({ sessions, security, registrationOpen: () => true, deliveryConfigured: true,
+    durable: createDurableAuthAbuseControls({ pool, env: { BEATGALER_AUTH_SEND_TARGET_MAX: '2' } }),
+    memory: createAuthAbuseControls({ env: {}, sleep: async () => {} }),
+    ensureVault: async input => {
+      admissions.push(input);
+      return input.admission.kind === 'account' ? { telegram_chat_id: -1000000387 } : null;
+    },
+    async provePassword(candidate, password) {
+      const ok = await verifyPasswordCredential(password, { passwordHash: candidate.hash, passwordSalt: candidate.salt,
+        passwordHashAlgorithm: candidate.algorithm }, derivePassword);
+      if (!ok) throw Object.assign(new Error('wrong credential'), { code: 'IDENTITY_CREDENTIALS_INVALID' });
+      return { kind: 'password', userId: candidate.userId, generation: candidate.generation };
+    },
+    derivePassword: derive,
+    resolveUserPlan: async () => 'test',
+  }));
+  app.use((_error, _req, res, _next) => res.status(500).json({ error: 'Test route failure.' }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, 'listening');
+  let ip = 1;
+  async function post(path, body, cookie = undefined, extraHeaders = {}) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + path, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-beatgaler-client': 'web',
+        'x-forwarded-for': '192.0.2.' + ip++, ...(cookie ? { cookie } : {}), ...extraHeaders },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+    });
+    return { status: response.status, body: await response.json(), cookies: response.headers.getSetCookie() };
   }
+  const rows = async (sql, values) => (await pool.query(sql, values)).rows;
+  const signup = async id => (await rows('SELECT * FROM pending_signups WHERE id = $1', [id]))[0];
+  const outbox = id => rows('SELECT * FROM auth_delivery_outbox WHERE signup_id = $1 ORDER BY created_at,id', [id]);
+  function openMail(row) {
+    return JSON.parse(decryptSecretFromStorage({
+      ciphertext: Buffer.from(row.secret_ciphertext, 'base64'), nonce: Buffer.from(row.secret_nonce, 'base64'),
+      keyVersion: row.secret_key_version,
+    }, { resolveKey: () => keyring.key, aad: 'auth-delivery:' + row.id }));
+  }
+  async function seedUser(label, secret = null) {
+    const userId = 'usr_' + randomUUID();
+    const email = label + '-' + randomUUID() + '@example.test';
+    const salt = secret == null ? null : randomBytes(16).toString('hex');
+    await pool.query(`INSERT INTO users(id, username, username_source, email, password_hash, password_salt, password_hash_algorithm)
+      VALUES($1,$2,'beatgaler',$3,$4,$5,$6)`, [userId, label + '#0731',
+      email, salt == null ? null : await derivePassword(secret, salt), salt, salt == null ? null : 'scrypt-v1']);
+    await pool.query('INSERT INTO user_email_verifications(user_id,email_hash,verified_at) VALUES($1,$2,now())',
+      [userId, sha256String(email)]);
+    return { userId, email };
+  }
+  return { pool, rows, signup, outbox, openMail, post, accounts: port.accounts, sessions, admissions, seedUser };
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
+test('corte N5: misma clave recupera, otra clave preserva filas con y sin cuota, y el límite de códigos sobrevive a cada reto', async t => {
+  const f = await fixture(t);
+  const email = 'cut-' + randomUUID() + '@example.test';
+  const body = { email, username_base: 'cut_member', password: original };
+  const register = (patch = {}) => f.post('/auth/register', { ...body, ...patch });
+  const first = await register();
+  assert.equal(first.status, 202);
+  const id = first.body.signup_id;
+  assert.ok(id && signupCookie(first));
+  const before = await f.signup(id);
+  const mail = await f.outbox(id);
+  assert.equal(mail.length, 1);
+
+  async function assertOpaque(result) {
+    assert.equal(result.status, 202);
+    assert.deepEqual(result.body, { ok: true, signup_pending: true, status: 'CHECK_EMAIL',
+      message: 'If this address can be used, verification instructions will be sent.' });
+    assert.deepEqual(result.cookies, []);
+    assert.deepEqual(await f.outbox(id), mail);
+  }
+  await assertOpaque(await register({ password: other }));
+  assert.deepEqual(await f.signup(id), before);
+  await assertOpaque(await register({ password: other }));
+  assert.deepEqual(await f.signup(id), before);
+
+  const recovered = await register();
+  assert.equal(recovered.status, 202);
+  assert.equal(recovered.body.signup_id, id);
+  const cookie = signupCookie(recovered);
+  assert.ok(cookie && cookie !== signupCookie(first));
+  const after = await f.signup(id);
+  assert.notEqual(after.continuation_hash, before.continuation_hash);
+  const challengeState = ({ continuation_hash, updated_at, ...fields }) => fields;
+  assert.deepEqual(challengeState(after), challengeState(before));
+  assert.deepEqual(await f.outbox(id), mail);
+  assert.equal((await f.post('/auth/signup/status', {}, signupCookie(first))).status, 400);
+
+  let latest = mail[0];
+  for (let round = 0; round < 5; round += 1) {
+    const valid = f.openMail(latest).manual_code;
+    const wrong = valid === '000000' ? '111111' : '000000';
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await f.post('/auth/signup/verify', { code: wrong }, cookie);
+      assert.equal(response.status, attempt === 4 ? 429 : 400);
+    }
+    const resent = await f.post('/auth/signup/resend', {}, cookie);
+    assert.equal(resent.status, 202);
+    latest = (await f.outbox(id)).at(-1);
+  }
+  const correct = f.openMail(latest).manual_code;
+  const locked = await f.post('/auth/signup/verify', { code: correct }, cookie);
+  assert.equal(locked.status, 429);
+  assert.equal(locked.body.code, 'SIGNUP_CHALLENGE_LOCKED');
+  const usage = await f.rows("SELECT request_count FROM auth_rate_limit_buckets WHERE scope = 'signup-code-failures:email' AND key_hash = $1",
+    [sha256String(email)]);
+  assert.deepEqual(usage, [{ request_count: 25 }]);
+  await f.pool.query("UPDATE auth_rate_limit_buckets SET window_started_at = clock_timestamp() - interval '61 minutes' WHERE scope = 'signup-code-failures:email' AND key_hash = $1",
+    [sha256String(email)]);
+  const verified = await f.post('/auth/signup/verify', { code: correct }, cookie);
+  assert.equal(verified.status, 202);
+  assert.equal(verified.body.status, 'PROVISIONING');
+  assert.deepEqual(f.admissions[0].admission.kind, 'signup');
+  assert.equal(f.admissions[0].admission.signupId, id);
+  const proven = await f.signup(id);
+  const provenMail = await f.outbox(id);
+  const late = await register({ password: other });
+  assert.equal(late.status, 202);
+  assert.equal(late.body.signup_id, undefined);
+  assert.deepEqual(late.cookies, []);
+  assert.deepEqual(await f.signup(id), proven);
+  assert.deepEqual(await f.outbox(id), provenMail);
+});
+
+test('FASE2 #10: la KDF de alta no consume el presupuesto de escritura del comando', async t => {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const f = await fixture(t, { commandOptions: { timeoutMs: 500 }, signupDerive: async (secret, salt) => {
+    entered.resolve();
+    await resume.promise;
+    return derivePassword(secret, salt);
+  } });
+  const email = 'slow-kdf-' + randomUUID() + '@example.test';
+  const request = f.post('/auth/register', { email, username_base: 'slow_member', password: original });
+  await Promise.race([entered.promise, request.then(() => assert.fail('el alta no alcanzó la KDF'))]);
+  try {
+    await delay(650);
+    assert.deepEqual(await f.rows('SELECT id FROM pending_signups WHERE email_normalized=$1', [email]), []);
+  } finally { resume.resolve(); }
+  const result = await request;
+  assert.equal(result.status, 202);
+  assert.ok(result.body.signup_id);
+  assert.equal((await f.outbox(result.body.signup_id)).length, 1);
+});
+
+test('claim y finish exigen prueba de buzón además del ID, la continuación y el estado', async t => {
+  const f = await fixture(t);
+  const email = 'proof-' + randomUUID() + '@example.test';
+  const registration = await f.accounts.register({ email, usernameBase: 'proof_member', password: original, mailAllowed: true });
+  const input = { signupId: registration.signup_id, continuation: registration.continuation };
+  for (const status of ['VERIFIED', 'RETRYABLE']) {
+    await f.pool.query('UPDATE pending_signups SET status=$2 WHERE id=$1', [input.signupId, status]);
+    await assert.rejects(f.accounts.claimSignup(input), code('SIGNUP_NOT_VERIFIED'));
+    const row = await f.signup(input.signupId);
+    assert.equal(row.status, status);
+    assert.equal(row.verified_at, null);
+    assert.equal(row.activation_id, null);
+  }
+  assert.equal((await f.rows('SELECT id FROM users WHERE provisional_id=$1', ['signup:' + input.signupId])).length, 0);
+  await assert.rejects(f.accounts.finishSignup({ signupId: input.signupId, activationId: randomUUID(),
+    sessionHash: '2'.repeat(64), sessionExpiresAt: Date.now() + 60000 }), code('SIGNUP_CONCESSION_LOST'));
+});
+
+test('X137: el registro espera la clave natural de email que está usando otro escritor', async t => {
+  const f = await fixture(t);
+  const account = await f.seedUser('winner', original);
+  const email = 'contended-' + randomUUID() + '@example.test';
+  const holder = await f.pool.connect();
+  let registration;
+  try {
+    await holder.query('BEGIN');
+    await lockIdentityKeys(holder, [emailKey(email)]);
+    await holder.query('UPDATE users SET email=$2 WHERE id=$1', [account.userId, email.toUpperCase()]);
+    const { rows: [{ pid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
+    registration = f.accounts.register({ email, usernameBase: 'awaiting_member', password: original, mailAllowed: true });
+    const cutoff = Date.now() + 900;
+    for (;;) {
+      const [{ waiting }] = await f.rows('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS waiting', [pid]);
+      if (waiting) break;
+      assert.ok(Date.now() < cutoff, 'el registro no esperó la clave de email');
+      await delay(10);
+    }
+    await holder.query('COMMIT');
+    assert.equal((await registration).created, false);
+    assert.deepEqual(await f.rows('SELECT id FROM pending_signups WHERE email_normalized=$1', [email]), []);
+  } finally {
+    await holder.query('ROLLBACK');
+    holder.release();
+    await registration?.catch(() => {});
+  }
+});
+
+test('H9: la reapertura conserva el ID y bloquea el trabajo y la continuación de la concesión anterior', async t => {
+  const f = await fixture(t);
+  const body = { email: 'reopen-' + randomUUID() + '@example.test', username_base: 'reopen_member', password: original };
+  const first = await f.post('/auth/register', body);
+  const id = first.body.signup_id;
+  const oldCookie = signupCookie(first);
+  const previousCode = f.openMail((await f.outbox(id))[0]).manual_code;
+  assert.equal((await f.post('/auth/signup/verify', { code: previousCode }, oldCookie)).status, 202);
+  const old = f.admissions[0].admission;
+  await f.pool.query("UPDATE pending_signups SET expires_at = clock_timestamp() - interval '1 minute', activation_until = clock_timestamp() - interval '2 minutes' WHERE id = $1", [id]);
+
+  const reopened = await f.post('/auth/register', { ...body, password: other });
+  assert.equal(reopened.status, 202);
+  assert.equal(reopened.body.signup_id, id);
+  const fresh = await f.signup(id);
+  assert.equal(fresh.verified_at, null);
+  assert.equal(fresh.activation_id, null);
+  assert.equal(fresh.challenge_failures, 0);
+  assert.equal((await f.post('/auth/signup/verify', { code: previousCode }, oldCookie)).status, 400);
+  await assert.rejects(f.accounts.finishSignup({ signupId: id, activationId: old.activationId,
+    sessionHash: '1'.repeat(64), sessionExpiresAt: Date.now() + 60000 }), code('SIGNUP_CONCESSION_LOST'));
+  assert.deepEqual(await f.signup(id), fresh);
+});
+
+test('H8: terminar el alta y confirmar el cambio de email disputan la misma dirección', async t => {
+  const f = await fixture(t);
+  const holder = await f.seedUser('holder', original);
+  const candidate = await f.accounts.loginCandidate(holder.email);
+  const proof = { kind: 'password', userId: holder.userId, generation: candidate.generation };
+  const sessionToken = await f.sessions.issue({ userId: holder.userId, proof });
+  const actor = { userId: holder.userId, sessionHash: sha256String(sessionToken) };
+  const permit = await f.accounts.issueReauth({ actor, proof: { ...proof, sessionHash: actor.sessionHash } });
+  const target = 'race-' + randomUUID() + '@example.test';
+  await f.accounts.startEmailChange({ actor: { ...actor, permitHash: sha256String(permit.reauth_token) }, newEmail: target });
+  const emailChange = (await f.rows("SELECT * FROM auth_delivery_outbox WHERE user_id=$1 AND kind='email_change_confirmation'",
+    [holder.userId]))[0];
+  const registered = await f.post('/auth/register', { email: target, username_base: 'race_member', password: original });
+  assert.equal(registered.status, 202);
+  const id = registered.body.signup_id;
+  const challenge = f.openMail((await f.outbox(id))[0]);
+  assert.equal((await f.post('/auth/signup/verify', { code: challenge.manual_code }, signupCookie(registered))).status, 202);
+  const { userId, admission } = f.admissions.at(-1);
+  await f.pool.query('INSERT INTO vaults(id,user_id,telegram_chat_id,title) VALUES($1,$2,$3,$4)',
+    ['vlt_' + randomUUID(), userId, '-1000000337', 'Signup fixture']);
+  const signupSession = sha256String(randomUUID());
+  const [signup, change] = await Promise.allSettled([
+    f.accounts.finishSignup({ signupId: id, activationId: admission.activationId, sessionHash: signupSession,
+      sessionExpiresAt: Date.now() + 60000 }),
+    f.accounts.confirmEmailChange({ actor, token: f.openMail(emailChange).token }),
+  ]);
+  assert.equal([signup, change].filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal((await f.rows('SELECT id FROM users WHERE lower(email)=$1', [target])).length, 1);
+  if (signup.status === 'fulfilled') {
+    assert.equal(change.reason.code, 'EMAIL_CHANGE_CONFLICT');
+    assert.equal((await f.sessions.resolve(signupSession)).user_id, userId);
+  } else {
+    assert.equal((await f.signup(id)).status, 'CANCELLED');
+    assert.equal(await f.sessions.resolve(signupSession), null);
+    assert.equal((await f.rows('SELECT provisional_id FROM users WHERE id=$1', [userId]))[0].provisional_id, 'signup:' + id);
+  }
+});
+
+test('H1/H2/H6/H7: el reset fija la primera clave y reemplaza las anteriores sin aceptar un cambio detenido', async t => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const resetEntered = Promise.withResolvers();
+  const resetRelease = Promise.withResolvers();
+  const f = await fixture(t, { derive: async (password, salt) => {
+    if (password === 'paused-change') { entered.resolve(); await release.promise; }
+    if (password === 'first-reset') { resetEntered.resolve(); await resetRelease.promise; }
+    return derivePassword(password, salt);
+  } });
+  const member = await f.seedUser('member');
+  await f.pool.query(`INSERT INTO provider_identities(id,user_id,provider,provider_subject,profile)
+    VALUES($1,$2,'google',$3,'{}'::jsonb)`, ['prv_' + randomUUID(), member.userId, 'google-' + randomUUID()]);
+  const another = await f.seedUser('another', original);
+  const login = (account, password) => f.post('/auth/login', {
+    email: account.email, password, beatgalerUserId: 'install-' + account.userId,
+  });
+  async function resetToken(account) {
+    const rows = await f.rows("SELECT * FROM auth_delivery_outbox WHERE user_id=$1 AND kind='password_reset' ORDER BY created_at DESC", [account.userId]);
+    return f.openMail(rows[0]).token;
+  }
+  async function request(account) {
+    const result = await f.post('/auth/password/reset/request', { email: account.email });
+    assert.equal(result.status, 202);
+    return resetToken(account);
+  }
+  const complete = (token, newPassword) => f.post('/auth/password/reset/complete', { token, newPassword });
+  const firstReset = complete(await request(member), 'first-reset');
+  await Promise.race([resetEntered.promise, firstReset.then(() => assert.fail('reset did not reach KDF'))]);
+  try { assert.equal((await login(another, original)).status, 200); }
+  finally { resetRelease.resolve(); }
+  assert.equal((await firstReset).status, 200);
+  const issued = await login(member, 'first-reset');
+  assert.equal(issued.status, 200);
+  const cookie = issued.cookies.map(item => item.split(';')[0]).join('; ');
+  const pending = f.post('/auth/password/change', { currentPassword: 'first-reset', newPassword: 'paused-change' },
+    cookie, { 'x-beatgaler-csrf': issued.body.csrf_token });
+  await Promise.race([entered.promise, pending.then(() => assert.fail('change did not reach KDF'))]);
+  try {
+    assert.equal((await login(another, original)).status, 200);
+    const token = await request(member);
+    assert.equal((await complete(token, 'second-reset')).status, 200);
+    assert.equal((await complete(token, 'third-reset')).status, 400);
+  } finally { release.resolve(); }
+  assert.equal((await pending).status, 401);
+  assert.equal((await login(member, 'first-reset')).status, 401);
+  assert.equal((await login(member, 'paused-change')).status, 401);
+  assert.equal((await login(member, 'second-reset')).status, 200);
+});
+
+test('§15: cada interrupción del ledger se reabre solo con evidencia concordante', async t => {
+  const f = await fixture(t);
+  let task = 0;
+  for (const step of ['user', 'vault', 'installation']) {
+    for (const matches of [true, false]) {
+      task += 1;
+      const installationId = 'ledger-' + randomUUID();
+      const body = { email: 'ledger-' + randomUUID() + '@example.test', username_base: 'ledger_member',
+        password: original, installationId };
+      const opened = await f.post('/auth/register', body);
+      assert.equal(opened.status, 202);
+      const id = opened.body.signup_id;
+      const mail = f.openMail((await f.outbox(id))[0]);
+      const verified = await f.post('/auth/signup/verify', { code: mail.manual_code }, signupCookie(opened));
+      assert.equal(verified.status, 202);
+      const { userId } = f.admissions.at(-1);
+      const reference = { user_id: userId };
+      if (step === 'vault') {
+        const chatId = String(-1000000340 - task);
+        await f.pool.query('INSERT INTO vaults(id,user_id,telegram_chat_id,title) VALUES($1,$2,$3,$4)',
+          ['vlt_' + randomUUID(), userId, chatId, 'Ledger fixture']);
+        reference.telegram_chat_id = chatId;
+      }
+      if (step === 'installation') {
+        await f.pool.query('UPDATE account_installations SET user_id=$2, reserved_by=NULL, reserved_until=NULL, linked_at=now() WHERE installation_id=$1',
+          [installationId, userId]);
+        reference.installation_id = installationId;
+      }
+      if (!matches) reference.user_id = 'unrelated-user';
+      await f.pool.query(`INSERT INTO auth_provisioning_ledger
+        (signup_id,step,state,idempotency_key,external_ref,attempt_count,started_at)
+        VALUES($1,$2,'RUNNING',$3,$4,1,now())`, [id, step, 'signup:' + id + ':' + step, reference]);
+      await f.pool.query("UPDATE pending_signups SET expires_at=clock_timestamp()-interval '1 minute', activation_until=clock_timestamp()-interval '2 minutes' WHERE id=$1", [id]);
+      const before = await f.signup(id);
+      const outbox = await f.outbox(id);
+      const ledger = await f.rows('SELECT * FROM auth_provisioning_ledger WHERE signup_id=$1', [id]);
+      const result = await f.post('/auth/register', { ...body, password: other });
+      assert.equal(result.status, 202);
+      assert.deepEqual(await f.rows('SELECT * FROM auth_provisioning_ledger WHERE signup_id=$1', [id]), ledger);
+      if (matches) {
+        assert.equal(result.body.signup_id, id);
+        assert.ok(signupCookie(result));
+      } else {
+        assert.equal(result.body.signup_id, undefined);
+        assert.deepEqual(result.cookies, []);
+        assert.deepEqual(await f.signup(id), before);
+        assert.deepEqual(await f.outbox(id), outbox);
+      }
+    }
+  }
 });

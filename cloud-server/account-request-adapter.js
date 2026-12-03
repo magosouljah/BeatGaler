@@ -46,4 +46,26 @@ function createAccountRequestAdapter({ early, body, reject }) {
   return { phaseA: validationPhase(early, reject), phaseB: validationPhase(body, reject) };
 }
 
-module.exports = { asyncRoute, createAccountRequestAdapter };
+function createAccountRouteGuards({ json, security, durable, memory }) {
+  return function chain({ path, early = {}, body = {}, reject, bodyError, limit = '256kb',
+    session = 'required', beforeBody = [], handler }) {
+    const { phaseA, phaseB } = createAccountRequestAdapter({ early, body, reject });
+    const parse = json({ limit });
+    const quota = (controls, stage) => asyncRoute((req, res, next) => controls[stage](path, req, res, next));
+    const parseRouteBody = asyncRoute((req, res, next) => parse(req, res, error => {
+      if (!error) return next();
+      if (error.status < 400 || error.status >= 500 || !error.status) return next(error);
+      const status = error.status === 413 ? 413 : 400;
+      try { return bodyError(req, res, status); }
+      catch (cause) { return next(cause); }
+    }));
+    return [
+      quota(durable, 'ip'), quota(memory, 'ip'), phaseA, asyncRoute(security.requestMiddleware),
+      ...(session === 'required' ? [asyncRoute(security.requireSession)] : []),
+      ...beforeBody.map(asyncRoute), parseRouteBody, phaseB,
+      quota(durable, 'target'), quota(memory, 'target'), asyncRoute(handler),
+    ];
+  };
+}
+
+module.exports = { asyncRoute, createAccountRequestAdapter, createAccountRouteGuards };

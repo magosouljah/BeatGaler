@@ -3,6 +3,7 @@
 const express = require('express');
 const { requiredEnv } = require('./runtime-env');
 const crypto = require('node:crypto');
+const { isIP } = require('node:net');
 const { signupInput } = require('./pending-signup-boundary');
 
 const SEND_ROUTES = new Set([
@@ -52,7 +53,8 @@ function opaque(value) {
 }
 
 function requestIp(req) {
-  return String(req?.ip || req?.socket?.remoteAddress || 'unknown');
+  const ip = req?.ip || req?.socket?.remoteAddress;
+  return typeof ip === 'string' && isIP(ip) ? ip : 'invalid';
 }
 
 function positiveInt(value, fallback) {
@@ -91,11 +93,13 @@ function routePolicy(routePath, env = requiredEnv()) {
 }
 
 function targetIdentity(req, runtime) {
+  const userId = req.beatgalerSessionSecurity?.userId;
+  if (userId) return `user:${userId}`;
   try {
     const info = runtime?.api?.session?.sessionInfoFromRequest?.(req);
     if (info?.userId) return `user:${info.userId}`;
   } catch {}
-  const body = req?.body || {};
+  const body = req.accountInput ?? req.body ?? {};
   const values = [body.email, body.identifier, body.username, body.beatgalerUserId, body.flowId, body.provider];
   const value = values.map(normalized).find(Boolean);
   // X139: a field that is not text, when none is, shares one key: its attempts count there and by IP.
@@ -107,7 +111,7 @@ function targetIdentity(req, runtime) {
 // Code guessing is also limited by email (pending-signup-runtime.js, MAX_CODE_FAILURES_PER_EMAIL).
 function signupTarget(req) {
   try {
-    const { signupId } = signupInput(req);
+    const { signupId } = req.accountInput ?? signupInput(req);
     return signupId ? `signup:${normalized(signupId)}|ip:${requestIp(req)}` : '';
   } catch {
     return '';
@@ -117,7 +121,7 @@ function signupTarget(req) {
 // Who these routes write to, or ''. It reads the email as their handlers do, which also accept other types: otherwise
 // those would escape the quota. If it throws here, it also throws there, before sending anything.
 function quotaEmail(route, req, runtime) {
-  const body = req?.body || {};
+  const body = req.accountInput ?? req.body ?? {};
   try {
     if (route === '/auth/password/reset/request') return String(body.email || body.identifier || '').trim().toLowerCase();
     // N5: replacing someone else's pending signup sends a new message to the same address.
@@ -177,22 +181,21 @@ function createDurableRateLimitStore(pool, { now = () => Date.now() } = {}) {
   return { consume, cleanupExpired };
 }
 
-function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEnv(), now = () => Date.now() } = {}) {
-  const store = createDurableRateLimitStore(pool, { now });
+function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEnv(), now = () => Date.now(),
+  store = createDurableRateLimitStore(pool, { now }) } = {}) {
   let cleanupCounter = 0;
 
-  async function middlewareFor(routePath, req, res, next) {
+  async function stage(routePath, req, res, next, check) {
     // It already counts in its own flow (oauth-browser-binding.js, N1).
     if (routePath === '/auth/oauth/poll' && req.beatgalerOwnedOAuthPoll === true) return next();
     const policy = routePolicy(routePath, env);
     let blocked = null;
     try {
       // In order, and only while allowed: a rejected request must not use up the limits that others share (N4).
-      blocked = await blockedBy(routePath, req, policy);
+      blocked = await check(routePath, req, policy);
       cleanupCounter += 1;
       if (cleanupCounter % 500 === 0) void store.cleanupExpired().catch(() => {});
-    } catch (error) {
-      console.error('[auth-abuse] durable rate limit store unavailable:', error?.message || String(error));
+    } catch {
       return res.status(503).json({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_RATE_LIMIT_STORE_UNAVAILABLE' });
     }
     if (blocked) {
@@ -202,9 +205,12 @@ function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEn
     return next();
   }
 
-  async function blockedBy(routePath, req, policy) {
+  async function blockedIp(routePath, req, policy) {
     const ip = await store.consume(`${routePath}:ip`, `ip:${requestIp(req)}`, policy.ipMax, policy.windowMs);
-    if (!ip.allowed) return ip;
+    return ip.allowed ? null : ip;
+  }
+
+  async function blockedTarget(routePath, req, policy) {
     const target = routeTarget(routePath, req, runtime);
     if (target) {
       const result = await store.consume(`${routePath}:target`, target, policy.targetMax, policy.windowMs);
@@ -223,7 +229,10 @@ function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEn
     return total.allowed ? null : total;
   }
 
-  return { middlewareFor, store, routePolicy: route => routePolicy(route, env) };
+  const ip = (path, req, res, next) => stage(path, req, res, next, blockedIp);
+  const target = (path, req, res, next) => stage(path, req, res, next, blockedTarget);
+  return { ip, target, middlewareFor: (path, req, res, next) => ip(path, req, res, () => target(path, req, res, next)),
+    store, routePolicy: route => routePolicy(route, env) };
 }
 
 function installDurableAuthAbuseControls(ctx, options = {}) {
