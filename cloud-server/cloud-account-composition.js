@@ -280,9 +280,12 @@ function createAccountComposition({
     async reserveProviderInstallation({ claim, candidate }) {
       const status = await sessions.installations.reserve({ installationId: claim.installationId,
         token: `oauth:${claim.flowId}`, ...(candidate?.userId ? { userId: candidate.userId } : {}) });
-      if (status === 'reserved' || status === 'owned') return { provisional: false };
+      if (status === 'reserved' || status === 'owned') return { provisional: false, reserved: status === 'reserved' };
       throw failure(status === 'conflict' ? 'INSTALLATION_CONFLICT' : 'INSTALLATION_CLAIM_BUSY');
     },
+    // Only the reservation of this flow's token, while no user holds the installation (identity-installations RELEASE).
+    releaseProviderInstallation: ({ claim }) => sessions.installations.release({ installationId: claim.installationId,
+      token: `oauth:${claim.flowId}` }),
     // B: the vault under a closed admission that carries the epoch of the live lock (identity-admission.checkAdmission).
     async ensureProviderVault({ claim, candidate, provisional }) {
       let admission;

@@ -92,8 +92,8 @@ function decodeCallbackQuery(req) {
 
 function createAccountOAuthRoutes(deps) {
   const { express, accounts, oauthFlows, webOrigin, requestHost, epoch, getProviderConfig, exchangeProvider,
-    reserveProviderInstallation, ensureProviderVault, verifyProviderReauth, completeProviderReauth,
-    prepareSessionDelivery, notifyRevoked, webOrigins = [], now = () => performance.now(),
+    reserveProviderInstallation, releaseProviderInstallation = async () => {}, ensureProviderVault, verifyProviderReauth,
+    completeProviderReauth, prepareSessionDelivery, notifyRevoked, webOrigins = [], now = () => performance.now(),
   } = deps;
   const origin = new URL(webOrigin);
   if (origin.protocol !== 'https:' || origin.origin !== webOrigin) throw new TypeError('OAuth requires an HTTPS Web origin');
@@ -224,6 +224,7 @@ function createAccountOAuthRoutes(deps) {
     if (!claim) return res.status(400).type('text').send(expiredCallback);
     returns.delete(claim.flowId);
     let changedUser;
+    let reservation;
     try {
       if (!code) throw failure('OAUTH_FLOW_INVALID');
       const cfg = providerConfig(getProviderConfig, name, origin.origin);
@@ -239,7 +240,8 @@ function createAccountOAuthRoutes(deps) {
         const profile = name === 'google' ? { sub: identity.id, email: identity.email,
           email_verified: identity.email_verified, name: identity.name } : { data: identity };
         let candidate = await accounts.providerCandidate({ claim, raw: profile });
-        let { provisional } = await reserveProviderInstallation({ claim, candidate });
+        reservation = await reserveProviderInstallation({ claim, candidate });
+        let { provisional } = reservation;
         if (candidate.userId === null || provisional) {
           candidate = await accounts.prepareProvider({ claim, candidate });
           provisional = true;
@@ -250,6 +252,11 @@ function createAccountOAuthRoutes(deps) {
       }
     } catch (error) {
       oauthFlows.finish(claim, { ok: false });
+      // A reservation this flow made is released when nothing was linked, so the same browser can sign in at once. An
+      // indeterminate COMMIT may have linked it: that one keeps it until it expires. A failed release changes nothing here.
+      if (reservation?.reserved && error?.code !== 'IDENTITY_COMMIT_INDETERMINATE') {
+        try { await releaseProviderInstallation({ claim }); } catch { /* the reservation expires on its own */ }
+      }
       if (changedUser && error?.code === 'IDENTITY_COMMIT_INDETERMINATE') notifyRevoked(changedUser);
       const status = unavailableCodes.has(error?.code) ? 503 : error?.code === 'IDENTITY_CONFLICT' ? 409 : 400;
       return res.status(status).type('html').send(

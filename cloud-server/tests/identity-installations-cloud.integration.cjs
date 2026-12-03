@@ -600,6 +600,22 @@ test('pool real con max=10: 10 y 12 esperas no retienen clientes y otra sesión 
   });
 });
 
+test('corte R1 H3: tras PROVIDER_REGISTRATION_CONFLICT la reserva del flujo se libera y el login con clave entra al momento', { timeout: 120_000 }, async () => {
+  await withClouds(async ({ pool, cloud }) => {
+    const account = await seedAccount(pool, 'r1-conflict-owner', 231);
+    const flow = await startOAuth(await cloud('r1-conflict'), 'r1-conflict', 'r1-conflict-installation');
+    // Google trae el mismo correo que la cuenta de clave: no hay vinculación automática, el alta del proveedor choca.
+    await pool.query('UPDATE users SET email = $1 WHERE id = $2', [flow.email, account.id]);
+    const a = await cloud('r1-conflict-login');
+    const failed = await flow.callback();
+    assert.equal(failed.status, 400, failed.text);
+    assert.equal(await row(pool, 'r1-conflict-installation'), null, 'la reserva oauth:<flujo> no sobrevive al fallo');
+    const signedIn = json(await login(a, { ...account, email: flow.email }, 'r1-conflict-installation'));
+    assert.match(signedIn.token, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(await owner(pool, 'r1-conflict-installation'), account.id);
+  });
+});
+
 test('en los casos anteriores nadie escribió el estado heredado ni quedó ninguna reserva', async () => {
   await withAccountsPostgres(async ({ pool }) => {
     assert.deepEqual((await pool.query('SELECT state_key FROM runtime_compat_state')).rows, []);

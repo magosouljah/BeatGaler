@@ -205,3 +205,18 @@ test('H2: an owned poll never spends the durable quota; a poll without its flow 
   for (let i = 0; i < 25; i += 1) foreign.push((await app.poll(other, { flowId: flow.id })).status);
   assert.ok(foreign.includes(429), `a mismatched flow pays the strict quota: ${foreign.join(',')}`);
 });
+
+test('H3: a failed callback releases the reservation this flow made', async t => {
+  const app = await cloud(t);
+  app.state.conflict = true;
+  const flow = await app.start();
+  const finished = await returnToWeb(app, flow, await app.callback(flow));
+  assert.equal(finished.status, 400);
+  assert.deepEqual(app.effects, ['candidate', 'prepare']);
+  assert.deepEqual(app.released, [{ installationId, token: `oauth:${flow.id}` }]);
+  // A release that fails does not change the answer.
+  app.state.releaseFails = true;
+  const again = await app.start();
+  assert.equal((await returnToWeb(app, again, await app.callback(again))).status, 400);
+  assert.equal(app.released.length, 2);
+});
