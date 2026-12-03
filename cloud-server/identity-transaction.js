@@ -2,7 +2,6 @@
 
 const { randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const { DatabaseError } = require('pg');
 
 const RETRYABLE = new Set(['40P01', '40001']);
 const MAX_ATTEMPTS = 3;
@@ -15,7 +14,11 @@ function failure(code, cause) {
   return Object.assign(new Error(code, { cause }), { code });
 }
 
+// `pg` se carga solo aquí, cuando el ejecutor ya trabaja con un pool real: los ayudantes puros de este módulo
+// (failure, requireRowCount, userWitness, deadlineQuery) los usan también el puerto de memoria P8-A y las guardas de
+// regresión del job Web, que no instalan las dependencias de cloud-server.
 function serverRejected(error) {
+  const { DatabaseError } = require('pg');
   return error instanceof DatabaseError && error.severity === 'ERROR' && !/^(?:08|57P0)/.test(error.code);
 }
 
