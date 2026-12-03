@@ -273,6 +273,22 @@ async function listen(t, server, port = 0, host = '127.0.0.1') {
   return server.address().port;
 }
 
+// Escucha comodín (0.0.0.0 / ::) en un proceso aparte sin las precargas del runner: la guarda de red
+// de las pruebas solo permite loopback en ESTE proceso, y aquí hace falta un servidor ajeno real.
+async function listenWildcard(t, host) {
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  const code = `const s=require('node:net').createServer();s.on('error',e=>{console.log('ERR '+e.code);process.exit(0)});`
+    + `s.listen({port:0,host:${JSON.stringify(host)},ipv6Only:${host === '::'}},()=>console.log('PORT '+s.address().port));`
+    + `process.stdin.on('end',()=>process.exit(0));process.stdin.resume();`;
+  const child = spawn(process.execPath, ['-e', code], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => { child.stdin.end(); child.kill(); });
+  const [line] = await once(child.stdout, 'data');
+  const [kind, value] = String(line).trim().split(' ');
+  if (kind === 'ERR') throw Object.assign(new Error(value), { code: value });
+  return Number(value);
+}
+
 async function waitForMigrations(run) {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline && run.child.exitCode === null) {
@@ -323,14 +339,14 @@ test('puerto HTTP ocupado: rechaza antes de escribir', { timeout: 15_000 }, asyn
 });
 
 test('puerto HTTP comodín IPv4 ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
-  const port = await listen(t, net.createServer(), 0, '0.0.0.0');
+  const port = await listenWildcard(t, '0.0.0.0');
   await refused(t, { extra: ['--port', String(port)], message: /puerto HTTP .*ocupado/ });
 });
 
 test('puerto HTTP comodín IPv6 ocupado: rechaza antes de escribir', { timeout: 15_000 }, async t => {
   let port;
   try {
-    port = await listen(t, net.createServer(), 0, '::');
+    port = await listenWildcard(t, '::');
   } catch (error) {
     if (!['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(error.code)) throw error;
     return t.skip('IPv6 no disponible');

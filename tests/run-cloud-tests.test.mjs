@@ -14,6 +14,8 @@ function makeRoot(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(path.join(root, 'scripts'), { recursive: true });
   cpSync(path.join(repoRoot, 'scripts', 'run-cloud-tests.mjs'), path.join(root, 'scripts', 'run-cloud-tests.mjs'));
+  // Dependencia del runner (guardas PG compartidas con scripts/local-cloud-pg.cjs).
+  cpSync(path.join(repoRoot, 'scripts', 'cloud-test-pg.cjs'), path.join(root, 'scripts', 'cloud-test-pg.cjs'));
   const tests = path.join(root, 'cloud-server', 'tests');
   cpSync(path.join(repoRoot, 'cloud-server', 'tests', 'helpers'), path.join(tests, 'helpers'), { recursive: true });
   mkdirSync(path.join(root, 'tests', 'e2e-web'), { recursive: true });
