@@ -167,6 +167,9 @@ test('reset and verification request recheck the current email and leave no outb
   for (const kind of ['password_reset', 'email_verification']) {
     const args = { userId, email, kind, tokenHash, noticeId: 'notice', delivery: f.prepare(kind, tokenHash) };
     const insert = [/^INSERT INTO account_tokens/, 1, [tokenHash, userId, kind, date]];
+    // E2: a new reset code replaces the account's previous one (one live short code per account).
+    const replace = kind === 'password_reset'
+      ? [[/^DELETE FROM account_tokens WHERE user_id = \$1 AND kind = 'password_reset'$/, 1, [userId]]] : [];
     const before = f.mail.snapshot();
     const stale = {
       async query(sql) {
@@ -178,10 +181,10 @@ test('reset and verification request recheck the current email and leave no outb
       },
     };
     await f.mail.transact(async mail => assert.equal(await f.auth.requestToken({ ...stale, mail }, args), null));
-    await assert.rejects(f.run([lockUser, [currentEmail[0], [{}]], [insert[0], new Error('write failed')]],
+    await assert.rejects(f.run([lockUser, [currentEmail[0], [{}]], ...replace, [insert[0], new Error('write failed')]],
       tx => f.auth.requestToken(tx, args)), /write failed/);
     assert.deepEqual(f.mail.snapshot(), before);
-    assert.deepEqual(await f.run([lockUser, [currentEmail[0], [{}]], insert, ...notices],
+    assert.deepEqual(await f.run([lockUser, [currentEmail[0], [{}]], ...replace, insert, ...notices],
       tx => f.auth.requestToken(tx, args)), { tokenHash });
   }
   assert.deepEqual(f.mail.snapshot().map(row => row.state), ['PENDING', 'PENDING']);

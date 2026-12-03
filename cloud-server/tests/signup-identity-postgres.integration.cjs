@@ -356,14 +356,15 @@ test('H1/H2/H6/H7: el reset fija la primera clave y reemplaza las anteriores sin
   });
   async function resetToken(account) {
     const rows = await f.rows("SELECT * FROM auth_delivery_outbox WHERE user_id=$1 AND kind='password_reset' ORDER BY created_at DESC", [account.userId]);
-    return f.openMail(rows[0]).token;
+    return { email: account.email, code: f.openMail(rows[0]).token };
   }
   async function request(account) {
     const result = await f.post('/auth/password/reset/request', { email: account.email });
     assert.equal(result.status, 202);
     return resetToken(account);
   }
-  const complete = (token, newPassword) => f.post('/auth/password/reset/complete', { token, newPassword });
+  const complete = (reset, newPassword) => f.post('/auth/password/reset/complete',
+    { email: reset.email, code: reset.code, newPassword });
   const firstReset = complete(await request(member), 'first-reset');
   await Promise.race([resetEntered.promise, firstReset.then(() => assert.fail('reset did not reach KDF'))]);
   try { assert.equal((await login(another, original)).status, 200); }

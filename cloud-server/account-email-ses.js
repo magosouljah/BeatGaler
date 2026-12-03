@@ -17,13 +17,13 @@ const EMAIL_TEMPLATES = Object.freeze({
   password_reset: Object.freeze({
     name: 'RESET_PASSWORD',
     subject: 'Reset your BeatGaler password',
-    intro: 'Use this one-time reset code to reset your BeatGaler password:',
+    intro: 'Enter this 6-digit code in BeatGaler, together with this email address, to reset your password. It works once and expires in 15 minutes:',
     requiresToken: true,
   }),
   email_change_confirmation: Object.freeze({
     name: 'CONFIRM_EMAIL_CHANGE',
     subject: 'Confirm your new BeatGaler email',
-    intro: 'Use this one-time verification code to confirm your new BeatGaler sign-in email:',
+    intro: 'Enter this 6-digit code in BeatGaler Settings to confirm your new sign-in email. It works once and expires in 15 minutes:',
     requiresToken: true,
   }),
   email_changed_notice: Object.freeze({

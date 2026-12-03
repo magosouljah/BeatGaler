@@ -103,10 +103,13 @@ async function resetToken(cloud, email) {
   // El reset sale por la cola común (auth_delivery_outbox): se espera a que la entrega termine.
   const mail = (await cloud.delivered()).filter(message => message.kind === 'password_reset' && message.to === email);
   assert.ok(mail.length > 0, `sin correo de reset para ${email}`);
-  return mail.at(-1).token;
+  assert.match(mail.at(-1).token, /^[0-9]{3}-[0-9]{3}$/, 'E2: código corto como el del alta');
+  return { email, code: mail.at(-1).token };
 }
 
-const completeReset = (cloud, token, newPassword) => cloud.request('password/reset/complete', { body: { token, newPassword } });
+// E2: el código corto va ligado a la cuenta, así que el formulario envía el correo con él.
+const completeReset = (cloud, reset, newPassword) => cloud.request('password/reset/complete',
+  { body: { email: reset.email, code: reset.code, newPassword } });
 
 // Otra cuenta guarda el estado de cuentas (`mfa/setup` guarda siempre).
 const otherSaves = (cloud, token) => cloud.post('mfa/setup', {}, token);
@@ -147,7 +150,7 @@ test('corte R1 H4: un token de reset inexistente responde 400 sin llegar a deriv
     let done = false;
     try {
       const outcome = await Promise.race([
-        completeReset(cloud, 'e5-r1-invented-reset-token', 'e5-r1-dead-token').then(response => response.status),
+        completeReset(cloud, { email: 'e5-r1-nobody@example.test', code: '000-000' }, 'e5-r1-dead-token').then(response => response.status),
         until(() => done || paused.waiting() >= 1, 'corte R1 H4: sin respuesta ni KDF').then(() => 'kdf'),
       ]);
       assert.equal(outcome, 400, 'el token se comprueba antes de la KDF');

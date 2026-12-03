@@ -149,6 +149,7 @@ async function listNotices(tx, actor) {
 const EMAIL_CHANGE_LIMIT = 5;
 const EMAIL_CHANGE_COOLDOWN_MS = 60_000;
 const NOTICE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const RESET_CODE_SCOPE = 'password-reset-code-failures';
 const TOKEN_KINDS = new Set(['password_reset', 'email_verification']);
 
 function checkTokenKind(kind) {
@@ -168,6 +169,16 @@ async function tokenCandidate(query, kind, tokenHash) {
     FROM account_tokens t JOIN users u ON u.id = t.user_id
     WHERE t.kind = $1 AND t.token_hash = $2 AND t.expires_at > statement_timestamp()
       AND u.email IS NOT NULL AND ${LIVE_USER} AND ${UNIQUE_EMAIL}`, [kind, tokenHash]);
+  return rows[0] ?? null;
+}
+
+// E2: a reset code is short, so it is looked up by the account's email and compared there (never globally by hash).
+async function resetCandidate(query, email) {
+  const { rows } = await query(`SELECT u.id AS "userId", lower(btrim(u.email)) AS email, t.token_hash AS "tokenHash"
+    FROM users u JOIN account_tokens t ON t.user_id = u.id AND t.kind = 'password_reset'
+      AND t.expires_at > statement_timestamp()
+    WHERE lower(btrim(u.email)) = $1 AND ${LIVE_USER} AND ${UNIQUE_EMAIL}
+    ORDER BY t.issued_at DESC, t.token_hash LIMIT 1`, [normalizeEmail(email)]);
   return rows[0] ?? null;
 }
 
@@ -279,6 +290,10 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     if (!current) return null;
     checkDelivery(delivery, { kind, userId, email, subjectRef: tokenHash });
     await enqueue(tx, delivery);
+    // E2: one live reset code per account; a new request invalidates the previous one.
+    if (kind === 'password_reset') {
+      await tx.query("DELETE FROM account_tokens WHERE user_id = $1 AND kind = 'password_reset'", [userId]);
+    }
     requireRowCount(await tx.query(`INSERT INTO account_tokens (token_hash, user_id, kind, issued_at, expires_at)
       VALUES ($1, $2, $3, statement_timestamp(), $4)`, [tokenHash, userId, kind, delivery.expiresAt]), 1);
     await addNotice(tx, { id: noticeId, userId, type: `${kind}_requested`, details: { delivery_configured: true } });
@@ -296,6 +311,26 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
       WHERE user_id = $1 AND kind = $2 AND token_hash = $3 AND expires_at > statement_timestamp()`,
     [userId, kind, tokenHash]);
     if (result.rowCount !== 1) throw failure('ACCOUNT_TOKEN_INVALID');
+  }
+
+  // E2: a wrong reset code counts against that code (durable bucket on the PostgreSQL clock); at `limit` failures the
+  // code is deleted and a new one must be requested. A saved rejection: the caller commits it and then throws.
+  async function rejectResetCode(tx, { userId, tokenHash, limit, windowMs }) {
+    if (!await lockUser(tx, userId)) return { code: 'ACCOUNT_TOKEN_INVALID' };
+    const live = await tx.query(`SELECT 1 FROM account_tokens WHERE user_id = $1 AND kind = 'password_reset'
+      AND token_hash = $2 AND expires_at > statement_timestamp() FOR UPDATE`, [userId, tokenHash]);
+    if (live.rowCount !== 1) return { code: 'ACCOUNT_TOKEN_INVALID' };
+    const window = "interval '1 millisecond' * $3";
+    const { rows: [{ failures }] } = await tx.query(`INSERT INTO auth_rate_limit_buckets AS b (scope, key_hash,
+        window_started_at, request_count, expires_at, updated_at)
+      VALUES ($1, $2, clock_timestamp(), 1, clock_timestamp() + ${window}, clock_timestamp())
+      ON CONFLICT (scope, key_hash) DO UPDATE SET request_count = b.request_count + 1, updated_at = clock_timestamp()
+      RETURNING request_count AS failures`, [RESET_CODE_SCOPE, tokenHash, windowMs]);
+    if (Number(failures) >= limit) {
+      await tx.query("DELETE FROM account_tokens WHERE user_id = $1 AND kind = 'password_reset' AND token_hash = $2",
+        [userId, tokenHash]);
+    }
+    return { code: 'ACCOUNT_TOKEN_INVALID' };
   }
 
   async function resetPassword(tx, { userId, email, tokenHash, password, noticeId }) {
@@ -530,11 +565,11 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
       retention_days: days, provider_cleanup: 'local_credentials_removed' } };
   }
 
-  return { prepareMail, bump, endSession, changePassword, requestToken, resetPassword, verifyEmail,
+  return { prepareMail, bump, endSession, changePassword, requestToken, rejectResetCode, resetPassword, verifyEmail,
     emailChangeCandidate: (query, userId) => readPendingChange(query, userId),
     startEmailChange, resendEmailChange, confirmEmailChange,
     permitProviderLink, exportAccount, deleteAccount };
 }
 
-module.exports = { createIdentityAccountAuth, loginCandidate, emailCandidate, tokenCandidate, lockUser, requireProof, requireSession,
+module.exports = { createIdentityAccountAuth, loginCandidate, emailCandidate, tokenCandidate, resetCandidate, sameHash, lockUser, requireProof, requireSession,
   permitSensitive, spendRecoveryCode, requireOAuthEpoch, oauthSnapshot, requirePublicOAuthProof, addNotice, listNotices };

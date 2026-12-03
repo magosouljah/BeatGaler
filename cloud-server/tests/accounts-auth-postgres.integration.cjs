@@ -63,7 +63,7 @@ test('M7.1e: cambio escalonado de email con reenvío, rotación del código y re
     const [first] = await cloud.delivered();
     assert.equal(first.kind, 'email_change_confirmation');
     assert.equal(first.to, email);
-    assert.match(first.token, /^ecc_/);
+    assert.match(first.token, /^[0-9]{3}-[0-9]{3}$/);
     assert.equal((await pool.query('SELECT email FROM users WHERE id=$1', [account.id])).rows[0].email, account.email);
 
     assert.equal((await cloud.post('email/change/resend', {}, token, 429)).code, 'EMAIL_CHANGE_RESEND_COOLDOWN');
@@ -76,7 +76,7 @@ test('M7.1e: cambio escalonado de email con reenvío, rotación del código y re
     const [, second] = await cloud.delivered();
     assert.equal(second.kind, 'email_change_confirmation');
     assert.equal(second.to, email);
-    assert.match(second.token, /^ecc_/);
+    assert.match(second.token, /^[0-9]{3}-[0-9]{3}$/);
     assert.notEqual(second.token, first.token);
     const invalid = await cloud.post('email/change/confirm', { token: first.token }, token, 400);
     assert.equal(invalid.code, 'EMAIL_CHANGE_INVALID');

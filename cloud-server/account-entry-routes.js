@@ -24,7 +24,8 @@ const signupAccepted = Object.freeze({ ok: true, signup_pending: true, status: '
 // responde igual con EMAIL_LOGIN_REQUIRED, sin consultar la cuenta.
 const loginDenied = Object.freeze({ error: 'Invalid email or password.' });
 const emailLoginRequired = Object.freeze({ ...loginDenied, code: 'EMAIL_LOGIN_REQUIRED' });
-const resetInvalid = Object.freeze({ error: 'Reset link is invalid or expired.', code: 'PASSWORD_RESET_INVALID' });
+const resetInvalid = Object.freeze({ error: 'Reset code is invalid or expired. Check the email and the code, or request a new code.',
+  code: 'PASSWORD_RESET_INVALID' });
 const resetPolicy = Object.freeze({ error: 'New password must be 8-200 characters.', code: 'PASSWORD_RESET_INVALID_PASSWORD' });
 const reauthRequired = Object.freeze({
   error: 'Recent reauthentication is required before adding or replacing this credential.', code: 'REAUTH_REQUIRED',
@@ -353,16 +354,17 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
     return res.status(result.status).json(result.body);
   });
 
+  // E2: the short code (NNN-NNN) is bound to the account, so the form sends the email with it; `token` is the old name.
   add('/auth/password/reset/complete', { session: 'optional', body: {
-    token: body('token', 512, b => b.token ?? ''), newPassword: password('newPassword', 8),
+    email, token: body('code', 64, b => b.code ?? b.token ?? ''), newPassword: password('newPassword', 8),
   } }, async (req, res) => {
-    const { token, newPassword } = req.accountInput;
+    const { email: address, token, newPassword } = req.accountInput;
     if (!token) return res.status(400).json(resetInvalid);
     // The port checks the token before the KDF runs and names its owner; only that user's streams are revalidated, and
     // only when the command committed or may have (an unknown COMMIT acknowledgement).
     let owner = null;
     try {
-      await accounts.resetPassword({ token, password: async ({ userId }) => {
+      await accounts.resetPassword({ email: address, token, password: async ({ userId }) => {
         owner = userId;
         return preparePassword(newPassword, derivePassword);
       } });
