@@ -136,7 +136,8 @@ async function bootAccountAuthority({
 // identity-authority) instead of opening PostgreSQL. It is consumed once, and refused outright in production.
 let injected = null;
 
-function injectAccountAuthorityForTests(boot, env = process.env) {
+function injectAccountAuthorityForTests(boot, env) {
+  if (!env || typeof env !== 'object') throw new TypeError('The environment of the injected boot is required.');
   if (String(env?.NODE_ENV || '').trim().toLowerCase() === 'production') {
     throw stop('STOP-ENV', 'ACCOUNT_AUTHORITY_INJECTION_REFUSED: no injected authority in production.',
       'ACCOUNT_AUTHORITY_INJECTION_REFUSED');

@@ -87,7 +87,7 @@ function injectMemoryAuthority() {
   injectAccountAuthorityForTests(async options => {
     boots.push(options);
     return { pool: null, externalWaitPool: null, guard: null, authority: memory.authority, durableStore: quotas };
-  });
+  }, process.env);
   return { ...memory, quotas, boots };
 }
 
