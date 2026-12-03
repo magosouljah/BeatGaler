@@ -18,9 +18,15 @@ const execute = promisify(execFile);
 const stateOf = async (pool, input) => (await pool.query(
   'SELECT status, activation_id FROM pending_signups WHERE id=$1', [input.signupId])).rows[0];
 
+// La concesión y la reserva de su instalación nacen con el mismo plazo (identity-signups.js, claimSignup): vencen juntas.
 async function expireLease(pool, input) {
-  assert.equal((await pool.query("UPDATE pending_signups SET activation_until=clock_timestamp()-interval '1 second' WHERE id=$1",
-    [input.signupId])).rowCount, 1);
+  const { rows: [{ signup, reservation }] } = await pool.query(`WITH s AS (
+      UPDATE pending_signups SET activation_until=clock_timestamp()-interval '1 second' WHERE id=$1
+      RETURNING installation_id, 'signup:' || id || ':' || activation_id AS token),
+    i AS (UPDATE account_installations a SET reserved_until=clock_timestamp()-interval '1 second' FROM s
+      WHERE a.installation_id=s.installation_id AND a.user_id IS NULL AND a.reserved_by=s.token RETURNING 1)
+    SELECT (SELECT count(*)::int FROM s) AS signup, (SELECT count(*)::int FROM i) AS reservation`, [input.signupId]);
+  assert.deepEqual({ signup, reservation }, { signup: 1, reservation: 1 });
 }
 
 async function assertDurable(pool, input, installationId) {
