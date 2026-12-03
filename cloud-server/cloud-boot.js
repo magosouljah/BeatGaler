@@ -9,7 +9,8 @@ let pending;
 
 // Guard entries server.js installs unconditionally before loading server-core. In production (NODE_ENV=production) a
 // boot without them fails closed: server-core would otherwise mount guards that let every request through.
-const REQUIRED_PRODUCTION_ENTRIES = Object.freeze(['runtime', 'securityHeaders', 'legacyMediaUploadDisable', 'tempAuthBoundary']);
+const REQUIRED_PRODUCTION_ENTRIES = Object.freeze(['runtime', 'securityHeaders', 'legacyMediaUploadDisable', 'tempAuthBoundary',
+  'httpContainment']);
 
 function failClosed(message) {
   throw new Error(`STOP: ${message}; refusing to start (server.js must prepare the boot).`);
@@ -17,14 +18,15 @@ function failClosed(message) {
 
 // `identity` (E5 · P10): the account authority composed by identity-authority.js after the boot contract of
 // cloud-authority-boot.js. `account`: the single HTTP composition of A and B over it (cloud-account-composition.js).
-// There is no JSON authority and no default: without both, nothing is prepared.
-function prepareCloudBoot({ guards, catalog, identity, account } = {}) {
+// There is no JSON authority and no default: without both, nothing is prepared. `directCapabilities`: the Direct
+// capability store of the process (createDirectCapabilityStore), handed to whoever issues capabilities.
+function prepareCloudBoot({ guards, catalog, identity, account, directCapabilities = null } = {}) {
   assertCompletePort(identity?.port);
   if (identity.isOpen?.() !== true) failClosed('cloud boot without an open account authority');
   if (!account || !Array.isArray(account.modules) || !account.security || !account.sessions) {
     failClosed('cloud boot without the account composition');
   }
-  pending = { guards: guards || createGuardContext(), catalog, identity, account };
+  pending = { guards: guards || createGuardContext(), catalog, identity, account, directCapabilities };
 }
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.

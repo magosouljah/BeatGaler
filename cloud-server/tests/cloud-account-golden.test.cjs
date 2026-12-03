@@ -38,6 +38,8 @@ const sessionRoutes = {
   '/auth/email/change/start': { email: 'changed@example.test' },
   '/auth/email/change/resend': {},
   '/auth/email/change/confirm': {},
+  '/auth/account/export': {},
+  '/auth/account/delete': {},
 };
 // Public routes whose target quota runs on a valid body (email or input).
 const publicRoutes = {
@@ -152,6 +154,11 @@ test('golden §2.5 on the real server.js with the injected memory port', { timeo
     const account2 = await call('/auth/account', { body: {}, headers: live });
     assert.equal(account2.status, 200, account2.data);
     assert.equal(JSON.parse(account2.data).user.id, account.id);
+
+    // U3a: the Direct containment of server.js is mounted on the core routes. It names the installation from the
+    // session the resolver accepted (never from the body), so a ticket request without one is served for its own.
+    const ticket = await request('POST', '/events/ticket', { rawWeb: true, body: {}, headers: { ...web, ...live } });
+    assert.equal(ticket.status, 200, ticket.data);
   }, {
     prepare() {
       Object.assign(process.env, { BEATGALER_AUTH_RATE_IP_MAX: '100000', BEATGALER_AUTH_RATE_ACCOUNT_MAX: '100000',

@@ -18,6 +18,7 @@ const { createAccountEntryRoutes } = require('./account-entry-routes');
 const { createAccountMfaRoutes } = require('./account-mfa-routes');
 const { createAccountOAuthRoutes, proveAccountOAuthCookie } = require('./account-oauth-routes');
 const { createAccountEmailRoutes } = require('./account-email-routes');
+const { createAccountLifecycleRoutes } = require('./account-lifecycle');
 const { startAccountMailWorker } = require('./account-mail-worker');
 const { routerModule } = require('./account-modules-mount');
 const { createSessionAuthority, requestSession } = require('./session-authority');
@@ -77,6 +78,15 @@ const EMAIL_GUARDS = Object.freeze({
   'POST /auth/email/change/resend': ['I > A > S! > CSRF > P16 > B > Q'],
   'POST /auth/email/change/confirm': ['I > A > S! > CSRF > P16 > B > Q'],
 });
+
+// Inventory of U2 (inventario-U1.md §1): export and deletion with a recent permit, over P2-A/P9-B.
+const LIFECYCLE_GUARDS = Object.freeze({
+  'POST /auth/account/export': ['I > A+R > S! > CSRF > P256 > B+R > Q'],
+  'POST /auth/account/delete': ['I > A+R > S! > CSRF > P256 > B+R > Q'],
+});
+// D8: an account deletion is immediate (retention 0, no recoverable tombstone); the TX of P2-A spends the permit, writes
+// the notice and the tombstone, and revokes sessions and capabilities.
+const ACCOUNT_RETENTION_DAYS = 0;
 
 const PROVIDER_TIMEOUT_MS = 8000;
 
@@ -306,6 +316,8 @@ function createAccountComposition({
     routerModule('account-oauth', createAccountOAuthRoutes({ ...common, ...oauth }), OAUTH_GUARDS),
     routerModule('account-email', createAccountEmailRoutes({ ...common, deliveryConfigured, publicDelivery: deliveryWindow,
       requestVerificationWithinBudget }), EMAIL_GUARDS),
+    routerModule('account-lifecycle', createAccountLifecycleRoutes({ ...common, retentionDays: ACCOUNT_RETENTION_DAYS }),
+      LIFECYCLE_GUARDS),
   ]);
 
   let worker = null;
@@ -325,5 +337,5 @@ function createAccountComposition({
   });
 }
 
-module.exports = { ENTRY_GUARDS, MFA_GUARDS, OAUTH_GUARDS, EMAIL_GUARDS, createAccountComposition, createProviderExchange,
+module.exports = { ENTRY_GUARDS, MFA_GUARDS, OAUTH_GUARDS, EMAIL_GUARDS, LIFECYCLE_GUARDS, ACCOUNT_RETENTION_DAYS, createAccountComposition, createProviderExchange,
   publicRegistrationOpen };

@@ -6,7 +6,9 @@ const express = require("express");
 const { prepareCloudBoot, prepareCloudCatalog } = require("./cloud-boot");
 const { createGuardContext } = require("./account-route-guards");
 const { installLegacyMediaUploadDisable } = require("./legacy-media-upload-disable");
-const { assertProductionStateDir } = require("./state-dir");
+const { assertProductionStateDir, STATE_DIR } = require("./state-dir");
+const { installHttpContainment } = require("./http-containment");
+const { createDirectCapabilityStore } = require("./direct-capability-boundary");
 const { resolveSecretEnvelopeKeyring } = require("./secret-envelope-provider");
 const { createSesEmailNotifier } = require("./account-email-ses");
 const { installProductiveTempAuthBoundary } = require("./productive-temp-auth-boundary");
@@ -128,7 +130,12 @@ async function start(boot) {
     alert: portAlerts.alert,
   });
   installProductiveTempAuthBoundary(guardContext);
-  prepareCloudBoot({ guards: guardContext, identity, account });
+  // Direct containment of the core routes (uploads, installation owner, topics) on the session the resolver accepted.
+  installHttpContainment(guardContext, { dataDir: STATE_DIR, env });
+  // Direct capabilities (PostgreSQL with a pool; process memory only for the injected test authority). Password,
+  // email, session and account commands revoke them inside their own P2-A transaction.
+  const directCapabilities = createDirectCapabilityStore({ pool, env });
+  prepareCloudBoot({ guards: guardContext, identity, account, directCapabilities });
 
   const catalogContext = Object.freeze({ pool, externalWaitPool, config: readCatalogConfig(env), postgres: pgConfig });
   const catalogServices = await assembleServerCatalog({
@@ -168,7 +175,7 @@ async function start(boot) {
       operationsRuntime.recordCondition('provider_failure');
     }
   }
-  console.log(`[control-plane] authority=postgres accounts=${pool ? 'postgres' : 'injected-test'} vault-creation=${env.BEATGALER_VAULT_CREATION === 'open' ? 'open' : 'closed'} email-delivery=${account.deliveryConfigured ? 'ses' : 'disabled'}`);
+  console.log(`[control-plane] authority=postgres accounts=${pool ? 'postgres' : 'injected-test'} vault-creation=${env.BEATGALER_VAULT_CREATION === 'open' ? 'open' : 'closed'} email-delivery=${account.deliveryConfigured ? 'ses' : 'disabled'} direct-capabilities=${pool ? 'postgres' : 'injected-test'}`);
 
   singleCloudGuard?.assertHeld();
   if (singleCloudGuard && stopping) return;
