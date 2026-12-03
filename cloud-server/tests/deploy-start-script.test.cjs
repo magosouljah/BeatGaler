@@ -11,7 +11,12 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 function findBash() {
-  if (process.platform !== 'win32') return spawnSync('bash', ['-c', 'true']).error ? null : 'bash';
+  // Ruta absoluta: la prueba de «sin systemctl» lanza bash con un PATH que no lo contiene.
+  if (process.platform !== 'win32') {
+    const found = spawnSync('sh', ['-c', 'command -v bash'], { encoding: 'utf8' });
+    const bash = String(found.stdout || '').trim();
+    return path.isAbsolute(bash) ? bash : null;
+  }
   const found = spawnSync('where', ['bash'], { encoding: 'utf8' });
   return String(found.stdout || '').split(/\r?\n/).map(line => line.trim())
     .find(line => line && !/\\(System32|WindowsApps)\\/i.test(line)) || null;
@@ -34,8 +39,7 @@ test('R3: close-sessions se niega si el Cloud no está parado', t => {
     '[ "$DOUBLE_STATE" = active ] && exit 0',
     'exit 3',
     ''].join('\n'), { mode: 0o755 });
-  // Sin el PATH del sistema cuando se prueba la ausencia de systemctl: solo el directorio de bash.
-  const run = (state, role = 'close-sessions', pathValue = `${bin}${path.delimiter}${process.env.PATH}`) => spawnSync(bashPath,
+  const run =(state, role = 'close-sessions', pathValue = `${bin}${path.delimiter}${process.env.PATH}`) => spawnSync(bashPath,
     [script, role, '--execute'],
     { env: { PATH: pathValue, SystemRoot: process.env.SystemRoot, DOUBLE_STATE: state, DOUBLE_CALLS: calls }, encoding: 'utf8' });
   for (const state of ['active', 'activating', 'reloading', 'deactivating', '']) {
@@ -50,8 +54,11 @@ test('R3: close-sessions se niega si el Cloud no está parado', t => {
     assert.match(out.stderr, /STOP: no active release/);
   }
   assert.match(fs.readFileSync(calls, 'utf8'), /^is-active beatgaler-cloud$/m);
-  const noSystemctl = run('inactive', 'close-sessions', `${empty}${path.delimiter}${path.dirname(bashPath)}`);
-  assert.notEqual(noSystemctl.status, 0);
+  // Sin systemctl: PATH con solo un directorio vacío. No vale el directorio de bash: en Linux es /usr/bin, donde vive
+  // el systemctl real del sistema. Hasta la negativa el script solo usa órdenes internas de bash.
+  const noSystemctl = run('inactive', 'close-sessions', empty);
+  assert.equal(noSystemctl.error, undefined, 'bash arranca sin PATH del sistema');
+  assert.equal(noSystemctl.status, 2);
   assert.match(noSystemctl.stderr, /STOP: systemctl not found/, 'sin systemctl no puede comprobarlo y se niega');
   fs.writeFileSync(calls, '');
   const cloud = run('active', 'cloud');
