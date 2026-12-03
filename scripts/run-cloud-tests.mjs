@@ -20,9 +20,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import pgLab from "./cloud-test-pg.cjs";
 
-const { LabRefusal, adminTarget, withAdmin, verifySentinel } = pgLab;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const testsDir = path.join(root, "cloud-server", "tests");
@@ -35,6 +33,8 @@ const args = new Set(argv);
 const outIdx = argv.indexOf("--out");
 const outDir = path.resolve(outIdx >= 0 && argv[outIdx + 1] ? argv[outIdx + 1] : path.join(os.tmpdir(), "beatgaler-cloud-tests", "logs"));
 const integration = args.has("--integration");
+// Las guardas del laboratorio PG solo hacen falta con --integration (la ejecución unitaria no las carga).
+const { LabRefusal, adminTarget, withAdmin, verifySentinel } = integration ? requireHere("./cloud-test-pg.cjs") : {};
 const listOnly = args.has("--list");
 
 // Unitarias con sujeto del lado Cloud que viven fuera de cloud-server/tests (ruta relativa a ese directorio); usan cloud-server/node_modules.
@@ -153,7 +153,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  if (error instanceof LabRefusal) fail(error.message);
+  if (LabRefusal && error instanceof LabRefusal) fail(error.message);
   console.error(`run-cloud-tests: ${error.message}`);
   process.exitCode = 1;
 });
