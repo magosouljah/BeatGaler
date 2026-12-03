@@ -8,6 +8,7 @@ const apiBase = window.location.origin + "/beatgaler-api";
 const apiKey = "beatgaler:cloud-api:v1";
 const markerKey = "beatgaler:web-session-present:v1";
 const csrfKey = "beatgaler:web-csrf:v1";
+const clientIdKey = "beatgaler:web-client-id:v1";
 const oldEmail = "before@example.test";
 const newEmail = "After@example.test";
 const password = "fake-current-password";
@@ -83,7 +84,9 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     sessionStorage.clear();
     expect(unexpected).toEqual([]);
     for (const write of writes) {
-      expect([[apiKey, apiBase], [csrfKey, rotatedCsrf]]).toContainEqual(write);
+      // E5: when the session ends the browser starts a new installation id.
+      if (write[0] === clientIdKey) expect(write[1]).toMatch(/^beatgaler-web-/);
+      else expect([[apiKey, apiBase], [csrfKey, rotatedCsrf]]).toContainEqual(write);
     }
   });
 
@@ -209,7 +212,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     expect(field("New email").value).toBe("");
     expect(field("Type new email again").value).toBe("");
     expect(loggedOut.mock.calls.filter(([event]) => event.type === "beatgaler:account-logged-out")).toHaveLength(1);
-    expect(browserStorage(localStorage)).toEqual({ [apiKey]: apiBase });
+    expect(browserStorage(localStorage)).toEqual({ [apiKey]: apiBase, [clientIdKey]: expect.stringMatching(/^beatgaler-web-/) });
     expect(browserStorage(sessionStorage)).toEqual({});
   });
 
@@ -222,7 +225,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     await fill("Type new email again", newEmail);
     await fill("Current password to confirm identity", password);
     await click("Send confirmation to new email");
-    status("Reauthentication failed.");
+    status("Your current password is incorrect.");
     expect(calls("/auth/email/change/start")).toHaveLength(0);
     expect(query("Email confirmation code")).toBeNull();
 
@@ -276,5 +279,51 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     expect(calls("/auth/reauth")).toHaveLength(0);
     status("Your current email remains active until confirmation.");
     expectSessionStorage();
+  });
+  // E1/E4: every account form says why it does not go ahead, inside the form itself (not at the bottom of the page).
+  it("muestra junto a cada formulario por qué no avanza", async () => {
+    currentAccount = { ...account, mfa_enabled: false };
+    routes["/auth/reauth"] = () => reply({ reauth_token: reauth });
+    await mount();
+    const inForm = (form: string, text: string) => {
+      const box = host.querySelector(`[data-account-status="${form}"]`);
+      expect(box?.textContent, form).toContain(text);
+      expect(host.querySelectorAll("[data-account-status]")).toHaveLength(1);
+      expect(host.textContent!.split(text)).toHaveLength(2); // shown once: in the form, not again at the bottom
+    };
+    const sendEmail = async (next: string, again: string, current: string) => {
+      await fill("New email", next); await fill("Type new email again", again);
+      await fill("Current password to confirm identity", current);
+      await click("Send confirmation to new email");
+    };
+    await sendEmail("demo-nuevo@", "demo-nuevo@", password);
+    inForm("email", "Enter a valid email address.");
+    await sendEmail(oldEmail.toUpperCase(), oldEmail, password);
+    inForm("email", "The new email must be different from the current email.");
+    await sendEmail(newEmail, newEmail, "");
+    inForm("email", "Enter your current password to confirm your identity.");
+    expect(calls("/auth/reauth")).toHaveLength(0);
+    expect(calls("/auth/email/change/start")).toHaveLength(0);
+
+    for (const [answer, text] of [
+      [reply({ error: "That email is already attached to another BeatGaler account.", code: "EMAIL_CHANGE_CONFLICT" }, 409), "already attached to another"],
+      [reply({ error: "Too many authentication attempts. Please retry later.", code: "AUTH_RATE_LIMITED" }, 429), "Too many authentication attempts"],
+      [reply({ error: "Email change is temporarily unavailable.", code: "EMAIL_CHANGE_UNAVAILABLE" }, 503), "temporarily unavailable"],
+    ] as const) {
+      routes["/auth/email/change/start"] = () => answer.clone();
+      await sendEmail(newEmail, newEmail, password);
+      inForm("email", text);
+    }
+
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Connect with X"]')!.click());
+    inForm("x", "Enter your current password under Sign-in methods to confirm your identity.");
+    await click("Connect");
+    inForm("providers", "Enter your current password under Sign-in methods to confirm your identity.");
+    expect(calls("/auth/oauth/start")).toHaveLength(0);
+
+    await fill("New password", nextPassword); await fill("Confirm new password", nextPassword);
+    await click("Change password");
+    inForm("password", "Enter your current password.");
+    expect(calls("/auth/password/change")).toHaveLength(0);
   });
 });
