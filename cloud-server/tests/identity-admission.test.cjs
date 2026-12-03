@@ -106,7 +106,7 @@ test('begin.admission is closed: callbacks, extra keys and mixed proofs are refu
     { kind: 'account', proof: { sessionHash: HASH, generation: '1' } },
     // E5 FASE2 punto 8: el origen OAuth (startSnapshot, o el tipo provider) exige la época del Cloud vivo.
     { kind: 'account', proof: { generation: '1', startSnapshot: '1:2:' } },
-    { kind: 'provider', provisionalId: 'oauth:google:x', installationId: 'i', token: 'oauth:f' },
+    { kind: 'provider', provisionalId: `oauth:google:${HASH}`, installationId: 'i', token: 'oauth:f' },
     { kind: 'account', proof: { sessionHash: 'short' } },
     { kind: 'signup', signupId: 'psu_1', activationId: 'not-a-uuid' },
     { kind: 'provider', provisionalId: 'oauth:google:x', installationId: 'i', token: 'oauth:f', authorityEpoch: EPOCH },
