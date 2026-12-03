@@ -20,6 +20,7 @@ const auth = (req, res) => { if (req.headers.authorization !== 'Bearer ok') { re
 
 test('POST /catalog/v1/direct/session/stop sin sesión devuelve 401', async () => {
   const router = createCatalogRouter({
+    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }),
     authority: {},
     queries: {},
     commands: fakeCmd(),
@@ -47,7 +48,7 @@ test('rutas Direct B: sesión sin cabeceras X-Catalog; ticket/informe/recibo con
   };
   const mediaMod = { async issueAccess(a) { calls.push(['access', a]); return { fileId: a.fileId, parts: [] }; }, async confirmBytes(a) { calls.push(['bytes', a]); return { level: 'BYTES', bytesVerified: true }; } };
   const ops = new Proxy({}, { get: () => async () => ({}) });
-  const router = createCatalogRouter({ authority: {}, queries: {}, commands: fakeCmd(), operations: ops, direct, media: mediaMod, authenticate: auth });
+  const router = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: {}, queries: {}, commands: fakeCmd(), operations: ops, direct, media: mediaMod, authenticate: auth });
   const { server, port } = await listen(router);
   try {
     const J = { authorization: 'Bearer ok', 'content-type': 'application/json' }; const H = { ...J, 'x-catalog-era': 'e1', 'x-catalog-epoch': '1' };
@@ -78,7 +79,7 @@ test('rutas Direct B: sesión sin cabeceras X-Catalog; ticket/informe/recibo con
     assert.equal(calls.at(-1)[1].partIndex, -1, 'índice no numérico se rechaza en el módulo');
   } finally { server.close(); }
   // sin el módulo direct: las rutas no existen (501 explícito) y /context no anuncia la capacidad
-  const bare = createCatalogRouter({ authority: { async resolveContext() { return { authority_era: 'e1' }; } }, queries: {}, commands: fakeCmd(), operations: new Proxy({}, { get: () => async () => ({}) }), authenticate: auth });
+  const bare = createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: { async resolveContext() { return { authority_era: 'e1' }; } }, queries: {}, commands: fakeCmd(), operations: new Proxy({}, { get: () => async () => ({}) }), authenticate: auth });
   const b = await listen(bare);
   try {
     const J = { authorization: 'Bearer ok', 'content-type': 'application/json' };

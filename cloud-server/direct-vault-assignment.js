@@ -1,8 +1,9 @@
 'use strict';
 
 const { createExternalWaitLock } = require('./postgres-external-wait');
+// E5 §3.2: the global first-assignment lock is the two-integer key (3, 0); the membership lock stays a bigint.
+const { lockAssignment } = require('./identity-admission');
 
-const ASSIGNMENT_LOCK_KEY = 'beatgaler:direct-vault-assignment:v1';
 const MEMBERSHIP_LOCK_PREFIX = 'beatgaler:direct-vault-membership:v1';
 const MEMBERSHIP_STATES = Object.freeze(['pending', 'ready', 'repair']);
 
@@ -84,7 +85,7 @@ class DirectVaultAssignmentStore {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [ASSIGNMENT_LOCK_KEY]);
+      await lockAssignment(client);
       await client.query(
         `UPDATE transport_bots
          SET quarantined=true,updated_at=now()
@@ -120,7 +121,7 @@ class DirectVaultAssignmentStore {
       // This deliberately serializes all first-time assignments. They are rare,
       // and a global lock prevents two different vaults from observing the same
       // minimum count and both selecting the same bot concurrently.
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [ASSIGNMENT_LOCK_KEY]);
+      await lockAssignment(client);
       const where = vaultWhere(selector);
       const currentResult = await client.query(
         `SELECT id,user_id,telegram_chat_id,transport_bot_id,transport_membership_state,transport_membership_updated_at
@@ -215,7 +216,6 @@ function createDirectVaultAssignmentStore(pool, externalWaitPool) {
 }
 
 module.exports = {
-  ASSIGNMENT_LOCK_KEY,
   MEMBERSHIP_LOCK_PREFIX,
   MEMBERSHIP_STATES,
   normalizeVaultSelector,

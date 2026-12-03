@@ -6,17 +6,34 @@
 require('dotenv').config({ quiet: true });
 const { getRuntimeEnv } = require('./runtime-env');
 const { readCatalogConfig, WORKER_FLAG } = require('./catalog/config');
-const { startPostgresControlPlane } = require('./postgres-bootstrap');
+const { openPostgresPools } = require('./postgres-bootstrap');
 const { postgresConfig } = require('./postgres-runtime-config');
 const { assembleWorkerCatalog } = require('./catalog-assembly');
+const { assertAccountAuthorityConfig, assertExactSchema } = require('./cloud-authority-boot');
+const { guardEpoch } = require('./identity-accounts');
+
+// E5 · P10 (§10.3): the worker starts AFTER the Cloud, on the exact schema, without migrating or decrypting accounts.
+// A live Cloud is the single holder of the authority lock with a published epoch; without it the worker refuses.
+async function requireWorkerAuthority(pool, { exactSchema = assertExactSchema, liveEpoch = query => guardEpoch(query) } = {}) {
+  await exactSchema(pool);
+  const epoch = await liveEpoch((sql, values) => pool.query(sql, values));
+  if (!epoch) throw new Error('STOP-ENV CATALOG_WORKER_CLOUD_REQUIRED: no live Cloud holds the authority lock.');
+  return epoch;
+}
 
 async function main() {
   const env = getRuntimeEnv();
   const config = readCatalogConfig(env);
   if (!config.workerEnabled) { console.log(`[catalog-worker] disabled (${WORKER_FLAG} != true)`); return 0; }
+  assertAccountAuthorityConfig(env);
   const postgres = postgresConfig(env);
-  const started = await startPostgresControlPlane({ env, enableExternalWait: false });
-  const pool = started.pool;
+  const { pool } = await openPostgresPools({ env, enableExternalWait: false });
+  try {
+    await requireWorkerAuthority(pool);
+  } catch (error) {
+    await pool.end().catch(() => {});
+    throw error;
+  }
   const ctx = Object.freeze({ pool, config, postgres });
   const catalog = await assembleWorkerCatalog({ ctx, env });
   if (!catalog) return 2;
@@ -41,4 +58,4 @@ async function main() {
 if (require.main === module) {
   main().then((code) => { if (code !== null && code !== undefined) process.exit(code); }).catch((error) => { console.error('[catalog-worker] fatal', error?.message || error); process.exit(1); });
 }
-module.exports = { WORKER_FLAG, main };
+module.exports = { WORKER_FLAG, main, requireWorkerAuthority };

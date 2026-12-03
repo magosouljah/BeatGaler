@@ -26,6 +26,8 @@ const PG_ENV = {
   DATABASE_URL,
   BEATGALER_POSTGRES_SSL_MODE: 'disable',
   BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres',
+  // E5: la autoridad de cuentas exige la pimienta del alta (valor de prueba inventado, 32+ bytes).
+  BEATGALER_SIGNUP_PEPPER: 'test-only-signup-pepper-0123456789abcdef',
   BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: SNAPSHOT,
   BEATGALER_SECRET_ENVELOPE_KEY_B64: Buffer.alloc(32, 7).toString('base64'),
 };

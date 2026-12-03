@@ -85,7 +85,7 @@ async function serve(router) {
 
 test('autenticación server-side, contexto, provision 201/200 y mapeo estable de errores; el tenant es el usuario autenticado, nunca la query', async () => {
   const calls = [];
-  const s = await serve(createCatalogRouter({ authority: fakeAuthority(calls), queries: fakeQueries(calls), authenticate }));
+  const s = await serve(createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: fakeAuthority(calls), queries: fakeQueries(calls), authenticate }));
   try {
     assert.equal((await s.call('GET', '/catalog/v1/context', { token: null })).status, 401);
     assert.equal((await s.call('GET', '/catalog/v1/beats', { token: 'nope' })).status, 401);
@@ -128,7 +128,7 @@ test('autenticación server-side, contexto, provision 201/200 y mapeo estable de
 
 test('T07: rutas de escritura exigen Idempotency-Key + X-Catalog-Era + X-Catalog-Epoch (428), pasan cabeceras y cuerpo, mapean 409 y exponen ETag; kinds no implementados → 501', async () => {
   const calls = [];
-  const s = await serve(createCatalogRouter({ authority: fakeAuthority(calls), queries: fakeQueries(calls), commands: fakeCommands(calls), authenticate }));
+  const s = await serve(createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: fakeAuthority(calls), queries: fakeQueries(calls), commands: fakeCommands(calls), authenticate }));
   const W = { 'idempotency-key': 'k-1', 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
   const E = { 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
   const callH = async (method, p, headers, body) => {
@@ -168,7 +168,7 @@ test('T07: rutas de escritura exigen Idempotency-Key + X-Catalog-Era + X-Catalog
 
 test('T09: operaciones de transferencia por prefijo top-, recibo PUT, commit 202/200, reserva renew/readmit, dispatch; PURGE → 501; cabeceras obligatorias', async () => {
   const calls = [];
-  const s = await serve(createCatalogRouter({ authority: fakeAuthority(calls), queries: fakeQueries(calls), commands: fakeCommands(calls), operations: fakeOperations(calls), authenticate }));
+  const s = await serve(createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: fakeAuthority(calls), queries: fakeQueries(calls), commands: fakeCommands(calls), operations: fakeOperations(calls), authenticate }));
   const W = { 'idempotency-key': 'k-9', 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
   const E = { 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
   const callH = async (method, p, headers, body) => {
@@ -200,7 +200,7 @@ test('T09: operaciones de transferencia por prefijo top-, recibo PUT, commit 202
 });
 
 test('sin autoridad montada toda la API responde 503 CATALOG_UNAVAILABLE; el módulo de rutas no carga transporte', async () => {
-  const s = await serve(createCatalogRouter({ authority: null, queries: null, authenticate }));
+  const s = await serve(createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: null, queries: null, authenticate }));
   try {
     for (const p of ['/catalog/v1/context', '/catalog/v1/beats', '/catalog/v1/beats/x', '/catalog/v1/library/provision']) {
       const r = await s.call(p.endsWith('provision') ? 'POST' : 'GET', p);
@@ -210,4 +210,23 @@ test('sin autoridad montada toda la API responde 503 CATALOG_UNAVAILABLE; el mó
   const loaded = Object.keys(require.cache).map((k) => k.replace(/\\/g, '/'));
   assert.ok(!loaded.some((k) => /direct-transport-control|telegram|master-storage|library-index-publication/.test(k)), 'rutas de catálogo sin transporte');
   assert.throws(() => createCatalogRouter({}), /authenticate/);
+  assert.throws(() => createCatalogRouter({ authenticate: () => null }), /getActor/);
+});
+
+test('E5 (PD): sin actor de la sesión, o con otro usuario, toda ruta del catálogo responde 401 sin llamar a servicios; /dispatch incluida', async () => {
+  for (const getActor of [() => null, () => ({ userId: 'otro', sessionHash: 'a'.repeat(64) }),
+    (_req, user) => ({ userId: String(user.id), sessionHash: 'nope' })]) {
+    const calls = [];
+    const s = await serve(createCatalogRouter({ getActor, authority: fakeAuthority(calls), queries: fakeQueries(calls),
+      commands: fakeCommands(calls), operations: fakeOperations(calls), authenticate }));
+    try {
+      for (const [method, p] of [['GET', '/catalog/v1/context'], ['GET', '/catalog/v1/beats'], ['POST', '/catalog/v1/library/provision'],
+        ['POST', '/catalog/v1/operations/top-1/parts/m0/dispatch']]) {
+        const res = await fetch(`http://127.0.0.1:${s.port}${p}`, { method, headers: { authorization: 'Bearer tok-a',
+          'content-type': 'application/json', 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' } });
+        assert.equal(res.status, 401, `${method} ${p}`);
+      }
+      assert.deepEqual(calls, [], 'ningún servicio recibe la petición');
+    } finally { await s.close(); }
+  }
 });

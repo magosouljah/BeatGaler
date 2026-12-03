@@ -566,7 +566,7 @@ test('PostgreSQL decide el dueño de cada instalación en el Cloud compuesto', a
 
       await t.test('nadie guarda el estado heredado, y el archivo de guardas no contiene sesiones', () => {
         assert.deepEqual(pool.statements.filter(sql => /runtime_compat_state|pg_(?:try_)?advisory/.test(sql)
-          && !sql.includes("'beatgaler:vault-creation-capacity'")), []);
+          && sql !== 'SELECT pg_advisory_xact_lock($1::integer, $2::integer)'), []);
         const file = path.join(stateDir, 'cloud-data.json');
         const before = fs.readFileSync(file, 'utf8');
         for (const target of [file, `${file}.tmp`]) {

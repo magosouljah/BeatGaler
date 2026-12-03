@@ -17,7 +17,7 @@ const { PASSWORD_HASH_ALGORITHM, hashPassword } = require('./password-kdf');
 const { pgJson, pgText } = require('./identity-input');
 const { failure } = require('./identity-command');
 const { requireRowCount } = require('./identity-transaction');
-const { deterministicId } = require('./legacy-import-executor');
+const { ACTIVE_PENDING_STATES, deterministicId, stableUserId } = require('./identity-primitives');
 const { decryptSecretFromStorage, encryptSecretForStorage } = require('./secret-envelope');
 const { normalizeSecretKeyring } = require('./secret-keyring');
 const auth = require('./identity-account-auth');
@@ -26,10 +26,8 @@ const { createDeliveryPreparer, createDeliveryProcessor } = require('./identity-
 const { createIdentityAccountProviders } = require('./identity-account-providers');
 const { createIdentitySignups } = require('./identity-signups');
 const { emailKey, lockIdentityKeys } = require('./identity-keys');
-const { ACTIVE_PENDING_STATES } = require('./pending-signup-runtime');
 const { createSealedCommand } = require('./identity-admission');
 const { bindInstallation, lockInstallation: lockInstallationRow, unbindInstallation } = require('./identity-installations');
-const { stableUserId } = require('./signup-activation-coordinator');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OAUTH_RESERVATION_MS = 300_000;
@@ -1096,4 +1094,4 @@ function createOAuthStart(pool, epoch) {
 }
 
 module.exports = { CONTRACT_CODES, MAX_COMMAND_ATTEMPTS, contractError, createAccountStore, createOAuthFlow,
-  createOAuthStart, createPostgresAccounts, inCommand, readDeliveryEvidence, readFlowEvidence };
+  createOAuthStart, guardEpoch, createPostgresAccounts, inCommand, readDeliveryEvidence, readFlowEvidence };

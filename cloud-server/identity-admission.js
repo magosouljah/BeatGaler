@@ -10,6 +10,7 @@
 
 const { failure } = require('./identity-command');
 const { requireRowCount } = require('./identity-transaction');
+const { stableUserId } = require('./identity-primitives');
 const { lockUser, requireProof, requireSession, requireOAuthEpoch, requirePublicOAuthProof } = require('./identity-account-auth');
 
 const CAPACITY_LOCK = Object.freeze([2, 0]);
@@ -146,8 +147,6 @@ async function admitBegin(tx, { userId, admission, leaseMs = MIN_LEASE_MS }) {
     return { kind: 'provider' };
   }
   const { signupId, activationId } = admission;
-  // Lazy: the coordinator loads the session stack, which loads identity-vaults, which loads this module.
-  const { stableUserId } = require('./signup-activation-coordinator');
   if (userId !== stableUserId(signupId)) throw failure('SIGNUP_CONCESSION_LOST');
   await requireProvisional(tx, userId, `signup:${signupId}`);
   const before = (await tx.query('SELECT installation_id FROM pending_signups WHERE id = $1', [signupId])).rows[0];

@@ -37,7 +37,7 @@ test('Cloud toma el lock dedicado, rechaza al segundo tras reintentar y permite 
     assert.match(second.output(), /STOP-ENV CLOUD_AUTHORITY_ALREADY_HELD/);
     const retries = second.output().match(/\[single-cloud-guard\] lock busy; retry attempt=\d+/g) ?? [];
     assert.ok(retries.length >= 2,'El segundo Cloud debe volver a intentar el lock.');
-    assert.equal(held?.application_name, 'beatgaler-single-cloud-guard');
+    assert.match(held?.application_name ?? '', /^beatgaler-single-cloud-guard:[0-9a-f]{32}$/);
     assert.deepEqual(others, []);
     assert.deepEqual(await lockHolders(pool), [held]);
 

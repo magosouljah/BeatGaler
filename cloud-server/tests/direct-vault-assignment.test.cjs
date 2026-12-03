@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const {
-  ASSIGNMENT_LOCK_KEY,
   membershipLockKey,
   createDirectVaultAssignmentStore,
 } = require('../direct-vault-assignment');
@@ -112,13 +111,18 @@ function addVault(pool, id, chatId) {
     { id: 'Bot01' },
     { id: 'BotBlocked', quarantined: true },
   ]);
-  assert.ok(pool.calls.some(call => call.sql.includes('pg_advisory_xact_lock') && call.params[0] === ASSIGNMENT_LOCK_KEY));
+  // E5 §3.2: the bot sync takes the two-integer assignment key (3, 0), never a bigint key.
+  const assignmentTakes = () => pool.calls.filter(call => call.sql.includes('pg_advisory_xact_lock'));
+  assert.deepEqual(assignmentTakes().map(call => [call.sql, call.params]),
+    [['SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [3, 0]]]);
 
   addVault(pool, 'vault-a', '-1001');
   addVault(pool, 'vault-b', '-1002');
   addVault(pool, 'vault-c', '-1003');
 
   const first = await store.assignIfMissing({ chatId: '-1001' });
+  // assignIfMissing takes the same (3, 0) key on its own transaction, separately from the sync.
+  assert.deepEqual(assignmentTakes().map(call => call.params), [[3, 0], [3, 0]]);
   assert.equal(first.transportBotId, 'Bot01', 'equal loads must use deterministic bot id ordering');
   assert.equal((await store.assignIfMissing({ vaultId: 'vault-a' })).transportBotId, 'Bot01', 'same vault must keep its persistent bot');
   assert.equal((await store.assignIfMissing({ vaultId: 'vault-b' })).transportBotId, 'Bot02', 'minimum persistent assignment count must win');

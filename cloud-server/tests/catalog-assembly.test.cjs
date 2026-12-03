@@ -121,14 +121,14 @@ test('G-c: pasa el entorno al gateway y su rechazo precede a G-b', async (t) => 
   assert.deepEqual(f.order(), ['authority', 'queries', 'commands', 'operations', 'gateway']);
 });
 
-test('Ensamblado del worker: conserva cutover, disponibilidad, Access y dependencias del runner', async (t) => {
+test('Ensamblado del worker: sin cutover ni lectura de cuentas; conserva disponibilidad, Access y dependencias del runner', async (t) => {
   const f = fixture(t);
   const env = { BEATGALER_CATALOG_JOURNAL_DIR: ' fake-journal ' };
   const ctx = { pool: f.pool, config: readCatalogConfig(env) };
   const catalog = await f.assembly.assembleWorkerCatalog({ ctx, env });
   assert.equal(f.assembly.prepareControlPlaneCutover, f.prepareControlPlaneCutover);
-  assert.deepEqual(f.order(), ['cutover', 'authority', 'availability', 'access', 'queries', 'commands', 'operations', 'gateway', 'journal', 'purge', 'worker']);
-  assert.deepEqual(f.input('cutover'), { pool: f.pool, env });
+  assert.deepEqual(f.order(), ['authority', 'availability', 'access', 'queries', 'commands', 'operations', 'gateway', 'journal', 'purge', 'worker']);
+  assert.equal(f.input('authority').controlPlaneAuthority, 'postgres');
   assert.deepEqual(f.input('journal'), { dir: 'fake-journal' });
   const runner = f.input('worker');
   assert.deepEqual({ ...runner, log: undefined }, {

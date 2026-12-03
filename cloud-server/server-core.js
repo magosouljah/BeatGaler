@@ -35,6 +35,7 @@ const webCheckoutRuntime = require("./billing-web-checkout-runtime");
 const { createCheckoutHandlers } = require("./billing-web-checkout-route");
 const webPortalRuntime = require("./billing-web-portal-runtime");
 const { createPortalHandlers } = require("./billing-web-portal-route");
+const { actorOf, sessionAdmissionOf } = require("./identity-authority");
 const webhookRuntime = require("./billing-webhook-runtime");
 const { installPolarWebhookRoute } = require("./billing-webhook-route");
 const { createPlanCatalogHandler } = require("./billing-plan-catalog-route");
@@ -677,16 +678,10 @@ app.get("/plans/me", createPlanMeHandler({
   getUser: sessionUser, resolveUserPlan: accessRuntime.resolveUserPlan,
 }));
 
-const webCheckoutHandlers = createCheckoutHandlers({
-  getUser: sessionUser,
-  currentCheckout: webCheckoutRuntime.current,
-});
+const webCheckoutHandlers = createCheckoutHandlers({ getUser: sessionUser, getActor: actorOf, currentCheckout: webCheckoutRuntime.current });
 app.post("/billing/checkout", webCheckoutHandlers.create);
 app.get("/billing/checkout/:requestId", webCheckoutHandlers.get);
-const webPortalHandlers = createPortalHandlers({
-  getUser: sessionUser,
-  currentPortal: webPortalRuntime.current,
-});
+const webPortalHandlers = createPortalHandlers({ getUser: sessionUser, getActor: actorOf, currentPortal: webPortalRuntime.current });
 app.get("/billing/portal/availability", webPortalHandlers.availability);
 app.post("/billing/portal", webPortalHandlers.create);
 
@@ -765,7 +760,7 @@ app.post("/auth/session", async (req, res) => {
     await sessions.installations.check({ userId: user.id, installationId });
     await criticalPathTrace.step(req, "auth_sync_identity", () => syncXIdentity(user).catch(() => false));
     const vault = await criticalPathTrace.step(req, "auth_ensure_storage",
-      () => ensureUserStorage(user, { vault: requestVault(req) }));
+      () => ensureUserStorage(user, { vault: requestVault(req), admission: sessionAdmissionOf(req) }));
     if (res.destroyed) return;
     criticalPathTrace.write(req, "auth_bind_installation_begin");
     await sessions.installations.link({ userId: user.id, sessionHash: own.innerHash, installation: { installationId } });

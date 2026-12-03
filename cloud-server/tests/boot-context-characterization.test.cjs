@@ -117,7 +117,11 @@ async function catalogScenario() {
   const { prepareCloudBoot, prepareCloudCatalog, takeCloudBoot } = require('../cloud-boot');
   const origWarn = console.warn; console.warn = () => {};
   const authenticate = (req, res) => {
-    if (req.get('authorization') === 'Bearer fixture') return { id: 'catalog-user' };
+    if (req.get('authorization') === 'Bearer fixture') {
+      // E5 (PD): the catalog takes its actor from what session-security resolved for this request.
+      req.beatgalerSessionSecurity = { ok: true, userId: 'catalog-user', innerHash: 'a'.repeat(64) };
+      return { id: 'catalog-user' };
+    }
     res.status(401).json({ code: 'UNAUTHENTICATED' });
     return null;
   };

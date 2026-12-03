@@ -5,6 +5,7 @@ const { serverEnv } = require('./runtime-env');
 const { assertIdentityWriterInjected, assertSessionAuthorityInjected } = require('./identity-reader-guard');
 const { createJsonSessionPort } = require('./identity-sessions-json');
 const { createSessionAuthority } = require('./session-authority');
+const { assertCompletePort } = require('./identity-authority');
 
 // Explicit handoff from server.js (which prepares the boot) to server-core (which creates the Express app once at load).
 let pending;
@@ -20,8 +21,11 @@ function failClosed(message) {
   throw new Error(`STOP: ${message}; refusing to start in production (server.js must prepare the boot).`);
 }
 
-function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders, withIdentityClaim } = {}) {
-  pending = { guards: guards || createGuardContext(), catalog, sessions, writeIdentityProviders, withIdentityClaim };
+// `identity` (E5 · P10): the account authority composed by identity-authority.js after the boot contract of
+// cloud-authority-boot.js — `{ port, oauthFlows, epoch, actorOf, isOpen, close }`. A and B mount their routes on it.
+function prepareCloudBoot({ guards, catalog, sessions, writeIdentityProviders, withIdentityClaim, identity } = {}) {
+  if (identity !== undefined) assertCompletePort(identity?.port);
+  pending = { guards: guards || createGuardContext(), catalog, sessions, writeIdentityProviders, withIdentityClaim, identity };
 }
 
 // Catalog services are assembled after the boot is prepared: attach them to the pending context.
@@ -47,6 +51,9 @@ function takeCloudBoot() {
   }
   assertSessionAuthorityInjected('server-core', boot?.sessions);
   assertIdentityWriterInjected('server-core', 'writeIdentityProviders', boot?.writeIdentityProviders);
+  if (serverEnv.isProduction() && (!boot.identity || boot.identity.isOpen?.() !== true)) {
+    failClosed('cloud boot without an open PostgreSQL account authority');
+  }
   const sessions = boot?.sessions || createSessionAuthority(createJsonSessionPort());
   if (boot) return { ...boot, sessions };
   console.warn('[boot] server-core sin contexto de arranque');

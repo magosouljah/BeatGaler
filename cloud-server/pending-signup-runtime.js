@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { requiredEnv } = require('./runtime-env');
 
-const ACTIVE_PENDING_STATES = new Set(['NEW', 'DELIVERY_PENDING', 'CODE_SENT', 'VERIFIED', 'ACTIVATING', 'PROVISIONING', 'RETRYABLE']);
+const { ACTIVE_PENDING_STATES, digest } = require('./identity-primitives');
 
 function requirePepper(env = requiredEnv()) {
   const pepper = String(env.BEATGALER_SIGNUP_PEPPER || '').trim();
@@ -13,9 +13,6 @@ function requirePepper(env = requiredEnv()) {
   return pepper;
 }
 
-function digest(pepper, kind, value) {
-  return crypto.createHmac('sha256', pepper).update(kind + '\0' + String(value || '')).digest('hex');
-}
 
 function safeEqualHex(left, right) {
   const a = Buffer.from(String(left || ''), 'hex');

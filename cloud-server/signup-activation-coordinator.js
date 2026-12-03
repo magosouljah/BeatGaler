@@ -4,11 +4,8 @@ const { randomBytes, createHash } = require('node:crypto');
 const { sha256String } = require('./auth-helpers');
 const { SESSION_TTL_MS } = require('./session-authority');
 
-function stableUserId(signupId) {
-  const value = String(signupId || '').trim();
-  if (!value) throw Object.assign(new Error('Signup id is required.'), { code: 'SIGNUP_ID_REQUIRED' });
-  return 'usr_' + createHash('sha256').update('signup\0' + value).digest('hex').slice(0, 24);
-}
+// E5 FASE2 punto 4: stableUserId vive en identity-primitives.js.
+const { stableUserId } = require('./identity-primitives');
 
 function usernameSeed(userId) {
   return Number.parseInt(createHash('sha256').update('username\0' + String(userId || '')).digest('hex').slice(0, 8), 16) % 10_000;

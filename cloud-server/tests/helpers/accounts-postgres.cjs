@@ -77,6 +77,7 @@ async function withAccountsPostgres(exercise, { characterizeMultipleClouds = fal
       BEATGALER_SHUTDOWN_GRACE_MS: '1000',
       BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres', BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: snapshot,
       BEATGALER_SECRET_ENVELOPE_KEY_B64: Buffer.alloc(32, 7).toString('base64'),
+      BEATGALER_SIGNUP_PEPPER: 'accounts-postgres-test-pepper-0123456789abcdef',
       BEATGALER_STATE_DIR: stateDir, BEATGALER_DIRECT_TRANSPORT: 'false',
       TRANSPORT_BOTS_FILE: path.join(stateDir, 'no-pool.json'), TRANSPORT_POOL_STATE: path.join(stateDir, 'pool-state.json'),
       MASTERS_FILE: path.join(stateDir, 'no-masters.json'), VAULT_REGISTRY_FILE: path.join(stateDir, 'vaults.json'),

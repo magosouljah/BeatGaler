@@ -160,6 +160,7 @@ test('E77: el router montado rechaza las rutas retiradas de bytes', async (t) =>
   const { CATALOG_PREFIX, createCatalogRouter } = require('../../catalog/routes.js');
   const resolveContext = t.mock.fn(async () => ({ user_id: 'u1' }));
   const router = createCatalogRouter({
+    getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }),
     authority: { resolveContext },
     authenticate: () => ({ id: 'u1' }),
     queries: {}, commands: {}, operations: {}, direct: {}, media: {},

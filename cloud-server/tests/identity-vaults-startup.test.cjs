@@ -63,7 +63,11 @@ test('solo BEATGALER_VAULT_CREATION=open permite crear; cerrada, se avisa sin da
     const open = value === 'open';
     assert.equal(vaultCreationOpen, open, 'el arranque registra el mismo estado que aplica begin');
     assert.deepEqual(warnings, open ? [] : [['[storage] vault creation is closed: existing vaults and groups still work.']]);
-    const input = { userId: user.id, attemptId: '12345678-abcd-4abc-8abc-123456789abc', limit: 450 };
+    // E5 §4.3: begin exige admisión; aquí, una sesión viva del usuario en el doble.
+    const sessionHash = 'd'.repeat(64);
+    pool.rows.set(sessionHash, { session_key_hash: sessionHash, user_id: user.id, created_at: Date.now(), expires_at: Date.now() + 60_000 });
+    const input = { userId: user.id, attemptId: '12345678-abcd-4abc-8abc-123456789abc', limit: 450,
+      admission: { kind: 'account', proof: { sessionHash } } };
     assert.equal((await vaults.begin(input)).status, open ? 'create' : 'closed', String(value));
     assert.equal(pool.attempts.size, open ? 1 : 0);
     assert.equal((await vaults.assign({ userId: user.id, chatId: '-1009' })).status, 'assigned');

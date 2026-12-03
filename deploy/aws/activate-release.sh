@@ -1,7 +1,10 @@
 #!/bin/bash
 # Activa en el host de producción una release Web + Cloud construida desde UN SHA de git (scripts/aws/deploy.sh la invoca por SSM).
 # Entradas (entorno): SHA (40 hex), CLOUD_URL, CLOUD_SHA256, WEB_URL, WEB_SHA256 (URLs S3 prefirmadas de solo lectura).
-# Garantías: nunca borra releases, estado ni configuración; respaldo previo de lo que reemplaza; rollback automático si la salud falla.
+# Garantías: nunca borra releases, estado ni configuración; respaldo previo de lo que reemplaza.
+# E5 (corte P10+P11+E6): PostgreSQL es la única autoridad de cuentas. No se exigen ni se copian archivos JSON de cuentas
+# (X123 retirado) y NO hay vuelta atrás automática: la release previa escribía cuentas en JSON y es incompatible con 0047.
+# Si la salud falla, se detienen los servicios y se pide restauración manual (PostgreSQL + release previa).
 set -euo pipefail
 umask 022
 : "${SHA:?}" "${CLOUD_URL:?}" "${CLOUD_SHA256:?}" "${WEB_URL:?}" "${WEB_SHA256:?}"
@@ -64,22 +67,22 @@ if [ ! -f /etc/beatgaler-oauth.env ]; then
 fi
 
 rollback() {
-  log "ROLLBACK: $1"
-  ln -sfn "$PREV_CLOUD" "$CR/current.tmp" && mv -T "$CR/current.tmp" "$CR/current"
-  ln -sfn "$PREV_WEB" "$WR/current.tmp" && mv -T "$WR/current.tmp" "$WR/current"
-  cp -a "$BK/beatgaler-cloud.service" "$BK/beatgaler-catalog-worker.service" /etc/systemd/system/
-  systemctl daemon-reload; systemctl restart beatgaler-cloud beatgaler-catalog-worker || true
+  # Sin vuelta atrás automática a un escritor incompatible: se para todo y se deja la evidencia para restaurar a mano.
+  log "STOP-APPROVAL: $1 — sin rollback automático (la release previa $PREV_CLOUD no es compatible con la autoridad PostgreSQL)."
+  systemctl stop beatgaler-catalog-worker beatgaler-cloud || true
+  log "Restaurar: docs/operations/POSTGRES-RESTORE.md; respaldo de unidades en $BK"
   exit 9
 }
 
 systemctl stop beatgaler-catalog-worker beatgaler-cloud
 if [ "$NEED_STATE" = 1 ]; then
   install -d -o ec2-user -g ec2-user -m 0750 "$STATE" "$STATE/diagnostics"
-  for f in cloud-data.json accounts-data.json account-lifecycle-state.json session-security-state.json authz-session-bindings.json; do
+  # Solo el estado que no es de cuentas: las cuentas, sesiones y vínculos viven en PostgreSQL.
+  for f in cloud-data.json; do
     if [ -f "$PREV_CLOUD/cloud-server/$f" ] && [ ! -f "$STATE/$f" ]; then cp -a "$PREV_CLOUD/cloud-server/$f" "$STATE/$f"; fi
   done
   [ -f "$PREV_CLOUD/cloud-server/diagnostics/telegram-direct-control.txt" ] && [ ! -f "$STATE/diagnostics/telegram-direct-control.txt" ] && cp -a "$PREV_CLOUD/cloud-server/diagnostics/telegram-direct-control.txt" "$STATE/diagnostics/"
-  for f in cloud-data.json accounts-data.json session-security-state.json authz-session-bindings.json; do [ -s "$STATE/$f" ] || { systemctl start beatgaler-cloud beatgaler-catalog-worker; echo "STOP: state $f missing after migration" >&2; exit 7; }; done
+  for f in cloud-data.json; do [ -s "$STATE/$f" ] || { systemctl start beatgaler-cloud beatgaler-catalog-worker; echo "STOP: state $f missing after migration" >&2; exit 7; }; done
   chown -R ec2-user:ec2-user "$STATE"; echo "from=$PREV_CLOUD at=$TS" > "$STATE/.migrated"
   log "estado migrado a $STATE"
 fi

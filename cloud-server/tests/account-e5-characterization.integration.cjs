@@ -261,7 +261,10 @@ test('§3.2: la activación conserva `signup-activation:<id>` mientras `begin` t
     });
     await paused.reach(verifying);
     const [activation] = await advisory(pool, `signup-activation:${registered.signup_id}`);
-    const [capacity] = await advisory(pool, 'beatgaler:vault-creation-capacity');
+    // E5 §3.2: la capacidad es la clave de dos enteros (2, 0).
+    const [capacity] = (await pool.query(`SELECT l.pid, l.granted FROM pg_locks AS l WHERE l.locktype = 'advisory'
+      AND l.objsubid = 2 AND l.classid = 2 AND l.objid = 0
+      AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`)).rows;
     assert.equal(activation?.granted, true, 'la activación mantiene su cerrojo de sesión');
     assert.equal(capacity?.granted, true, 'begin tiene la capacidad antes de su COMMIT');
     assert.notEqual(activation.pid, capacity.pid, 'dos conexiones: el cerrojo de la activación y la TX de begin');

@@ -23,6 +23,8 @@ const PG_ENV = {
   DATABASE_URL,
   BEATGALER_POSTGRES_SSL_MODE: 'disable',
   BEATGALER_CONTROL_PLANE_AUTHORITY: 'postgres',
+  // E5: la autoridad de cuentas exige la pimienta del alta (valor de prueba inventado, 32+ bytes).
+  BEATGALER_SIGNUP_PEPPER: 'test-only-signup-pepper-0123456789abcdef',
   BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256: SNAPSHOT,
   BEATGALER_SECRET_ENVELOPE_KEY_B64: Buffer.alloc(32, 7).toString('base64'),
 };
@@ -57,4 +59,14 @@ test('(b) NODE_ENV=production: server.js real prepara el contexto, arranca y la 
   assert.equal(development.listening, true, development.output.slice(-1500));
   assert.ok(Array.isArray(production.stack) && production.stack.length > 20, 'firma de la pila ausente');
   assert.deepEqual(production.stack, development.stack);
+});
+
+// E5 · P10: sin la pimienta del alta la autoridad no se compone; el proceso para con STOP y no llega a escuchar.
+test('producción sin BEATGALER_SIGNUP_PEPPER: STOP antes de escuchar', async () => {
+  const missing = await boot({ ...PRODUCTION, BEATGALER_SIGNUP_PEPPER: '' });
+  assert.equal(missing.listening, false, missing.output.slice(-1500));
+  assert.match(String(missing.failureMessage), /BEATGALER_SIGNUP_PEPPER/);
+  const short = await boot({ ...PRODUCTION, BEATGALER_SIGNUP_PEPPER: 'short' });
+  assert.equal(short.listening, false, short.output.slice(-1500));
+  assert.match(String(short.failureMessage), /32 bytes/);
 });
