@@ -724,17 +724,61 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     return auth.requireSession(tx, actor);
   }
 
-  async function requestToken(kind, { actor = null, email, noticeId }, ttlMs) {
-    const candidate = await read(query => auth.emailCandidate(query, pgText(email, { max: 254, field: 'email' })));
-    if (!candidate || (actor && actor.userId !== candidate.userId)) return { queued: false };
+  async function requestVerification({ actor = null, email, noticeId, timeoutMs }, kind = 'email_verification') {
+    const ttlMs = kind === 'password_reset' ? resetTtlMs : verificationTtlMs;
+    const address = pgText(email, { max: 254, field: 'email' });
+    const deadline = timeoutMs === undefined ? null : performance.now() + Math.min(timeoutMs, 1200);
+    const remaining = () => {
+      const ms = Math.floor(deadline - performance.now());
+      if (!(ms > 0)) throw failure('IDENTITY_TX_TIMEOUT');
+      return ms;
+    };
+    async function lookup(query) {
+      const candidate = await auth.emailCandidate(query, address);
+      if (!candidate || (actor && actor.userId !== candidate.userId)) return null;
+      const now = Number((await query(NOW_MS)).rows[0].now);
+      return { ...candidate, now };
+    }
+    async function boundedLookup() {
+      const lookupTimeout = remaining();
+      let timer;
+      let expired = false;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          expired = true;
+          reject(failure('IDENTITY_TX_TIMEOUT'));
+        }, lookupTimeout);
+      });
+      const lookupOnClient = async () => {
+        const client = await pool.connect();
+        let discard = false;
+        try {
+          return await lookup(async (sql, values) => {
+            if (expired) throw failure('IDENTITY_TX_TIMEOUT');
+            const queryTimeout = remaining();
+            try { return await client.query({ text: sql, values, query_timeout: queryTimeout }); }
+            catch (error) { discard = true; throw error; }
+          });
+        } finally {
+          client.release(discard);
+        }
+      };
+      try { return await Promise.race([lookupOnClient(), timeout]); }
+      finally { clearTimeout(timer); }
+    }
+    const candidate = await read(deadline === null ? lookup : boundedLookup);
+    if (!candidate) return { queued: false };
     const token = newToken(kind === 'password_reset' ? 'prt' : 'evt');
     const tokenHash = sha256String(token);
     const delivery = prepareMail({ kind, userId: candidate.userId, subjectRef: tokenHash, email: candidate.email, token,
-      expiresAt: new Date(await clock() + ttlMs) });
-    const result = await command(candidate.userId, {
-      evidence: exists('SELECT 1 FROM account_tokens WHERE token_hash = $1', [tokenHash]),
-    }, tx => accountAuth.requestToken(tx, { actor, userId: candidate.userId, email: candidate.email, kind, tokenHash, delivery,
-      noticeId: noticeOf(noticeId) }), actor);
+      expiresAt: new Date(candidate.now + ttlMs) });
+    const evidence = exists('SELECT 1 FROM account_tokens WHERE token_hash = $1', [tokenHash]);
+    const work = tx => accountAuth.requestToken(tx, { actor, userId: candidate.userId, email: candidate.email,
+      kind, tokenHash, delivery, noticeId: noticeOf(noticeId) });
+    const result = deadline === null ? await command(candidate.userId, { evidence }, work, actor)
+      : await createSealedCommand(transactions, {
+        ...commandOptions, timeoutMs: remaining(), maxAttempts: 1,
+      })({ user: candidate.userId, evidence }, work).catch(error => contractError(error, undefined, alert));
     return { queued: result !== null };
   }
 
@@ -935,7 +979,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
     changePassword: input => command(input?.actor?.userId, {
       evidence: tx => hasSession(tx, { userId: input.actor.userId, sessionHash: input.replacementHash }),
     }, tx => accountAuth.changePassword(tx, { ...input, noticeId: noticeOf(input.noticeId) }), input?.actor),
-    requestReset: input => requestToken('password_reset', { ...input, actor: null }, resetTtlMs),
+    requestReset: input => requestVerification({ ...input, actor: null }, 'password_reset'),
     async resetPassword({ token, password, noticeId }) {
       const owner = await tokenOwner('password_reset', token);
       return command(owner.userId, { evidence: exists(`SELECT 1 FROM users WHERE id = $1 AND password_hash = $2
@@ -943,7 +987,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       tx => accountAuth.resetPassword(tx, { userId: owner.userId, email: owner.email, tokenHash: owner.tokenHash, password,
         noticeId: noticeOf(noticeId) }));
     },
-    requestVerification: input => requestToken('email_verification', input, verificationTtlMs),
+    requestVerification: input => requestVerification(input),
     async verifyEmail({ token, noticeId }) {
       const owner = await tokenOwner('email_verification', token);
       await command(owner.userId, {}, tx => accountAuth.verifyEmail(tx, { userId: owner.userId, email: owner.email,
@@ -1006,7 +1050,18 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       evidence: exists('SELECT 1 FROM account_tombstones WHERE user_id = $1 AND receipt_id = $2', [actor?.userId, receiptId]),
     }, tx => accountAuth.deleteAccount(tx, { actor, receiptId, retentionDays }), actor),
 
-    register: input => guard(null, () => signups.register(input)),
+    async register(input) {
+      let remaining = commandOptions.timeoutMs ?? 5000;
+      try {
+        return await signups.register(input, async work => {
+          const started = performance.now();
+          try { return await inCommand({ timeoutMs: remaining }, work); }
+          finally { remaining -= Math.ceil(performance.now() - started); }
+        });
+      } catch (error) {
+        return contractError(error, undefined, alert);
+      }
+    },
     // Login gate (§4.1): only the live, non-archived signup of that email counts.
     signupGate: email => read(async query => {
       const row = (await query(`SELECT id, status FROM pending_signups WHERE email_normalized = $1 AND archived_at IS NULL`,

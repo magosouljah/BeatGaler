@@ -1,138 +1,66 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { createAccountLifecycleRuntime } = require('../account-lifecycle');
+const { once } = require('node:events');
+const { test } = require('node:test');
+const express = require('express');
 const { createGuardContext, mountAccountRouteGuards, ROUTE_GUARD_TABLE } = require('../account-route-guards');
 const { installLifecycleRequestGuard } = require('../account-lifecycle-request-guard');
 const { installSessionSecurity, SESSION_COOKIE } = require('../session-security');
-const { runD8RoResolutionsTests } = require('./d8-ro-resolutions.test.cjs');
-const { resolveRequest } = require('./helpers/session-fixtures.cjs');
+const { createSessionAuthority } = require('../session-authority');
+const { sha256String } = require('../auth-helpers');
+const { createMemoryFixture } = require('./helpers/identity-memory.cjs');
 
-function sha256(value) {
-  return crypto.createHash('sha256').update(String(value || '')).digest('hex');
-}
+test('a bearer without resolution fails closed and an anonymous route remains reachable', async t => {
+  const { port, call } = await application(t, { resolveSessions: false });
+  assert.ok(port > 0);
+  const rejected = await call('/transport/session/start', { authorization: 'Bearer unverified' });
+  assert.equal(rejected.status, 401);
+  assert.equal((await rejected.json()).code, 'SESSION_INVALID');
+  assert.equal((await call('/transport/session/start')).status, 200);
+});
 
-function response() {
+test('the shared authority resolves cookies and excludes a session revoked by another runtime', async t => {
+  const { call, token, revoke, resolves } = await application(t, { resolveSessions: true });
+  const cookie = SESSION_COOKIE + '=' + token;
+  assert.equal((await call('/transport/session/start', { cookie })).status, 200);
+  assert.equal(resolves(), 1);
+  await revoke();
+  const rejected = await call('/transport/session/start', { cookie });
+  assert.equal(rejected.status, 401);
+  assert.equal((await rejected.json()).code, 'SESSION_INVALID');
+  assert.match(rejected.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal(resolves(), 2);
+  assert.equal((await call('/webhooks/polar', { authorization: 'Bearer incidental' }, 'POST')).status, 200);
+  assert.equal(resolves(), 2);
+});
+
+async function application(t, { resolveSessions }) {
+  const fixture = createMemoryFixture();
+  const userId = fixture.seed.user({ username: 'guard#0001', email: 'guard@example.test' });
+  const token = await fixture.port.sessions.issue({ userId, proof: { kind: 'password', userId, generation: '1' } });
+  const sessionHash = sha256String(token);
+  let calls = 0;
+  const sessions = createSessionAuthority({ ...fixture.port.sessions, resolve(hash) {
+    calls += 1;
+    return fixture.port.sessions.resolve(hash);
+  } });
+  const ctx = createGuardContext();
+  if (resolveSessions) installSessionSecurity(ctx, { express, sessions });
+  installLifecycleRequestGuard(ctx);
+  const app = express();
+  mountAccountRouteGuards(app, ROUTE_GUARD_TABLE.filter(item => item.method === 'use'), ctx);
+  app.use((_req, _res, next) => next());
+  app.get('/transport/session/start', (_req, res) => res.json({ reached: true }));
+  app.post('/webhooks/polar', (_req, res) => res.json({ reached: true }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, 'listening');
+  const port = server.address().port;
   return {
-    statusCode: 200,
-    body: null,
-    status(code) { this.statusCode = code; return this; },
-    setHeader() { return this; },
-    getHeader() {},
-    json(value) { this.body = value; return this; },
+    port, token, resolves: () => calls,
+    revoke: () => fixture.reopen().sessions.revoke({ actor: { userId, sessionHash }, target: sessionHash }),
+    call: (path, headers = {}, method = 'GET') => fetch('http://127.0.0.1:' + port + path,
+      { headers, method, signal: AbortSignal.timeout(5000) }),
   };
 }
-
-function registerMiddleware(...handlers) {
-  this.__stack.push(...handlers);
-  return this;
-}
-
-async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-lifecycle-guard-'));
-  const now = 1_800_000_000_000;
-  const token = 'canonical-session';
-  const hash = sha256(token);
-  fs.writeFileSync(path.join(dir, 'accounts-data.json'), JSON.stringify({
-    users: [{ id: 'usr_guard', username: 'guard#0001', email: 'guard@example.com' }],
-    sessions: { [hash]: { userId: 'usr_guard', createdAt: now - 1, expiresAt: now + 100000 } },
-  }));
-
-  const runtime = createAccountLifecycleRuntime({ dataDir: dir, now: () => now });
-  const application = { use: registerMiddleware };
-  const ctx = createGuardContext();
-  installLifecycleRequestGuard(ctx, runtime);
-  const app = Object.create(application);
-  mountAccountRouteGuards(app, ROUTE_GUARD_TABLE, ctx);
-  app.__stack = [];
-  app.use((_req, _res, next) => next());
-  assert.equal(app.__stack.length, 2, 'guard must install before the first ordinary middleware');
-  const guard = app.__stack[0];
-
-  const signed = () => resolveRequest({ path: '/transport/session/start', headers: { authorization: `Bearer ${token}` } },
-    { dataDir: dir, now: () => now });
-  {
-    let nextCalled = false;
-    const res = response();
-    guard(await signed(), res, () => { nextCalled = true; });
-    assert.equal(nextCalled, true);
-    assert.equal(res.statusCode, 200);
-  }
-
-  {
-    // Fallo cerrado: si el resolvedor no se ejecutó, un Bearer no acredita nada, ni siquiera uno vigente en el archivo.
-    const res = response();
-    guard({ headers: { authorization: `Bearer ${token}` } }, res, () => assert.fail('unresolved credential must not pass'));
-    assert.equal(res.statusCode, 401);
-    assert.equal(res.body.code, 'SESSION_INVALID');
-  }
-
-  {
-    // La entrega de Polar usa su firma: el resolvedor no consulta sesiones y esta guarda no la bloquea.
-    const sessions = { rejectWhen() {}, resolve: () => assert.fail('Polar must not query sessions') };
-    const req = await resolveRequest({ method: 'POST', path: '/webhooks/polar', headers: { authorization: 'Bearer incidental' } },
-      { dataDir: dir, sessions });
-    let nextCalled = false;
-    guard(req, response(), () => { nextCalled = true; });
-    assert.equal(nextCalled, true);
-  }
-
-  runtime._test.revokedSessionHashes.add(hash);
-  {
-    let nextCalled = false;
-    const res = response();
-    guard(await signed(), res, () => { nextCalled = true; });
-    assert.equal(nextCalled, false, 'revocation must cover non-/auth routes too');
-    assert.equal(res.statusCode, 401);
-    assert.equal(res.body.code, 'SESSION_INVALID');
-  }
-
-  {
-    let nextCalled = false;
-    const res = response();
-    guard({ path: '/auth/password/reset/request', headers: {} }, res, () => { nextCalled = true; });
-    assert.equal(nextCalled, true, 'public requests without a bearer remain reachable');
-  }
-
-  {
-    const ctx = createGuardContext();
-    installSessionSecurity(ctx, { dataDir: dir, now: () => now });
-    installLifecycleRequestGuard(ctx, runtime);
-    const app = Object.create({ use: registerMiddleware });
-    mountAccountRouteGuards(app, ROUTE_GUARD_TABLE, ctx);
-    app.__stack = [];
-    app.use((_req, _res, next) => next());
-    app.use((_req, res) => res.json({ reached: true }));
-
-    function requestWithCookie() {
-      const req = {
-        method: 'GET', path: '/transport/session/start',
-        headers: { cookie: `${SESSION_COOKIE}=${token}`, 'x-beatgaler-client': 'web' },
-      };
-      const res = response();
-      let index = 0;
-      const next = () => app.__stack[index++](req, res, next);
-      return Promise.resolve(next()).then(() => res);
-    }
-
-    runtime._test.revokedSessionHashes.delete(hash);
-    assert.deepEqual((await requestWithCookie()).body, { reached: true });
-    runtime._test.revokedSessionHashes.add(hash);
-    const denied = await requestWithCookie();
-    assert.equal(denied.statusCode, 401, 'lifecycle revocation must block a normalized cookie before the route');
-    assert.equal(denied.body.code, 'SESSION_INVALID', 'the lifecycle guard must report the normalized cookie revocation');
-  }
-
-  fs.rmSync(dir, { recursive: true, force: true });
-  await runD8RoResolutionsTests();
-  console.log('account-lifecycle-request-guard: PASS');
-}
-
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});

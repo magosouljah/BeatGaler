@@ -80,15 +80,14 @@ function createEventStreams({ sessions, authenticatedInstallation, safeRequestId
     if (!ticket) return res.status(401).json({ error: "Event authorization expired. Reconnect." });
     if (res.destroyed) return; // Already closed, so it will not emit `close`. The ticket is spent.
 
-    // Subscribe before redeeming. Until the stream opens, a change only makes the pending answer stale. Afterwards, it
-    // checks the stream, unless it is a link that cannot have moved this session.
+    // Subscribe before redeeming. Until the stream opens, a change makes the pending answer stale. Afterwards, it
+    // revalidates the stream against the session authority.
     let changes = 0;
     let stream = null;
-    const unwatch = sessions.watchRevocations((userId, link) => {
-      if (userId !== ticket.userId) return;
+    const unwatch = sessions.watchRevocations(userId => {
+      if (userId !== null && userId !== ticket.userId) return;
       changes += 1;
-      const unrelated = link && (link.sessionHash !== ticket.sessionHash || link.installationId === ticket.installationId);
-      if (!unrelated) void stream?.check();
+      void stream?.check();
     });
     res.once("close", () => { unwatch(); stream?.stop(); });
 

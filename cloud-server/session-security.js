@@ -2,44 +2,22 @@
 
 const { sha256String: sha256, bearerTokenOptionalRequest: bearerToken } = require('./auth-helpers');
 const { assertSessionAuthorityInjected } = require('./identity-reader-guard');
-const { createJsonSessionPort } = require('./identity-sessions-json');
-const { createSessionAuthority, requestSession, sendSessionUnavailable } = require('./session-authority');
+const { actorFromRequest, requestSession, sendAuthorityFailure, sendSessionInvalid, sendSessionUnavailable } = require('./session-authority');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
 
 const SESSION_COOKIE = '__Host-beatgaler_session';
 const CSRF_COOKIE = '__Host-beatgaler_csrf';
 const WEB_CLIENT = 'web';
 const BROWSER_SESSION_SENTINEL = 'browser-cookie-session';
-const ROTATED_TOKEN_PREFIX = 'sessr_';
-const STATE_VERSION = 1;
 const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
-const STATE_FILE_NAME = 'session-security-state.json';
-const PUBLIC_LOGIN_ROUTES = new Set(['/auth/login', '/auth/register', '/auth/signup/verify', '/auth/signup/resend', '/auth/signup/status']);
-const CSRF_EXEMPT_ROUTES = new Set(['/auth/login', '/auth/register', '/auth/signup/verify', '/auth/signup/resend', '/auth/signup/status', '/auth/session']);
-const RESPONSE_AUTH_ROUTES = new Set([
-  '/auth/register',
-  '/auth/signup/verify',
-  '/auth/signup/status',
-  '/auth/login',
-  '/auth/session',
-  '/auth/account',
-  '/auth/email/change',
-  '/auth/email/change/confirm',
-  '/auth/password/change',
-  '/auth/mfa/setup',
-  '/auth/mfa/enable',
-  '/auth/mfa/disable',
-  '/auth/oauth/start',
-  '/auth/oauth/poll',
-  '/auth/oauth/disconnect',
-  '/auth/logout',
-  '/auth/account/delete',
-]);
-const SENSITIVE_ROTATION_ROUTES = new Set(['/auth/password/change']);
-const CLEAR_SESSION_ROUTES = new Set(['/auth/logout', '/auth/account/delete', '/auth/email/change/confirm']);
+const PUBLIC_LOGIN_ROUTES = new Set(['/auth/login', '/auth/register', '/auth/signup/verify', '/auth/signup/resend', '/auth/signup/status',
+  '/auth/password/reset/request', '/auth/password/reset/complete']);
+const CSRF_EXEMPT_ROUTES = new Set(['/auth/session']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function routePath(req) {
+  return String(req.path || req.url || '').split('?')[0].toLowerCase().replace(/\/$/, '');
+}
 
 function timingSafeTextEqual(left, right) {
   const a = Buffer.from(String(left || ''), 'utf8');
@@ -109,90 +87,8 @@ function publicSessionId(sessionHash) {
   return `ses_${String(sessionHash || '').slice(0, 24)}`;
 }
 
-function ensureDirectory(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-}
-
-function readJsonFile(file, fallback) {
-  try {
-    if (!fs.existsSync(file)) return fallback;
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
-function atomicWriteJson(file, value) {
-  ensureDirectory(path.dirname(file));
-  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-
-function normalizePersistentState(input) {
-  const state = input && typeof input === 'object' ? input : {};
-  return {
-    version: STATE_VERSION,
-    revoked_session_hashes: Array.isArray(state.revoked_session_hashes)
-      ? state.revoked_session_hashes.filter(item => /^[0-9a-f]{64}$/.test(String(item)))
-      : [],
-    managed_session_hashes: Array.isArray(state.managed_session_hashes)
-      ? state.managed_session_hashes.filter(item => /^[0-9a-f]{64}$/.test(String(item)))
-      : [],
-    session_meta: state.session_meta && typeof state.session_meta === 'object' && !Array.isArray(state.session_meta)
-      ? state.session_meta
-      : {},
-  };
-}
-
-function createSessionSecurityRuntime({
-  dataDir = require("./state-dir").STATE_DIR,
-  now = () => Date.now(),
-  randomBytes = size => crypto.randomBytes(size),
-  sessions = createSessionAuthority(createJsonSessionPort({ dataDir, now })),
-} = {}) {
-  const stateFile = path.join(dataDir, STATE_FILE_NAME);
-  const persisted = normalizePersistentState(readJsonFile(stateFile, {}));
-  const revokedSessionHashes = new Set(persisted.revoked_session_hashes);
-  const managedSessionHashes = new Set(persisted.managed_session_hashes);
-  const sessionMeta = new Map(Object.entries(persisted.session_meta || {}));
-  const rotatedAliases = new Map();
-  sessions.rejectWhen(sessionHash => revokedSessionHashes.has(sessionHash));
-
-  function saveState() {
-    const meta = {};
-    for (const [sessionHash, value] of sessionMeta) {
-      if (!/^[0-9a-f]{64}$/.test(sessionHash) || !value || typeof value !== 'object') continue;
-      meta[sessionHash] = {
-        session_id: publicSessionId(sessionHash),
-        user_id: String(value.user_id || ''),
-        client_kind: String(value.client_kind || 'unknown'),
-        installation_id: value.installation_id ? String(value.installation_id) : null,
-        last_seen_at: Number(value.last_seen_at || 0) || null,
-      };
-    }
-    atomicWriteJson(stateFile, {
-      version: STATE_VERSION,
-      revoked_session_hashes: [...revokedSessionHashes].sort(),
-      managed_session_hashes: [...managedSessionHashes].sort(),
-      session_meta: meta,
-    });
-  }
-
-  function recordSessionMeta(sessionHash, req, userId = '') {
-    if (!/^[0-9a-f]{64}$/.test(sessionHash)) return;
-    const current = sessionMeta.get(sessionHash) || {};
-    const installationId = String(req?.body?.beatgalerUserId || req?.headers?.['x-beatgaler-installation-id'] || current.installation_id || '').trim();
-    const next = {
-      ...current,
-      session_id: publicSessionId(sessionHash),
-      user_id: String(userId || current.user_id || ''),
-      client_kind: isWebClient(req) ? 'web' : String(req?.headers?.['x-beatgaler-client'] || current.client_kind || 'desktop'),
-      installation_id: installationId || null,
-      last_seen_at: now(),
-    };
-    sessionMeta.set(sessionHash, next);
-  }
+function createSessionSecurityRuntime({ sessions, randomBytes = crypto.randomBytes } = {}) {
+  if (typeof sessions?.resolve !== 'function') throw new TypeError('Session security requires the account authority.');
 
   function augmentCorsHeaders(res) {
     if (!res || res.__beatgalerSessionCorsWrapped || typeof res.setHeader !== 'function') return;
@@ -232,41 +128,18 @@ function createSessionSecurityRuntime({
     const source = cookieToken ? 'cookie' : 'bearer';
     if (!cookieToken && presentedToken === BROWSER_SESSION_SENTINEL) return rejectedCredential(source, cookies);
 
-    const presentedHash = sha256(presentedToken);
-    const aliased = !publicRoute && presentedToken.startsWith(ROTATED_TOKEN_PREFIX);
-    const alias = aliased ? rotatedAliases.get(presentedHash) : null;
-    const innerHash = alias ? alias.innerHash : presentedHash;
+    const innerHash = sha256(presentedToken);
     const record = await sessions.resolve(innerHash);
-
-    // Until E5 the rotation state can only reject. Read it after the authority answers.
-    if (aliased && (!alias || rotatedAliases.get(presentedHash) !== alias)) {
-      return rejectedCredential(source, cookies, 'SESSION_ROTATION_EXPIRED', 'Session rotation requires sign-in again.');
-    }
     if (!record) return rejectedCredential(source, cookies);
-    if (!aliased && managedSessionHashes.has(innerHash)) {
-      return rejectedCredential(source, cookies, 'SESSION_ROTATED', 'Session was rotated. Sign in again.');
-    }
-
-    return {
-      ok: true,
-      source,
-      cookies,
-      presentedToken,
-      presentedHash,
-      innerToken: alias ? alias.innerToken : presentedToken,
-      innerHash,
-      userId: String(record.user_id),
-      rotated: aliased,
-      record,
-    };
+    return { ok: true, source, cookies, presentedToken, innerToken: presentedToken, innerHash,
+      userId: String(record.user_id), record };
   }
 
   function csrfRequired(req, credential) {
     if (!credential?.ok || credential.source !== 'cookie') return false;
     const method = String(req?.method || 'GET').toUpperCase();
     if (SAFE_METHODS.has(method)) return false;
-    const route = String(req?.path || req?.url || '').split('?')[0];
-    return !CSRF_EXEMPT_ROUTES.has(route);
+    return !CSRF_EXEMPT_ROUTES.has(routePath(req));
   }
 
   function validCsrf(req, credential) {
@@ -278,8 +151,8 @@ function createSessionSecurityRuntime({
   // The only session resolver: one authority query per request with a credential. Every later consumer reads the result
   // with requestSession(). `null` means there is no credential to resolve; `undefined` means this has not run.
   async function requestMiddleware(req, res, next) {
-    augmentCorsHeaders(res);
-    const route = String(req?.path || req?.url || '').split('?')[0];
+    const route = routePath(req);
+    if (req.beatgalerSessionSecurity !== undefined) return next();
     const web = isWebClient(req);
     const publicRoute = PUBLIC_LOGIN_ROUTES.has(route);
     req.beatgalerSessionSecurity = null;
@@ -308,216 +181,79 @@ function createSessionSecurityRuntime({
 
     req.beatgalerSessionSecurity = credential;
     req.headers.authorization = `Bearer ${credential.innerToken}`;
-    recordSessionMeta(credential.innerHash, req, credential.userId);
     return next();
   }
 
-  function issueBrowserCookies(req, res, token) {
+  function sendSession(req, res, payload, token, { status = 200, expiresAt } = {}) {
+    if (!isWebClient(req)) return res.status(status).json({ ...payload, token });
     const csrf = randomBytes(24).toString('base64url');
-    appendSetCookie(res, sessionCookie(token, req));
-    appendSetCookie(res, csrfCookie(csrf, req));
-    return csrf;
-  }
-
-  function rotateSensitiveSession(req, res, payload) {
-    const credential = req.beatgalerSessionSecurity;
-    if (!credential?.ok) return payload;
-    const alias = `${ROTATED_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
-    const aliasHash = sha256(alias);
-    const expiresAt = new Date(credential.record.expires_at).getTime();
-    rotatedAliases.set(aliasHash, {
-      innerToken: credential.innerToken,
-      innerHash: credential.innerHash,
-      userId: credential.userId,
-      expiresAt,
-      createdAt: now(),
-    });
-    managedSessionHashes.add(credential.innerHash);
-    if (credential.rotated) rotatedAliases.delete(credential.presentedHash);
-    recordSessionMeta(credential.innerHash, req, credential.userId);
-    saveState();
-
-    const nextPayload = { ...(payload || {}), session_rotated: true };
-    if (isWebClient(req)) {
-      nextPayload.csrf_token = issueBrowserCookies(req, res, alias);
-      delete nextPayload.token;
-      nextPayload.session_transport = 'cookie';
-    } else {
-      nextPayload.token = alias;
-    }
-    return nextPayload;
-  }
-
-  // The browser session travels only in the HttpOnly cookie. Signup activation also nests the account payload (X125).
-  function cookieSessionPayload(payload, csrf) {
+    const seconds = expiresAt == null ? SESSION_COOKIE_MAX_AGE_SECONDS
+      : Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000));
+    appendSetCookie(res, sessionCookie(token, req, seconds));
+    appendSetCookie(res, csrfCookie(csrf, req, seconds));
     const { token: _token, ...body } = payload;
     if (body.account && typeof body.account === 'object') {
-      const { token: _accountToken, ...account } = body.account;
+      const { token: _nestedToken, ...account } = body.account;
       body.account = account;
     }
-    return { ...body, csrf_token: csrf, session_transport: 'cookie' };
-  }
-
-  function decorateResponse(routePath, req, res, next) {
-    const originalJson = res.json.bind(res);
-    res.json = payload => {
-      const success = Number(res.statusCode || 200) >= 200 && Number(res.statusCode || 200) < 300;
-      let nextPayload = payload;
-      if (success && SENSITIVE_ROTATION_ROUTES.has(routePath)) {
-        nextPayload = rotateSensitiveSession(req, res, nextPayload);
-      }
-
-      const returnedToken = success && nextPayload && typeof nextPayload.token === 'string' && nextPayload.token
-        ? nextPayload.token
-        : '';
-      if (returnedToken) {
-        // A rotated alias is not a session hash, so it has no metadata of its own.
-        if (!returnedToken.startsWith(ROTATED_TOKEN_PREFIX)) {
-          recordSessionMeta(sha256(returnedToken), req, String(nextPayload?.user?.id || ''));
-          saveState();
-        }
-        if (isWebClient(req)) {
-          const csrf = issueBrowserCookies(req, res, returnedToken);
-          nextPayload = cookieSessionPayload(nextPayload, csrf);
-        }
-      } else if (success && routePath === '/auth/session' && isWebClient(req) && req.beatgalerSessionSecurity?.ok) {
-        const csrf = issueBrowserCookies(req, res, req.beatgalerSessionSecurity.presentedToken);
-        nextPayload = cookieSessionPayload(nextPayload, csrf);
-      }
-
-      if (success && CLEAR_SESSION_ROUTES.has(routePath) && req.beatgalerSessionSecurity?.ok) {
-        const hash = req.beatgalerSessionSecurity.innerHash;
-        revokedSessionHashes.add(hash);
-        managedSessionHashes.delete(hash);
-        if (req.beatgalerSessionSecurity.rotated) rotatedAliases.delete(req.beatgalerSessionSecurity.presentedHash);
-        saveState();
-        if (isWebClient(req)) clearBrowserCookies(req, res);
-      }
-
-      if (!success && Number(res.statusCode || 0) === 401 && isWebClient(req) && !PUBLIC_LOGIN_ROUTES.has(routePath)) {
-        clearBrowserCookies(req, res);
-      }
-      if (typeof res.setHeader === 'function') res.setHeader('Cache-Control', 'no-store');
-      return originalJson(nextPayload);
-    };
-    next();
-  }
-
-  function requireManagedRequest(req, res) {
-    const credential = requestSession(req);
-    if (!credential) {
-      reject(res, 401, 'SESSION_REQUIRED', 'Session expired. Sign in again.');
-      return null;
-    }
-    return credential;
+    return res.status(status).json({ ...body, csrf_token: csrf, session_transport: 'cookie' });
   }
 
   async function listSessions(req, res) {
-    const credential = requireManagedRequest(req, res);
-    if (!credential) return;
+    const actor = actorFromRequest(req);
     let rows;
-    try {
-      rows = await sessions.list(credential.userId);
-    } catch {
-      return sendSessionUnavailable(res);
-    }
-    res.setHeader('Cache-Control', 'no-store');
-    return res.json({
-      ok: true,
-      sessions: rows.filter(row => !revokedSessionHashes.has(row.session_key_hash)).map(row => {
-        const meta = sessionMeta.get(row.session_key_hash) || {};
-        return {
-          id: publicSessionId(row.session_key_hash),
-          current: row.session_key_hash === credential.innerHash,
-          created_at: new Date(row.created_at).toISOString(),
-          expires_at: new Date(row.expires_at).toISOString(),
-          last_seen_at: meta.last_seen_at ? new Date(Number(meta.last_seen_at)).toISOString() : null,
-          client_kind: String(meta.client_kind || 'unknown'),
-          installation_id: meta.installation_id ? String(meta.installation_id) : null,
-        };
-      }),
-    });
-  }
-
-  // Runs after the authority confirms the revocation. Until E5 the local list also rejects these hashes.
-  function markRevoked(hashes) {
-    const before = {
-      revoked: new Set(revokedSessionHashes),
-      managed: new Set(managedSessionHashes),
-      aliases: new Map(rotatedAliases),
-    };
-    for (const hash of hashes) {
-      revokedSessionHashes.add(hash);
-      managedSessionHashes.delete(hash);
-    }
-    for (const [aliasHash, alias] of rotatedAliases) if (revokedSessionHashes.has(alias.innerHash)) rotatedAliases.delete(aliasHash);
-    try { saveState(); }
-    catch (error) {
-      revokedSessionHashes.clear();
-      for (const hash of before.revoked) revokedSessionHashes.add(hash);
-      managedSessionHashes.clear();
-      for (const hash of before.managed) managedSessionHashes.add(hash);
-      rotatedAliases.clear();
-      for (const [hash, alias] of before.aliases) rotatedAliases.set(hash, alias);
-      throw error;
-    }
+    try { rows = await sessions.list(actor.userId); }
+    catch { return sendSessionUnavailable(res); }
+    return res.json({ ok: true, sessions: rows.map(row => ({
+      id: publicSessionId(row.session_key_hash),
+      current: row.session_key_hash === actor.sessionHash,
+      created_at: new Date(row.created_at).toISOString(),
+      expires_at: new Date(row.expires_at).toISOString(),
+      last_seen_at: row.last_seen_at == null ? null : new Date(row.last_seen_at).toISOString(),
+      client_kind: row.client_kind ?? 'unknown',
+      installation_id: row.installation_id ?? null,
+    })) });
   }
 
   async function revokeOne(req, res) {
-    const credential = requireManagedRequest(req, res);
-    if (!credential) return;
-    const targetId = String(req?.body?.session_id || req?.body?.sessionId || '').trim();
-    let targetHash;
+    const actor = actorFromRequest(req);
+    const targetId = req.accountInput.sessionId;
     try {
-      const rows = await sessions.list(credential.userId);
-      targetHash = rows.find(row => publicSessionId(row.session_key_hash) === targetId)?.session_key_hash;
-      if (targetHash) await sessions.revoke({ userId: credential.userId, sessionHash: targetHash });
-    } catch {
-      return sendSessionUnavailable(res);
+      const rows = await sessions.list(actor.userId);
+      const target = rows.find(row => publicSessionId(row.session_key_hash) === targetId)?.session_key_hash;
+      if (!target || !await sessions.revoke({ actor, target })) {
+        return reject(res, 404, 'SESSION_NOT_FOUND', 'Session was not found.');
+      }
+      const currentRevoked = target === actor.sessionHash;
+      if (currentRevoked && isWebClient(req)) clearBrowserCookies(req, res);
+      return res.json({ ok: true, revoked_session_id: targetId, current_revoked: currentRevoked });
+    } catch (error) {
+      return respondAuthorityError(req, res, error);
     }
-    if (!targetHash) return reject(res, 404, 'SESSION_NOT_FOUND', 'Session was not found.');
-    markRevoked([targetHash]);
-    const currentRevoked = targetHash === credential.innerHash;
-    if (currentRevoked && isWebClient(req)) clearBrowserCookies(req, res);
-    return res.json({ ok: true, revoked_session_id: targetId, current_revoked: currentRevoked });
   }
 
   async function revokeAll(req, res) {
-    const credential = requireManagedRequest(req, res);
-    if (!credential) return;
-    let rows;
     try {
-      rows = await sessions.list(credential.userId);
-      await sessions.revokeAll({ userId: credential.userId });
-    } catch {
-      return sendSessionUnavailable(res);
+      const revoked = await sessions.revokeAll({ actor: actorFromRequest(req) });
+      if (isWebClient(req)) clearBrowserCookies(req, res);
+      return res.json({ ok: true, revoked_count: revoked, current_revoked: true });
+    } catch (error) {
+      return respondAuthorityError(req, res, error);
     }
-    markRevoked(rows.map(row => row.session_key_hash));
-    if (isWebClient(req)) clearBrowserCookies(req, res);
-    return res.json({ ok: true, revoked_count: rows.length, current_revoked: true });
   }
 
-  return {
-    requestMiddleware,
-    decorateResponse,
-    listSessions,
-    revokeOne,
-    revokeAll,
-    publicSessionId,
-    isRevoked: hash => revokedSessionHashes.has(hash),
-    close: markRevoked,
-    _test: {
-      clearBrowserCookies,
-      resolvePresentedCredential,
-      rotateSensitiveSession,
-      stateFile,
-      revokedSessionHashes,
-      managedSessionHashes,
-      rotatedAliases,
-      sessionMeta,
-      saveState,
-    },
-  };
+  function respondAuthorityError(req, res, error) {
+    if (error?.code === 'SESSION_INVALID' && isWebClient(req)) clearBrowserCookies(req, res);
+    if (!sendAuthorityFailure(res, error)) return sendSessionUnavailable(res);
+  }
+
+  function requireSession(req, res, next) {
+    if (!requestSession(req)) return sendSessionInvalid(res);
+    return next();
+  }
+
+  return { requestMiddleware, requireSession, listSessions, revokeOne, revokeAll, sendSession, respondAuthorityError,
+    cors(req, res, next) { augmentCorsHeaders(res); return next(); } };
 }
 
 function wrapSessionSecurityUse(routePathOrHandlers, handlers) {
@@ -526,7 +262,7 @@ function wrapSessionSecurityUse(routePathOrHandlers, handlers) {
   const state = ctx?.state.get(app) || {};
   if (runtime && !state.sessionSecurityMiddlewareAttached) {
     ctx.state.set(app, { ...state, sessionSecurityMiddlewareAttached: true });
-    next(runtime.requestMiddleware);
+    next(runtime.cors, runtime.requestMiddleware);
   }
   return next(routePathOrHandlers, ...handlers);
 }
@@ -541,36 +277,8 @@ function installSessionSecurity(ctx, { express, ...options } = {}) {
   return runtime;
 }
 
-function wrapSessionSecurityPost(routePath, handlers) {
-  const { app, next, ctx } = this;
-  const entry = ctx?.entries.sessionSecurity;
-  const runtime = entry?.runtime;
-  if (!runtime) return next(routePath, ...handlers);
-
-  const state = ctx.state.get(app) || {};
-  if (!state.sessionSecurityRoutesInstalled) {
-    ctx.state.set(app, { ...state, sessionSecurityRoutesInstalled: true });
-    next('/auth/sessions', (req, res) => runtime.listSessions(req, res));
-    next('/auth/sessions/revoke', entry.json({ limit: '16kb' }), (req, res) => runtime.revokeOne(req, res));
-    next('/auth/sessions/revoke-all', (req, res) => runtime.revokeAll(req, res));
-  }
-
-  if (RESPONSE_AUTH_ROUTES.has(routePath)) {
-    return next(routePath, function decorateSessionResponse(req, res, next) {
-      return runtime.decorateResponse(routePath, req, res, next);
-    }, ...handlers);
-  }
-  return next(routePath, ...handlers);
-}
-
 module.exports = {
-  appendSetCookie, bearerToken, isWebClient, parseCookies, requestHost,
-  installSessionSecurity,
-  wrapSessionSecurityUse,
-  wrapSessionSecurityPost,
-  createSessionSecurityRuntime,
-  SESSION_COOKIE,
-  CSRF_COOKIE,
-  BROWSER_SESSION_SENTINEL,
-  ROTATED_TOKEN_PREFIX,
+  appendSetCookie, bearerToken, isWebClient, parseCookies, requestHost, clearBrowserCookies,
+  installSessionSecurity, wrapSessionSecurityUse, createSessionSecurityRuntime,
+  SESSION_COOKIE, CSRF_COOKIE, BROWSER_SESSION_SENTINEL,
 };
