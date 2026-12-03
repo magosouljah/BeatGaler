@@ -142,7 +142,12 @@ test('HTTP B charges IP before parsing, session before CSRF, and parsing before 
 
     if (protectedCases.some(([name]) => name === path)) {
       const withoutCsrf = { ...headers, 'x-beatgaler-csrf': 'bad' };
-      assert.equal((await hit('{', { ...cookieAuth('revoked'), 'x-beatgaler-csrf': 'bad' })).status, 401, path);
+      const revoked = await hit('{', { ...cookieAuth('revoked'), 'x-beatgaler-csrf': 'bad' });
+      assert.equal(revoked.status, 401, path);
+      assert.equal(revoked.body.code, 'SESSION_INVALID', path);
+      // The rejected Web credential is answered by the resolver itself: it clears both cookies before CSRF is read.
+      assert.deepEqual(revoked.headers.getSetCookie().filter(value => /Max-Age=0/.test(value))
+        .map(value => value.split('=')[0]).sort(), [CSRF_COOKIE, SESSION_COOKIE].sort(), path);
       assert.deepEqual(f.calls, [ip, 'resolve'], path);
       if (path !== '/auth/session') {
         assert.equal((await hit('{', withoutCsrf)).status, 403, path);
