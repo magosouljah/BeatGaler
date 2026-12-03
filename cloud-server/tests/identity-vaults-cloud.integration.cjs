@@ -353,17 +353,21 @@ test('OAuth pierde su reserva mientras un login espera en el mismo proceso: solo
     kdf.release();
     await reading.reach(waiting);
     reading.release();
-    // El login ya leyó «sin vault» y espera al mismo cliente de MASTER. Su búsqueda empieza cuando termina la de OAuth.
+    // El login ya leyó «sin vault» y espera al mismo cliente de MASTER. Contrato E5 §5.2.1: una cuenta existente prepara su
+    // vault con begin(account), sin renovar la reserva; OAuth falla después, en completeProvider. El login adopta ese
+    // vault: no hay una segunda búsqueda ni un segundo envío.
     const second = barriers.hold(`search:${account.id}`);
     await noneBorrowed(a);
     searched.release();
-    await second.reach(waiting);
     const refused = await callback;
     assert.equal(refused.status, 400, refused.text);
-    assert.deepEqual(await state(pool, account), NOTHING, 'la renovación fallida no deja intento');
-    second.release();
     assert.equal(json(await waiting).user.storage_ready, true);
+    assert.equal(await Promise.race([second.arrived.then(() => 'segunda búsqueda'), delay(200).then(() => 'ninguna')]), 'ninguna');
+    second.release();
     assert.equal(barriers.sentTo(account), 1);
+    const after = await state(pool, account);
+    assert.ok(after.chat, 'el vault de la cuenta queda asignado');
+    assert.equal(after.sessions, 1, 'solo la sesión del login');
     assert.equal(await owner(pool, 'shared-installation'), rival.id);
   });
 });

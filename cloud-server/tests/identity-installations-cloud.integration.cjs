@@ -603,6 +603,10 @@ test('pool real con max=10: 10 y 12 esperas no retienen clientes y otra sesión 
 test('en los casos anteriores nadie escribió el estado heredado ni quedó ninguna reserva', async () => {
   await withAccountsPostgres(async ({ pool }) => {
     assert.deepEqual((await pool.query('SELECT state_key FROM runtime_compat_state')).rows, []);
-    assert.deepEqual((await reservations(pool)).filter(id => !earlierReservations?.has(id)), []);
+    // Una reserva vencida ya está libre (contrato E5 §4.5 fila 1, §1.5: su vencimiento es la liberación); OAuth deja la
+    // de «closed-expired» vencida a propósito. Ninguna puede seguir viva.
+    const { rows: live } = await pool.query(`SELECT installation_id FROM account_installations
+      WHERE user_id IS NULL AND reserved_until > clock_timestamp()`);
+    assert.deepEqual(live.map(entry => entry.installation_id).filter(id => !earlierReservations?.has(id)), []);
   });
 });
