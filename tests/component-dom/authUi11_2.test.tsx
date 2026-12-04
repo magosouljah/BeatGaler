@@ -169,7 +169,8 @@ describe("F2 11.2 complete Auth UI", () => {
     vi.spyOn(window, "open").mockReturnValue(null);
 
     const { host, root } = await renderGate();
-    await act(async () => button(host, "Continue with Google")?.click());
+    expect(button(host, "Continue with Google")).toBeFalsy();
+    await act(async () => button(host, "Continue with X")?.click());
 
     expect(host.textContent).toContain("Popup blocked.");
     expect(button(host, "Retry popup")).toBeTruthy();
@@ -204,7 +205,7 @@ describe("F2 11.2 complete Auth UI", () => {
     localStorage.setItem("beatgaler:web-session-present:v1", "1");
     const sameId = await getBeatGalerInstallationId();
     const signedOut = logoutBeatGalerAccount();
-    await act(async () => button(host, "Continue with Google")?.click());
+    await act(async () => button(host, "Continue with X")?.click());
     expect(order.some(line => line.startsWith("/auth/oauth/start"))).toBe(false);
     await act(async () => { logout.resolve(new Response(JSON.stringify({ ok: true }))); await signedOut; });
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });

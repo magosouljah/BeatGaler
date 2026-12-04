@@ -53,7 +53,7 @@ const PRIVACY_SECTIONS: LegalSection[] = [
   { heading: "1. Who we are", paragraphs: ["Beat Galer is an application for discovering, organizing, and playing music beats (\"Beat Vault\"), with optional cloud account features and syncing."], bullets: ["Data controller: [Developer or company name]", "Contact email: [your-email@example.com]", "Country of operation: Mexico (this policy is governed by Mexican law, including the Federal Law on Protection of Personal Data Held by Private Parties)"] },
   { heading: "2. Information we collect", paragraphs: ["The information we may collect depends on the Beat Galer features you choose to use."] },
   { heading: "2.1 Account information", paragraphs: ["If you create a Beat Galer account, we may collect:"], bullets: ["Public username and a password stored as a salted hash; we never store your password in plain text", "Email address used for password sign-in"] },
-  { heading: "2.2 Third-party sign-in (Google and X)", paragraphs: ["If you choose to sign in with Google or X (formerly Twitter), we receive the following from those providers:"], bullets: ["A unique identifier for your account", "Your public name and, for Google, your email address", "For X, your username", "We do not receive or store your Google or X password. Authentication is handled through the standard OAuth 2.0 protocol, and we only receive the data the provider authorizes to share."] },
+  { heading: "2.2 Third-party sign-in (X)", paragraphs: ["If you choose to sign in with X (formerly Twitter), we receive the following from X:"], bullets: ["A unique identifier for your account", "Your public name and your X username", "We do not receive or store your X password. Authentication is handled through the standard OAuth 2.0 protocol, and we only receive the data the provider authorizes to share."] },
   { heading: "2.3 Cloud services", paragraphs: ["Beat Galer uses private cloud infrastructure to sync and store supported account data and content. Infrastructure credentials are kept server-side and are never exposed to the app interface."] },
   { heading: "2.4 Content you upload (beats and audio files)", paragraphs: ["If you use the cloud storage features (\"Beat Vault\"), the audio files and related metadata (name, cover art, beat info) you upload are stored on our servers so you can access them across your devices."] },
   { heading: "2.5 Technical information", paragraphs: ["We may automatically collect:"], bullets: ["IP address", "Device type and operating system", "Usage and diagnostic logs, which do not include your file contents or sensitive tokens"] },
@@ -508,7 +508,6 @@ export default function SettingsPanel(props: Props) {
     {accountMessage && <div role="status" style={{ color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}
     {accountError && <div role="alert" style={{ padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(accountError)}</div>}
   </div> : null;
-  const providerRow = (provider: OAuthProvider, connected: boolean, detail?: string | null) => <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 20, padding: "12px 0", borderBottom: "1px solid #1c1c1c" }}><div><div style={{ color: "#ccc", fontSize: 13 }}>{provider === "x" ? "X" : "Google"}</div><div style={{ color: "#555", fontSize: 10, marginTop: 3 }}>{connected ? (detail || "Connected") : "Not connected"}</div></div><button disabled={accountBusy} onClick={() => void (connected ? disconnectProvider(provider) : connectProvider(provider))} style={buttonStyle}>{connected ? "Disconnect" : "Connect"}</button></div>;
 
   return <div style={{ position: "fixed", inset: 0, zIndex: 310, background: "#0a0a0a", color: "#ddd", display: "flex", fontFamily: "Inter, system-ui, sans-serif" }}>
     <aside style={{ width: 220, flexShrink: 0, borderRight: "1px solid #191919", background: "#0d0d0d", padding: "24px 16px", display: "flex", flexDirection: "column" }}>
@@ -547,12 +546,11 @@ export default function SettingsPanel(props: Props) {
 
           {card(<>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Sign-in methods</div>
-            <div style={{ color: "#5d5d5d", fontSize: 11, marginBottom: 8 }}>Connecting or disconnecting a provider requires a fresh identity check. X is managed from the username card above.</div>
+            <div style={{ color: "#5d5d5d", fontSize: 11, marginBottom: 8 }}>Connecting or disconnecting X requires a fresh identity check. X is managed from the username card above.</div>
             {account?.has_password ? <>
               <input type="password" placeholder="Current password for provider changes" value={sensitivePassword} onChange={e => setSensitivePassword(e.target.value)} autoComplete="current-password" style={fieldStyle}/>
               {account.mfa_enabled && <input placeholder="Authenticator or recovery code" value={sensitiveMfa} onChange={e => setSensitiveMfa(e.target.value.trim())} autoComplete="one-time-code" style={{ ...fieldStyle, marginTop: 8 }}/>}
             </> : <div style={{ color: "#777", fontSize: 11, marginBottom: 8 }}>You will confirm with a connected provider.</div>}
-            {providerRow("google", !!account?.providers?.google?.connected, account?.providers?.google?.email || account?.providers?.google?.name)}
             {formStatus("providers")}
           </>)}
 
