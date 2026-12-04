@@ -35,6 +35,14 @@ describe("public and authenticated entry routes", () => {
     await act(async () => { window.history.replaceState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
     expect(host.querySelector("[data-landing]")).not.toBeNull();
   });
+  it.each([["/privacy", "Privacy Policy"], ["/terms", "Terms of Service"]])("renders %s without authentication", async (path, title) => {
+    // LegalPage is the real lazy module (not mocked): its import resolves after more than one tick.
+    await open(path);
+    for (let i = 0; i < 200 && !host.querySelector("h1"); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(host.querySelector("h1")?.textContent).toBe(title);
+    expect(host.querySelector('a[href="mailto:support@beatgaler.com"]')).not.toBeNull();
+    expect(renders.auth).not.toHaveBeenCalled();
+  });
   it("shows a usable missing-page result", async () => {
     await open("/missing"); expect(host.querySelector('[data-public-page-ready="true"]')).not.toBeNull(); expect(host.querySelector('a[href="/"]')).not.toBeNull();
   });

@@ -1,7 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "../shared/tokens.css";
 import "./landing.css";
-import { getProceduralBeatBackgroundDataUrl } from "../../../lib/proceduralBeatBackground";
+import { SiteFooter } from "./SiteFooter";
+import cover1 from "./covers/cover-01.jpg";
+import cover2 from "./covers/cover-02.jpg";
+import cover3 from "./covers/cover-03.jpg";
+import cover4 from "./covers/cover-04.jpg";
+import cover5 from "./covers/cover-05.jpg";
+import cover6 from "./covers/cover-06.jpg";
+import cover7 from "./covers/cover-07.jpg";
+import cover8 from "./covers/cover-08.jpg";
+import cover9 from "./covers/cover-09.jpg";
+import cover10 from "./covers/cover-10.jpg";
+import cover11 from "./covers/cover-11.jpg";
+import cover12 from "./covers/cover-12.jpg";
+import cover13 from "./covers/cover-13.jpg";
+import cover14 from "./covers/cover-14.jpg";
+import cover15 from "./covers/cover-15.jpg";
+import cover16 from "./covers/cover-16.jpg";
+import cover17 from "./covers/cover-17.jpg";
+import cover18 from "./covers/cover-18.jpg";
+import cover19 from "./covers/cover-19.jpg";
+import cover20 from "./covers/cover-20.jpg";
+import cover21 from "./covers/cover-21.avif";
+import cover22 from "./covers/cover-22.avif";
+import cover23 from "./covers/cover-23.avif";
+import cover24 from "./covers/cover-24.avif";
+const COVER_ART = [cover1, cover2, cover3, cover4, cover5, cover6, cover7, cover8, cover9, cover10, cover11, cover12, cover13, cover14, cover15, cover16, cover17, cover18, cover19, cover20, cover21, cover22, cover23, cover24];
 const ORBIT_IDS = Array.from({ length: 24 }, (_, i) => "landing-orbit-" + String(i + 1).padStart(2, "0"));
 
 function Orbit({ stopped }: { stopped: boolean }) {
@@ -43,10 +68,10 @@ function Orbit({ stopped }: { stopped: boolean }) {
       const h = element.clientHeight;
       const mobile = w <= 720;
       const count = mobile ? 15 : ORBIT_IDS.length;
-      const size = mobile ? Math.min(105, Math.max(72, w * 0.23)) : Math.min(156, Math.max(112, w * 0.105));
-      const rx = Math.min(w * (mobile ? 0.39 : 0.37), mobile ? 242 : 545);
-      const ry = Math.min(h * (mobile ? 0.34 : 0.315), mobile ? 248 : 268);
-      const cy = h * (mobile ? 0.51 : 0.49);
+      const size = mobile ? Math.min(105, Math.max(72, w * 0.23)) : Math.min(144, Math.max(104, w * 0.097));
+      const rx = Math.min(w * (mobile ? 0.39 : 0.325), mobile ? 242 : 480);
+      const ry = Math.min(h * (mobile ? 0.34 : 0.32), mobile ? 248 : 276);
+      const cy = h * (mobile ? 0.46 : 0.43);
 
       cards.current.forEach((card, index) => {
         if (!card) return;
@@ -113,10 +138,7 @@ function Orbit({ stopped }: { stopped: boolean }) {
     };
   }, []);
 
-  const pictures = useMemo(() => ORBIT_IDS.map((id, index) => {
-    try { return { id, src: getProceduralBeatBackgroundDataUrl(id) }; }
-    catch { return { id, src: null }; }
-  }), []);
+  const pictures = useMemo(() => ORBIT_IDS.map((id, index) => ({ id, src: COVER_ART[index] })), []);
 
   return (
     <div ref={stage} className="lab-landing-orbit" aria-hidden="true">
@@ -135,19 +157,33 @@ export default function LandingPage() {
   return <div className="bg-design lab-landing-page" data-public-page-ready="true">
     <header className="lab-landing-header">
       <a className="lab-brand-link" href="/" aria-label="BeatGaler home">beat galer</a>
-      <a className="lab-login" href="/gallery">Log in</a>
     </header>
-    <main className="lab-landing-hero">
+    <main>
+    <div className="lab-landing-hero">
       <Orbit stopped={stopped} />
       <div className="lab-center-scrim" aria-hidden="true" />
       <section className="lab-landing-center" aria-labelledby="lab-hero-title">
         <h1 id="lab-hero-title">BeatGaler</h1>
-        <p>Unlimited cloud storage for your beats. Organize everything with tags, metadata, and cover art. Profiles and sharing coming soon.</p>
+        <p>A gallery for your music.</p>
         <a className="lab-button lab-button--primary lab-button--hero lab-button--pill lab-create" href="/signup">
-          <span className="lab-button__content"><span className="lab-button__label">Create Gallery</span><span className="lab-button__icon" aria-hidden="true">→</span></span>
+          <span className="lab-button__content"><span className="lab-button__label">Create Galer</span><span className="lab-button__icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></span></span>
         </a>
+        <a className="lab-login" href="/gallery">Log in</a>
       </section>
       <button className="lab-orbit-pause" type="button" aria-pressed={stopped} onClick={() => setStopped(value => !value)}>{stopped ? "Resume motion" : "Pause motion"}</button>
+        <a className="lab-landing-scroll" href="#about" aria-label="Learn about BeatGaler"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></a>
+      </div>
+      <section id="about" className="lab-landing-about" aria-labelledby="lab-about-title">
+        <h2 id="lab-about-title">Your music, organized.</h2>
+        <p className="lab-about-intro">BeatGaler is a cloud-based gallery for music producers to store, organize, play and share their beats.</p>
+        <div className="lab-about-features">
+          <section><h3>Keep your beats together.</h3><p>Upload your music, organize it with tags and metadata, and find the right beat in your gallery.</p></section>
+          <section><h3>Share your own gallery.</h3><p>Keep a personal gallery of your music, with cover art and playback. Public profiles and sharing are in development.</p></section>
+          <section><h3>Publish to YouTube.</h3><p>We are developing optional YouTube publishing so producers can authorize access to their channel and publish beats as videos. Google sign-in lets you access your BeatGaler account today.</p><p>The YouTube publishing feature is not yet publicly available. It will require your permission. Read our <a href="/privacy">Privacy Policy</a> for how Google and YouTube data is used.</p></section>
+        </div>
+      </section>
+
     </main>
+    <SiteFooter/>
   </div>;
 }
