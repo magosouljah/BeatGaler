@@ -20,7 +20,7 @@ function actionError(error: any): string {
 const when = (iso?: string | null) => iso ? new Date(iso).toLocaleString() : "never";
 const clientLabel = (kind?: string) => kind === "web" ? "Web browser" : kind === "desktop" ? "Desktop app" : "Other client";
 
-// Sessions, data export, recovery-code replacement and account deletion (off until the retention policy is confirmed).
+// Sessions, data export, recovery-code replacement and account deletion (immediate, see accountDeletionPolicy.ts).
 export default function AccountSecurityActions({ account, reauth, card, buttonStyle, fieldStyle }: {
   account: BeatGalerAccount;
   reauth: (password: string, mfaCode: string) => Promise<string>;

@@ -1,4 +1,3 @@
-// Account deletion stays off until the owner confirms the data retention policy. While false, Settings shows the
-// action disabled and never calls /auth/account/delete. The server answers 503 ACCOUNT_RETENTION_POLICY_REQUIRED
-// on its own while it has no retention policy either.
-export const ACCOUNT_DELETION_ENABLED = false;
+// Account deletion is on (owner, 2026-12-04): immediate, no retention period (ACCOUNT_RETENTION_DAYS = 0 on the server).
+// Settings asks the user to type DELETE and re-authenticate before calling /auth/account/delete.
+export const ACCOUNT_DELETION_ENABLED = true;
