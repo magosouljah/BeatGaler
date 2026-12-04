@@ -103,6 +103,8 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/bgct_7_auth_1
       BEATGALER_TEST_PG_ALLOW: 127.0.0.1:5432
       BEATGALER_ALLOW_DESTRUCTIVE_PG_TEST: "true"
+      # The activation workers preload catalog-net-guard; as in scripts/run-cloud-tests.mjs they may reach only loopback.
+      CATALOG_NET_POLICY: loopback
       BEATGALER_POSTGRES_SSL_MODE: disable
       BEATGALER_PUBLIC_REGISTRATION: "0"
     steps:
