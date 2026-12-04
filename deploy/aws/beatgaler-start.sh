@@ -58,11 +58,11 @@ process.stdout.write(u.href);
 unset SECRET_JSON
 
 export AWS_REGION="us-east-2"
-export BEATGALER_AWS_SECRET_ENVELOPE_ID="arn:aws:secretsmanager:us-east-2:403659231201:secret:beatgaler/prod/control-plane-envelope-sIZ5d5"
+export BEATGALER_AWS_SECRET_ENVELOPE_ID="beatgaler/prod/control-plane-envelope"
 export BEATGALER_SECRET_ENVELOPE_PROVIDER="aws-secrets-manager"
 export BEATGALER_POSTGRES_ENABLED="true"
 export BEATGALER_CONTROL_PLANE_AUTHORITY="postgres"
-export BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256="ab85c48b7904d86f5ce772e0c8984695823e233a8cbd7b4a618f04c3d9f7cb6a"
+# BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256 viene de /etc/beatgaler-production.env (depende de la base de cada cuenta AWS).
 export BEATGALER_POSTGRES_SSL_MODE="require"
 export NODE_EXTRA_CA_CERTS="/home/ec2-user/rds-global-bundle.pem"
 

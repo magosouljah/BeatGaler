@@ -28,8 +28,9 @@ log "artefactos verificados"
 NEW="$CR/$ID"
 PREV_CLOUD=""; [ -L "$CR/current" ] && PREV_CLOUD="$(readlink -f "$CR/current")"
 # Primera activación: la release previa es la que fijaba el script manual (`cd /home/ec2-user/BeatGaler-releases/<dir>`).
-if [ -z "$PREV_CLOUD" ]; then PREV_CLOUD="$(sed -n 's#^cd \(/home/ec2-user/BeatGaler-releases/[^ ]*\)$#\1#p' /usr/local/bin/beatgaler-cloud-start | head -1)"; fi
-[ -d "$PREV_CLOUD/cloud-server" ] || { echo "STOP: previous Cloud release not found" >&2; exit 3; }
+if [ -z "$PREV_CLOUD" ] && [ -f /usr/local/bin/beatgaler-cloud-start ]; then PREV_CLOUD="$(sed -n 's#^cd \(/home/ec2-user/BeatGaler-releases/[^ ]*\)$#\1#p' /usr/local/bin/beatgaler-cloud-start | head -1)"; fi
+# Host nuevo (cuenta AWS 307631711572, 2026-12-04): sin release previa ni script manual; el estado viene preparado (.migrated).
+[ -z "$PREV_CLOUD" ] || [ -d "$PREV_CLOUD/cloud-server" ] || { echo "STOP: previous Cloud release not found" >&2; exit 3; }
 if [ ! -f "$NEW/RELEASE_SHA" ]; then
   mkdir -p "$NEW.partial"; tar -xzf "$TMP/cloud.tgz" -C "$NEW.partial"
   if cmp -s "$NEW.partial/cloud-server/package-lock.json" "$PREV_CLOUD/cloud-server/package-lock.json" && [ -d "$PREV_CLOUD/cloud-server/node_modules" ]; then
