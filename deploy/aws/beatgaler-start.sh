@@ -58,7 +58,7 @@ process.stdout.write(u.href);
 unset SECRET_JSON
 
 export AWS_REGION="us-east-2"
-export BEATGALER_AWS_SECRET_ENVELOPE_ID="arn:aws:secretsmanager:us-east-2:403659231201:secret:beatgaler/prod/control-plane-envelope-sIZ5d5"
+export BEATGALER_AWS_SECRET_ENVELOPE_ID="beatgaler/prod/control-plane-envelope"
 export BEATGALER_SECRET_ENVELOPE_PROVIDER="aws-secrets-manager"
 export BEATGALER_POSTGRES_ENABLED="true"
 export BEATGALER_CONTROL_PLANE_AUTHORITY="postgres"

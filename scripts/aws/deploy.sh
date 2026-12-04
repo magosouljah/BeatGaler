@@ -4,7 +4,7 @@
 # Pasos: verifica árbol limpio y push → build Web (mode web, catálogo nativo) con .well-known/source-sha.txt → git archive del
 # Cloud → sube ambos a S3 (bucket de deploy) → URLs prefirmadas 1 h → SSM ejecuta deploy/aws/activate-release.sh DE ESE MISMO SHA.
 set -euo pipefail
-REGION=us-east-2; INSTANCE=i-0053e156e4646e799; BUCKET=beatgaler-deploy-403659231201-1792531883
+REGION=us-east-2; INSTANCE=i-0f42024c9a80e7f65; BUCKET=beatgaler-deploy-307631711572
 cd "$(git rev-parse --show-toplevel)"
 SHA=$(git rev-parse HEAD); ID=${SHA:0:12}
 # Solo cuenta lo versionado: archivos sin seguimiento (notas, capturas) no entran en ningún artefacto.
