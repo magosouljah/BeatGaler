@@ -93,7 +93,10 @@ test('autenticación server-side, contexto, provision 201/200 y mapeo estable de
     assert.equal(ctx.status, 200); assert.equal(ctx.body.user_id, 'ua'); assert.deepEqual(ctx.body.limits, API_LIMITS); assert.equal(ctx.headers.get('cache-control'), 'no-store');
     const nf = await s.call('GET', '/catalog/v1/context', { token: 'tok-b' });
     assert.deepEqual([nf.status, nf.body.code, nf.body.detail.provision], [404, 'LIBRARY_NOT_PROVISIONED', 'POST /catalog/v1/library/provision']);
-    assert.equal((await s.call('POST', '/catalog/v1/library/provision', { token: 'tok-b' })).status, 201);
+    const created = await s.call('POST', '/catalog/v1/library/provision', { token: 'tok-b' });
+    assert.equal(created.status, 201);
+    // A new library announces the same capabilities as GET /context (without them the Web never opens Direct B).
+    assert.deepEqual([created.body.context.capabilities?.read, created.body.context.limits], [true, API_LIMITS]);
     const again = await s.call('POST', '/catalog/v1/library/provision');
     assert.deepEqual([again.status, again.body.created], [200, false]);
     const list = await s.call('GET', '/catalog/v1/beats?sort=name&includeTag=a&includeTag=b&userId=ub&vaultId=vx');

@@ -74,14 +74,13 @@ function createCatalogRouter({ authority = null, queries = null, commands = null
     }
   };
 
-  router.get(`${CATALOG_PREFIX}/context`, handle(async (_req, _res, userId) => {
-    const context = await authority.resolveContext({ userId });
-    return { body: { ...context, capabilities: { read: true, provision: false, mutate: false, operations: false, direct: Boolean(direct), prefixPacks: Boolean(prefixPacks) }, limits: API_LIMITS } };
-  }));
+  // The same context shape from GET /context and from provisioning: a brand-new library must also announce Direct B.
+  const withCapabilities = (context) => ({ ...context, capabilities: { read: true, provision: false, mutate: false, operations: false, direct: Boolean(direct), prefixPacks: Boolean(prefixPacks) }, limits: API_LIMITS });
+  router.get(`${CATALOG_PREFIX}/context`, handle(async (_req, _res, userId) => ({ body: withCapabilities(await authority.resolveContext({ userId })) })));
   router.post(`${CATALOG_PREFIX}/library/provision`, handle(async (_req, _res, userId) => {
     const r = await authority.provisionLibrary({ userId });
     if (transportProvisioner) await transportProvisioner.ensureForUser({ userId });
-    return { status: r.created ? 201 : 200, body: { created: r.created, context: r.context } };
+    return { status: r.created ? 201 : 200, body: { created: r.created, context: r.context && withCapabilities(r.context) } };
   }));
   router.get(`${CATALOG_PREFIX}/beats`, handle(async (req, _res, userId) => ({ body: await queries.listBeats({ userId, query: req.query }) })));
   router.get(`${CATALOG_PREFIX}/navigation/legacy`, handle(async (req, _res, userId) => ({ body: await queries.resolveLegacyNavigation({ userId, query: req.query }) })));
