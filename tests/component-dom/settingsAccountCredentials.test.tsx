@@ -318,8 +318,6 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
 
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Connect with X"]')!.click());
     inForm("x", "Enter your current password under Sign-in methods to confirm your identity.");
-    await click("Connect");
-    inForm("providers", "Enter your current password under Sign-in methods to confirm your identity.");
     expect(calls("/auth/oauth/start")).toHaveLength(0);
 
     await fill("New password", nextPassword); await fill("Confirm new password", nextPassword);

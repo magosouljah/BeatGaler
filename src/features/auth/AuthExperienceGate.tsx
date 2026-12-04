@@ -452,7 +452,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
 
       {phase === "login" && <form className="bg-auth-form" onSubmit={handleLogin}>
         <div className="bg-auth-social" aria-label="Provider sign in">
-          <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void beginOAuth("google")}>Continue with Google</UiButton>
           <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void beginOAuth("x")}>Continue with X</UiButton>
         </div>
         {(oauthState === "polling" || oauthState === "opening") && <div className="bg-auth-oauth-status" role="status"><UiSpinner label="Waiting for provider sign-in"/><span>Finish sign-in in the provider window.</span><UiButton type="button" variant="ghost" onClick={cancelOAuth}>Cancel</UiButton></div>}
@@ -477,7 +476,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
 
       {phase === "register" && <form className="bg-auth-form" onSubmit={handleRegister}>
         <div className="bg-auth-social" aria-label="Create account using a provider">
-          <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void beginOAuth("google")}>Continue with Google</UiButton>
           <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void beginOAuth("x")}>Continue with X</UiButton>
         </div>
         {(oauthState === "polling" || oauthState === "opening") && <div className="bg-auth-oauth-status" role="status"><UiSpinner label="Waiting for provider sign-in"/><span>Finish sign-in in the provider window.</span><UiButton type="button" variant="ghost" onClick={cancelOAuth}>Cancel</UiButton></div>}
