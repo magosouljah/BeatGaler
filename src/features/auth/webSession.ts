@@ -480,9 +480,31 @@ export async function beginMfaSetup(): Promise<{ secret: string; otpauth_url: st
 // Returns the one-time recovery codes issued on enable; the caller shows them once and never stores them.
 export async function enableMfa(code: string): Promise<string[]> {
   const token = getBeatGalerAuthToken(); if (!token) throw new Error("Session expired. Sign in again.");
-  const result = await authRequest("/auth/mfa/enable", { code }, token);
+  return recoveryCodesOf(await authRequest("/auth/mfa/enable", { code }, token));
+}
+function recoveryCodesOf(result: any): string[] {
   const codes: unknown = result?.recovery_codes;
   return Array.isArray(codes) ? codes.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+}
+// Actions that spend a one-use permit from /auth/reauth (body `reauthToken`).
+async function permitRequest(path: string, reauthToken: string): Promise<any> {
+  const token = getBeatGalerAuthToken(); if (!token) throw new Error("Session expired. Sign in again.");
+  return authRequest(path, { reauthToken }, token);
+}
+// Replaces every recovery code; the caller shows the new ones once and never stores them.
+export async function regenerateMfaRecoveryCodes(reauthToken: string): Promise<string[]> {
+  return recoveryCodesOf(await permitRequest("/auth/mfa/recovery/regenerate", reauthToken));
+}
+export async function exportBeatGalerAccount(reauthToken: string): Promise<{ receipt_id: string; exported_at: string; export: unknown }> {
+  const { receipt_id, exported_at, export: data } = await permitRequest("/auth/account/export", reauthToken);
+  return { receipt_id, exported_at, export: data };
+}
+// The server closes every session of the account; this browser ends its own as after a sign-out.
+export async function deleteBeatGalerAccount(reauthToken: string): Promise<void> {
+  await permitRequest("/auth/account/delete", reauthToken);
+  clearLocalSessionState();
+  try { await platform.cloudAuth.syncSession(null, getResolvedCloudApiBase()); } catch {}
+  window.dispatchEvent(new CustomEvent("beatgaler:account-logged-out", { detail: { notice: "Your BeatGaler account was deleted." } }));
 }
 export async function disableMfa(code: string): Promise<void> {
   const token = getBeatGalerAuthToken(); if (!token) throw new Error("Session expired. Sign in again.");

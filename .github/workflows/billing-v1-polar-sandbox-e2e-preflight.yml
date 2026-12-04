@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       expected_head:
-        description: Exact billing/v1-policy SHA that will later be tested against real Polar Sandbox
+        description: Exact 40-hex commit SHA (the HEAD of the ref this run is dispatched on) that will later be tested against real Polar Sandbox
         required: true
         type: string
 
@@ -22,6 +22,9 @@ permissions:
 jobs:
   preflight-only-no-polar-pass:
     runs-on: ubuntu-24.04
+    env:
+      # The exact commit this run certifies: the pull request head, or the SHA given to a manual dispatch.
+      EXPECTED_HEAD: ${{ inputs.expected_head || github.event.pull_request.head.sha }}
     services:
       postgres:
         image: postgres:18
@@ -38,15 +41,24 @@ jobs:
           --health-retries 20
 
     steps:
-      - name: Checkout selected branch source
+      - name: Assert the requested SHA is exact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCHED_SHA: ${{ github.sha }}
+        run: |
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo "expected_head must be a full 40-hex SHA"; exit 1; }
+          # A manual run certifies the current HEAD of the ref it was dispatched on, not an arbitrary older commit.
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            test "$EXPECTED_HEAD" = "$DISPATCHED_SHA" || { echo "expected_head $EXPECTED_HEAD is not the HEAD of the dispatched ref ($DISPATCHED_SHA)"; exit 1; }
+          fi
+
+      - name: Checkout the exact requested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: billing/v1-policy
+          ref: ${{ env.EXPECTED_HEAD }}
 
-      - name: Assert exact requested HEAD
-        run: |
-          test "$(git rev-parse HEAD)" = "${{ inputs.expected_head || github.event.pull_request.head.sha }}"
-          test "$(git branch --show-current)" = "billing/v1-policy"
+      - name: Assert exact checked-out HEAD
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
 
       - name: Set up pinned Node
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0

@@ -56,6 +56,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     unexpected = [];
     routes = {
       "/auth/account": () => reply({ user: currentAccount }),
+      "/auth/sessions": () => reply({ sessions: [] }),
       "/plans/me": () => reply({ plan: { effective_plan_id: "free", label: "Free" } }),
       "/plans/catalog": () => reply({ plans: [] }),
       "/billing/portal/availability": () => reply({ available: false }),
