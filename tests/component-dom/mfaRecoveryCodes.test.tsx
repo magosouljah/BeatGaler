@@ -43,6 +43,7 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
     enableReply = () => { mfaEnabled = true; return reply({ ok: true, recovery_codes: codes }); };
     const routes: Record<string, () => Response> = {
       "/auth/account": () => reply({ user: { id: "user", username: "user", storage_ready: true, email: "u@example.test", has_password: true, mfa_enabled: mfaEnabled } }),
+      "/auth/sessions": () => reply({ sessions: [] }),
       "/plans/me": () => reply({ plan: { effective_plan_id: "free", label: "Free" } }),
       "/plans/catalog": () => reply({ plans: [] }),
       "/billing/portal/availability": () => reply({ available: false }),

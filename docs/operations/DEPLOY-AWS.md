@@ -49,6 +49,8 @@ systemctl restart beatgaler-cloud beatgaler-catalog-worker
 
 **Migraciones y vuelta atrás.** El Cloud aplica las migraciones nuevas al arrancar. Un binario anterior se niega a arrancar (Cloud y worker) si la base tiene migraciones que no conoce (`CATALOG_SCHEMA_AHEAD`, `cloud-server/postgres-migrations.js:263-271`), (desde el corte E5 ya no hay rollback automático en `activate-release.sh`). Antes de desplegar un SHA que añade migraciones (p. ej. `0043_account_tombstones.sql`, X111), hacer el respaldo SQL y decidir el procedimiento de vuelta atrás. Volver a un SHA sin esa migración exige retirar su fila de `schema_migrations`; la tabla aditiva puede quedarse, porque el código anterior no la usa. Esa operación es manual, sobre la base de producción, y necesita autorización del propietario.
 
+**Primer despliegue tras la limpieza (0043–0047), simulado en laboratorio el 2026-12-03** (`POSTGRES-RESTORE.md` §9). Cada migración se aplica en su propia transacción. Si `0047` falla (en el simulacro, por `lock_timeout` con una sesión ajena abierta), `0043`–`0046` quedan aplicadas y ni el Cloud nuevo ni el anterior arrancan. La recuperación probada es corregir la causa y volver a arrancar el Cloud nuevo, o restaurar el backup previo en una base nueva y volver al binario anterior. Por eso hay que parar Cloud y worker antes de activar, y el backup previo es obligatorio.
+
 ## Proxy y límites por IP (A1)
 
 `beatgaler-start` fija `BEATGALER_TRUST_PROXY_HOPS=1` si los archivos de entorno no dan otro valor: la API llega a través de nginx, un salto. El valor por defecto del código sigue siendo 0.

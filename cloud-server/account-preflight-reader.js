@@ -19,6 +19,17 @@ const SECTIONS = Object.freeze({
   payments: 'SELECT user_id FROM billing_payments',
 });
 
+// Tables created by migrations that the P7 preflight may run BEFORE: it runs while 0047 is pending, and the database being
+// upgraded can be older than 0043 (production runs 0042). Such a table holds no rows yet, so its section is empty, but only
+// while its migration is not applied: an applied migration whose table is missing still fails closed on the query.
+const INTRODUCED_BY = Object.freeze({ tombstones: ['account_tombstones', '0043'], vaultCreations: ['vault_creations', '0046'] });
+
+async function pendingAndAbsent(client, [table, version]) {
+  const { rows: [row] } = await client.query(`SELECT to_regclass($1) IS NULL AS absent,
+      NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $2) AS pending`, [`public.${table}`, version]);
+  return row.absent && row.pending;
+}
+
 async function readAccountPreflightSnapshot(pool) {
   const client = await pool.connect();
   let failed = null;
@@ -26,7 +37,10 @@ async function readAccountPreflightSnapshot(pool) {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const snapshot = { now: (await client.query('SELECT clock_timestamp() AS now')).rows[0].now,
       imports: { sessions: [], tokens: [], notices: [] } };
-    for (const [name, sql] of Object.entries(SECTIONS)) snapshot[name] = (await client.query(sql)).rows;
+    for (const [name, sql] of Object.entries(SECTIONS)) {
+      const pending = INTRODUCED_BY[name] && await pendingAndAbsent(client, INTRODUCED_BY[name]);
+      snapshot[name] = pending ? [] : (await client.query(sql)).rows;
+    }
     await client.query('COMMIT');
     return snapshot;
   } catch (error) {
@@ -38,4 +52,4 @@ async function readAccountPreflightSnapshot(pool) {
   }
 }
 
-module.exports = { PREFLIGHT_SECTIONS: SECTIONS, readAccountPreflightSnapshot };
+module.exports = { PREFLIGHT_PENDING_TABLES: INTRODUCED_BY, PREFLIGHT_SECTIONS: SECTIONS, readAccountPreflightSnapshot };

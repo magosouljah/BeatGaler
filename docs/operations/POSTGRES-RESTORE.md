@@ -66,3 +66,44 @@ Vía B completa (PITR/snapshot RDS); destino en instancia nueva con `pg-restore-
 ## Nota de sucesión — X80-C E6 (2026-12-02, unión 2 · U3a)
 
 Las cuentas ya no tienen archivos en `STATE_DIR`: `accounts-data.json`, `authz-session-bindings.json` y `session-security-state.json` no se leen ni se escriben (lo comprueba `cloud-server/tests/state-dir-account-writes.test.cjs` sobre el `server.js` real). Restaurar PostgreSQL restaura cuentas, sesiones y revocaciones; los archivos antiguos que queden en el disco no son autoridad. La línea D19 anterior describe la versión previa.
+
+## 9. Simulacro de predespliegue en laboratorio (2026-12-03)
+
+Reproducible con `node scripts/drill/predeploy-drill.cjs [--old fec598e] [--port 5180] [--beats 24] [--dir <carpeta>] [--keep]` (orquestador) y `scripts/drill/drill-cloud.cjs` (un proceso Cloud de cualquiera de las dos versiones con Telegram FALSO). Solo usa el PostgreSQL efímero `127.0.0.1:54329` (centinela `bg_test_lab.lab_identity`), toma `heavy.lock`, crea `bgct_drill_*_<id>` y las borra al terminar (salvo `--keep`). Cada paso queda en `<carpeta>/run-<id>/result.json` y los registros de cada Cloud en `cloud-*.log`.
+
+**Versión de partida (supuesto documentado):** `fec598e` = la que producción ejecutaba el 2026-12-01 según el registro de trabajo del propietario. `d987597` (último `main` antes de la limpieza) solo cambia dos archivos de la landing Web: el Cloud y el esquema son idénticos (migraciones `0001`–`0042`). El SHA exacto de producción **no** se ha leído de `/readyz` para este simulacro.
+
+### 9.1 VERIFICADO EN LABORATORIO (2026-12-03, ejecución final `run-202612040409_f9f9`, `result.ok = true`)
+
+| Paso | Qué se hizo | Resultado |
+|---|---|---|
+| Producción simulada | Código de `fec598e` (git archive + `npm ci`): migraciones `0001`–`0042`; corte JSON→PostgreSQL de `accounts-data.json`/`cloud-data.json` en formato antiguo (2 cuentas scrypt, 1 Google con tokens cifrados, 1 sesión); activación nativa; 2 bibliotecas; 24 beats sembrados por el flujo real (operación → ticket → envío → recibo → verify → commit), 3 ediciones, 4 a la papelera y 1 restaurado | 21 ACTIVE + 3 TRASH, 32 versiones de archivo, 31 etiquetas, 7 beats con versión > 1; login por HTTP de las 2 cuentas 200; API: 21 beats, 3 en papelera, 12 facetas de etiqueta |
+| Huella antes | Recuento + md5 de todas las filas de las 90 tablas | 721 filas |
+| Backup | `scripts/backup/pg-backup.sh` real (`pg_dump -Fc` con snapshot MVCC, manifiesto, AES-256 + PBKDF2) a `file://` | `backup OK … mode=native` (≈383 KB) |
+| Despliegue FALLIDO | Versión nueva sobre la base 0042 con una sesión ajena bloqueando `pending_signups`: preflight P7 READY, `0043`–`0046` aplicadas y `0047` falla por `lock_timeout` | El Cloud nuevo sale con código 1 sin escuchar; la base queda en `0046`; el Cloud **anterior** se niega con `CATALOG_SCHEMA_AHEAD (0043, 0044, 0045, 0046)`. **Ninguna versión arranca** |
+| Recuperación | `pg-restore.sh` a una base NUEVA (verifica contra el manifiesto) → huella → `adopt-restored.cjs` → Cloud anterior | Verificación del manifiesto ok; 90/90 tablas iguales y digest igual; adopt `HELD`, época +1 en 2 bibliotecas; login 200 de las 2 cuentas, 21 beats + 3 en papelera, mismo hash del listado que antes |
+| Despliegue correcto | Reintento de la versión nueva sobre la base original, sin el bloqueo | `0047` aplicada y Cloud escuchando en ~2 s; con las columnas antiguas, 89/90 tablas idénticas (solo cambia `schema_migrations`: 42 → 47 filas); 6 tablas nuevas; login por correo de las 2 cuentas migradas 200; biblioteca idéntica (21/3, mismo hash del listado y mismo checksum de filas); `STATE_DIR` sin escrituras |
+| Backup y restore de la versión nueva | `pg-backup.sh` → `pg-restore.sh` → huella → `adopt-restored.cjs` → Cloud nuevo restaurado | 96/96 tablas iguales; adopt `HELD`; login 200 de las 2 cuentas; 21 beats + 3 en papelera |
+
+**Defecto real encontrado y corregido:** la versión nueva **no arrancaba sobre una base 0042** (la de producción). El preflight P7 lee `account_tombstones` (0043) y `vault_creations` (0046) antes de migrar: `relation "account_tombstones" does not exist` y el Cloud se detenía. Corrección en `cloud-server/account-preflight-reader.js`: una tabla que crea una migración **pendiente** y que aún no existe se lee como vacía; si la migración ya está aplicada y falta su tabla, la lectura sigue fallando cerrada. La prueba `cloud-server/tests/account-preflight-reader.integration.cjs` falla sin el arreglo y pasa con él.
+
+**Conclusiones operativas:**
+1. Si `0047` falla, `0043`–`0046` ya quedaron aplicadas y el binario anterior no arranca. Solo hay dos salidas: corregir la causa y **reintentar hacia delante** (probado) o **restaurar el backup previo en una base nueva** y volver al binario anterior (probado). Borrar filas de `schema_migrations` a mano no se ha probado y no se recomienda.
+2. El backup previo al despliegue es obligatorio y el restore verifica el manifiesto.
+3. Antes de desplegar, parar el Cloud y el worker antiguos. Si sigue abierta alguna sesión que retenga tablas de cuentas, `0047` falla por `lock_timeout` (5 s), como en el simulacro.
+4. Una sesión importada del JSON antiguo sigue siendo válida en la versión nueva (las sesiones viven en PostgreSQL). Si se quieren cerrar todas al publicar, hay que hacerlo expresamente (`DEPLOY-AWS.md`, «Cierre de todas las sesiones»).
+5. Tras `adopt-restored`, las bibliotecas quedan en `restore_hold`. En el simulacro las dos ya lo tenían antes: `restore_hold` vale `true` por defecto desde 0026. La liberación sigue sin CLI (§6.3).
+
+### 9.2 Lo que el laboratorio NO prueba
+- `pg-backup-s3-kms.sh` / `pg-restore-s3-kms.sh`: no se ejecutaron. Se usó la variante `file://` cifrada con frase, que comparte con ellas el núcleo `pg_dump -Fc` y el manifiesto. Quedan sin probar la subida y bajada S3, SSE-KMS, `pg-runtime-env.py`, la unidad systemd y el timer.
+- Roles y permisos: todas las bases las usó el superusuario del laboratorio. No se probó `beatgaler_catalog_rt` ni la falta de permisos tras `--no-acl`.
+- Telegram, MASTER y bots gestionados: todo con dobles. Los bytes de los medios no forman parte del backup. `verify-bytes.cjs` no se ejecutó.
+- Tamaño: 24 beats y 2 cuentas. No mide el RPO/RTO de producción.
+
+### 9.3 PENDIENTE EN AWS (requiere autorización del propietario)
+- Leer el SHA real de producción (`/readyz.sourceSha`) y confirmar `max(version) = 0042` en RDS (solo lectura).
+- Snapshot manual de RDS antes de `0047` (la retención automática es de 1 día) y backup S3-KMS del mismo momento. Restaurar al menos uno de los dos en una instancia o base **nueva** y verificarlo antes del corte.
+- RDS PITR y snapshot (vía B, §2), permisos IAM de lectura y escritura del bucket, KMS.
+- Estado de EC2 (`/var/lib/beatgaler/state` y `runtime`) y su copia (D19).
+- Re-otorgar permisos a `beatgaler_catalog_rt` tras un restore, y el corte de `DATABASE_URL`/secreto (§5).
+- Desplegar con Cloud y worker antiguos parados: `activate-release.sh` ya no hace rollback automático; ante un fallo, aplicar 9.1-1.

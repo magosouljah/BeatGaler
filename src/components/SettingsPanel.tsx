@@ -17,6 +17,7 @@ import {
 import { planFeatures, planPrice, planStatus } from "./billingPresentation";
 import { beatGalerPortalAvailable, openBeatGalerPortal } from "./billingPortal";
 import MfaRecoveryCodes from "./MfaRecoveryCodes";
+import AccountSecurityActions from "./AccountSecurityActions";
 
 interface Props {
   currentFolder: string | null;
@@ -43,7 +44,7 @@ type Section = "account" | "plan" | "preferences" | "trash" | "privacy" | "terms
 // Account forms that show their own result next to their button.
 type AccountForm = "x" | "providers" | "email" | "password" | "mfa";
 const providerForm = (provider: OAuthProvider): AccountForm => provider === "x" ? "x" : "providers";
-const VALID_EMAIL = /^[^s@]+@[^s@.]+(?:.[^s@.]+)+$/;
+const VALID_EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
 type LegalSection = { heading: string; paragraphs?: string[]; bullets?: string[] };
 
@@ -415,15 +416,17 @@ export default function SettingsPanel(props: Props) {
     finally { setAccountBusy(false); }
   };
 
-  const reauthForProviderAction = async (): Promise<string> => {
-    if (account?.has_password) {
-      if (!sensitivePassword) throw new Error("Enter your current password under Sign-in methods to confirm your identity.");
-      return passwordReauth(sensitivePassword, sensitiveMfa);
-    }
+  // A one-use permit: the password (and 2nd factor) when the account has one, otherwise a connected provider.
+  const reauthIdentity = async (password: string, mfa: string): Promise<string> => {
+    if (account?.has_password) return passwordReauth(password, mfa);
     const connected: OAuthProvider | null = account?.providers?.x?.connected ? "x"
       : account?.providers?.google?.connected ? "google" : null;
     if (!connected) throw new Error("Add a usable sign-in method before changing providers.");
     return reauthenticateBeatGalerProvider(connected);
+  };
+  const reauthForProviderAction = async (): Promise<string> => {
+    if (account?.has_password && !sensitivePassword) throw new Error("Enter your current password under Sign-in methods to confirm your identity.");
+    return reauthIdentity(sensitivePassword, sensitiveMfa);
   };
 
   const connectProvider = async (provider: OAuthProvider) => {
@@ -463,7 +466,7 @@ export default function SettingsPanel(props: Props) {
     finally { setAccountBusy(false); }
   };
   const turnOffMfa = async () => {
-    if (!/^d{6}$/.test(mfaCode.trim())) return setAccountStatus(null, "Enter the current 6-digit authenticator code to disable MFA.", "mfa");
+    if (!/^\d{6}$/.test(mfaCode.trim())) return setAccountStatus(null, "Enter the current 6-digit authenticator code to disable MFA.", "mfa");
     setAccountBusy(true); setAccountStatus(null, null, "mfa");
     try { await disableMfa(mfaCode); setMfaCode(""); setShowDisableMfaConfirm(false); await refreshAccount(); setAccountStatus("Multi-factor authentication disabled.", null, "mfa"); }
     catch (e: any) { setAccountStatus(null, String(e?.message || e), "mfa"); }
@@ -579,6 +582,8 @@ export default function SettingsPanel(props: Props) {
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Password</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, marginBottom: 14 }}>{account?.has_password ? "Change your BeatGaler password." : "A unique verified email and fresh provider confirmation are required before adding password sign-in."}</div>{account?.has_password && <input type="password" placeholder="Current password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} style={fieldStyle}/>}<input type="password" placeholder="New password" value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ ...fieldStyle, marginTop: account?.has_password ? 8 : 0 }}/><input type="password" placeholder="Confirm new password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} style={{ ...fieldStyle, marginTop: 8 }}/><button disabled={accountBusy || (!account?.has_password && !account?.providers?.google?.connected && !account?.providers?.x?.connected)} onClick={() => void changePassword()} style={{ ...buttonStyle, marginTop: 10 }}>{account?.has_password ? "Change password" : "Set password"}</button>{formStatus("password")}</>)}
 
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Multi-factor authentication</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, lineHeight: 1.5 }}>Use a 6-digit code from an authenticator app when signing in with your BeatGaler password.</div>{!account?.mfa_enabled && !mfaSecret && <button disabled={accountBusy} onClick={() => void beginMfa()} style={{ ...buttonStyle, marginTop: 12 }}>Enable MFA</button>}{mfaSecret && <div style={{ marginTop: 14, padding: 14, borderRadius: 9, background: "#181818", border: "1px solid #242424" }}><div style={{ color: "#aaa", fontSize: 11 }}>Add this secret to your authenticator app:</div><div style={{ marginTop: 8, padding: 9, borderRadius: 6, background: "#0d0d0d", color: "#eee", fontFamily: "monospace", wordBreak: "break-all", userSelect: "text" }}>{mfaSecret}</div><input inputMode="numeric" maxLength={6} placeholder="6-digit code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={{ ...fieldStyle, marginTop: 9 }}/><button disabled={accountBusy} onClick={() => void confirmMfa()} style={{ ...buttonStyle, marginTop: 9 }}>Confirm and enable</button></div>}{recoveryCodes && <MfaRecoveryCodes codes={recoveryCodes} buttonStyle={buttonStyle} onDone={() => setRecoveryCodes(null)}/>}{account?.mfa_enabled && !recoveryCodes && <div style={{ marginTop: 12 }}><div style={{ color: "#7b9b7b", fontSize: 11 }}>MFA is enabled.</div>{!showDisableMfaConfirm ? <button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(true); }} style={{ ...buttonStyle, marginTop: 10, color: "#c98787" }}>Disable MFA</button> : <div style={{ marginTop: 10, padding: 12, border: "1px solid #2a2222", background: "#151111", borderRadius: 8 }}><div style={{ color: "#777", fontSize: 10, lineHeight: 1.45, marginBottom: 8 }}>Confirm disabling MFA with one current authenticator code.</div><input autoFocus inputMode="numeric" maxLength={6} placeholder="6-digit authenticator code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={fieldStyle}/><div style={{ display: "flex", gap: 8, marginTop: 8 }}><button disabled={accountBusy} onClick={() => void turnOffMfa()} style={{ ...buttonStyle, color: "#c98787" }}>Confirm disable</button><button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(false); }} style={buttonStyle}>Cancel</button></div></div>}</div>}{formStatus("mfa")}</>)}
+
+          {account && <AccountSecurityActions account={account} reauth={reauthIdentity} card={card} buttonStyle={buttonStyle} fieldStyle={fieldStyle}/>}
 
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Current access</div>
             {account?.plan ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{account.plan.label}</div>{planStatus(account.plan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}{accountLoadError && <div style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>Could not refresh account access. Showing the last known state.</div>}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>Account access unavailable.</div>}
