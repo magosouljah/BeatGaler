@@ -82,12 +82,16 @@ function harness({ callbackMs = 1000, limit = 450, retry = { windowMs: 40, delay
   };
 }
 
-// Waits a bounded number of turns, so that a broken guarantee is a failed assertion and not a hung test.
-async function until(condition, message) {
-  for (let i = 0; i < 10_000; i++) {
+// Waits a bounded wall-clock time, so that a broken guarantee is a failed assertion and not a hung test.
+// The bound is time, not a count of turns: some conditions depend on real timers (the MASTER deadline is
+// `callbackMs`), and on a fast machine 10 000 `setImmediate` turns can elapse before a 20 ms timer fires.
+async function until(condition, message, boundMs = 3_000) {
+  const deadline = Date.now() + boundMs;
+  while (Date.now() < deadline) {
     if (condition()) return;
     await turn();
   }
+  if (condition()) return;
   assert.fail(message);
 }
 
