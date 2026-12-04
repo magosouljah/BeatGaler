@@ -1,3 +1,11 @@
+// OBSOLETO (X101, 2026-11-29): este seed espera que POST /auth/register responda 2xx con
+// sesión, pero desde M7.6a el alta es pendiente (202 sin sesión) o 503, así que no puede
+// crear la cohorte stage1. Se conserva solo como referencia del arnés stage1/phase2 y se
+// niega a ejecutarse para no intentar altas contra un servidor real. Opciones A/B en
+// BeatGaler-arq/plan-maestro-20261121/ejecucion/REPORTES/X101.md.
+console.error("seed-stage1-real-accounts: OBSOLETO (X101): el alta es pendiente desde M7.6a; no se ejecuta.");
+process.exit(2);
+
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

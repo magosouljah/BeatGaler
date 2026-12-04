@@ -1,4 +1,5 @@
 import { traceClock } from "./traceClock";
+import { diagEnabled } from "./diagSwitch";
 import { playTrace } from "../playback/playTrace";
 
 export type StartupSurface =
@@ -154,14 +155,9 @@ function scheduleSample(reason: string): void {
   });
 }
 
-function runtimeKind(): string {
-  if (typeof window === "undefined") return "unknown";
-  const tauri = Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
-  return tauri ? "desktop" : "web";
-}
-
 export function installStartupTrace(): void {
   if (installed || typeof window === "undefined" || typeof document === "undefined") return;
+  if (!diagEnabled()) return;
   installed = true;
   window.__BEATGALER_STARTUP_TRACE__ = [];
   window.beatgalerStartupTrace = () => (window.__BEATGALER_STARTUP_TRACE__ ?? []).map(entry => ({ ...entry }));
@@ -172,13 +168,13 @@ export function installStartupTrace(): void {
   let sessionMarker: boolean | null = null;
   try { sessionMarker = window.localStorage.getItem("beatgaler:web-session-present:v1") === "1"; } catch {}
   playTrace("APP_START", {
-    runtime: runtimeKind(), navigation_type: navigation?.type ?? "unknown",
+    runtime: "web", navigation_type: navigation?.type ?? "unknown",
     remembered_session_marker: sessionMarker,
   });
   record({
     kind: "lifecycle",
     reason: "app_entry",
-    detail: `runtime=${runtimeKind()} nav=${navigation?.type ?? "unknown"}`,
+    detail: `runtime=web nav=${navigation?.type ?? "unknown"}`,
   });
 
   if (document.readyState === "loading") {
@@ -207,6 +203,12 @@ export function installStartupTrace(): void {
     attributes: true,
     attributeFilter: ["class", "aria-label", "data-beat-card-id", "data-library-scroll"],
   });
+
+  // El observador solo sirve durante el arranque: se desconecta tras la carga (o a los 30 s como tope).
+  let observing = true;
+  const stopObserving = () => { if (observing) { observing = false; observer.disconnect(); } };
+  window.addEventListener("load", () => { setTimeout(stopObserving, 10_000); }, { once: true });
+  setTimeout(stopObserving, 30_000);
 
   scheduleSample("install");
 }

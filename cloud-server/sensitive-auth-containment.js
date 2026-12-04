@@ -35,18 +35,16 @@ function reauthToken(req) {
 }
 
 function consumeStrongReauth(runtime, req) {
-  try { return runtime?._test?.consumeReauth?.(req, reauthToken(req)) || { ok: false, code: 'REAUTH_REQUIRED' }; }
+  try { return runtime?.api?.session?.consumeReauth?.(req, reauthToken(req)) || { ok: false, code: 'REAUTH_REQUIRED' }; }
   catch { return { ok: false, code: 'REAUTH_REQUIRED' }; }
 }
 
-function installSensitiveAuthContainment(express, runtime, { pool = null } = {}) {
-  const application = express?.application;
-  if (!application || !runtime || application.__beatgalerSensitiveAuthContainmentInstalled) return;
-  application.__beatgalerSensitiveAuthContainmentInstalled = true;
-  const previousPost = application.post;
+function installSensitiveAuthContainment(ctx, runtime, { pool = null } = {}) {
+  if (!ctx?.entries || !runtime || ctx.entries.sensitiveAuthContainment) return;
+  const entry = ctx.entries.sensitiveAuthContainment = {};
 
   function sessionInfo(req) {
-    try { return runtime._test.sessionInfoFromRequest(req); }
+    try { return runtime.api.session.sessionInfoFromRequest(req); }
     catch { return null; }
   }
 
@@ -82,6 +80,8 @@ function installSensitiveAuthContainment(express, runtime, { pool = null } = {})
         code: grant.code || 'REAUTH_REQUIRED',
       });
     }
+    // The core requires this or the current password: what this guard saw may have changed by then.
+    req.beatgalerPasswordReauthenticated = true;
     next();
   }
 
@@ -133,25 +133,32 @@ function installSensitiveAuthContainment(express, runtime, { pool = null } = {})
     next();
   }
 
-  application.post = function sensitiveAuthPost(routePath, ...handlers) {
+  entry.post = function sensitiveAuthPost(routePath, handlers) {
+    const { next } = this;
     const pathName = String(routePath || '');
     if (pathName === '/auth/email/change') {
-      return previousPost.call(this, routePath, blockLegacyEmailChange, ...handlers);
+      return next(routePath, blockLegacyEmailChange, ...handlers);
     }
     if (pathName === '/auth/password/change') {
-      return previousPost.call(this, routePath, protectPasswordChange, ...handlers);
+      return next(routePath, protectPasswordChange, ...handlers);
     }
     if (pathName === '/auth/oauth/start') {
-      return previousPost.call(this, routePath, protectProviderLink, ...handlers);
+      return next(routePath, protectProviderLink, ...handlers);
     }
     if (pathName === '/auth/oauth/disconnect') {
-      return previousPost.call(this, routePath, protectProviderUnlink, ...handlers);
+      return next(routePath, protectProviderUnlink, ...handlers);
     }
-    return previousPost.call(this, routePath, ...handlers);
+    return next(routePath, ...handlers);
   };
 }
 
+function wrapSensitiveAuthContainmentPost(routePath, handlers) {
+  const register = this.ctx?.entries.sensitiveAuthContainment?.post;
+  return register ? register.call(this, routePath, handlers) : this.next(routePath, ...handlers);
+}
+
 module.exports = {
+  wrapSensitiveAuthContainmentPost,
   normalizedEmail,
   passwordMaterial,
   hasVerifiedUniqueEmail,

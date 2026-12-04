@@ -1,5 +1,4 @@
 import { isBeatCloudUpdateBusy } from "../features/cloud/beatCloudUpdateBusy";
-import { platform } from "../platform";
 import { compactTileTags } from "../features/design/shared/beatCardTags";
 import "../features/design/shared/beatCard.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,8 +11,7 @@ import offlineAvailablePng from "../assets/offline/offline-available.png";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useTagColors } from "../lib/tagColors";
-import { getProjectCloudStatus, type ProjectCloudStatus } from "../lib/tauri";
-import { beatCardIncompleteReasons, beatCardPlaybackBlocked, shouldShowIncompleteWarning, sortBeatCardTags } from "../features/components/componentLogic";
+import { beatCardPlaybackBlocked, sortBeatCardTags } from "../features/components/componentLogic";
 import { playTrace } from "../features/playback/playTrace";
 
 import BeatGalerIcon from "./BeatGalerIcon";
@@ -58,17 +56,16 @@ interface Props {
   onRetryUpload: (beat: Beat) => void;
 }
 
-function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onReveal, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, telegramSynced, projectCloudState, canOpenProject, onOpenProject, onUpdateProject, onCloudFiles, offlineAvailable, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, uploadFailed, onRetryUpload, onToggleOffline, onClose }: {
+function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, telegramSynced, canOpenProject, onOpenProject, onUpdateProject, onCloudFiles, offlineAvailable, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, uploadFailed, onRetryUpload, onToggleOffline, onClose }: {
   x: number; y: number;
   onEdit: () => void; onDetail: () => void;
   onAddToQueue: () => void;
-  onDelete: () => void; onReveal: () => void;
+  onDelete: () => void;
   onUpload: () => void;
   onUploadTelegram: () => void;
   onDownloadTelegram: () => void;
   onUploadProjectTelegram: () => void;
   telegramSynced: boolean;
-  projectCloudState: ProjectCloudStatus["state"] | null;
   canOpenProject: boolean;
   onOpenProject: () => void;
   onUpdateProject: () => void;
@@ -112,7 +109,6 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onReveal,
         ...(canUseLocalHelper && uploadFailed && networkOnline ? [["Retry upload", onRetryUpload] as [string, () => void]] : []),
         ...(canUseLocalHelper ? [["Upload to YouTube", onUpload] as [string, () => void]] : []),
         ...(canOpenProject ? [["Open project", onOpenProject] as [string, () => void]] : []),
-        ...(canOpenProject && projectCloudState && projectCloudState !== "LOCAL" ? [["Update project", onUpdateProject] as [string, () => void]] : []),
         ["Download", onCloudFiles],
         ...(canUseOfflinePackage && (offlineAvailable || networkOnline) && !offlineBusy
           ? [[offlineAvailable ? "Remove offline download" : "Make available offline", onToggleOffline] as [string, () => void]]
@@ -180,7 +176,7 @@ function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, canUseLoc
 }
 
 export default function BeatCard({
-  beat, visible = true, interactive = true, playbackInteractive = interactive, cloudUploadErrorDetail, tagFrequency, showIncompleteWarnings, openableProject = false, playing, selected, selectedCount, selectMode,
+  beat, visible = true, interactive = true, playbackInteractive = interactive, cloudUploadErrorDetail, tagFrequency, openableProject = false, playing, selected, selectedCount, selectMode,
   onPlay, onWarm, onDetail, onEdit, onDelete, onAddToQueue, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, onOpenProject, onUpdateProject, onCloudFiles,
   onBulkEdit, onBulkUpload, onBulkDelete, onToggleSelect,
   animDelay = 0, dragEnabled, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, canInspectNativeProject, onToggleOffline, onRetryUpload
@@ -189,9 +185,7 @@ export default function BeatCard({
   const [hovered, setHovered] = useState(false);
   const [imageDragOver, setImageDragOver] = useState(false);
   const [folderUpdateDragOver, setFolderUpdateDragOver] = useState(false);
-  const [warningInfoOpen, setWarningInfoOpen] = useState(false);
   const [uploadErrorOpen, setUploadErrorOpen] = useState(false);
-  const [projectCloud, setProjectCloud] = useState<ProjectCloudStatus | null>(null);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
   // Una tarjeta que se monta con el beat ya «ocupado» (p. ej. importación en segundo plano tras «Save and finish») nace con el overlay de carga.
   const [slotUpdating, setSlotUpdating] = useState(() => isBeatCloudUpdateBusy(beat.id));
@@ -286,37 +280,6 @@ export default function BeatCard({
     onWarm(beat);
   }, [visible, playbackInteractive, hasEnteredViewport, beat.id, beat.telegram_file_id, onWarm]);
 
-  // PROJECT validation is useful only when the card can actually be seen/used.
-  // Avoid one Tauri invoke (and possible ZIP validation) for every offscreen card.
-  useEffect(() => {
-    if (!visible || !interactive || !hasEnteredViewport) return;
-    if (!canInspectNativeProject) {
-      setProjectCloud(null);
-      return;
-    }
-    let cancelled = false;
-    const refresh = () => {
-      if (!(beat.cloud_status === "SYNCED" || beat.cloud_status === "CLOUD_ONLY" || beat.flp_path)) {
-        if (!cancelled) setProjectCloud(null);
-        return;
-      }
-      getProjectCloudStatus(beat)
-        .then(status => { if (!cancelled) setProjectCloud(status); })
-        .catch(() => { if (!cancelled) setProjectCloud(null); });
-    };
-    const onCloudUpdate = (event: Event) => {
-      const detail = (event as CustomEvent<{ beatId?: string }>).detail;
-      if (!detail?.beatId || detail.beatId === beat.id) refresh();
-    };
-    refresh();
-    window.addEventListener("beatgaler:project-cloud-updated", onCloudUpdate);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("beatgaler:project-cloud-updated", onCloudUpdate);
-    };
-  }, [visible, interactive, hasEnteredViewport, beat.id, beat.flp_path, beat.folder_path, beat.cloud_status, canInspectNativeProject]);
-
-  const incompleteReasons = useMemo(() => beatCardIncompleteReasons(projectCloud), [projectCloud]);
   const cloudUploading = beat.cloud_status === "UPLOADING";
   const playbackPreparing = beat.cloud_status === "PLAYBACK_PREPARING";
   const cloudUploadComplete = beat.cloud_status === "UPLOAD_COMPLETE";
@@ -324,12 +287,6 @@ export default function BeatCard({
   const cloudUploadError = beat.cloud_status === "ERROR";
   const playbackBlocked = beatCardPlaybackBlocked(beat, slotUpdating);
   const cloudBusy = cloudUploading || playbackPreparing || slotUpdating;
-  const showIncompleteWarning = shouldShowIncompleteWarning({
-    showIncompleteWarnings,
-    incompleteReasons,
-    cloudUploading,
-    cloudUploadComplete,
-  });
 
   // Ignore the tag order stored in ID3 metadata. Sort a display-only copy by
   // global usage (most used first), then alphabetically for stable ties.
@@ -338,9 +295,8 @@ export default function BeatCard({
     [beat.tags, tagFrequency],
   );
 
-  const web = platform.kind === "web";
   const displayColors = Object.fromEntries(beat.tags.map(tag => [tag, tagColors[tag.trim().toLowerCase()]]));
-  const compact = web ? compactTileTags(beat.tags, displayColors) : null;
+  const compact = compactTileTags(beat.tags, displayColors);
   const sortableTransform = CSS.Transform.toString(transform);
   const liftTransform = isDragging ? "scale(0.985)" : hovered && !selectMode ? "translateY(-2px)" : "translateY(0)";
   const composedTransform = sortableTransform ? `${sortableTransform} ${liftTransform}` : liftTransform;
@@ -378,7 +334,7 @@ export default function BeatCard({
   return (
     <div
       ref={setCardNodeRef}
-      className={web ? "lab-beat-tile lab-beat-tile--v2" : undefined}
+      className="lab-beat-tile lab-beat-tile--v2"
       data-beat-slot-id={beat.id}
       data-beat-card-id={visible ? beat.id : undefined}
       onMouseEnter={() => setHovered(true)}
@@ -390,7 +346,7 @@ export default function BeatCard({
         // This card uses transform, which creates its own stacking context.
         // Raise the whole card while a tooltip is open so neighboring artwork
         // can never paint over the diagnostic/warning panel.
-        zIndex: uploadErrorOpen || warningInfoOpen ? 1000 : undefined,
+        zIndex: uploadErrorOpen ? 1000 : undefined,
         cursor: visible && interactive && selectMode ? "pointer" : "default",
         visibility: visible ? "visible" : "hidden",
         pointerEvents: visible ? "auto" : "none",
@@ -407,9 +363,9 @@ export default function BeatCard({
       {/* Checkbox — only visible in select mode */}
       {selectMode && (
         <div
-          role={web ? "checkbox" : undefined} tabIndex={web ? 0 : undefined}
+          role="checkbox" tabIndex={0}
           aria-label={`Select ${beat.name}`} aria-checked={selected}
-          onKeyDown={web ? e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); e.currentTarget.click(); } } : undefined}
+          onKeyDown={e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); e.currentTarget.click(); } }}
           onClick={e => { e.stopPropagation(); onToggleSelect(beat, e); }}
           style={{
             position: "absolute", top: 6, left: 6, zIndex: 10,
@@ -435,14 +391,14 @@ export default function BeatCard({
         ref={setActivatorNodeRef}
         {...(dragEnabled && interactive ? attributes : {})}
         {...(dragEnabled && interactive ? listeners : {})}
-        role={web ? "button" : undefined}
-        tabIndex={web ? 0 : undefined}
-        aria-label={web ? `${playing ? "Pause" : "Play"} ${beat.name}` : undefined}
-        onKeyDown={web ? e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } } : undefined}
+        role="button"
+        tabIndex={0}
+        aria-label={`${playing ? "Pause" : "Play"} ${beat.name}`}
+        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
         aria-disabled={playbackBlocked || !playbackInteractive}
         style={{
           position: "relative", cursor: playbackBlocked || !playbackInteractive ? "default" : (dragEnabled && interactive ? "grab" : "pointer"),
-          touchAction: web ? "pan-y" : "none",
+          touchAction: "pan-y",
           opacity: selectMode && selected ? 0.7 : 1,
           transition: "opacity 0.15s, box-shadow 0.15s",
           // Slight ring when selected, dashed ring while dragging an image over it
@@ -473,9 +429,8 @@ export default function BeatCard({
           onPlay(beat);
         }}
       >
-        <div style={{ borderRadius: 10, overflow: "hidden", position: "relative", display: "inline-block",
-                      boxShadow: showIncompleteWarning ? "0 0 0 4px rgba(245,158,11,0.28)" : undefined }}>
-          <Artwork beat={beat} size={160} playing={playing} gallery={web} />
+        <div style={{ borderRadius: 10, overflow: "hidden", position: "relative", display: "inline-block" }}>
+          <Artwork beat={beat} size={160} playing={playing} gallery />
           {(cloudBusy || visualUploadComplete || offlineBusy) && (
             <div
               aria-label={offlineBusy ? "Downloading beat for Offline mode" : cloudBusy ? "Updating beat in Galer Cloud" : "Update complete"}
@@ -545,44 +500,6 @@ export default function BeatCard({
             </div>
           )}
         </div>
-        {showIncompleteWarning && !selectMode && !cloudBusy && !visualUploadComplete && (
-          <div
-            onClick={e => e.stopPropagation()}
-            onMouseEnter={() => setWarningInfoOpen(true)}
-            onMouseLeave={() => setWarningInfoOpen(false)}
-            aria-label="Why this beat is highlighted"
-            style={{
-              position: "absolute", top: 7, right: 7, zIndex: 30,
-              width: 21, height: 21, borderRadius: "50%",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              background: "rgba(15,15,15,0.9)", border: "1px solid rgba(245,158,11,0.75)",
-              color: "#f5a623", fontSize: 12, fontWeight: 700,
-              cursor: "help", boxShadow: "0 2px 8px rgba(0,0,0,0.55)",
-            }}
-          >
-            i
-            {warningInfoOpen && (
-              <div style={{
-                position: "absolute", top: 27, right: 0, width: 245, zIndex: 50,
-                padding: "11px 12px", borderRadius: 9,
-                background: "#171717", border: "1px solid #34302a",
-                boxShadow: "0 12px 34px rgba(0,0,0,0.75)",
-                color: "#bbb", fontSize: 11, lineHeight: 1.55,
-                fontWeight: 400, textAlign: "left", pointerEvents: "none",
-              }}>
-                <div style={{ color: "#e8e8e8", fontWeight: 600, marginBottom: 6 }}>Project warning</div>
-                {incompleteReasons.map(reason => (
-                  <div key={reason} style={{ display: "flex", gap: 7, marginTop: 3 }}>
-                    <span style={{ color: "#f5a623" }}>•</span><span>{reason}</span>
-                  </div>
-                ))}
-                <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #292929", color: "#777" }}>
-                  You can turn off these yellow warnings in Settings → Preferences.
-                </div>
-              </div>
-            )}
-          </div>
-        )}
         {imageDragOver && (
           <div style={{
             position: "absolute", inset: 0, borderRadius: 10, background: "rgba(74,222,128,0.18)",
@@ -639,7 +556,7 @@ export default function BeatCard({
         )}
         {beat.has_wav && !selectMode && (
           <div style={{
-            position: "absolute", top: showIncompleteWarning && hovered ? 34 : 6, right: 6, zIndex: 5,
+            position: "absolute", top: 6, right: 6, zIndex: 5,
             background: "rgba(0,0,0,0.72)", border: "1px solid rgba(255,255,255,0.18)",
             borderRadius: 4, padding: "2px 5px",
             fontSize: 9, fontWeight: 600, color: "#e0e0e0", letterSpacing: 0.8,
@@ -666,7 +583,7 @@ export default function BeatCard({
       </div>
 
       {/* Approved DESIGN metadata; all actions still use the real card handlers. */}
-      {web && compact ? <div className="lab-beat-tile__meta">
+      {compact ? <div className="lab-beat-tile__meta">
         <div className="lab-beat-tile__heading">
           <button type="button" className="lab-beat-tile__title bg-beat-detail" title={beat.name} onClick={e => { e.stopPropagation(); if (interactive) onDetail(beat); }}>{beat.name}</button>
           <button type="button" ref={node => { dotsRef.current = node; }} className="lab-beat-tile__more" aria-label={`More options for ${beat.name}`} disabled={!interactive} onClick={openMenu}>···</button>
@@ -696,15 +613,6 @@ export default function BeatCard({
               aria-label={beat.cloud_status === "CLOUD_ONLY" ? "Cloud only" : "Synced to Galer Cloud"}
               style={{ marginLeft: 5, marginRight: 3, flexShrink: 0, fontSize: 11, lineHeight: "18px", color: "#7fa98a", opacity: 0.95 }}
             ></span>
-          )}
-          {projectCloud && projectCloud.state !== "LOCAL" && (
-            <span
-              title={projectCloud.state === "NEEDS_SYNC" ? "Project changed locally · sync needed" : projectCloud.state === "CLOUD_ONLY" ? "Project stored in Galer Cloud" : "Project synced to Galer Cloud"}
-              aria-label={`Project ${projectCloud.state.toLowerCase()}`}
-              style={{ marginRight: 3, flexShrink: 0, fontSize: 10, lineHeight: "18px", opacity: 0.9 }}
-            >
-              {projectCloud.state === "NEEDS_SYNC" ? "↻" : ""}
-            </span>
           )}
           {!selectMode && (
             <div ref={node => { dotsRef.current = node; }} onClick={openMenu}
@@ -775,13 +683,11 @@ export default function BeatCard({
       ) : menu ? (
         <ContextMenu x={menu.x} y={menu.y}
           onEdit={() => onEdit(beat)} onDetail={() => onDetail(beat)} onAddToQueue={() => onAddToQueue(beat)} onDelete={() => onDelete(beat)}
-          onReveal={() => import("../lib/tauri").then(t => t.revealInExplorer(beat.folder_path))}
           onUpload={() => onUpload(beat)}
           onUploadTelegram={() => onUploadTelegram(beat)}
           onDownloadTelegram={() => onDownloadTelegram(beat)}
           onUploadProjectTelegram={() => onUploadProjectTelegram(beat)}
           telegramSynced={beat.cloud_status === "SYNCED" || beat.cloud_status === "CLOUD_ONLY"}
-          projectCloudState={projectCloud?.state ?? null}
           canOpenProject={canInspectNativeProject && openableProject}
           onOpenProject={() => onOpenProject(beat)}
           onUpdateProject={() => onUpdateProject(beat)}

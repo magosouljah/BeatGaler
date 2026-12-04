@@ -15,12 +15,12 @@
 
 const crypto = require('crypto');
 const { requireUserId, partJobId } = require('./contract');
-const { canonicalJson, CatalogAuthorityError } = require('./authority');
+const { canonicalJson } = require('./authority');
 const { CatalogQueryError } = require('./cursor');
-const codec = require('./beat-projection');
+const { createLibraryTx } = require('./library-tx');
+const { nativeBeatDocument, beatRowsFromDoc, insertBeatDoc, replaceBeatMetadata, refreshBeatTagFacets } = require('./beat-projection');
 const rules = require('./metadata-rules');
 const { STATEMENT_TIMEOUT_MS } = require('./queries');
-const facets = require('./facets');
 const { nameKey, assertNameFree } = require('./name-uniqueness');
 
 const RESERVATION_TTL_MS = 15 * 60_000;
@@ -41,12 +41,6 @@ const SHA_RE = /^[0-9a-f]{64}$/;
 const inputInvalid = (reason, extra = {}) => new CatalogQueryError('INPUT_INVALID', 400, `input is invalid (${reason})`, { ...extra, reason });
 const notFound = (what) => new CatalogQueryError('NOT_FOUND', 404, `${what} is not accessible`, {});
 const sha256Hex = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-const sqlError = (error) => {
-  if (error instanceof CatalogAuthorityError) return error;
-  if (error?.code === '57014') return new CatalogQueryError('CATALOG_QUERY_TIMEOUT', 503, 'catalog statement timed out', { sqlstate: '57014' });
-  if (['BGL01', 'BGN04', 'BGA05', 'BGC02'].includes(error?.code)) return new CatalogQueryError('CATALOG_NATIVE_RULE', 409, 'database native rule rejected the mutation', { sqlstate: error.code, detail: error.detail || null });
-  return new CatalogQueryError('CATALOG_UNAVAILABLE', 503, 'catalog is unavailable (SQL_ERROR)', { reason: 'SQL_ERROR', sqlstate: error?.code || null, sql_message: error?.code ? String(error.message).slice(0, 200) : null });
-};
 
 // random_id de Telegram: entero firmado de 64 bits, uniforme, como string decimal (C7.3). Se persiste antes del efecto.
 function randomInt64String(bytes = crypto.randomBytes) {
@@ -106,44 +100,12 @@ function validateIntent(input) {
   return intent;
 }
 
-// Documento canónico v2 de un beat nativo nuevo (NATIVO §7: generado por el servidor; codec T04 lo valida igual).
-function nativeBeatDocument(beatId, metadata) {
-  const doc = { id: beatId, name: metadata.name, bpm: metadata.bpm ?? '', key: metadata.key ?? '', tags: metadata.tags ?? [], rating: metadata.rating ?? 0, color: metadata.color ?? '', color2: metadata.color2 ?? '' };
-  if (metadata.crop !== undefined) doc.image_crop = metadata.crop;
-  return doc;
-}
-
 function createCatalogOperations({ pool = null, authority = null, resolveAccess = null, now = () => new Date(), randomUUID = () => crypto.randomUUID(), randomBytes = crypto.randomBytes } = {}) {
   if (!authority || typeof authority.requireLibraryForMutation !== 'function') throw new Error('createCatalogOperations requires the catalog authority');
   if (typeof resolveAccess !== 'function') throw new Error('createCatalogOperations requires resolveAccess(userId) → { maxBeats: number|null }');
 
-  async function mutationTx(userId, { era, epoch }, fn) {
-    const uid = requireUserId(userId);
-    await authority.availability();
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      try {
-        await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`);
-        const q = await client.query('SELECT 1 FROM control_plane_flush_quarantine WHERE user_id = $1 AND resolved_at IS NULL LIMIT 1', [uid]);
-        if (q.rows.length) throw new CatalogAuthorityError('VAULT_QUARANTINED', 409, 'vault is quarantined by the control-plane flush', {});
-        const ctx = await authority.requireLibraryForMutation(client, { userId: uid, era, epoch });
-        if (ctx.migration_state !== 'IDLE') throw new CatalogQueryError('LIBRARY_FROZEN', 409, 'library is not accepting mutations', { migration_state: ctx.migration_state });
-        const out = await fn(client, ctx, uid);
-        await client.query('COMMIT');
-        return out;
-      } catch (error) { if (error && error.commit === true) await client.query('COMMIT').catch(() => {}); else await client.query('ROLLBACK').catch(() => {}); throw error; }
-    } catch (error) { throw sqlError(error); } finally { client.release(); }
-  }
-  async function readTx(userId, fn) {
-    const uid = requireUserId(userId);
-    await authority.availability();
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      try { await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`); return await fn(client, uid); } finally { await client.query('COMMIT').catch(() => {}); }
-    } catch (error) { throw sqlError(error); } finally { client.release(); }
-  }
+  const libraryTx = createLibraryTx({ pool, authority, variant: 'operations' });
+  const { translateError: sqlError } = libraryTx;
 
   const OP_SQL = `SELECT o.operation_id, o.kind, o.status, o.beat_id, o.expected_version::text AS expected_version, o.generation_id, o.authority_era::text AS authority_era, o.authority_epoch::text AS authority_epoch,
     o.idempotency_key, o.request_hash, o.intent_json, o.result_json, o.chat_id, o.sender_id, o.reservation_id, o.declared_bytes::text AS declared_bytes, o.last_error, o.created_at, o.updated_at, o.completed_at
@@ -195,7 +157,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   async function createOperation({ userId, era, epoch, idempotencyKey, intent } = {}) {
     const v = validateIntent(intent);
     const hash = sha256Hex(canonicalJson({ kind: v.kind, parts: v.parts, metadata: v.metadata, beatId: v.beatId, expectedVersion: v.expectedVersion }));
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
       const replay = await idempotent(client, uid, idempotencyKey, hash);
       if (replay) return opDto(client, uid, replay, { replay: true, created: false });
       const gen = ctx.generation_id;
@@ -249,7 +211,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   // Marca de despacho (gateway T11): evidencia de que se intentó el envío; sin ella un cancel es CANCELED limpio.
   async function markDispatched({ userId, era, epoch, operationId, partKey } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId) || typeof partKey !== 'string') throw inputInvalid('OPERATION_OR_PART');
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       if (!['PREPARED', 'TRANSFERRING', 'VERIFYING'].includes(o.status)) throw new CatalogQueryError('OPERATION_TRANSITION_INVALID', 409, `operation is ${o.status}`, { status: o.status });
@@ -265,7 +227,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   async function assignSender({ userId, era, epoch, operationId, partKey, senderId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId) || typeof partKey !== 'string') throw inputInvalid('OPERATION_OR_PART');
     if (typeof senderId !== 'string' || !/^[A-Za-z0-9_:-]{1,128}$/.test(senderId)) throw inputInvalid('SENDER_ID');
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       if (!['PREPARED', 'TRANSFERRING', 'VERIFYING'].includes(o.status)) throw new CatalogQueryError('OPERATION_TRANSITION_INVALID', 409, `operation is ${o.status}`, { status: o.status });
@@ -293,7 +255,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
     if (bytesSha256 !== null && !SHA_RE.test(bytesSha256)) throw inputInvalid('RECEIPT_BYTES_SHA256');
     const canonical = canonicalJson({ messageId, documentId, size, senderId: receipt.senderId == null ? null : String(receipt.senderId), chatId: receipt.chatId == null ? null : String(receipt.chatId), bytesSha256 });
     const hash = sha256Hex(canonical);
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid, enqueue }) => {
       // Fencing atómico (T10): un worker con lease perdido/reasignado no persiste recibos; la fila del job queda bloqueada hasta el COMMIT.
       if (lease) {
         const j = (await client.query('SELECT state, lease_owner, lease_generation::text AS g FROM catalog_jobs WHERE job_id = $1 FOR UPDATE', [lease.jobId])).rows[0];
@@ -318,7 +280,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         WHERE user_id = $1 AND operation_id = $2 AND part_key = $3`, [uid, operationId, partKey, canonical, hash, messageId, documentId]);
       if (o.status !== 'VERIFYING') await client.query("UPDATE catalog_transfer_operations SET status = 'VERIFYING' WHERE user_id = $1 AND operation_id = $2", [uid, operationId]);
       // T10: el worker verifica con el proveedor fuera de SQL; el job nace en la misma transacción que el recibo.
-      await client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_id) DO NOTHING`, [partJobId('verify', operationId, partKey), uid, 'TRANSFER_VERIFY', operationId, canonicalJson({ partKey })]);
+      await enqueue({ jobId: partJobId('verify', operationId, partKey), kind: 'TRANSFER_VERIFY', operationId, payload: { partKey } });
       return opDto(client, uid, operationId, { replay: false, partKey });
     });
   }
@@ -360,7 +322,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   // ---------- POST /operations/:id/commit (idempotente; 202 | 200 | 409) ----------
   async function commitOperation({ userId, era, epoch, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue, publish }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       if (o.status === 'COMMITTED') return { status: 200, operation: await opDto(client, uid, operationId, { replay: true }) };
@@ -368,7 +330,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
       const parts = (await client.query(PARTS_SQL, [uid, operationId])).rows;
       if (parts.some((p) => p.dispatch_state !== 'VERIFIED')) {
         // T10: el commit solicitado se completa por el worker cuando todas las partes estén verificadas (202 ahora).
-        await client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_id) DO NOTHING`, [`job-commit-${operationId}`, uid, 'TRANSFER_COMMIT', operationId, canonicalJson({ reason: 'CLIENT_COMMIT' })]);
+        await enqueue({ jobId: `job-commit-${operationId}`, kind: 'TRANSFER_COMMIT', operationId, payload: { reason: 'CLIENT_COMMIT' } });
         return { status: 202, operation: await opDto(client, uid, operationId, { pending: parts.filter((p) => p.dispatch_state !== 'VERIFIED').map((p) => p.part_key) }) };
       }
       if (o.status !== 'READY') await client.query("UPDATE catalog_transfer_operations SET status = 'READY' WHERE user_id = $1 AND operation_id = $2", [uid, operationId]);
@@ -390,14 +352,10 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
       if (o.kind === 'IMPORT') {
         await assertNameFree(client, uid, gen, intent.metadata.name); // carrera entre importaciones simultáneas: la segunda en confirmar recibe NAME_TAKEN
         const doc = nativeBeatDocument(o.beat_id, intent.metadata);
-        const p = codec.projectBeat(doc); const json = JSON.stringify(doc);
+        const rows = beatRowsFromDoc(doc);
         const rank = (await client.query("SELECT coalesce(min(manual_rank), 1000)::text AS r FROM catalog_beats WHERE user_id = $1 AND generation_id = $2 AND state = 'ACTIVE'", [uid, gen])).rows[0].r;
         const newRank = (BigInt(rank) - 1000n).toString(); // alta prepend (C6): rango menor que el mínimo, sin renumerar
-        await client.query(`INSERT INTO catalog_beats(user_id, generation_id, beat_id, state, name, bpm_text, key_text, rating, color, color2, bpm_sort_class, bpm_sort, sort_order, manual_rank, has_artwork,
-            legacy_json, legacy_sha256, legacy_export_bytes, name_display, name_search, key_display, key_search, bpm_display, rating_display, search_text)
-          VALUES ($1,$2,$3,'ACTIVE',$4,$5,$6,$7,$8,$9,$10,$11,NULL,$12::numeric,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
-        [uid, gen, o.beat_id, p.name, p.bpmText, p.keyText, p.rating, p.color, p.color2, p.bpmSortClass, p.bpmSort, newRank, parts.some((x) => x.slot_key === 'ARTWORK'), json, sha256Hex(json), Buffer.byteLength(json, 'utf8'), p.nameDisplay, p.nameSearch, p.keyDisplay, p.keySearch, p.bpmDisplay, p.ratingDisplay, p.searchText]);
-        for (const t of p.tags) await client.query('INSERT INTO catalog_beat_tags(user_id, generation_id, beat_id, position, label, norm_key, search_key) VALUES ($1,$2,$3,$4,$5,$6,$7)', [uid, gen, o.beat_id, t.position, t.label, t.normKey, t.searchKey]);
+        await insertBeatDoc(client, [uid, gen, o.beat_id], rows, { manualRank: newRank, hasArtwork: parts.some((x) => x.slot_key === 'ARTWORK') });
         beatVersion = '1';
       } else {
         const b = (await client.query('SELECT state, version::text AS version FROM catalog_beats WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3 FOR UPDATE', [uid, gen, o.beat_id])).rows[0];
@@ -410,16 +368,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         if (intent.metadata) {
           if (typeof intent.metadata.name === 'string') await assertNameFree(client, uid, gen, intent.metadata.name, o.beat_id);
           const before = JSON.parse((await client.query('SELECT legacy_json FROM catalog_beats WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3', [uid, gen, o.beat_id])).rows[0].legacy_json);
-          const after = { ...before };
-          for (const [k, val] of Object.entries(intent.metadata)) after[k === 'crop' ? 'image_crop' : k] = val;
-          const pj = codec.projectBeat(after); const json = JSON.stringify(after);
-          await client.query(`UPDATE catalog_beats SET name = $4, bpm_text = $5, key_text = $6, rating = $7, color = $8, color2 = $9, bpm_sort_class = $10, bpm_sort = $11, legacy_json = $12, legacy_sha256 = $13, legacy_export_bytes = $14,
-              name_display = $15, name_search = $16, key_display = $17, key_search = $18, bpm_display = $19, rating_display = $20, search_text = $21 WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3`,
-          [uid, gen, o.beat_id, pj.name, pj.bpmText, pj.keyText, pj.rating, pj.color, pj.color2, pj.bpmSortClass, pj.bpmSort, json, sha256Hex(json), Buffer.byteLength(json, 'utf8'), pj.nameDisplay, pj.nameSearch, pj.keyDisplay, pj.keySearch, pj.bpmDisplay, pj.ratingDisplay, pj.searchText]);
-          facetsBefore = await facets.snapshotGroups(client, uid, gen, [o.beat_id]);
-          await client.query('DELETE FROM catalog_beat_tag_groups WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3', [uid, gen, o.beat_id]);
-          await client.query('DELETE FROM catalog_beat_tags WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3', [uid, gen, o.beat_id]);
-          for (const t of pj.tags) await client.query('INSERT INTO catalog_beat_tags(user_id, generation_id, beat_id, position, label, norm_key, search_key) VALUES ($1,$2,$3,$4,$5,$6,$7)', [uid, gen, o.beat_id, t.position, t.label, t.normKey, t.searchKey]);
+          facetsBefore = await replaceBeatMetadata(client, uid, gen, o.beat_id, before, intent.metadata);
           tagsChanged = true;
         }
         beatVersion = (await client.query('UPDATE catalog_beats SET version = version + 1, updated_at = now(), has_artwork = has_artwork OR $4 WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3 RETURNING version::text AS v', [uid, gen, o.beat_id, parts.some((x) => x.slot_key === 'ARTWORK')])).rows[0].v;
@@ -456,19 +405,18 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         installed.push({ slotKey, fileId, retired: prev && prev.file_id !== fileId ? prev.file_id : null });
       }
       // Contadores, reserva consumida una vez, revisión, evento y resultado en la misma transacción.
-      const revision = (await client.query(`UPDATE catalog_libraries SET revision = revision + 1, active_count = active_count + $2, pending_count = pending_count - $3, updated_at = now() WHERE user_id = $1 RETURNING revision::text AS revision`,
-        [uid, o.kind === 'IMPORT' ? 1 : 0, o.kind === 'IMPORT' ? 1 : 0])).rows[0].revision;
+      const { revision } = await publish({ counters: o.kind === 'IMPORT' ? { active: 1, pending: -1 } : { active: 0, pending: 0 } });
       if (o.kind === 'IMPORT') await client.query("UPDATE catalog_reservations SET state = 'CONSUMED', resolved_at = now() WHERE user_id = $1 AND operation_id = $2", [uid, operationId]);
-      const seq = (await client.query('SELECT coalesce(max(event_seq), 0) + 1 AS seq FROM catalog_events WHERE user_id = $1', [uid])).rows[0].seq;
-      await client.query('INSERT INTO catalog_events(user_id, event_seq, generation_id, revision, kind, beat_id, version, operation_id, payload_json) VALUES ($1,$2,$3,$4::bigint,$5,$6,$7::bigint,$8,$9)',
-        [uid, seq, gen, revision, 'BEAT_PATCHED', o.beat_id, beatVersion, operationId, canonicalJson({ kind: o.kind, slots: installed.map((i) => i.slotKey) })]);
+      const { eventSeqs: [eventSeq] } = await publish({ events: [{
+        kind: 'BEAT_PATCHED', beatId: o.beat_id, version: beatVersion, operationId,
+        payload: { kind: o.kind, slots: installed.map((i) => i.slotKey) },
+      }] });
       if (o.kind === 'IMPORT' || (o.kind === 'REPLACE' && tagsChanged)) {
         // Grupos del beat (IMPORT: nuevo; REPLACE: reescritos) y facetas por delta en la misma transacción, bajo el lock de
         // biblioteca tomado por requireLibraryForMutation (ver facets.js). Sin recuento completo del grupo.
-        await facets.insertGroups(client, uid, gen, [o.beat_id]);
-        await facets.applyFacetDelta(client, uid, gen, facetsBefore, await facets.snapshotGroups(client, uid, gen, [o.beat_id]), revision);
+        await refreshBeatTagFacets(client, uid, gen, [o.beat_id], facetsBefore, revision);
       }
-      const result = { beatId: o.beat_id, version: beatVersion, revision, installed, eventSeq: String(seq) };
+      const result = { beatId: o.beat_id, version: beatVersion, revision, installed, eventSeq };
       await client.query("UPDATE catalog_transfer_operations SET status = 'COMMITTED', result_json = $3, completed_at = now() WHERE user_id = $1 AND operation_id = $2", [uid, operationId, canonicalJson(result)]);
       return { status: 200, operation: await opDto(client, uid, operationId, { replay: false }) };
     });
@@ -477,7 +425,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   // ---------- POST /operations/:id/cancel ----------
   async function cancelOperation({ userId, era, epoch, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid, enqueue }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       if (o.status === 'COMMITTED') throw new CatalogQueryError('OPERATION_TRANSITION_INVALID', 409, 'a committed operation cannot be cancelled', { status: o.status });
@@ -488,7 +436,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         await client.query("UPDATE catalog_transfer_operations SET status = 'RECONCILE', last_error = 'CANCEL_AFTER_DISPATCH' WHERE user_id = $1 AND operation_id = $2", [uid, operationId]);
         // T10: reconciliación por parte con envío incierto (nunca reenvío automático).
         const uncertain = (await client.query("SELECT part_key FROM catalog_operation_parts WHERE user_id = $1 AND operation_id = $2 AND dispatch_state IN ('DISPATCHED', 'RECEIPT')", [uid, operationId])).rows;
-        for (const p of uncertain) await client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_id) DO NOTHING`, [partJobId('reconcile', operationId, p.part_key), uid, 'TRANSFER_RECONCILE', operationId, canonicalJson({ partKey: p.part_key })]);
+        for (const p of uncertain) await enqueue({ jobId: partJobId('reconcile', operationId, p.part_key), kind: 'TRANSFER_RECONCILE', operationId, payload: { partKey: p.part_key } });
         return opDto(client, uid, operationId, { changed: true });
       }
       if (sent > 0 && o.status === 'RECONCILE') return opDto(client, uid, operationId, { changed: false });
@@ -503,7 +451,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   // ---------- reservas: renovar (15 min, máximo 24 h) y readmitir tras vencimiento (re-comprueba cuota) ----------
   async function renewReservation({ userId, era, epoch, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid }) => {
       const res = (await client.query('SELECT reservation_id, state, expires_at <= now() AS expired, max_until <= now() AS capped FROM catalog_reservations WHERE user_id = $1 AND operation_id = $2 FOR UPDATE', [uid, operationId])).rows[0];
       if (!res) throw notFound('reservation');
       if (res.state !== 'HELD') throw new CatalogQueryError('RESERVATION_INVALID', 409, `reservation is ${res.state}`, { state: res.state });
@@ -515,7 +463,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   }
   async function readmitReservation({ userId, era, epoch, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o || o.kind !== 'IMPORT') throw notFound('operation');
       const res = (await client.query('SELECT reservation_id, state, expires_at <= now() AS expired FROM catalog_reservations WHERE user_id = $1 AND operation_id = $2 FOR UPDATE', [uid, operationId])).rows[0];
@@ -537,7 +485,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   }
   // Vencimiento de reservas (paso de mantenimiento invocable; T10 lo programa): libera plazas vencidas sin tocar bytes ni operaciones.
   async function expireReservations({ userId, era, epoch, limit = 50 } = {}) {
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid }) => {
       const r = await client.query(`UPDATE catalog_reservations SET state = 'EXPIRED', resolved_at = now() WHERE (user_id, reservation_id) IN (
           SELECT user_id, reservation_id FROM catalog_reservations WHERE user_id = $1 AND state = 'HELD' AND expires_at <= now() ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING reservation_id`, [uid, limit]);
       if (r.rows.length) await client.query('UPDATE catalog_libraries SET pending_count = pending_count - $2, updated_at = now() WHERE user_id = $1', [uid, r.rows.length]);
@@ -546,7 +494,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   }
   async function getOperation({ userId, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return readTx(userId, (client, uid) => opDto(client, uid, operationId));
+    return libraryTx.read(userId, ({ client, uid }) => opDto(client, uid, operationId));
   }
 
   // ---------- Jobs C8 (primitivas; el bucle es T10) ----------
@@ -554,7 +502,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
     const uid = requireUserId(userId);
     if (!['TRANSFER_VERIFY', 'TRANSFER_COMMIT', 'TRANSFER_RECONCILE', 'QUERY_SET_BUILD', 'OPERATION_STEP', 'PURGE'].includes(kind)) throw inputInvalid('JOB_KIND');
     try {
-      await pool.query('INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1,$2,$3,$4,$5)', [jobId, uid, kind, operationId, canonicalJson(payload)]);
+      await libraryTx.enqueueAutocommit(uid, { jobId, kind, operationId, payload, onConflict: 'fail' });
       return { jobId };
     } catch (error) { throw sqlError(error); }
   }
@@ -611,13 +559,17 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
     try {
       client = await pool.connect();
       await client.query('BEGIN');
-      const j = (await client.query('SELECT attempts FROM catalog_jobs WHERE job_id = $1 AND state = \'LEASED\' AND lease_owner = $2 AND lease_generation = $3::bigint FOR UPDATE', [jobId, lease.owner, lease.generation])).rows[0];
+      const j = (await client.query('SELECT attempts, user_id, kind, operation_id FROM catalog_jobs WHERE job_id = $1 AND state = \'LEASED\' AND lease_owner = $2 AND lease_generation = $3::bigint FOR UPDATE', [jobId, lease.owner, lease.generation])).rows[0];
       if (!j) throw new CatalogQueryError('LEASE_FENCED', 409, 'stale worker: failure ignored', { job_id: jobId });
       const blocked = !transient || j.attempts >= JOB_TRANSIENT_FAILURES_TO_BLOCK;
       const delay = backoffMs(j.attempts, retryAfterMs);
       const r = await client.query(`UPDATE catalog_jobs SET state = $2, lease_owner = NULL, lease_until = NULL, last_error = $3, next_attempt_at = now() + make_interval(secs => $4) WHERE job_id = $1 AND state = 'LEASED' AND lease_owner = $5 AND lease_generation = $6::bigint RETURNING state, next_attempt_at`,
         [jobId, blocked ? 'BLOCKED' : 'QUEUED', String(error ?? '').slice(0, 1000), delay / 1000, lease.owner, lease.generation]);
       if (!r.rows.length) throw new CatalogQueryError('LEASE_FENCED', 409, 'stale worker: failure ignored', { job_id: jobId });
+      if (blocked && j.kind === 'OPERATION_STEP' && j.operation_id) {
+        await client.query(`UPDATE catalog_operations SET status = 'BLOCKED'
+          WHERE user_id = $1 AND operation_id = $2 AND status IN ('QUEUED', 'RUNNING')`, [j.user_id, j.operation_id]);
+      }
       await client.query('COMMIT');
       return { jobId, state: r.rows[0].state, nextAttemptAt: r.rows[0].next_attempt_at, delayMs: delay };
     } catch (error) { if (client) await client.query('ROLLBACK').catch(() => {}); throw sqlError(error); } finally { client?.release(); }
@@ -630,8 +582,6 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   });
 }
 
-let configured = null;
-function configureCatalogOperations(options = null) { configured = options && options.pool && options.authority && options.resolveAccess ? createCatalogOperations(options) : null; return configured; }
-function currentCatalogOperations() { return configured; }
+function buildCatalogOperations(options = null) { return options && options.pool && options.authority && options.resolveAccess ? createCatalogOperations(options) : null; }
 
-module.exports = { RESERVATION_TTL_MS, RESERVATION_MAX_MS, JOB_LEASE_MS, JOB_CLAIM_MAX, JOB_BACKOFF_MAX_MS, JOB_TRANSIENT_FAILURES_TO_BLOCK, PARTS_MAX, randomInt64String, int64, validateIntent, validateParts, nativeBeatDocument, createCatalogOperations, configureCatalogOperations, currentCatalogOperations };
+module.exports = { RESERVATION_TTL_MS, RESERVATION_MAX_MS, JOB_LEASE_MS, JOB_CLAIM_MAX, JOB_BACKOFF_MAX_MS, JOB_TRANSIENT_FAILURES_TO_BLOCK, PARTS_MAX, randomInt64String, int64, validateIntent, validateParts, nativeBeatDocument, createCatalogOperations, buildCatalogOperations };

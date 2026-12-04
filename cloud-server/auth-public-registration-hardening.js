@@ -1,9 +1,15 @@
 'use strict';
 
+const { isStorableIdentity } = require('./postgres-storable');
+const { enterSignIn, BUSY } = require('./save-slots');
+
+const { requiredEnv } = require('./runtime-env');
+const { normalizeEmail, validEmailAfterNormalization: validEmail, ACCOUNTS_FILE_NAME } = require('./auth-helpers');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { hasUsablePasswordShared } = require('./sensitive-auth-containment');
+const { renewRequestInstallation } = require('./session-authority');
 
 const FETCH_PATCH = Symbol.for('beatgaler.authPublicRegistration.fetchPatch');
 const FS_PATCH = Symbol.for('beatgaler.authPublicRegistration.fsPatch');
@@ -11,20 +17,11 @@ const TRACE_PATCH = Symbol.for('beatgaler.authPublicRegistration.tracePatch');
 const ACCOUNT_HANDLER_PATCH = Symbol.for('beatgaler.authPublicRegistration.accountHandlerPatch');
 const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 
-function normalizeEmail(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function validEmail(value) {
-  const email = normalizeEmail(value);
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
-}
-
 function normalizeUsername(value) {
   return String(value || '').trim().replace(/^@+/, '').toLowerCase();
 }
 
-function publicRegistrationOpen(env = process.env) {
+function publicRegistrationOpen(env = requiredEnv()) {
   return String(env.BEATGALER_PUBLIC_REGISTRATION || '') === '1';
 }
 
@@ -54,6 +51,14 @@ function temporaryUsername(value, userId, used) {
 }
 
 function preserveUsersByStableId(nextUsers, previousUsers, deletedUserIds = new Set()) {
+  return preserveUsers(nextUsers, previousUsers, deletedUserIds, cloneUser);
+}
+
+// M7.4e: cuando nextUsers forma parte de un árbol JSON canónico, propio y sin alias, su clon JSON
+// sería un objeto igual e independiente; se usa el propio objeto.
+const ownedUser = user => user;
+
+function preserveUsers(nextUsers, previousUsers, deletedUserIds, cloneNextUser) {
   const deleted = deletedUserIds instanceof Set ? deletedUserIds : new Set(deletedUserIds || []);
   const output = [];
   const byId = new Set();
@@ -62,7 +67,7 @@ function preserveUsersByStableId(nextUsers, previousUsers, deletedUserIds = new 
   for (const raw of Array.isArray(nextUsers) ? nextUsers : []) {
     const id = String(raw?.id || '').trim();
     if (!id || deleted.has(id) || byId.has(id)) continue;
-    const user = cloneUser(raw);
+    const user = cloneNextUser(raw);
     const nameKey = normalizeUsername(user?.username);
     if (nameKey && usedNames.has(nameKey)) {
       user.username = temporaryUsername(user.username, id, usedNames);
@@ -74,7 +79,13 @@ function preserveUsersByStableId(nextUsers, previousUsers, deletedUserIds = new 
     output.push(user);
   }
 
-  for (const raw of Array.isArray(previousUsers) ? previousUsers : []) {
+  // M7.4f: `previousUsers` puede ser un selector que recibe `keep(clave de id)` y devuelve copias, en
+  // orden, de al menos los previos que `keep` acepta. El bucle vuelve a aplicar las mismas reglas, así
+  // que el resultado es el de recorrer la lista completa.
+  const previous = typeof previousUsers === 'function'
+    ? previousUsers(key => { const id = key.trim(); return Boolean(id) && !deleted.has(id) && !byId.has(id); })
+    : previousUsers;
+  for (const raw of Array.isArray(previous) ? previous : []) {
     const id = String(raw?.id || '').trim();
     if (!id || deleted.has(id) || byId.has(id)) continue;
     const user = cloneUser(raw);
@@ -143,10 +154,11 @@ function oauthAuthorityError(error) {
     ['X_HANDLE_NOT_RECLAIMABLE', 'This username belongs to another BeatGaler account.'],
     ['X_HANDLE_ATOMIC_CLAIM_REQUIRED', 'This X handle is being reconciled. Please try again later.'],
     ['X_HANDLE_INVALID', 'X returned an invalid username.'],
+    ['OAUTH_LINK_SESSION_INVALID', 'The session that started this request is no longer valid. Sign in and try again.'],
     ['X_USERNAME_SPACE_EXHAUSTED', 'A temporary BeatGaler username could not be allocated.'],
   ]);
   const conflictCodes = new Set(['GOOGLE_EMAIL_CONFLICT', 'PROVIDER_ALREADY_CONNECTED', 'X_HANDLE_CASEFOLD_COLLISION', 'X_HANDLE_NOT_RECLAIMABLE', 'X_HANDLE_ATOMIC_CLAIM_REQUIRED']);
-  const deniedCodes = new Set(['PUBLIC_REGISTRATION_CLOSED', 'GOOGLE_EMAIL_NOT_VERIFIED', 'X_HANDLE_INVALID']);
+  const deniedCodes = new Set(['PUBLIC_REGISTRATION_CLOSED', 'GOOGLE_EMAIL_NOT_VERIFIED', 'X_HANDLE_INVALID', 'OAUTH_LINK_SESSION_INVALID']);
   return {
     code,
     message: messages.get(code) || 'Authentication service is temporarily unavailable. Please try again.',
@@ -158,16 +170,17 @@ function authErrorLooksInternal(value) {
   return /(storage account|not configured|postgres|telegram|master|secret|access[_ -]?token|refresh[_ -]?token|econn|enotfound|stack|aws|ses|database|sqlstate)/i.test(String(value || ''));
 }
 
-function installAuthPublicRegistrationHardening(express, {
-  env = process.env,
-  getAccountLifecycle = () => express?.application?.__beatgalerAccountLifecycleRuntime || null,
+function installAuthPublicRegistrationHardening(ctx, {
+  env = requiredEnv(),
+  // Installed before the lifecycle: resolved lazily from the context on each use.
+  getAccountLifecycle = () => ctx?.entries?.accountLifecycle?.runtime || null,
   getProviderIdentityAuthority = () => null,
+  sessions = null,
   getAuthPool = () => null,
   now = () => Date.now(),
 } = {}) {
-  const application = express?.application;
-  if (!application || application.__beatgalerAuthPublicRegistrationHardeningInstalled) return;
-  application.__beatgalerAuthPublicRegistrationHardeningInstalled = true;
+  if (!ctx?.entries || ctx.entries.authPublicRegistrationHardening) return;
+  const entry = ctx.entries.authPublicRegistrationHardening = {};
 
   const oauthContext = new AsyncLocalStorage();
   const oauthFlows = new Map();
@@ -177,17 +190,35 @@ function installAuthPublicRegistrationHardening(express, {
   }
 
   function accountsSnapshot() {
-    try { return lifecycle()?._test?.accountsSnapshot?.() || { users: [], sessions: {} }; }
+    try { return lifecycle()?.api?.state?.accountsSnapshot?.() || { users: [], sessions: {} }; }
     catch { return { users: [], sessions: {} }; }
   }
 
+  // M7.4f: previos para el filtro de escritura; copia solo los que `keep` acepta en vez del índice entero.
+  function previousUsersWhere(keep) {
+    let state = null;
+    try { state = lifecycle()?.api?.state || null; } catch {}
+    if (typeof state?.accountsUsersWhere !== 'function') return accountsSnapshot().users;
+    // Como antes: un fallo al leer el índice da `[]` (el `catch` de accountsSnapshot), pero un fallo de
+    // las reglas de conservación (`keep`, p. ej. la lápida) se propaga y el filtro falla cerrado
+    // (AUTH_REGISTRATION_FILTER_FAILED), igual que cuando el bucle recorría la copia completa.
+    let ruleFailure = null;
+    const guardedKeep = key => {
+      try { return keep(key); } catch (error) { ruleFailure ||= { error }; throw error; }
+    };
+    let users;
+    try { users = state.accountsUsersWhere(guardedKeep); } catch { users = []; }
+    if (ruleFailure) throw ruleFailure.error;
+    return users;
+  }
+
   function deletedUserIds() {
-    try { return lifecycle()?._test?.deletedUserIds || new Set(); }
+    try { return lifecycle()?.api?.state?.deletedUserIds || new Set(); }
     catch { return new Set(); }
   }
 
   function sessionInfo(req) {
-    try { return lifecycle()?._test?.sessionInfoFromRequest?.(req) || null; }
+    try { return lifecycle()?.api?.session?.sessionInfoFromRequest?.(req) || null; }
     catch { return null; }
   }
 
@@ -208,7 +239,7 @@ function installAuthPublicRegistrationHardening(express, {
     if (!pool) return next();
     // A process with an old local snapshot must not authenticate the previous
     // email after another process committed a staged email change.
-    void pool.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1', [email]).then(result => {
+    return pool.query('SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1', [email]).then(result => {
       const local = accountsSnapshot().users.find(user => normalizeEmail(user?.email) === email);
       if (!local || String(local.id) !== String(result.rows[0]?.id || '')) {
         return res.status(401).json({ error: 'Invalid email or password.' });
@@ -219,18 +250,20 @@ function installAuthPublicRegistrationHardening(express, {
 
   function disconnectProvider(req, res, next) {
     const info = sessionInfo(req);
-    if (!info) return next();
+    if (!info) return res.status(401).json({ error: 'Session expired. Sign in again.' });
     const authority = getProviderIdentityAuthority?.();
     if (!authority?.prepareDisconnect) {
       if (String(env.NODE_ENV || '') !== 'production') return next();
       return res.status(503).json({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_SERVICE_UNAVAILABLE' });
     }
-    void hasUsablePasswordShared(lifecycle(), info, getAuthPool?.()).then(usablePassword => authority.prepareDisconnect({
+    return hasUsablePasswordShared(lifecycle(), info, getAuthPool?.()).then(usablePassword => authority.prepareDisconnect({
       provider: req?.body?.provider,
       userId: info.userId,
+      sessionHash: info.sessionHash,
       usablePassword,
     })).then(() => next()).catch(error => {
       const code = String(error?.code || 'OAUTH_IDENTITY_AUTHORITY_UNAVAILABLE');
+      if (code === 'OAUTH_LINK_SESSION_INVALID') return res.status(401).json({ error: 'Session expired. Sign in again.' });
       const status = code === 'LAST_SIGNIN_METHOD_REQUIRED' ? 409 : code === 'OAUTH_PROVIDER_UNSUPPORTED' ? 400 : 503;
       res.status(status).json({ error: status === 409 ? 'Add another usable sign-in method before disconnecting this provider.' : 'Authentication service is temporarily unavailable.', code });
     });
@@ -249,7 +282,10 @@ function installAuthPublicRegistrationHardening(express, {
         try {
           const url = new URL(payload.authorization_url);
           const state = String(url.searchParams.get('state') || '');
-          if (state) oauthFlows.set(state, { provider, link: linked, linkUserId, expiresAt: now() + OAUTH_FLOW_TTL_MS });
+          // Reauthentication only verifies an identity that is already linked. It must never prepare or link one.
+          const reauth = String(req?.body?.purpose || '').toLowerCase() === 'reauth';
+          if (state) oauthFlows.set(state, { provider, reauth, link: linked, linkUserId, linkSessionHash: linkedInfo?.sessionHash || null,
+            expiresAt: now() + OAUTH_FLOW_TTL_MS });
           if (provider === 'x') {
             const scope = String(url.searchParams.get('scope') || '')
               .split(/\s+/).filter(Boolean).filter(value => value !== 'offline.access');
@@ -268,13 +304,22 @@ function installAuthPublicRegistrationHardening(express, {
     const state = String(req?.query?.state || '');
     const remembered = oauthFlows.get(state) || null;
     if (remembered) oauthFlows.delete(state);
+    if (remembered?.reauth) return next();
     const provider = String(req?.params?.provider || remembered?.provider || '').toLowerCase();
     oauthContext.run({
       provider,
       state,
       link: Boolean(remembered?.link),
       linkUserId: remembered?.linkUserId ? String(remembered.linkUserId) : null,
+      linkSessionHash: remembered?.linkSessionHash || null,
       registrationOpen: publicRegistrationOpen(env),
+      // The containment guard reserves the installation later in this request. The core needs the mark: without it, this
+      // context was lost or `fetch` was replaced, and nobody applied the rules below.
+      renewInstallation: () => renewRequestInstallation(req),
+      expectedOwner: () => req.beatgalerOAuthExpectedOwnerId,
+      checkInstallation: userId => sessions?.installations.check({ installationId: req.beatgalerInstallationReservation?.installationId, userId }),
+      reserveSignIn: account => enterSignIn(req, account),
+      markPrepared: () => { req.beatgalerOAuthPrepared = true; },
     }, next);
   }
 
@@ -288,6 +333,8 @@ function installAuthPublicRegistrationHardening(express, {
       if (status >= 500 && String(payload?.error || '') === 'Public registration is temporarily unavailable.') {
         return originalJson(payload);
       }
+      // Fixed body: clients must be able to distinguish an unavailable authority from a rejected session.
+      if (status === 503 && payload?.code === 'SESSION_AUTHORITY_UNAVAILABLE') return originalJson(payload);
       if (status >= 500 || authErrorLooksInternal(payload?.error)) {
         const requestId = String(req?.beatgalerRequestId || '');
         return originalJson({
@@ -315,25 +362,26 @@ function installAuthPublicRegistrationHardening(express, {
     next();
   }
 
-  const previousPost = application.post;
-  const previousGet = application.get;
-
-  application.post = function hardenedAuthPost(routePath, ...handlers) {
+  entry.post = function hardenedAuthPost(routePath, handlers) {
+    const { next } = this;
     const pathName = String(routePath || '');
     const extras = [];
     if (pathName.startsWith('/auth/')) extras.push((req, res, next) => sanitizeAuthJson(pathName, req, res, next));
     if (pathName === '/auth/login') extras.push(emailOnlyLogin);
     if (pathName === '/auth/oauth/start') extras.push(decorateOAuthStart);
-    if (pathName === '/auth/oauth/disconnect') extras.push(disconnectProvider);
-    return previousPost.call(this, routePath, ...extras, ...handlers);
+    if (pathName === '/auth/oauth/disconnect') {
+      return next(routePath, ...extras, ...handlers.slice(0, -1), disconnectProvider, ...handlers.slice(-1));
+    }
+    return next(routePath, ...extras, ...handlers);
   };
 
-  application.get = function hardenedAuthGet(routePath, ...handlers) {
+  entry.get = function hardenedAuthGet(routePath, handlers) {
+    const { next } = this;
     const pathName = String(routePath || '');
     if (pathName === '/auth/oauth/:provider/callback') {
-      return previousGet.call(this, routePath, oauthCallbackContext, sanitizeOAuthHtml, ...handlers);
+      return next(routePath, oauthCallbackContext, sanitizeOAuthHtml, ...handlers);
     }
-    return previousGet.call(this, routePath, ...handlers);
+    return next(routePath, ...handlers);
   };
 
   if (!globalThis[FETCH_PATCH] && typeof globalThis.fetch === 'function') {
@@ -348,33 +396,57 @@ function installAuthPublicRegistrationHardening(express, {
       const isXIdentity = ctx.provider === 'x' && /api\.x\.com\/2\/users\/me/i.test(url);
       if (!isGoogleIdentity && !isXIdentity) return response;
       let body = null;
-      try { body = await response.clone().json(); } catch { return response; }
       if (!response.ok) return response;
+      body = await response.json();
       const identity = ctx.provider === 'google'
         ? {
-            id: body?.sub ? String(body.sub) : '',
+            id: body?.sub,
             email: body?.email || null,
             email_verified: body?.email_verified === true,
             name: body?.name || null,
           }
         : {
-            id: body?.data?.id ? String(body.data.id) : '',
+            id: body?.data?.id,
             username: body?.data?.username || null,
             name: body?.data?.name || null,
           };
-      if (!identity.id) return response;
+      if (!isStorableIdentity(identity)) throw new Error('The provider returned an invalid identity.');
+      const current = accountsSnapshot().users.find(user => String(user.providers?.[ctx.provider]?.id || '') === identity.id);
+      const expected = ctx.expectedOwner();
+      if (expected && String(current?.id || '') !== String(expected)) {
+        throw new Error('This X or Google identity does not match the account already linked to this installation.');
+      }
+      await ctx.checkInstallation(ctx.linkUserId || current?.id);
+      // S2 (main): a link also takes a slot of its account.
+      if (!ctx.reserveSignIn(ctx.linkUserId || current?.id || `${ctx.provider}:${identity.id}`)) {
+        throw Object.assign(new Error(BUSY.error), { code: BUSY.code });
+      }
+      const identityResponse = () => Response.json(body, { status: response.status });
+
+      // Required before `prepare`, which commits X. The core renews again before its own first change. A rejection goes
+      // through `fetch`, and the core answers it as a refused installation or an unavailable authority.
+      await ctx.renewInstallation();
 
       let authority = null;
       try { authority = getProviderIdentityAuthority?.() || null; } catch {}
       if (authority && typeof authority.prepare === 'function') {
         try {
+          // Same authority as the core, including the local lists, before X commits anything.
+          if (ctx.linkUserId && sessions) {
+            const session = await sessions.resolve(ctx.linkSessionHash);
+            if (String(session?.user_id || '') !== ctx.linkUserId) {
+              throw Object.assign(new Error('The initiating session is no longer valid.'), { code: 'OAUTH_LINK_SESSION_INVALID' });
+            }
+          }
           await authority.prepare({
             provider: ctx.provider,
             identity,
             linkUserId: ctx.linkUserId || null,
+            linkSessionHash: ctx.linkSessionHash || null,
             registrationOpen: ctx.registrationOpen,
           });
-          return response;
+          ctx.markPrepared();
+          return identityResponse();
         } catch (error) {
           const safe = oauthAuthorityError(error);
           return new Response(JSON.stringify({ error: safe.code, error_description: safe.message }), {
@@ -391,7 +463,10 @@ function installAuthPublicRegistrationHardening(express, {
         link: ctx.link,
         registrationOpen: ctx.registrationOpen,
       });
-      if (decision.allow) return response;
+      if (decision.allow) {
+        ctx.markPrepared();
+        return identityResponse();
+      }
       return new Response(JSON.stringify({ error: decision.code, error_description: decision.message }), {
         status: decision.code === 'GOOGLE_EMAIL_CONFLICT' || decision.code === 'X_HANDLE_RECONCILIATION_REQUIRED' ? 409 : 403,
         headers: { 'content-type': 'application/json; charset=utf-8' },
@@ -418,33 +493,69 @@ function installAuthPublicRegistrationHardening(express, {
 
   if (!fs[FS_PATCH]) {
     const originalWriteFileSync = fs.writeFileSync;
-    fs[FS_PATCH] = { originalWriteFileSync };
-    fs.writeFileSync = function preserveStableUsersAndScrubOAuthTokens(file, data, ...rest) {
+    const filterAccounts = (parsed, cloneNextUser) => {
+      if (Array.isArray(parsed?.users)) {
+        parsed.users = preserveUsers(parsed.users, previousUsersWhere, deletedUserIds(), cloneNextUser);
+        for (const user of parsed.users) {
+          if (!user?.providers?.x) continue;
+          delete user.providers.x.accessToken;
+          delete user.providers.x.refreshToken;
+          delete user.providers.x.tokenExpiresAt;
+        }
+      }
+      return JSON.stringify(parsed, null, 2);
+    };
+    const failClosed = error => {
+      console.error('[auth] stable-id snapshot preservation failed:', error?.message || String(error));
+      // Fail closed: nunca persistir el contenido original (tokens OAuth de X, sin preservación de ids).
+      const failure = new Error('Auth registration persistence filter failed; write aborted.');
+      failure.code = 'AUTH_REGISTRATION_FILTER_FAILED';
+      return failure;
+    };
+    const wrapper = function preserveStableUsersAndScrubOAuthTokens(file, data, ...rest) {
       let next = data;
       try {
         const name = String(file || '').replace(/\\/g, '/');
-        if (typeof data === 'string' && name.endsWith('/accounts-data.json.tmp')) {
-          const parsed = JSON.parse(data);
-          if (Array.isArray(parsed?.users)) {
-            parsed.users = preserveUsersByStableId(parsed.users, accountsSnapshot().users, deletedUserIds());
-            for (const user of parsed.users) {
-              if (!user?.providers?.x) continue;
-              delete user.providers.x.accessToken;
-              delete user.providers.x.refreshToken;
-              delete user.providers.x.tokenExpiresAt;
-            }
-          }
-          next = JSON.stringify(parsed, null, 2);
+        if (typeof data === 'string' && name.endsWith(`/${ACCOUNTS_FILE_NAME}.tmp`)) {
+          next = filterAccounts(JSON.parse(data), cloneUser);
         }
       } catch (error) {
-        console.error('[auth] stable-id snapshot preservation failed:', error?.message || String(error));
+        throw failClosed(error);
       }
       return originalWriteFileSync.call(fs, file, next, ...rest);
     };
+    // M7.4e: el filtro de ciclo de vida (account-lifecycle.js), cuando envuelve directamente a `wrapper`,
+    // entrega aquí su valor ya filtrado en vez de serializarlo para que `wrapper` lo vuelva a parsear.
+    // Solo lo hace con una ruta `/accounts-data.json.tmp` y un árbol JSON canónico, propio y sin alias,
+    // así que equivale a `wrapper(file, JSON.stringify(value, null, 2), ...rest)`: mismos bytes y mismo
+    // fallo cerrado.
+    const writeCanonicalAccounts = (file, value, ...rest) => {
+      let next;
+      try {
+        next = filterAccounts(value, ownedUser);
+      } catch (error) {
+        throw failClosed(error);
+      }
+      return originalWriteFileSync.call(fs, file, next, ...rest);
+    };
+    fs[FS_PATCH] = { originalWriteFileSync, wrapper, writeCanonicalAccounts };
+    fs.writeFileSync = wrapper;
   }
 }
 
+function wrapAuthPublicRegistrationPost(routePath, handlers) {
+  const register = this.ctx?.entries.authPublicRegistrationHardening?.post;
+  return register ? register.call(this, routePath, handlers) : this.next(routePath, ...handlers);
+}
+
+function wrapAuthPublicRegistrationGet(routePath, handlers) {
+  const register = this.ctx?.entries.authPublicRegistrationHardening?.get;
+  return register ? register.call(this, routePath, handlers) : this.next(routePath, ...handlers);
+}
+
 module.exports = {
+  wrapAuthPublicRegistrationGet,
+  wrapAuthPublicRegistrationPost,
   installAuthPublicRegistrationHardening,
   normalizeEmail,
   validEmail,

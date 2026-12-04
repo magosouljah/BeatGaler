@@ -4,40 +4,40 @@
 // ejecuta jobs SQL (conjuntos, lotes bulk, commits); los de verificación/reconciliación quedan en reintento acotado.
 // SIGTERM/SIGINT: deja de reclamar, termina los handlers en curso y sale; leases y checkpoints quedan durables (no borra jobs).
 require('dotenv').config({ quiet: true });
-const { startPostgresControlPlane } = require('./postgres-bootstrap');
-const { prepareControlPlaneCutover } = require('./control-plane-cutover-runtime');
-const catalogAuthority = require('./catalog/authority');
-const catalogQueries = require('./catalog/queries');
-const catalogCommands = require('./catalog/commands');
-const catalogOperations = require('./catalog/operations');
-const { createCatalogWorker } = require('./catalog/worker');
-const catalogPurge = require('./catalog/purge');
-const { createFileDeletionJournal } = require('./catalog-deletion-journal');
-const accessRuntime = require('./access-runtime');
-const catalogGateway = require('./catalog-gateway-runtime');
+const { getRuntimeEnv } = require('./runtime-env');
+const { readCatalogConfig, WORKER_FLAG } = require('./catalog/config');
+const { openPostgresPools } = require('./postgres-bootstrap');
+const { postgresConfig } = require('./postgres-runtime-config');
+const { assembleWorkerCatalog } = require('./catalog-assembly');
+const { assertAccountAuthorityConfig, assertExactSchema } = require('./cloud-authority-boot');
+const { guardEpoch } = require('./identity-accounts');
 
-const WORKER_FLAG = 'BEATGALER_CATALOG_WORKER_ENABLED';
+// E5 · P10 (§10.3): the worker starts AFTER the Cloud, on the exact schema, without migrating or decrypting accounts.
+// A live Cloud is the single holder of the authority lock with a published epoch; without it the worker refuses.
+async function requireWorkerAuthority(pool, { exactSchema = assertExactSchema, liveEpoch = query => guardEpoch(query) } = {}) {
+  await exactSchema(pool);
+  const epoch = await liveEpoch((sql, values) => pool.query(sql, values));
+  if (!epoch) throw new Error('STOP-ENV CATALOG_WORKER_CLOUD_REQUIRED: no live Cloud holds the authority lock.');
+  return epoch;
+}
 
 async function main() {
-  if (String(process.env[WORKER_FLAG] || '').toLowerCase() !== 'true') { console.log(`[catalog-worker] disabled (${WORKER_FLAG} != true)`); return 0; }
-  const started = await startPostgresControlPlane({});
-  const pool = started.pool;
-  const cutover = await prepareControlPlaneCutover({ pool, env: process.env });
-  if (cutover.authority !== 'postgres') { console.error('[catalog-worker] refused: control-plane authority is not postgres'); await pool.end(); return 2; }
-  const authority = catalogAuthority.configureCatalogAuthority({ pool, env: process.env, controlPlaneAuthority: cutover.authority });
-  if (!authority || !authority.config.nativeEnabled) { console.error('[catalog-worker] refused: native catalog flag is off'); await pool.end(); return 2; }
-  await authority.availability(); // activación nativa presente o 503 → salimos
-  accessRuntime.configure({ pool });
-  const queries = catalogQueries.configureCatalogQueries({ pool, authority, env: process.env });
-  const commands = catalogCommands.configureCatalogCommands({ pool, authority });
-  const operations = catalogOperations.configureCatalogOperations({ pool, authority, resolveAccess: async (userId) => { const a = await accessRuntime.resolveUserAccess({ id: userId }); const max = a && a.quotas ? a.quotas.max_beats : null; return { maxBeats: max === undefined ? null : max }; } });
-  // Gateway real (§8.6): apagado por defecto; mismas guardas que server.js (en producción exige G2). Sesiones de bot perezosas.
-  const gatewayRuntime = catalogGateway.gatewayFromEnv({ pool, env: process.env, log: console });
-  const mediaGateway = gatewayRuntime ? gatewayRuntime.gateway : null;
-  const journalDir = String(process.env.BEATGALER_CATALOG_JOURNAL_DIR || '').trim();
-  // Purge durable: sin gateway los pasos de borrado quedan en reintento/bloqueo explícito; con gateway exige además el journal externo (C9).
-  const purge = catalogPurge.configureCatalogPurge({ pool, authority, gateway: mediaGateway, journal: journalDir ? createFileDeletionJournal({ dir: journalDir }) : null });
-  const worker = createCatalogWorker({ pool, operations, queries, commands, transport: mediaGateway, purge, log: (...a) => console.warn(...a), options: { pollMs: Number(process.env.BEATGALER_CATALOG_WORKER_POLL_MS || 1000) } });
+  const env = getRuntimeEnv();
+  const config = readCatalogConfig(env);
+  if (!config.workerEnabled) { console.log(`[catalog-worker] disabled (${WORKER_FLAG} != true)`); return 0; }
+  assertAccountAuthorityConfig(env);
+  const postgres = postgresConfig(env);
+  const { pool } = await openPostgresPools({ env, enableExternalWait: false });
+  try {
+    await requireWorkerAuthority(pool);
+  } catch (error) {
+    await pool.end().catch(() => {});
+    throw error;
+  }
+  const ctx = Object.freeze({ pool, config, postgres });
+  const catalog = await assembleWorkerCatalog({ ctx, env });
+  if (!catalog) return 2;
+  const { worker, gatewayRuntime, mediaGateway } = catalog;
   let shuttingDown = false;
   const shutdown = async (signal) => {
     if (shuttingDown) return; shuttingDown = true;
@@ -51,11 +51,11 @@ async function main() {
   process.on('SIGINT', () => { void shutdown('SIGINT'); });
   worker.start();
   console.log(`[catalog-worker] started owner=${worker.owner} gateway=${mediaGateway ? 'bot-router(lazy)' : 'none'} claimMax=${worker.options.claimMax} lease=${worker.options.leaseMs}ms concurrency=${worker.options.globalConcurrency}/${worker.options.perLibraryConcurrency}`);
-  setInterval(() => { worker.health().then((h) => console.log('[catalog-worker] health', JSON.stringify(h))).catch(() => {}); }, Number(process.env.BEATGALER_CATALOG_WORKER_HEALTH_MS || 60_000)).unref();
+  setInterval(() => { worker.health().then((h) => console.log('[catalog-worker] health', JSON.stringify(h))).catch(() => {}); }, config.workerHealthMs).unref();
   return null;
 }
 
 if (require.main === module) {
   main().then((code) => { if (code !== null && code !== undefined) process.exit(code); }).catch((error) => { console.error('[catalog-worker] fatal', error?.message || error); process.exit(1); });
 }
-module.exports = { WORKER_FLAG, main };
+module.exports = { WORKER_FLAG, main, requireWorkerAuthority };

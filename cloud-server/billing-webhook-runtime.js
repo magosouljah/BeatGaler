@@ -1,11 +1,12 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
 const { createDurableWebhookInbox } = require('./billing-webhook-durable');
 
 let inbox = null;
 let failureCode = 'WEBHOOK_RUNTIME_NOT_INITIALIZED';
 
-function configure({ pool, adapter, env = process.env } = {}) {
+function configure({ pool, externalWaitPool, adapter, env = requiredEnv() } = {}) {
   inbox = null;
   failureCode = 'WEBHOOK_RUNTIME_UNAVAILABLE';
   const environment = adapter?.environment;
@@ -20,7 +21,7 @@ function configure({ pool, adapter, env = process.env } = {}) {
     return status();
   }
   try {
-    inbox = createDurableWebhookInbox({ pool, adapter });
+    inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter });
     failureCode = null;
   } catch {
     failureCode = 'WEBHOOK_RUNTIME_UNAVAILABLE';

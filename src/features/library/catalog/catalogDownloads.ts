@@ -1,3 +1,5 @@
+import type { Beat } from "../../../types";
+import type { CatalogMutations } from "./catalogMutations";
 // «Download» de una BeatCard de la Gallery POSTGRES (MP3 / WAV / PROJECT / todo): lista los archivos actuales del beat y los baja por el
 // cliente de medios del catálogo (concesión + partes + verificación de tamaño/hash) guardándolos con el navegador. Copias independientes.
 import type { CatalogBeatFile } from "./catalogCommandsApi";
@@ -53,3 +55,72 @@ export function saveBlobWithBrowser(blob: Blob, filename: string): void {
   a.href = url; a.download = filename; a.style.display = "none"; document.body.appendChild(a); a.click(); a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
+
+
+export interface GalleryDownloadFiles {
+  beat: Beat;
+  files: CatalogBeatFile[];
+}
+
+export interface GalleryDownloadsSnapshot {
+  cloudFiles: GalleryDownloadFiles | null;
+  downloadBusy: DownloadKind | null;
+  downloaded: Set<string>;
+}
+
+export interface GalleryDownloadsPorts {
+  mutations: Pick<CatalogMutations, "listBeatFiles">;
+  media: { downloadFile(fileId: string): Promise<{ blob: Blob }> };
+  rejectOfflineMutation(action: string): boolean;
+  setNotice(value: string | null): void;
+  save: typeof saveBlobWithBrowser;
+}
+
+/** Almacén observable de las descargas de la Gallery: la UI solo se suscribe (useSyncExternalStore). `ports` se lee en cada uso (puertos vivos del render). */
+export function createGalleryDownloadsStore(ports: () => GalleryDownloadsPorts) {
+  let snap: GalleryDownloadsSnapshot = { cloudFiles: null, downloadBusy: null, downloaded: new Set() };
+  const listeners = new Set<() => void>();
+  let openToken = 0; // gana la ÚLTIMA apertura solicitada; cerrar también invalida respuestas pendientes
+  const set = (patch: Partial<GalleryDownloadsSnapshot>) => { snap = { ...snap, ...patch }; for (const l of [...listeners]) l(); };
+
+  function openDownloads(beat: Beat) {
+    const { mutations, rejectOfflineMutation, setNotice } = ports();
+    if (rejectOfflineMutation("Downloading")) return;
+    set({ downloaded: new Set() });
+    const token = ++openToken;
+    void mutations.listBeatFiles(beat.id).then((files) => { if (token === openToken) set({ cloudFiles: { beat, files } }); }).catch((error) =>
+      token === openToken && setNotice(`No se pudo leer los archivos del beat: ${String((error as { message?: unknown })?.message ?? error)}`));
+  }
+
+  function downloadKind(kind: DownloadKind) {
+    const { media, setNotice, save } = ports();
+    if (!snap.cloudFiles || snap.downloadBusy) return;
+    set({ downloadBusy: kind });
+    const { beat, files } = snap.cloudFiles;
+    const artFile = files.find((file) => file.role === "ARTWORK" && file.current && file.status !== "DELETED");
+    const { name, bpm, key, tags, rating } = beat;
+    const mp3Tags = {
+      metadata: { name, bpm, key, tags, rating },
+      artwork: artFile ? async () => {
+        const { blob } = await media.downloadFile(artFile.fileId);
+        return { mimeType: blob.type || artFile.mime || "image/png", bytes: await readBlobAsArrayBuffer(blob) };
+      } : undefined,
+    };
+    void downloadBeatFiles({ files, kind, beatName: name, download: (id) => media.downloadFile(id), save, mp3Tags }).then((result) => {
+      if (result.status === "done") {
+        set({ downloaded: new Set(snap.downloaded).add(kind) });
+        setNotice(result.saved.length > 1 ? `${result.saved.length} archivos descargados.` : `«${result.saved[0]}» descargado.`);
+      } else if (result.status === "empty") setNotice("Ese archivo no está disponible para este beat.");
+      else setNotice(`No se pudo descargar: ${result.message}`);
+    }).finally(() => set({ downloadBusy: null }));
+  }
+
+  function closeDownloads() { openToken++; set({ cloudFiles: null, downloadBusy: null }); }
+
+  return {
+    openDownloads, downloadKind, closeDownloads,
+    getSnapshot: () => snap,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  };
+}
+export type GalleryDownloadsStore = ReturnType<typeof createGalleryDownloadsStore>;

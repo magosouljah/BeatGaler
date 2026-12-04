@@ -210,11 +210,14 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
   const dbName = `beatgaler_reconcile_v1_${suffix}`.replace(/[^a-zA-Z0-9_]/g, '_');
   const admin = new Client({ connectionString: ADMIN_URL });
   let pool = null;
+  let externalWaitPool = null;
 
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE ${quoteIdentifier(dbName)}`);
-    pool = new Pool({ connectionString: databaseUrl(ADMIN_URL, dbName), max: 8 });
+    const connectionString = databaseUrl(ADMIN_URL, dbName);
+    pool = new Pool({ connectionString, max: 8 });
+    externalWaitPool = new Pool({ connectionString, max: 3 });
     await applyMigrations(pool, listMigrations());
     await pool.query(`
       INSERT INTO users(id,email) VALUES
@@ -228,7 +231,7 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
     const provider = makeProviderHarness();
     const emitted = [];
     const logger = createBillingSafeLogger({ sink: entry => emitted.push(entry) });
-    const service = createBillingReconciliationService({ pool, adapter: provider.adapter, logger });
+    const service = createBillingReconciliationService({ pool, externalWaitPool, adapter: provider.adapter, logger });
     const NOW = '2026-09-15T00:00:00.000Z';
     const access = (userId, at = NOW) => createAccessRuntime({ pool, now: () => new Date(at).getTime() }).resolveUserAccess({ id: userId });
     async function fixture(name, { local = true, plan = 'paid_entry' } = {}) {
@@ -382,11 +385,11 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
     await t.test('manual internal operation repairs initial Highest and is idempotent after restart', async () => {
       const f = await fixture('highest', { local: false, plan: 'highest_paid' });
       assert.equal((await access(f.userId)).effectivePlanId, 'free');
-      const first = await reconcileManualUser({ pool, adapter: provider.adapter, userId: f.userId, logger });
+      const first = await reconcileManualUser({ pool, externalWaitPool, adapter: provider.adapter, userId: f.userId, logger });
       assert.equal(first.repaired, true);
       assert.equal((await access(f.userId)).effectivePlanId, 'highest_paid');
       const auditsBefore = await auditRows(pool, f.userId);
-      const restarted = createBillingReconciliationService({ pool, adapter: provider.adapter, logger });
+      const restarted = createBillingReconciliationService({ pool, externalWaitPool, adapter: provider.adapter, logger });
       const repeat = await restarted.reconcileUser({ userId: f.userId, reconciliationId: 'restart:highest', now: new Date(NOW) });
       assert.equal(repeat.repaired, false);
       assert.equal((await financial(f.userId)).payments.length, 1);
@@ -514,7 +517,7 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
       const f = await fixture('exception', { local: false });
       provider.subscriptionsByUser.get(f.userId).push(subFixture({ id: 'sub_exception_extra', customerId: f.customerId }));
       const first = await f.run();
-      const restarted = createBillingReconciliationService({ pool, adapter: provider.adapter, logger });
+      const restarted = createBillingReconciliationService({ pool, externalWaitPool, adapter: provider.adapter, logger });
       const again = await restarted.reconcileUser({ userId: f.userId, reconciliationId: 'exception:restart', now: new Date(NOW) });
       assert.equal(again.exceptionKey, first.exceptionKey);
       assert.equal((await exceptionRows(pool, f.userId))[0].attempt_count, 2);
@@ -551,7 +554,7 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
         if (input.userId === f.userId && ++reads === 1) { entered(); await gate; }
         return provider.adapter.listSubscriptionsForUser(input);
       } };
-      const concurrent = createBillingReconciliationService({ pool, adapter, logger });
+      const concurrent = createBillingReconciliationService({ pool, externalWaitPool, adapter, logger });
       const first = concurrent.reconcileUser({ userId: f.userId, reconciliationId: 'concurrent:1', now: new Date(NOW) });
       await ready;
       const second = concurrent.reconcileUser({ userId: f.userId, reconciliationId: 'concurrent:2', now: new Date(NOW) });
@@ -576,8 +579,8 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
         if (input.userId === f.userId) { entered(); await gate; }
         return provider.adapter.listSubscriptionsForUser(input);
       }, async getSubscription(id) { webhookLookups += 1; return provider.adapter.getSubscription(id); } };
-      const racing = createBillingReconciliationService({ pool, adapter, logger });
-      const inbox = createDurableWebhookInbox({ pool, adapter, lockTimeoutMs: 2000 });
+      const racing = createBillingReconciliationService({ pool, externalWaitPool, adapter, logger });
+      const inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter, lockTimeoutMs: 2000 });
       await inbox.receive({ rawBody: Buffer.from(JSON.stringify({ type: 'subscription.updated', timestamp: NOW,
         data: { id: f.subscriptionId, customer_id: f.customerId } })),
       headers: { 'webhook-id': 'recon_webhook_race', 'webhook-timestamp': '1789165800', 'webhook-signature': 'v1,fixture' } });
@@ -603,12 +606,12 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
           throw Object.assign(new Error('crash fixture SECRET'), { code: 'FIXTURE_CRASH' });
         } },
       } };
-      const crashing = createBillingReconciliationService({ pool, adapter: provider.adapter, lifecycle: faulty, logger });
+      const crashing = createBillingReconciliationService({ pool, externalWaitPool, adapter: provider.adapter, lifecycle: faulty, logger });
       assert.equal((await crashing.reconcileUser({ userId: f.userId, reconciliationId: 'crash:before', now: new Date(NOW) })).reconciled, false);
       assert.equal((await financial(f.userId)).subscription, null);
       assert.equal((await financial(f.userId)).payments.length, 0);
       assert.equal((await access(f.userId)).effectivePlanId, 'free');
-      const outage = createBillingReconciliationService({ pool, logger, adapter: { ...provider.adapter,
+      const outage = createBillingReconciliationService({ pool, externalWaitPool, logger, adapter: { ...provider.adapter,
         async listOrdersForUser() { throw Object.assign(new Error('SECRET'), { code: 'FIXTURE_MIDWAY_OUTAGE' }); },
       } });
       await assert.rejects(outage.reconcileUser({ userId: f.userId, reconciliationId: 'crash:outage' }), { code: 'BILLING_PROVIDER_UNAVAILABLE' });
@@ -621,14 +624,14 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
 
     await t.test('pending/commercial pages select risk signals, honor cursor/limits and resume after interruption', async () => {
       const selections = [];
-      const scanning = createBillingReconciliationService({ pool, logger, adapter: { ...provider.adapter,
+      const scanning = createBillingReconciliationService({ pool, externalWaitPool, logger, adapter: { ...provider.adapter,
         async listSubscriptionsForUser(input) { selections.push(input.userId); return provider.adapter.listSubscriptionsForUser(input); },
       } });
       const completed = await fixture('zz_completed');
       const risk = await fixture('zz_risk'); risk.sub.status = 'unpaid';
       await pool.query("UPDATE billing_subscription_state SET status='unpaid' WHERE user_id=$1", [risk.userId]);
       const failed = await fixture('zz_failed');
-      const inbox = createDurableWebhookInbox({ pool, adapter: provider.adapter });
+      const inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter: provider.adapter });
       await inbox.receive({ rawBody: Buffer.from(JSON.stringify({ type: 'subscription.updated', timestamp: NOW,
         data: { id: failed.subscriptionId, customer_id: failed.customerId } })),
       headers: { 'webhook-id': 'recon_sweep_failed', 'webhook-timestamp': '1789165800', 'webhook-signature': 'v1,fixture' } });
@@ -655,7 +658,7 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
       const f = await fixture('zz_runtime', { local: false });
       await insertCheckout(pool, { userId: f.userId, checkoutId: 'co_runtime' });
       f.order.checkout_id = 'co_runtime';
-      const runtime = createReconciliationRuntime({ pool, adapter: provider.adapter, authority: 'postgres', logger,
+      const runtime = createReconciliationRuntime({ pool, externalWaitPool, adapter: provider.adapter, authority: 'postgres', logger,
         pendingMs: 100, commercialMs: 150, pendingLimit: 50, commercialLimit: 2 });
       runtime.start();
       try {
@@ -676,12 +679,12 @@ test('Billing V1 reconciliation repairs only authoritative provider facts and lo
       }
       assert.ok(snapshots.length > 0);
       assert.ok(snapshots.every(row => !('payments' in row.local_snapshot) && !('orders' in row.provider_snapshot)));
-      await assert.rejects(reconcileManualUser({ pool, adapter: provider.adapter, userId: 'not_a_beatgaler_user', logger }),
+      await assert.rejects(reconcileManualUser({ pool, externalWaitPool, adapter: provider.adapter, userId: 'not_a_beatgaler_user', logger }),
         { code: 'BILLING_RECONCILIATION_USER_UNKNOWN' });
     });
   } finally {
     try {
-      if (pool) await pool.end();
+      await Promise.all([pool?.end(), externalWaitPool?.end()]);
       await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(dbName)}`);
     } finally {
       await admin.end().catch(() => {});

@@ -1,11 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { emailHash, statusForUser, markVerifiedEmail, clearVerifiedEmail } = require('../email-verification-authority');
-const { createAccountLifecycleRuntime } = require('../account-lifecycle');
 const { importLegacyEmailVerifications } = require('../scripts/import-legacy-email-verifications.cjs');
 const { createEmailVerificationFakePool } = require('./email-verification-fake-pool.cjs');
 
@@ -53,25 +49,5 @@ const { createEmailVerificationFakePool } = require('./email-verification-fake-p
   assert.equal(stale.SKIPPED_MISMATCH, 2);
   assert.equal((await statusForUser(pool, 'u1')).email_verified, false);
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-pg-email-authority-'));
-  try {
-    fs.writeFileSync(path.join(dir, 'account-lifecycle-state.json'), JSON.stringify({
-      email_verified: { u1: { email_hash: emailHash('another@example.com'), verified_at: '2026-10-20T00:00:00Z' } },
-    }));
-    const runtime = createAccountLifecycleRuntime({ dataDir: dir, pool });
-    assert.equal((await runtime._test.publicStatusForUser({ id: 'u1', email: 'another@example.com' })).email_verified, false,
-      'legacy JSON must not grant verification without a PostgreSQL row');
-    let decorated;
-    const response = { statusCode: 200, json(payload) { decorated = payload; return this; } };
-    runtime._test.responseDecorator('/auth/account', { body: {}, headers: {} }, response, () => {});
-    response.json({ user: { id: 'u1', email: 'another@example.com' } });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(decorated.user.email_verified, false);
-    runtime._test.issueTestToken({ kind: 'email_verification', user: { id: 'u1', email: 'another@example.com' }, email: 'another@example.com' });
-    assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(path.join(dir, 'account-lifecycle-state.json'), 'utf8')), 'email_verified'), false,
-      'runtime state writes must not persist legacy verification');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
   console.log('email verification authority tests: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

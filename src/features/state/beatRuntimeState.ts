@@ -32,7 +32,7 @@ export interface BeatRuntimeConflict {
  *
  * Important invariants:
  * - sync/download/playback are independent state machines and may be active together.
- * - offline_available is NOT a state-machine phase. It is a durable desktop pin.
+ * - offline_available is NOT a state-machine phase. It is durable availability metadata.
  * - download_progress is optional runtime data (0..1), never a state.
  * - transient operation states are intentionally not persisted across app restarts.
  * - trash_sync_required describes the one deliberate offline mutation exception.

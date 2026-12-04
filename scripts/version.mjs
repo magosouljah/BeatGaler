@@ -4,12 +4,8 @@ import path from "node:path";
 const root = process.cwd();
 const paths = {
   version: path.join(root, "VERSION"),
-  releaseManifest: path.join(root, "release", "desktop-manifest.json"),
   packageJson: path.join(root, "package.json"),
   packageLock: path.join(root, "package-lock.json"),
-  tauriConf: path.join(root, "src-tauri", "tauri.conf.json"),
-  cargoToml: path.join(root, "src-tauri", "Cargo.toml"),
-  cargoLock: path.join(root, "src-tauri", "Cargo.lock"),
   settingsPanel: path.join(root, "src", "components", "SettingsPanel.tsx"),
   indexHtml: path.join(root, "index.html"),
 };
@@ -62,11 +58,8 @@ function writeVersionFile(version) {
   fs.writeFileSync(paths.version, `${parseSemver(version).raw}\n`, "utf8");
 }
 
-function productNameFor() {
-  const productName = String(readJson(paths.releaseManifest).productName || "").trim();
-  if (!productName) fail("release/desktop-manifest.json is missing productName.");
-  return productName;
-}
+const productName = "BeatGaler";
+const settingsName = "Galer";
 
 function resolveRequestedVersion(input, channel, currentVersion) {
   let base = input === "bump" ? nextPatch(currentVersion) : input;
@@ -90,33 +83,6 @@ function resolveRequestedVersion(input, channel, currentVersion) {
   fail(`Unknown channel "${channel}". Use beta or stable.`);
 }
 
-function updateCargoToml(raw, version) {
-  const lines = raw.split(/\r?\n/);
-  let inPackage = false;
-  let updated = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (/^\s*\[package\]\s*$/.test(line)) {
-      inPackage = true;
-      continue;
-    }
-    if (/^\s*\[.+\]\s*$/.test(line)) inPackage = false;
-    if (inPackage && /^\s*version\s*=\s*"[^"]+"\s*$/.test(line)) {
-      lines[i] = `version = "${version}"`;
-      updated = true;
-      break;
-    }
-  }
-  if (!updated) fail("Could not locate [package] version in src-tauri/Cargo.toml.");
-  return `${lines.join("\n").replace(/\n+$/, "")}\n`;
-}
-
-function updateCargoLock(raw, version) {
-  const pattern = /(\[\[package\]\]\r?\nname = "beat_galer"\r?\nversion = ")[^"]+("\r?\n)/;
-  if (!pattern.test(raw)) fail("Could not locate beat_galer package version in src-tauri/Cargo.lock.");
-  return raw.replace(pattern, `$1${version}$2`);
-}
-
 function updateSettings(raw, version, productName) {
   const pattern = /(?:Beat\s*)?Galer(?:\s+Beta)?\s+\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
   if (!pattern.test(raw)) fail("Could not locate visible Galer version in SettingsPanel.tsx.");
@@ -131,39 +97,24 @@ function updateIndexHtml(raw, productName) {
 
 function sync(version) {
   const nextVersion = parseSemver(version).raw;
-  const productName = productNameFor();
 
   // Validate/read everything first so a bad source file cannot leave a half-written version update.
   const packageJson = readJson(paths.packageJson);
   const packageLock = readJson(paths.packageLock);
-  const tauriConf = readJson(paths.tauriConf);
-  const cargoTomlRaw = readRequired(paths.cargoToml);
-  const cargoLockRaw = readRequired(paths.cargoLock);
   const settingsRaw = readRequired(paths.settingsPanel);
   const indexRaw = readRequired(paths.indexHtml);
 
   if (!packageLock.packages?.[""]) fail('package-lock.json does not contain packages[""].');
 
-  const nextCargoToml = updateCargoToml(cargoTomlRaw, nextVersion);
-  const nextCargoLock = updateCargoLock(cargoLockRaw, nextVersion);
-  const nextSettings = updateSettings(settingsRaw, nextVersion, productName);
+  const nextSettings = updateSettings(settingsRaw, nextVersion, settingsName);
   const nextIndex = updateIndexHtml(indexRaw, productName);
 
   packageJson.version = nextVersion;
   packageLock.version = nextVersion;
   packageLock.packages[""].version = nextVersion;
-  tauriConf.version = nextVersion;
-  tauriConf.productName = productName;
-  if (Array.isArray(tauriConf.app?.windows)) {
-    for (const window of tauriConf.app.windows) window.title = productName;
-  }
-
   writeVersionFile(nextVersion);
   writeJson(paths.packageJson, packageJson);
   writeJson(paths.packageLock, packageLock);
-  fs.writeFileSync(paths.cargoToml, nextCargoToml, "utf8");
-  fs.writeFileSync(paths.cargoLock, nextCargoLock, "utf8");
-  writeJson(paths.tauriConf, tauriConf);
   fs.writeFileSync(paths.settingsPanel, nextSettings, "utf8");
   fs.writeFileSync(paths.indexHtml, nextIndex, "utf8");
 
@@ -174,14 +125,9 @@ function sync(version) {
 function currentVersions() {
   const packageJson = readJson(paths.packageJson);
   const packageLock = readJson(paths.packageLock);
-  const tauriConf = readJson(paths.tauriConf);
-  const cargoToml = readRequired(paths.cargoToml);
-  const cargoLock = readRequired(paths.cargoLock);
   const settings = readRequired(paths.settingsPanel);
   const index = readRequired(paths.indexHtml);
 
-  const cargoTomlMatch = cargoToml.match(/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
-  const cargoLockMatch = cargoLock.match(/\[\[package\]\]\r?\nname = "beat_galer"\r?\nversion = "([^"]+)"/);
   const settingsMatch = settings.match(/(?:Beat\s*)?Galer(?:\s+Beta)?\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
 
   return {
@@ -189,12 +135,7 @@ function currentVersions() {
     "package.json": packageJson.version,
     "package-lock.json": packageLock.version,
     "package-lock root": packageLock.packages?.[""]?.version,
-    "tauri.conf.json": tauriConf.version,
-    "Cargo.toml": cargoTomlMatch?.[1],
-    "Cargo.lock": cargoLockMatch?.[1],
     "SettingsPanel.tsx": settingsMatch?.[1],
-    productName: tauriConf.productName,
-    windowTitle: tauriConf.app?.windows?.[0]?.title,
     htmlTitle: index.match(/<title>([^<]*)<\/title>/i)?.[1],
   };
 }
@@ -206,19 +147,13 @@ function check() {
     "package.json",
     "package-lock.json",
     "package-lock root",
-    "tauri.conf.json",
-    "Cargo.toml",
-    "Cargo.lock",
     "SettingsPanel.tsx",
   ];
   const mismatches = versionKeys.filter((key) => versions[key] !== expected);
 
   for (const key of ["VERSION", ...versionKeys]) console.log(`${key}: ${versions[key] ?? "MISSING"}`);
 
-  const expectedName = productNameFor();
-  const nameMismatches = ["productName", "windowTitle", "htmlTitle"].filter((key) => versions[key] !== expectedName);
-  console.log(`productName: ${versions.productName ?? "MISSING"}`);
-  console.log(`windowTitle: ${versions.windowTitle ?? "MISSING"}`);
+  const nameMismatches = ["htmlTitle"].filter((key) => versions[key] !== productName);
   console.log(`htmlTitle: ${versions.htmlTitle ?? "MISSING"}`);
 
   if (mismatches.length || nameMismatches.length) {
@@ -229,7 +164,7 @@ function check() {
     fail(`Version/name mismatch. VERSION is the source of truth (${expected}): ${details.join(", ")}`);
   }
 
-  console.log(`PASS version guard: VERSION is the single source of truth (${expected}); product name comes from release manifest (${expectedName}).`);
+  console.log(`PASS version guard: VERSION is the single source of truth (${expected}); Web title is ${productName}.`);
 }
 
 function help() {

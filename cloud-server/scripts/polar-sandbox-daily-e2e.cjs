@@ -7,6 +7,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { execFileSync } = require('node:child_process');
 const { Client, Pool } = require('pg');
 const { applyMigrations, listMigrations } = require('../postgres-migrations');
+const { createPostgresPool } = require('../postgres-runtime-config');
 const { createPersistentCheckoutService } = require('../billing-checkout-persistent');
 const { createDurableWebhookInbox } = require('../billing-webhook-durable');
 const { createBillingLifecycle, createBillingProviderActionWorker } = require('../billing-lifecycle');
@@ -15,7 +16,39 @@ const { createAccessRuntime } = require('../access-runtime');
 const { MODE, ENTRY, HIGHEST, check, text, readConfig, createAdapter } = require('./polar-sandbox-daily-config.cjs');
 const { databaseName, identity, writeState, readState, orderEvidence, assertPaidOrder, assertBefore, proveRenewal } = require('./polar-sandbox-daily-state.cjs');
 const ROOT = path.resolve(__dirname, '../..');
-const delay = ms => new Promise(r => setTimeout(r, ms));
+const { setTimeout: delay } = require('node:timers/promises');
+
+function createSandboxRunGuard(connectionString, lostCode) {
+  const lock = new Client({ connectionString });
+  const controller = new AbortController();
+  const { signal } = controller;
+  lock.on('error', () => controller.abort(Object.assign(new Error(lostCode), { code: lostCode })));
+  const assertHeld = () => signal.throwIfAborted();
+  return { lock, signal, assertHeld, guardAdapter(adapter) {
+    return Object.fromEntries(Object.entries(adapter).map(([key, value]) => [key, typeof value !== 'function' ? value : (...args) => {
+      assertHeld();
+      return value.apply(adapter, args);
+    }]));
+  } };
+}
+
+async function waitForRunSignal(signal) {
+  signal.throwIfAborted();
+  let stop;
+  try {
+    await new Promise(resolve => {
+      stop = resolve;
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    signal.throwIfAborted();
+  } finally {
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
+    signal.removeEventListener('abort', stop);
+  }
+}
 const code = error => /^[A-Z0-9_:-]{1,160}$/.test(error?.code || '') ? error.code : 'DAILY_OPERATION_FAILED';
 const iso = value => value ? new Date(value).toISOString() : null;
 function git(args) { return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore','pipe','ignore'] }).trim(); }
@@ -84,25 +117,25 @@ function recordMissingRenewalReceipt(state) {
   check(state.renewalOrder?.paid===true,'DAILY_REAL_PAID_ORDER_REQUIRED');
   state.result='PARTIAL';state.checkpoint='RENEWAL_PAID_WEBHOOK_MISSING';state.lastErrorCode='DAILY_REAL_RENEWAL_WEBHOOK_REQUIRED';
 }
-async function drainPending({ inbox, actions, lifecycle, workerId, observe, onError }) {
+async function drainPending({ inbox, actions, lifecycle, workerId, observe, onError, shouldContinue = () => true }) {
   // Match the production worker: the inbox durably records handler failures.
   // A failed/foreign event must not terminate the HTTP receiver or the wait.
   // Financial proof still requires this run's receipt to be PROCESSED.
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 100 && shouldContinue(); i++) {
     let event;
     try { event = await inbox.processNext({ workerId, handlers: lifecycle.handlers }); }
     catch (error) { onError(error); break; }
-    if (!event) break;
+    if (!event || !shouldContinue()) break;
     await observe(); // Evidence invariant failures are fatal, never swallowed.
   }
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 20 && shouldContinue(); i++) {
     try { if (!await actions.processNext({ workerId })) break; }
     catch (error) { onError(error); break; }
   }
 }
-async function openRuntime({ pool, adapter, state, port, env }) {
+async function openRuntime({ pool, externalWaitPool, adapter, state, port, run }) {
   const lifecycle = createBillingLifecycle({ adapter });
-  const inbox = createDurableWebhookInbox({ pool, adapter, retryBaseMs: 1000 });
+  const inbox = createDurableWebhookInbox({ pool, externalWaitPool, adapter, retryBaseMs: 1000 });
   const actions = createBillingProviderActionWorker({ pool, adapter, retryBaseMs: 1000 });
   const workerId = `daily_${state.runId}`;
   let chain = Promise.resolve(); let stopping = false;
@@ -114,17 +147,19 @@ async function openRuntime({ pool, adapter, state, port, env }) {
   }
   function processPending() {
     chain = chain.catch(() => {}).then(async () => {
-      if (stopping) return;
-      await drainPending({ inbox, actions, lifecycle, workerId, observe,
+      if (stopping || run.signal.aborted) return;
+      await drainPending({ inbox, actions, lifecycle, workerId, observe, shouldContinue: () => !run.signal.aborted,
         onError: e => console.error(`[daily] durable-worker-failure ${code(e)}`) });
     });
     return chain;
   }
   const server = http.createServer(async (req, res) => {
     try {
+      run.assertHeld();
       if (req.method === 'POST' && req.url === '/webhooks/polar') {
         const chunks = []; let size = 0;
         for await (const chunk of req) { size += chunk.length; check(size <= 262144, 'DAILY_WEBHOOK_TOO_LARGE'); chunks.push(chunk); }
+        run.assertHeld();
         const rawBody = Buffer.concat(chunks), headers = { ...req.headers };
         // Verify and persist first; replay the exact received bytes/signature, never construct a provider event.
         const receipt = await inbox.receive({ rawBody, headers });
@@ -162,7 +197,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   dbUrl(adminUrl, 'postgres');
   const port = Number(env.POLAR_SANDBOX_E2E_PORT || 4011);
   check(Number.isInteger(port) && port > 1024 && port < 65536, 'DAILY_PORT_INVALID');
-  const adapter = createAdapter(config);
+  let adapter = createAdapter(config);
   // These API reads must finish before CREATE DATABASE or checkout mutations.
   const products = [await adapter.validateOfferMapping(ENTRY), await adapter.validateOfferMapping(HIGHEST)];
   let state, file = argv[1];
@@ -181,27 +216,35 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   }
   console.log(`[daily] databaseName=${state.databaseName} runId=${state.runId} state=${file}`);
   const save = async () => { state.updatedAt = new Date().toISOString(); await writeState(file,state,[config.accessToken,config.webhookSecret,adminUrl]); };
-  let pool, runtime, lock;
+  let pool, externalWaitPool, runtime, run;
   try {
     pool = phase === 'start' ? await initializeDatabase(adminUrl,state) : new Pool({ connectionString:dbUrl(adminUrl,state.databaseName),max:6 });
     await verifyMarker(pool,state);
-    lock = await pool.connect();
-    // One runtime per run prevents competing snapshots and mutations. Released with the pool on exit.
+    const connectionString = dbUrl(adminUrl,state.databaseName);
+    externalWaitPool = createPostgresPool(Pool, { ...env, DATABASE_URL: connectionString, BEATGALER_POSTGRES_ENABLED: 'true' }, { externalWait: true, ssl: undefined });
+    run = createSandboxRunGuard(connectionString, 'DAILY_RUN_LOCK_LOST');
+    const { lock, signal } = run;
+    await lock.connect();
+    // The dedicated session keeps the same key as daily-repair until shutdown.
     check((await lock.query('SELECT pg_try_advisory_lock(hashtext($1)) AS acquired',[`daily-runtime:${state.runId}`])).rows[0].acquired,'DAILY_RUN_ALREADY_ACTIVE');
-    runtime = await openRuntime({ pool,adapter,state,port,env });
+    run.assertHeld();
+    adapter = run.guardAdapter(adapter);
+    runtime = await openRuntime({ pool,externalWaitPool,adapter,state,port,run });
+    run.assertHeld();
     if (phase === 'listen') {
       console.log('[daily] LISTENING; keep this runtime and the official relay active for real renewal webhook delivery.');
-      await new Promise(resolve => { process.once('SIGINT',resolve); process.once('SIGTERM',resolve); }); return;
+      await waitForRunSignal(signal); return;
     }
     const waitMs = Number(env.POLAR_SANDBOX_E2E_WAIT_MS || 1800000);
     check(Number.isSafeInteger(waitMs) && waitMs > 0 && waitMs <= 3600000,'DAILY_WAIT_INVALID');
     async function waitFor(predicate) {
       const deadline = Date.now()+waitMs;
       while (Date.now()<deadline) {
+        run.assertHeld();
         await runtime.processPending();
         const observed = await snapshot(pool,runtime.lifecycle,state);
         assertHighestCoverage(observed, state);
-        if (await predicate()) return; await delay(2000);
+        if (await predicate()) return; await delay(2000, undefined, { signal });
       }
       check(false,'DAILY_WAIT_TIMEOUT');
     }
@@ -209,15 +252,19 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       const email = text(env,'POLAR_SANDBOX_E2E_EMAIL');
       await pool.query('INSERT INTO users(id,email,created_at,updated_at) VALUES($1,$2,now(),now()) ON CONFLICT(id) DO NOTHING',[state.userId,email.replace('@',`+${state.runId}@`)]);
       const initial = await snapshot(pool,runtime.lifecycle,state);
-      const service = createPersistentCheckoutService({ pool,adapter,allowedCallbackOrigins:[`http://127.0.0.1:${port}`] });
+      const service = createPersistentCheckoutService({ pool,externalWaitPool,adapter,allowedCallbackOrigins:[`http://127.0.0.1:${port}`] });
       if (!state.checkoutId) {
         check(initial.effectivePlanId === 'free','DAILY_INITIAL_FREE_REQUIRED');
         const args = { user:{id:state.userId,email:email.replace('@',`+${state.runId}@`)},request:{requestId:state.requestId,offerId:ENTRY},successUrl:`http://127.0.0.1:${port}/billing/success`,returnUrl:`http://127.0.0.1:${port}/billing/return` };
+        run.assertHeld();
         const session = await service.createSession(args);
         state.checkoutId = session.checkoutId; state.checkpoint='CHECKOUT_OPEN'; await save();
+        run.assertHeld();
         const retry = await service.createSession(args); check(retry.checkoutId===session.checkoutId && retry.recovered,'DAILY_CHECKOUT_RETRY_FAILED');
+        run.assertHeld();
         let nearCode; try { await service.createSession({...args,request:{...args.request,requestId:`${state.requestId}_near`}}); } catch(e) { nearCode=e.code; }
         check(nearCode==='BILLING_CHECKOUT_UNRESOLVED_EXISTS','DAILY_NEAR_RETRY_NOT_BLOCKED');
+        run.assertHeld();
         await fetch(`http://127.0.0.1:${port}/billing/success`);
         check((await snapshot(pool,runtime.lifecycle,state)).effectivePlanId==='free','DAILY_REDIRECT_GRANTED_ACCESS');
         state.scenarios.push({name:'checkout_retry_redirect',result:'PASS',checkoutId:state.checkoutId,nearRetryCode:nearCode}); await save();
@@ -242,7 +289,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       check(Date.now()<Date.parse(state.expectedRenewalAt),'DAILY_MISSED_UPGRADE_WINDOW');
       if (state.codeTransitions?.length) {
         const beforeRepair=await snapshot(pool,runtime.lifecycle,state);
-        const reconciler=createBillingReconciliationService({pool,adapter,lifecycle:runtime.lifecycle});
+        const reconciler=createBillingReconciliationService({pool,externalWaitPool,adapter,lifecycle:runtime.lifecycle});
+        run.assertHeld();
         const repaired=await reconciler.reconcileUser({userId:state.userId,reconciliationId:`daily-code-repair:${state.runId}:${Date.now()}`});
         check(repaired.reconciled,'DAILY_REPAIR_RECONCILIATION_FAILED');
         const afterRepair=await snapshot(pool,runtime.lifecycle,state);
@@ -275,7 +323,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       // Keep the same receiver alive across the real provider period boundary.
       // This is observation at wall-clock time; no provider dates are mutated.
       while (!candidates.length) {
-        await delay(30000); await runtime.processPending();
+        await delay(30000, undefined, { signal }); await runtime.processPending();
         candidates=await findRenewals();
         if (!candidates.length && Date.now()>Date.parse(state.expectedRenewalAt)+1800000) check(false,'DAILY_NO_SECOND_PAID_ORDER');
       }
@@ -284,9 +332,11 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     const observations=(await pool.query('SELECT snapshot FROM task11_daily_observations ORDER BY id')).rows.map(r=>r.snapshot);
     check(!observations.some(s=>s.effectivePlanId==='highest_paid'&&!s.payments.some(p=>p.orderId===renewal.id&&p.status==='succeeded')),'DAILY_HIGHEST_GRANTED_EARLY');
     const beforeReconciliation=await snapshot(pool,runtime.lifecycle,state);
-    const reconciliation=createBillingReconciliationService({pool,adapter,lifecycle:runtime.lifecycle});
+    const reconciliation=createBillingReconciliationService({pool,externalWaitPool,adapter,lifecycle:runtime.lifecycle});
+    run.assertHeld();
     const reconciled=await reconciliation.reconcileUser({userId:state.userId,reconciliationId:`daily:${state.runId}:${Date.now()}`});
     check(reconciled.reconciled,'DAILY_RECONCILIATION_FAILED');
+    run.assertHeld();
     const repeated=await reconciliation.reconcileUser({userId:state.userId,reconciliationId:`daily-repeat:${state.runId}:${Date.now()}`});
     check(repeated.reconciled && !repeated.repaired,'DAILY_RECONCILIATION_NOT_STABLE');
     const after=await snapshot(pool,runtime.lifecycle,state);let receipts=await receiptProofs(pool,state);
@@ -306,13 +356,15 @@ async function main(argv = process.argv.slice(2), env = process.env) {
         let stopped=false;
         const stop=()=>{stopped=true;resolve()};process.once('SIGINT',stop);process.once('SIGTERM',stop);
         (async()=>{while(!stopped){
+          run.assertHeld();
           const current=await receiptProofs(pool,state);
           if(current.some(p=>p.eventType==='order.paid'&&p.subjectId===renewal.id&&p.state==='PROCESSED'&&p.signatureVerified&&p.replayDeduplicated)){
             receipts=current;state.verification.receipts=current;resolve();return;
           }
-          await delay(10000);
+          await delay(10000, undefined, { signal });
         }})().catch(error=>{console.error(`[daily] receipt-watch ${code(error)}`);stop()});
       });
+      run.assertHeld();
       if(!receipts.some(p=>p.eventType==='order.paid'&&p.subjectId===renewal.id&&p.state==='PROCESSED'&&p.signatureVerified&&p.replayDeduplicated))return;
       proveRenewal({state,order:renewal,subscription,after,webhookProofs:receipts});
     }
@@ -322,17 +374,21 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     await save();console.log('[daily] RENOVACIÓN REAL DAILY: PASS. Task 11 overall remains PARTIAL; other scenarios are tracked separately.');
     if (env.POLAR_SANDBOX_E2E_CONTINUOUS === '1') {
       console.log('[daily] LISTENING after renewal proof; STEP 14 is not closed.');
-      await new Promise(resolve => { process.once('SIGINT',resolve); process.once('SIGTERM',resolve); });
+      await waitForRunSignal(signal);
     }
   } catch(e) {
+    if (run?.signal.aborted) e = run.signal.reason;
     if (runtime || phase==='start') { state.result=e.code==='DAILY_WAIT_TIMEOUT'?'PARTIAL':'FAIL';state.lastErrorCode=code(e);await save(); }
     throw e;
   } finally {
-    if(runtime) await runtime.close();
-    if(lock) { await lock.query('SELECT pg_advisory_unlock(hashtext($1))',[`daily-runtime:${state.runId}`]).catch(()=>{});lock.release(); }
-    if(pool) await pool.end();
+    try {
+      if (runtime) await runtime.close();
+    } finally {
+      try { await Promise.all([pool?.end(), externalWaitPool?.end(), run?.lock.end()]); }
+      finally { run?.assertHeld(); }
+    }
     console.log(`[daily] databaseName=${state.databaseName} PRESERVED; evidence=${file}`);
   }
 }
 if(require.main===module) main().catch(e=>{console.error(`[daily] ${code(e)}`);process.exitCode=1;});
-module.exports={main,dbUrl,initializeDatabase,verifyMarker,snapshot,receiptProofs,openRuntime,drainPending,assertHighestCoverage,recordRenewalOrder,recordMissingRenewalReceipt};
+module.exports={main,createSandboxRunGuard,waitForRunSignal,dbUrl,initializeDatabase,verifyMarker,snapshot,receiptProofs,openRuntime,drainPending,assertHighestCoverage,recordRenewalOrder,recordMissingRenewalReceipt};

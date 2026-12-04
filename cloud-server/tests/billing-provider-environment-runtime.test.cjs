@@ -23,15 +23,17 @@ test('production checkout scopes customer lookup and refuses a Sandbox request r
       if (sql.includes('FROM billing_checkout_requests') && sql.includes('request_id=$2')) {
         return { rows: [{ provider: 'polar', provider_environment: 'sandbox' }] };
       }
+      if (sql.includes('FOR SHARE')) return { rows: [{ id: values[0] }], rowCount: 1 };
+      if (sql.includes('FROM auth_sessions s JOIN users u')) return { rows: [{ email: 'a@example.test' }], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
     release() {},
   };
   const pool = { connect: async () => client, query: client.query.bind(client) };
-  const checkout = createPersistentCheckoutService({ pool, adapter: productionAdapter,
+  const checkout = createPersistentCheckoutService({ pool, externalWaitPool: pool, adapter: productionAdapter,
     allowedCallbackOrigins: ['https://app.example.test'] });
   await assert.rejects(checkout.createSession({
-    user: { id: 'user-a', email: 'a@example.test' },
+    actor: { userId: 'user-a', sessionHash: 'a'.repeat(64) },
     request: { requestId: 'request-123', offerId: 'paid_entry_monthly_v1' },
     successUrl: 'https://app.example.test/success',
     returnUrl: 'https://app.example.test/settings',
@@ -41,8 +43,9 @@ test('production checkout scopes customer lookup and refuses a Sandbox request r
 });
 
 test('checkout rejects adapter/catalog environment disagreement', () => {
+  const pool = { connect() {}, query() {} };
   assert.throws(() => createPersistentCheckoutService({
-    pool: { connect() {}, query() {} },
+    pool, externalWaitPool: pool,
     adapter: { ...productionAdapter, catalog: { providerEnvironment: 'sandbox' } },
     allowedCallbackOrigins: ['https://app.example.test'],
   }), { code: 'BILLING_CHECKOUT_CONFIG_INVALID' });
@@ -50,13 +53,13 @@ test('checkout rejects adapter/catalog environment disagreement', () => {
 
 test('webhook runtime selects the production secret and keeps inbox environment isolated', () => {
   const pool = { connect() {}, query() {} };
-  assert.deepEqual(webhookRuntime.configure({ pool, adapter: productionAdapter,
+  assert.deepEqual(webhookRuntime.configure({ pool, externalWaitPool: pool, adapter: productionAdapter,
     env: { BILLING_PROVIDER_ENVIRONMENT: 'production', POLAR_SANDBOX_WEBHOOK_SECRET: 'sandbox-secret' } }),
   { ready: false, failureCode: 'WEBHOOK_SECRET_MISSING' });
-  assert.deepEqual(webhookRuntime.configure({ pool, adapter: productionAdapter,
+  assert.deepEqual(webhookRuntime.configure({ pool, externalWaitPool: pool, adapter: productionAdapter,
     env: { BILLING_PROVIDER_ENVIRONMENT: 'sandbox', POLAR_PRODUCTION_WEBHOOK_SECRET: 'production-secret' } }),
   { ready: false, failureCode: 'WEBHOOK_ADAPTER_INVALID' });
-  assert.equal(webhookRuntime.configure({ pool, adapter: productionAdapter,
+  assert.equal(webhookRuntime.configure({ pool, externalWaitPool: pool, adapter: productionAdapter,
     env: { BILLING_PROVIDER_ENVIRONMENT: 'production', POLAR_PRODUCTION_WEBHOOK_SECRET: 'production-secret' } }).ready, true);
   assert.equal(webhookRuntime.current().environment, 'production');
 });
@@ -71,7 +74,8 @@ test('lifecycle worker only accepts an inbox from its provider environment', () 
 });
 
 test('reconciliation accepts the selected production adapter', () => {
-  const runtime = createReconciliationRuntime({ pool: {}, adapter: productionAdapter, authority: 'postgres',
+  const pool = {};
+  const runtime = createReconciliationRuntime({ pool, externalWaitPool: pool, adapter: productionAdapter, authority: 'postgres',
     serviceFactory: () => ({ reconcileUser() {} }) });
   assert.equal(runtime.status().running, false);
 });

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   account: vi.fn(), plan: vi.fn(), catalog: vi.fn(), checkout: vi.fn(), portalAvailable: vi.fn(),
 }));
-vi.mock("../../src/components/AccountGate", () => ({
+vi.mock("../../src/features/auth/webSession", () => ({
   beginMfaSetup: vi.fn(), changeBeatGalerEmail: vi.fn(), changeBeatGalerPassword: vi.fn(),
   disableMfa: vi.fn(), disconnectOAuthProvider: vi.fn(), enableMfa: vi.fn(),
   getBeatGalerAccountInfo: api.account, getBeatGalerCurrentPlan: api.plan,
@@ -73,7 +73,26 @@ describe("Settings commercial truth", () => {
     expect(view.host.textContent).toContain("USD 6.99 / month");
     expect(view.host.textContent).toContain("USD 11.99 / month");
     expect(view.host.textContent).not.toMatch(/Annual|YouTube|Bulk|product_id|price_id/);
+    expect(view.host.textContent).not.toMatch(/Switch to Free|simulate/i);
     await view.close();
+  });
+
+  it("uses the effective access and the prices returned by the catalog", async () => {
+    api.plan.mockResolvedValue({ ...plan("paid_entry"), base_plan_id: "free" });
+    api.catalog.mockResolvedValue(catalog.map(item => ({
+      ...item,
+      price: { ...item.price, amount_minor: item.id === "paid_entry" ? 835 : item.price.amount_minor },
+    })));
+    const view = await mount();
+    try {
+      await view.click("plan");
+      const current = Array.from(view.host.querySelectorAll("button")).find(button => button.textContent === "Current plan");
+      expect(current?.parentElement?.textContent).toContain("Paid Entry");
+      expect(current?.parentElement?.textContent).toContain("USD 8.35 / month");
+      expect(view.host.textContent).not.toContain("USD 6.99 / month");
+    } finally {
+      await view.close();
+    }
   });
 
   it("does not grant Paid from a checkout redirect and keeps retry id stable", async () => {

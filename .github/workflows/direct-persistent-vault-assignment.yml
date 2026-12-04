@@ -9,8 +9,6 @@ on:
       - scripts/regression-direct-manager-only.test.mjs
       - cloud-server/direct-transport-control.js
       - cloud-server/direct-persistent-assignment-runtime.js
-      - cloud-server/direct-persistent-session-runtime.js
-      - cloud-server/direct-persistent-membership-runtime.js
       - cloud-server/direct-vault-assignment.js
       - cloud-server/server.js
       - cloud-server/server-core.js
@@ -19,8 +17,6 @@ on:
       - cloud-server/.env.example
       - cloud-server/TELEGRAM-DIRECT-V5-BOTAPI.md
       - cloud-server/package.json
-      - src-tauri/direct-transport/transport-helper.source.mjs
-      - src-tauri/src/commands.rs
       - src/features/**
       - tests/**
       - cloud-server/atomic-library-index.js
@@ -29,11 +25,9 @@ on:
       - cloud-server/tests/direct-allocator-no-cap.test.cjs
       - cloud-server/tests/direct-membership-provisioning-primitive.test.cjs
       - cloud-server/tests/direct-persistent-assignment-runtime.test.cjs
-      - cloud-server/tests/direct-persistent-session-runtime.test.cjs
-      - cloud-server/tests/direct-persistent-membership-runtime.test.cjs
-      - cloud-server/tests/direct-persistent-ready-no-master.test.cjs
       - cloud-server/tests/direct-persistent-cleanup.test.cjs
-      - cloud-server/tests/direct-persistent-legacy-lazy*
+      - cloud-server/tests/direct-persistent-legacy-lazy.postgres.integration.cjs
+      - cloud-server/tests/helpers/prepare-assigned-lease.cjs
       - cloud-server/tests/direct-vault-assignment*
       - cloud-server/tests/postgres-live.integration.cjs
       - .github/workflows/direct-persistent-vault-assignment.yml
@@ -70,19 +64,13 @@ jobs:
         run: |
           node --check cloud-server/direct-transport-control.js
           node --check cloud-server/direct-persistent-assignment-runtime.js
-          node --check cloud-server/direct-persistent-session-runtime.js
-          node --check cloud-server/direct-persistent-membership-runtime.js
           node --check cloud-server/direct-vault-assignment.js
           node --check cloud-server/server.js
           node --check cloud-server/server-core.js
           node --check cloud-server/tests/direct-allocator-no-cap.test.cjs
           node --check cloud-server/tests/direct-membership-provisioning-primitive.test.cjs
           node --check cloud-server/tests/direct-persistent-assignment-runtime.test.cjs
-          node --check cloud-server/tests/direct-persistent-session-runtime.test.cjs
-          node --check cloud-server/tests/direct-persistent-membership-runtime.test.cjs
-          node --check cloud-server/tests/direct-persistent-ready-no-master.test.cjs
           node --check cloud-server/tests/direct-persistent-cleanup.test.cjs
-          node --check cloud-server/tests/direct-persistent-legacy-lazy.test.cjs
           node --check cloud-server/tests/direct-persistent-legacy-lazy.postgres.integration.cjs
           node --check cloud-server/tests/direct-vault-assignment.test.cjs
           node --check cloud-server/tests/direct-vault-assignment.postgres.integration.cjs
@@ -93,8 +81,8 @@ jobs:
 
       - name: Guard persistent Direct architecture and guard failure cases
         run: |
-          node scripts/regression-direct-manager-only.mjs
-          node scripts/regression-direct-manager-only.test.mjs
+          node scripts/regression-direct-manager-only.mjs --v1
+          node scripts/regression-direct-manager-only.test.mjs --v1
 
       - name: Run required Cloud unit gate
         run: npm run test:unit:cloud
@@ -108,16 +96,20 @@ jobs:
         image: postgres:16@sha256:c1b3783309b6499c795eed7c20135a1a4d25cae1b575c3d52c6f536129a1b109
         env:
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: beatgaler_direct_assignment_ci
+          POSTGRES_DB: bgct_8_dpa_1
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d beatgaler_direct_assignment_ci"
+          --health-cmd "pg_isready -U postgres -d bgct_8_dpa_1"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
     env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/beatgaler_direct_assignment_ci
+      # postgres-live runs postgres-cutover, whose account helper only accepts a disposable database with this name
+      # pattern, on this exact address (the contract of scripts/run-cloud-tests.mjs).
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/bgct_8_dpa_1
+      BEATGALER_TEST_PG_ALLOW: 127.0.0.1:5432
+      BEATGALER_ALLOW_DESTRUCTIVE_PG_TEST: "true"
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,7 +150,7 @@ jobs:
         run: |
           npm ci
           npm ci --prefix cloud-server --ignore-scripts --no-audit --no-fund
-      - name: Execute Desktop and Web Direct data-plane implementations
+      - name: Execute Web Direct data plane
         run: npm run test:direct:data-plane
       - name: TypeScript unit, component and integration suites
         run: |
@@ -166,8 +158,8 @@ jobs:
           npm run test:unit:ts
           npm run test:component:dom
           npm run test:integration
-      - name: Full regression suite
-        run: npm run test:regressions
+      - name: V1 regression suite
+        run: npm run test:regressions:v1
       - name: Build and smoke real Web bundle
         run: |
           npm run build:web

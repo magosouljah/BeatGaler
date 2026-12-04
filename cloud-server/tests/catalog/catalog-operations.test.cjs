@@ -2,7 +2,50 @@
 // T09 — Unidad: random_id int64, validación de intención C7, backoff C8 y precondiciones sin DB. Sin red.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const ops = require('../../catalog/operations.js');
+
+test('IMPORT y REPLACE conservan sus sentencias, parámetros y respuesta de commit', async (t) => {
+  const cases = [
+    { kind: 'IMPORT', metadata: { name: 'Écho', tags: ['trap'] }, version: '1', golden: 'f71779d556e2a582b69fa65d85bbe4d1a7f9b119c2c1e737e2d7bf0bfea48960' },
+    { kind: 'REPLACE', metadata: { rating: 5 }, version: '2', golden: '0ee5d1642af0d1488263494d05376ce8a98269f575c53e423a0b1445cce90ac9' },
+    { kind: 'REPLACE', metadata: null, version: '2', golden: '978736c8a5d2d2c298ec61f5308966136f49902fda98af201f8d58feccd810e2' },
+  ];
+  for (const { kind, metadata, version, golden } of cases) {
+    await t.test(`${kind} ${JSON.stringify(metadata)}`, async () => {
+      const trace = [];
+      const operation = { operation_id: 'op-fixed-1', kind, status: 'READY', beat_id: 'b1', generation_id: 'g1', authority_epoch: '1',
+        expected_version: '1', intent_json: JSON.stringify({ metadata }) };
+      const rows = [
+        [/FROM catalog_transfer_operations o/, [operation]],
+        [/FROM catalog_operation_parts p/, [{ slot_key: 'MASTER', role: 'MASTER', part_index: 0, dispatch_state: 'VERIFIED', verified_size: '10', chat_id: '-1', provider_message_id: '2' }]],
+        [/SELECT state, expires_at <=/, [{ state: 'HELD', expired: false }]],
+        [/active_count::int AS a/, [{ a: 0, t: 0, p: 0, n: 1 }]],
+        [/min\(manual_rank\)/, [{ r: '1000' }]],
+        [/SELECT state, version::text/, [{ state: 'ACTIVE', version: '1' }]],
+        [/SELECT legacy_json FROM catalog_beats/, [{ legacy_json: '{"name":"Écho","tags":[" Old  Tag "],"rating":5}' }]],
+        [/RETURNING version::text AS v/, [{ v: '2' }]],
+        [/RETURNING revision::text/, [{ revision: '8' }]],
+        [/max\(event_seq\)/, [{ seq: '2' }]],
+      ];
+      const client = { async query(sql, args = []) {
+        trace.push([sql, args]);
+        if (sql.startsWith("UPDATE catalog_transfer_operations SET status = 'COMMITTED'")) {
+          operation.status = 'COMMITTED';
+          operation.result_json = args[2];
+        }
+        return { rows: rows.find(([pattern]) => pattern.test(sql))?.[1] ?? [] };
+      }, release() {} };
+      const authority = { availability: async () => {}, requireLibraryForMutation: async () => ({ migration_state: 'IDLE', generation_id: 'g1', authority_epoch: '1' }) };
+      const service = ops.createCatalogOperations({ pool: { connect: async () => client }, authority, resolveAccess: async () => ({ maxBeats: null }) });
+      const response = await service.commitOperation({ userId: 'u1', era: 'era-1', epoch: '1', operationId: operation.operation_id });
+      assert.equal(response.status, 200);
+      assert.equal(response.operation.result.version, version);
+      // Huella de la traza completa (texto SQL, parámetros, orden) y del JSON enviado antes de M4.2.
+      assert.equal(createHash('sha256').update(JSON.stringify([trace, response])).digest('hex'), golden);
+    });
+  }
+});
 
 test('random_id: entero firmado de 64 bits como texto, uniforme en todo el rango, con extremos exactos', () => {
   for (let i = 0; i < 2000; i++) assert.ok(ops.int64(ops.randomInt64String()), 'dentro del rango int64');
@@ -61,4 +104,101 @@ test('IMPORT/REPLACE: metadata.name de más de 50 caracteres → INPUT_INVALID (
   assert.throws(() => ops.validateIntent({ kind: 'IMPORT', parts: [master], metadata: { name: 'ñ'.repeat(51) } }), (e) => e.code === 'INPUT_INVALID');
   const ok = ops.validateIntent({ kind: 'IMPORT', parts: [master], metadata: { name: 'ñ'.repeat(50) } });
   assert.equal(ok.metadata.name, 'ñ'.repeat(50));
+});
+
+function fakeJobFailure({ attempts = 8, status = 'RUNNING', kind = 'OPERATION_STEP', rejectOperation = false } = {}) {
+  const lease = { owner: 'worker', generation: '1' };
+  const initialJob = { attempts, user_id: 'u1', kind, operation_id: 'op1', state: 'LEASED' };
+  let stored = {
+    jobs: { job1: { ...initialJob }, job2: { ...initialJob } },
+    operations: { 'u1/op1': status, 'u2/op1': 'RUNNING', 'u1/op2': 'RUNNING' },
+    operationUpdates: 0,
+  };
+  let pending;
+  const client = {
+    async query(sql, params) {
+      if (sql === 'BEGIN') { pending = structuredClone(stored); return { rows: [] }; }
+      assert.ok(pending, 'las consultas de fallo se ejecutan dentro de la misma transacción');
+      if (sql === 'COMMIT') { stored = pending; pending = null; return { rows: [] }; }
+      if (sql === 'ROLLBACK') { pending = null; return { rows: [] }; }
+      if (sql.startsWith('SELECT') && sql.includes('FROM catalog_jobs')) {
+        const [jobId, owner, generation] = params;
+        const job = pending.jobs[jobId];
+        return { rows: job.state === 'LEASED' && owner === lease.owner && generation === lease.generation ? [job] : [] };
+      }
+      if (sql.startsWith('UPDATE catalog_jobs')) {
+        const [jobId, state, , , owner, generation] = params;
+        const job = pending.jobs[jobId];
+        if (job.state !== 'LEASED' || owner !== lease.owner || generation !== lease.generation) return { rows: [] };
+        job.state = state;
+        return { rows: [{ state, next_attempt_at: 'next' }] };
+      }
+      if (sql.startsWith('UPDATE catalog_operations')) {
+        if (rejectOperation) throw new Error('fake operation write failure');
+        const [userId, operationId] = params;
+        const key = `${userId}/${operationId}`;
+        const assigned = /SET status = '(\w+)'/.exec(sql)[1];
+        const allowed = /status IN \(([^)]+)\)/.exec(sql)?.[1].match(/\w+/g);
+        if (Object.hasOwn(pending.operations, key) && (!allowed || allowed.includes(pending.operations[key]))) {
+          pending.operations[key] = assigned;
+          pending.operationUpdates++;
+        }
+        return { rows: [] };
+      }
+      assert.fail(`consulta inesperada: ${sql}`);
+    },
+    release() { assert.equal(pending, null, 'la transacción terminó antes de liberar el cliente'); },
+  };
+  const authority = { availability: async () => ({}), requireLibraryForMutation: async () => ({}) };
+  const service = ops.createCatalogOperations({ pool: { connect: async () => client }, authority, resolveAccess: async () => ({ maxBeats: null }) });
+  return {
+    fail: (jobId = 'job1', transient = true) => service.failJob({ jobId, lease, transient, error: 'worker failure' }),
+    stored: () => stored,
+  };
+}
+
+test('failJob: el octavo fallo bloquea job y operación del mismo usuario, una sola vez', async () => {
+  const fake = fakeJobFailure();
+  assert.equal((await fake.fail()).state, 'BLOCKED');
+  assert.equal(fake.stored().jobs.job1.state, 'BLOCKED');
+  assert.deepEqual(fake.stored().operations, { 'u1/op1': 'BLOCKED', 'u2/op1': 'RUNNING', 'u1/op2': 'RUNNING' });
+  assert.equal((await fake.fail('job2')).state, 'BLOCKED');
+  assert.equal(fake.stored().operations['u1/op1'], 'BLOCKED');
+  assert.equal(fake.stored().operationUpdates, 1);
+  await assert.rejects(fake.fail(), { code: 'LEASE_FENCED', status: 409 });
+});
+
+test('failJob: un fallo permanente bloquea inmediatamente una operación QUEUED', async () => {
+  const fake = fakeJobFailure({ attempts: 1, status: 'QUEUED' });
+  assert.equal((await fake.fail('job1', false)).state, 'BLOCKED');
+  assert.equal(fake.stored().operations['u1/op1'], 'BLOCKED');
+});
+
+test('failJob: los estados que no admiten BLOCKED se conservan', async () => {
+  for (const status of ['COMPLETED', 'PARTIAL', 'CANCELLED', 'CONFLICT', 'CANCELLING']) {
+    const fake = fakeJobFailure({ status });
+    assert.equal((await fake.fail()).state, 'BLOCKED');
+    assert.equal(fake.stored().operations['u1/op1'], status);
+    assert.equal(fake.stored().operationUpdates, 0);
+  }
+});
+
+test('failJob: el séptimo fallo transitorio reencola el job y conserva la operación', async () => {
+  const fake = fakeJobFailure({ attempts: 7 });
+  assert.equal((await fake.fail()).state, 'QUEUED');
+  assert.equal(fake.stored().jobs.job1.state, 'QUEUED');
+  assert.equal(fake.stored().operations['u1/op1'], 'RUNNING');
+});
+
+test('failJob: otros tipos de job no bloquean operaciones masivas aunque coincida el ID', async () => {
+  const fake = fakeJobFailure({ kind: 'TRANSFER_COMMIT' });
+  assert.equal((await fake.fail()).state, 'BLOCKED');
+  assert.equal(fake.stored().operations['u1/op1'], 'RUNNING');
+});
+
+test('failJob: un fallo al marcar la operación revierte también la escritura del job', async () => {
+  const fake = fakeJobFailure({ rejectOperation: true });
+  await assert.rejects(fake.fail(), { code: 'CATALOG_UNAVAILABLE' });
+  assert.equal(fake.stored().jobs.job1.state, 'LEASED');
+  assert.equal(fake.stored().operations['u1/op1'], 'RUNNING');
 });

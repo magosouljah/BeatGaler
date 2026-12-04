@@ -3,10 +3,9 @@
 const crypto = require("crypto");
 
 const SCRYPT_KEY_LENGTH = 64;
-let passwordAuthorityResolver = null;
-
-function setPasswordAuthorityResolver(resolver) {
-  passwordAuthorityResolver = typeof resolver === "function" ? resolver : null;
+const PASSWORD_HASH_ALGORITHM = "scrypt-v1";
+function currentCredential(user) {
+  return { passwordHash: user?.passwordHash || null, passwordSalt: user?.passwordSalt || null };
 }
 
 function hashPassword(password, saltHex) {
@@ -29,23 +28,25 @@ function hashPassword(password, saltHex) {
   });
 }
 
+async function verifyPasswordCredential(password, user, derive = hashPassword) {
+  const { passwordHash: hash, passwordSalt: salt } = currentCredential(user);
+  const algorithm = user?.passwordHashAlgorithm ?? PASSWORD_HASH_ALGORITHM;
+  if (algorithm !== PASSWORD_HASH_ALGORITHM || !/^[a-f0-9]{128}$/.test(hash ?? '') || !salt) return null;
+  const actual = Buffer.from(await derive(password, salt), 'hex');
+  const expected = Buffer.from(hash, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
+    ? { credential: { hash, salt, algorithm } } : null;
+}
+
 async function verifyPassword(password, user) {
-  try {
-    const override = passwordAuthorityResolver?.(String(user?.id || "")) || null;
-    const authority = override?.passwordHash && override?.passwordSalt
-      ? { ...user, ...override }
-      : user;
-    const actual = Buffer.from(await hashPassword(password, authority?.passwordSalt), "hex");
-    const expected = Buffer.from(String(authority?.passwordHash || ""), "hex");
-    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
-  } catch {
-    return false;
-  }
+  return Boolean(await verifyPasswordCredential(password, user));
 }
 
 module.exports = {
   SCRYPT_KEY_LENGTH,
+  PASSWORD_HASH_ALGORITHM,
   hashPassword,
   verifyPassword,
-  setPasswordAuthorityResolver,
+  verifyPasswordCredential,
+  currentCredential,
 };

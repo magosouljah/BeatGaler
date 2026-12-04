@@ -13,9 +13,10 @@ import {
   enableMfa, getBeatGalerAccountInfo, getBeatGalerCurrentPlan, getBeatGalerPlanCatalog, startBeatGalerCheckout, oauthBeatGalerAccount,
   reauthenticateBeatGalerPassword, reauthenticateBeatGalerProvider, resendBeatGalerEmailChange, startBeatGalerEmailChange,
   type BeatGalerAccount, type BeatGalerPlanDefinition, type BeatGalerPlanId, type OAuthProvider,
-} from "./AccountGate";
+} from "../features/auth/webSession";
 import { planFeatures, planPrice, planStatus } from "./billingPresentation";
 import { beatGalerPortalAvailable, openBeatGalerPortal } from "./billingPortal";
+import MfaRecoveryCodes from "./MfaRecoveryCodes";
 
 interface Props {
   currentFolder: string | null;
@@ -38,7 +39,11 @@ interface Props {
   localCaches?: CatalogLocalCaches;
 }
 
-type Section = "account" | "plan" | "preferences" | "trash" | "tools" | "privacy" | "terms";
+type Section = "account" | "plan" | "preferences" | "trash" | "privacy" | "terms";
+// Account forms that show their own result next to their button.
+type AccountForm = "x" | "providers" | "email" | "password" | "mfa";
+const providerForm = (provider: OAuthProvider): AccountForm => provider === "x" ? "x" : "providers";
+const VALID_EMAIL = /^[^s@]+@[^s@.]+(?:.[^s@.]+)+$/;
 
 type LegalSection = { heading: string; paragraphs?: string[]; bullets?: string[] };
 
@@ -63,7 +68,7 @@ const PRIVACY_SECTIONS: LegalSection[] = [
 ];
 
 const TERMS_SECTIONS: LegalSection[] = [
-  { heading: "1. Description of the Service", paragraphs: ["Beat Galer is an application that lets you discover, organize, play, and store music beats. It includes:"], bullets: ["A local beat library (\"Beat Vault\")", "Optional account and cloud storage features", "Sign-in via email/password, Google, or X", "Free and paid (freemium) plans", "We may modify, add, or remove features of the Service at any time, with or without notice, particularly during beta phases."] },
+  { heading: "1. Description of the Service", paragraphs: ["Beat Galer is an application that lets you discover, organize, play, and store music beats. It includes:"], bullets: ["A beat library (\"Beat Vault\") that you use in your web browser", "Optional account and cloud storage features", "Sign-in via email/password, Google, or X", "Free and paid (freemium) plans", "We may modify, add, or remove features of the Service at any time, with or without notice, particularly during beta phases."] },
   { heading: "2. Eligibility and accounts", bullets: ["You must be at least 13 years old (or the applicable minimum age in your country) to use the Service.", "You are responsible for keeping your password confidential and for all activity that occurs under your account.", "If you sign in via Google or X, you must also comply with those providers' terms.", "You must provide accurate information when creating your account.", "We reserve the right to suspend or delete accounts that violate these Terms."] },
   { heading: "3. Free and paid plans", bullets: ["Beat Galer offers a free plan with basic features and paid (subscription) plans with additional features, more cloud storage, or other benefits.", "Pricing, features, and terms for each plan are shown within the app or on our website before purchase.", "Payments are processed through third-party payment providers; by subscribing, you also agree to that provider's terms.", "Subscriptions may renew automatically unless canceled before the next billing cycle, as indicated at the time of purchase.", "We reserve the right to change prices with reasonable prior notice to affected users."] },
   { heading: "4. User content (beats and uploaded files)", bullets: ["You retain all rights to the audio files and content you upload to your Beat Vault.", "By uploading content to our cloud servers, you grant us a limited, non-exclusive license to store, process, and transmit that content solely to provide you the Service (for example, syncing it across your devices).", "You are solely responsible for ensuring you have the necessary rights to any beat, track, or file you upload or share through the Service.", "We reserve the right to remove content that infringes intellectual property rights, is unlawful, or violates these Terms."] },
@@ -98,6 +103,10 @@ export default function SettingsPanel(props: Props) {
   const [accountBusy, setAccountBusy] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  // Loading the account is not a form: its failure must not replace, nor its success clear, a form's result.
+  const [accountLoadError, setAccountLoadError] = useState<string | null>(null);
+  // The account form whose result is shown next to it (null: the general status at the bottom of the page).
+  const [accountStatusForm, setAccountStatusForm] = useState<AccountForm | null>(null);
   const [planCatalog, setPlanCatalog] = useState<BeatGalerPlanDefinition[]>([]);
   const [currentPlan, setCurrentPlan] = useState<BeatGalerAccount["plan"] | null>(null);
   const [planLoading, setPlanLoading] = useState(true);
@@ -121,25 +130,23 @@ export default function SettingsPanel(props: Props) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [mfaSecret, setMfaSecret] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [showDisableMfaConfirm, setShowDisableMfaConfirm] = useState(false);
   const [cacheStatus, setCacheStatus] = useState<PlaybackCacheStatus | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [customCacheMb, setCustomCacheMb] = useState("2048");
   const [localUsage, setLocalUsage] = useState<CatalogLocalCacheUsage[] | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
-  const [updateBusy, setUpdateBusy] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const navigationSections: Section[] = [
     "account",
     "plan",
     "preferences",
     ...(platform.capabilities.trashLifecycle ? ["trash" as const] : []),
-    ...(platform.capabilities.developerTools ? ["tools" as const] : []),
   ];
 
   const refreshAccount = async () => {
-    try { const value = await getBeatGalerAccountInfo(); setAccount(value); setAccountError(null); }
-    catch (e: any) { setAccountError(String(e?.message || e)); }
+    try { const value = await getBeatGalerAccountInfo(); setAccount(value); setAccountLoadError(null); }
+    catch (e: any) { setAccountLoadError(String(e?.message || e)); }
   };
 
   const refreshPlan = async () => {
@@ -157,7 +164,6 @@ export default function SettingsPanel(props: Props) {
   };
 
   const refreshPortal = async () => {
-    if (platform.kind !== "web") return;
     try { setPortalAvailable(await beatGalerPortalAvailable()); }
     catch { setPortalAvailable(false); }
   };
@@ -168,7 +174,7 @@ export default function SettingsPanel(props: Props) {
     void refreshPlan();
     void refreshCatalog();
     void refreshPortal();
-    const billingQuery = platform.kind === "web" ? new URLSearchParams(window.location.search).get("billing") : null;
+    const billingQuery = new URLSearchParams(window.location.search).get("billing");
     if (billingQuery === "success" || billingQuery === "portal-return") {
       setBillingReturn(billingQuery === "success" ? "checkout" : "portal");
       const url = new URL(window.location.href);
@@ -310,7 +316,19 @@ export default function SettingsPanel(props: Props) {
     setPurgingPresets(true); try { await platform.trash.purgePresets(); setPresetTrashItems([]); } finally { setPurgingPresets(false); }
   };
 
-  const setAccountStatus = (message: string | null, error: string | null = null) => { setAccountMessage(message); setAccountError(error); };
+  const setAccountStatus = (message: string | null, error: string | null = null, form: AccountForm | null = null) => {
+    setAccountMessage(message); setAccountError(error); setAccountStatusForm(form);
+  };
+  // Confirms the identity with the current password. A refusal names what to fix instead of "Reauthentication failed.".
+  const passwordReauth = async (password: string, mfa: string): Promise<string> => {
+    if (!password) throw new Error("Enter your current password to confirm your identity.");
+    if (account?.mfa_enabled && !mfa.trim()) throw new Error("Enter your authenticator or recovery code to confirm your identity.");
+    try { return await reauthenticateBeatGalerPassword(password, mfa); }
+    catch (e: any) {
+      if ([400, 401, 403].includes(Number(e?.status))) throw new Error(account?.mfa_enabled ? "Your current password or authenticator code is incorrect." : "Your current password is incorrect.");
+      throw e;
+    }
+  };
   const startCheckout = async (plan: BeatGalerPlanDefinition) => {
     if (!account || !currentPlan?.initial_checkout_allowed || !plan.price?.offer_id) return;
     setPlanSwitching(plan.id); setAccountStatus(null);
@@ -332,68 +350,76 @@ export default function SettingsPanel(props: Props) {
     }
   };
   const openPortal = async () => {
-    if (platform.kind !== "web" || !portalAvailable || portalBusy) return;
+    if (!portalAvailable || portalBusy) return;
     setPortalBusy(true); setAccountStatus(null);
     try { window.location.assign(await openBeatGalerPortal()); }
     catch { setAccountStatus(null, "Subscriber management could not be opened. Please try again later."); setPortalBusy(false); }
   };
   const changeEmail = async () => {
-    if (!email.trim()) return setAccountStatus(null, "Enter your new email address.");
-    if (email.trim().toLowerCase() !== confirmEmail.trim().toLowerCase()) return setAccountStatus(null, "Email addresses do not match.");
-    setAccountBusy(true); setAccountStatus(null);
+    const fail = (error: string) => setAccountStatus(null, error, "email");
+    const next = email.trim().toLowerCase();
+    if (!next) return fail("Enter your new email address.");
+    if (!VALID_EMAIL.test(next)) return fail("Enter a valid email address.");
+    if (next !== confirmEmail.trim().toLowerCase()) return fail("Email addresses do not match.");
+    if (next === String(account?.email || "").trim().toLowerCase()) return fail("The new email must be different from the current email.");
+    setAccountBusy(true); setAccountStatus(null, null, "email");
     try {
       const reauth = account?.has_password
-        ? await reauthenticateBeatGalerPassword(emailReauthPassword, emailReauthMfa)
+        ? await passwordReauth(emailReauthPassword, emailReauthMfa)
         : await reauthenticateBeatGalerProvider(account?.providers?.google?.connected ? "google" : "x");
       await startBeatGalerEmailChange(email, reauth);
       setEmailReauthPassword(""); setEmailReauthMfa("");
       setEmailChangePending(true);
-      setAccountStatus("Check the new address for a confirmation code. Your current email remains active until confirmation.");
+      setAccountStatus("Check the new address for a confirmation code. Your current email remains active until confirmation.", null, "email");
     }
     catch (e: any) {
       if (["EMAIL_CHANGE_DELIVERY_FAILED", "EMAIL_CHANGE_DELIVERY_UNAVAILABLE"].includes(String(e?.code || ""))) {
         setEmailChangePending(true);
-        setAccountStatus(null, "The change is pending, but the message was not delivered. Retry the confirmation message shortly.");
-      } else setAccountStatus(null, String(e?.message || e));
+        setAccountStatus(null, "The change is pending, but the message was not delivered. Retry the confirmation message shortly.", "email");
+      } else fail(String(e?.message || e));
     }
     finally { setAccountBusy(false); }
   };
 
   const confirmEmailChange = async () => {
-    if (!emailChangeCode.trim()) return setAccountStatus(null, "Enter the email confirmation code.");
-    setAccountBusy(true); setAccountStatus(null);
+    if (!emailChangeCode.trim()) return setAccountStatus(null, "Enter the email confirmation code.", "email");
+    setAccountBusy(true); setAccountStatus(null, null, "email");
     try {
       await confirmBeatGalerEmailChange(emailChangeCode.trim());
       setEmailChangePending(false); setEmailChangeCode(""); setEmail(""); setConfirmEmail("");
       setAccount(null);
-      setAccountStatus("Email updated. Sign in again with the new address.");
-    } catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+      setAccountStatus("Email updated. Sign in again with the new address.", null, "email");
+    } catch (e: any) { setAccountStatus(null, String(e?.message || e), "email"); }
     finally { setAccountBusy(false); }
   };
 
   const resendEmailChange = async () => {
-    setAccountBusy(true); setAccountStatus(null);
-    try { await resendBeatGalerEmailChange(); setAccountStatus("A new confirmation message was requested."); }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    setAccountBusy(true); setAccountStatus(null, null, "email");
+    try { await resendBeatGalerEmailChange(); setAccountStatus("A new confirmation message was requested.", null, "email"); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), "email"); }
     finally { setAccountBusy(false); }
   };
 
   const changePassword = async () => {
-    if (newPassword.length < 8) return setAccountStatus(null, "New password must be at least 8 characters.");
-    if (newPassword !== confirmPassword) return setAccountStatus(null, "New passwords do not match.");
-    setAccountBusy(true); setAccountStatus(null);
+    if (account?.has_password && !currentPassword) return setAccountStatus(null, "Enter your current password.", "password");
+    if (newPassword.length < 8) return setAccountStatus(null, "New password must be at least 8 characters.", "password");
+    if (newPassword !== confirmPassword) return setAccountStatus(null, "New passwords do not match.", "password");
+    setAccountBusy(true); setAccountStatus(null, null, "password");
     try {
       const reauth = account?.has_password ? "" : await reauthenticateBeatGalerProvider(account?.providers?.x?.connected ? "x" : "google");
       await changeBeatGalerPassword(currentPassword, newPassword, reauth);
       setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
-      await refreshAccount(); setAccountStatus("Password updated.");
+      await refreshAccount(); setAccountStatus("Password updated.", null, "password");
     }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), "password"); }
     finally { setAccountBusy(false); }
   };
 
   const reauthForProviderAction = async (): Promise<string> => {
-    if (account?.has_password) return reauthenticateBeatGalerPassword(sensitivePassword, sensitiveMfa);
+    if (account?.has_password) {
+      if (!sensitivePassword) throw new Error("Enter your current password under Sign-in methods to confirm your identity.");
+      return passwordReauth(sensitivePassword, sensitiveMfa);
+    }
     const connected: OAuthProvider | null = account?.providers?.x?.connected ? "x"
       : account?.providers?.google?.connected ? "google" : null;
     if (!connected) throw new Error("Add a usable sign-in method before changing providers.");
@@ -401,45 +427,46 @@ export default function SettingsPanel(props: Props) {
   };
 
   const connectProvider = async (provider: OAuthProvider) => {
-    setAccountBusy(true); setAccountStatus(null);
+    setAccountBusy(true); setAccountStatus(null, null, providerForm(provider));
     try {
       const reauth = await reauthForProviderAction();
       await oauthBeatGalerAccount(provider, true, reauth);
       setSensitivePassword(""); setSensitiveMfa("");
-      await refreshAccount(); setAccountStatus(`${provider === "x" ? "X" : "Google"} connected.`);
+      await refreshAccount(); setAccountStatus(`${provider === "x" ? "X" : "Google"} connected.`, null, providerForm(provider));
     }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), providerForm(provider)); }
     finally { setAccountBusy(false); }
   };
   const disconnectProvider = async (provider: OAuthProvider) => {
-    setAccountBusy(true); setAccountStatus(null);
+    setAccountBusy(true); setAccountStatus(null, null, providerForm(provider));
     try {
       const reauth = await reauthForProviderAction();
       await disconnectOAuthProvider(provider, reauth);
       setSensitivePassword(""); setSensitiveMfa("");
-      await refreshAccount(); setAccountStatus(`${provider === "x" ? "X" : "Google"} disconnected.`);
+      await refreshAccount(); setAccountStatus(`${provider === "x" ? "X" : "Google"} disconnected.`, null, providerForm(provider));
     }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), providerForm(provider)); }
     finally { setAccountBusy(false); }
   };
 
   const beginMfa = async () => {
-    setAccountBusy(true); setAccountStatus(null);
+    setAccountBusy(true); setAccountStatus(null, null, "mfa");
     try { const result = await beginMfaSetup(); setMfaSecret(result.secret); setMfaCode(""); }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), "mfa"); }
     finally { setAccountBusy(false); }
   };
   const confirmMfa = async () => {
-    setAccountBusy(true); setAccountStatus(null);
-    try { await enableMfa(mfaCode); setMfaSecret(null); setMfaCode(""); await refreshAccount(); setAccountStatus("Multi-factor authentication enabled."); }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    if (!/^\d{6}$/.test(mfaCode.trim())) return setAccountStatus(null, "Enter the 6-digit code from your authenticator app.", "mfa");
+    setAccountBusy(true); setAccountStatus(null, null, "mfa");
+    try { const codes = await enableMfa(mfaCode); setMfaSecret(null); setRecoveryCodes(codes.length ? codes : null); setMfaCode(""); await refreshAccount(); setAccountStatus("Multi-factor authentication enabled.", null, "mfa"); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), "mfa"); }
     finally { setAccountBusy(false); }
   };
   const turnOffMfa = async () => {
-    if (!mfaCode) return setAccountStatus(null, "Enter the current 6-digit authenticator code to disable MFA.");
-    setAccountBusy(true); setAccountStatus(null);
-    try { await disableMfa(mfaCode); setMfaCode(""); setShowDisableMfaConfirm(false); await refreshAccount(); setAccountStatus("Multi-factor authentication disabled."); }
-    catch (e: any) { setAccountStatus(null, String(e?.message || e)); }
+    if (!/^d{6}$/.test(mfaCode.trim())) return setAccountStatus(null, "Enter the current 6-digit authenticator code to disable MFA.", "mfa");
+    setAccountBusy(true); setAccountStatus(null, null, "mfa");
+    try { await disableMfa(mfaCode); setMfaCode(""); setShowDisableMfaConfirm(false); await refreshAccount(); setAccountStatus("Multi-factor authentication disabled.", null, "mfa"); }
+    catch (e: any) { setAccountStatus(null, String(e?.message || e), "mfa"); }
     finally { setAccountBusy(false); }
   };
 
@@ -473,12 +500,17 @@ export default function SettingsPanel(props: Props) {
     {section.heading === "6. Your rights" && <p style={{ margin: "10px 0 0", color: "#828282", fontSize: 11, lineHeight: 1.75 }}>To exercise these rights, contact us at <strong>earthisagiantplayground@gmail.com</strong>. We will respond within the timeframes required by applicable law.<br/><br/>You can also delete your account and stored content at any time from the app settings, or by requesting it via email.</p>}
   </div>);
 
+  // Same look as the general account status, shown inside the form that produced it.
+  const formStatus = (form: AccountForm) => accountStatusForm === form && (accountMessage || accountError) ? <div data-account-status={form} style={{ marginTop: 10 }}>
+    {accountMessage && <div role="status" style={{ color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}
+    {accountError && <div role="alert" style={{ padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(accountError)}</div>}
+  </div> : null;
   const providerRow = (provider: OAuthProvider, connected: boolean, detail?: string | null) => <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 20, padding: "12px 0", borderBottom: "1px solid #1c1c1c" }}><div><div style={{ color: "#ccc", fontSize: 13 }}>{provider === "x" ? "X" : "Google"}</div><div style={{ color: "#555", fontSize: 10, marginTop: 3 }}>{connected ? (detail || "Connected") : "Not connected"}</div></div><button disabled={accountBusy} onClick={() => void (connected ? disconnectProvider(provider) : connectProvider(provider))} style={buttonStyle}>{connected ? "Disconnect" : "Connect"}</button></div>;
 
   return <div style={{ position: "fixed", inset: 0, zIndex: 310, background: "#0a0a0a", color: "#ddd", display: "flex", fontFamily: "Inter, system-ui, sans-serif" }}>
     <aside style={{ width: 220, flexShrink: 0, borderRight: "1px solid #191919", background: "#0d0d0d", padding: "24px 16px", display: "flex", flexDirection: "column" }}>
       <div style={{ padding: "0 10px 22px", fontSize: 17, fontWeight: 650 }}>Settings</div>
-      {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section === "tools" ? "Tools (Dev)" : section}</button>)}
+      {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section}</button>)}
       <div style={{ flex: 1 }}/>
       <div style={{ borderTop: "1px solid #191919", paddingTop: 10 }}>
         <button onClick={() => setActive("privacy")} style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", color: active === "privacy" ? "#bbb" : "#555", padding: "7px 12px", cursor: "pointer", fontSize: 10 }}>Privacy Policy</button>
@@ -507,6 +539,7 @@ export default function SettingsPanel(props: Props) {
               <button disabled={accountBusy} onClick={() => void connectProvider("x")} title="Connect with X" style={{ minWidth: 142, height: 38, borderRadius: 10, border: "1px solid #333", background: "#f0f0f0", color: "#080808", display: "flex", alignItems: "center", justifyContent: "center", gap: 9, cursor: accountBusy ? "default" : "pointer", opacity: accountBusy ? .55 : 1, fontSize: 11, fontWeight: 700 }}><span style={{ fontSize: 17, lineHeight: 1 }}>𝕏</span><span>Connect with X</span></button>
             </div>}
             {account?.providers?.x?.connected && <div style={{ marginTop: 14, paddingTop: 13, borderTop: "1px solid #1c1c1c", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}><div style={{ color: "#777", fontSize: 10 }}>Connected to X as @{account.providers.x.username || account.username}. BeatGaler keeps this username synced.</div><button disabled={accountBusy} onClick={() => void disconnectProvider("x")} style={{ ...buttonStyle, padding: "6px 9px", fontSize: 10 }}>Disconnect X</button></div>}
+            {formStatus("x")}
           </>)}
 
           {card(<>
@@ -517,6 +550,7 @@ export default function SettingsPanel(props: Props) {
               {account.mfa_enabled && <input placeholder="Authenticator or recovery code" value={sensitiveMfa} onChange={e => setSensitiveMfa(e.target.value.trim())} autoComplete="one-time-code" style={{ ...fieldStyle, marginTop: 8 }}/>}
             </> : <div style={{ color: "#777", fontSize: 11, marginBottom: 8 }}>You will confirm with a connected provider.</div>}
             {providerRow("google", !!account?.providers?.google?.connected, account?.providers?.google?.email || account?.providers?.google?.name)}
+            {formStatus("providers")}
           </>)}
 
           {card(<>
@@ -537,20 +571,21 @@ export default function SettingsPanel(props: Props) {
               <input placeholder="Email confirmation code" value={emailChangeCode} onChange={e => setEmailChangeCode(e.target.value.trim())} autoComplete="one-time-code" style={fieldStyle}/>
               <button disabled={accountBusy} onClick={() => void confirmEmailChange()} style={{ ...buttonStyle, marginTop: 10 }}>Confirm new email</button>
               <button disabled={accountBusy} onClick={() => void resendEmailChange()} style={{ ...buttonStyle, marginTop: 10, marginLeft: 8 }}>Resend code</button>
-              <button disabled={accountBusy} onClick={() => { setEmailChangePending(false); setEmailChangeCode(""); }} style={{ ...buttonStyle, marginTop: 10, marginLeft: 8 }}>Start over</button>
+              <button disabled={accountBusy} onClick={() => { setEmailChangePending(false); setEmailChangeCode(""); setAccountStatus(null); }} style={{ ...buttonStyle, marginTop: 10, marginLeft: 8 }}>Start over</button>
             </>}
+            {formStatus("email")}
           </>)}
 
-          {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Password</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, marginBottom: 14 }}>{account?.has_password ? "Change your BeatGaler password." : "A unique verified email and fresh provider confirmation are required before adding password sign-in."}</div>{account?.has_password && <input type="password" placeholder="Current password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} style={fieldStyle}/>}<input type="password" placeholder="New password" value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ ...fieldStyle, marginTop: account?.has_password ? 8 : 0 }}/><input type="password" placeholder="Confirm new password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} style={{ ...fieldStyle, marginTop: 8 }}/><button disabled={accountBusy || (!account?.has_password && !account?.providers?.google?.connected && !account?.providers?.x?.connected)} onClick={() => void changePassword()} style={{ ...buttonStyle, marginTop: 10 }}>{account?.has_password ? "Change password" : "Set password"}</button></>)}
+          {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Password</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, marginBottom: 14 }}>{account?.has_password ? "Change your BeatGaler password." : "A unique verified email and fresh provider confirmation are required before adding password sign-in."}</div>{account?.has_password && <input type="password" placeholder="Current password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} style={fieldStyle}/>}<input type="password" placeholder="New password" value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ ...fieldStyle, marginTop: account?.has_password ? 8 : 0 }}/><input type="password" placeholder="Confirm new password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} style={{ ...fieldStyle, marginTop: 8 }}/><button disabled={accountBusy || (!account?.has_password && !account?.providers?.google?.connected && !account?.providers?.x?.connected)} onClick={() => void changePassword()} style={{ ...buttonStyle, marginTop: 10 }}>{account?.has_password ? "Change password" : "Set password"}</button>{formStatus("password")}</>)}
 
-          {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Multi-factor authentication</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, lineHeight: 1.5 }}>Use a 6-digit code from an authenticator app when signing in with your BeatGaler password.</div>{!account?.mfa_enabled && !mfaSecret && <button disabled={accountBusy} onClick={() => void beginMfa()} style={{ ...buttonStyle, marginTop: 12 }}>Enable MFA</button>}{mfaSecret && <div style={{ marginTop: 14, padding: 14, borderRadius: 9, background: "#181818", border: "1px solid #242424" }}><div style={{ color: "#aaa", fontSize: 11 }}>Add this secret to your authenticator app:</div><div style={{ marginTop: 8, padding: 9, borderRadius: 6, background: "#0d0d0d", color: "#eee", fontFamily: "monospace", wordBreak: "break-all", userSelect: "text" }}>{mfaSecret}</div><input inputMode="numeric" maxLength={6} placeholder="6-digit code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={{ ...fieldStyle, marginTop: 9 }}/><button disabled={accountBusy || mfaCode.length !== 6} onClick={() => void confirmMfa()} style={{ ...buttonStyle, marginTop: 9 }}>Confirm and enable</button></div>}{account?.mfa_enabled && <div style={{ marginTop: 12 }}><div style={{ color: "#7b9b7b", fontSize: 11 }}>MFA is enabled.</div>{!showDisableMfaConfirm ? <button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(true); }} style={{ ...buttonStyle, marginTop: 10, color: "#c98787" }}>Disable MFA</button> : <div style={{ marginTop: 10, padding: 12, border: "1px solid #2a2222", background: "#151111", borderRadius: 8 }}><div style={{ color: "#777", fontSize: 10, lineHeight: 1.45, marginBottom: 8 }}>Confirm disabling MFA with one current authenticator code.</div><input autoFocus inputMode="numeric" maxLength={6} placeholder="6-digit authenticator code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={fieldStyle}/><div style={{ display: "flex", gap: 8, marginTop: 8 }}><button disabled={accountBusy || mfaCode.length !== 6} onClick={() => void turnOffMfa()} style={{ ...buttonStyle, color: "#c98787" }}>Confirm disable</button><button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(false); }} style={buttonStyle}>Cancel</button></div></div>}</div>}</>)}
+          {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Multi-factor authentication</div><div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, lineHeight: 1.5 }}>Use a 6-digit code from an authenticator app when signing in with your BeatGaler password.</div>{!account?.mfa_enabled && !mfaSecret && <button disabled={accountBusy} onClick={() => void beginMfa()} style={{ ...buttonStyle, marginTop: 12 }}>Enable MFA</button>}{mfaSecret && <div style={{ marginTop: 14, padding: 14, borderRadius: 9, background: "#181818", border: "1px solid #242424" }}><div style={{ color: "#aaa", fontSize: 11 }}>Add this secret to your authenticator app:</div><div style={{ marginTop: 8, padding: 9, borderRadius: 6, background: "#0d0d0d", color: "#eee", fontFamily: "monospace", wordBreak: "break-all", userSelect: "text" }}>{mfaSecret}</div><input inputMode="numeric" maxLength={6} placeholder="6-digit code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={{ ...fieldStyle, marginTop: 9 }}/><button disabled={accountBusy} onClick={() => void confirmMfa()} style={{ ...buttonStyle, marginTop: 9 }}>Confirm and enable</button></div>}{recoveryCodes && <MfaRecoveryCodes codes={recoveryCodes} buttonStyle={buttonStyle} onDone={() => setRecoveryCodes(null)}/>}{account?.mfa_enabled && !recoveryCodes && <div style={{ marginTop: 12 }}><div style={{ color: "#7b9b7b", fontSize: 11 }}>MFA is enabled.</div>{!showDisableMfaConfirm ? <button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(true); }} style={{ ...buttonStyle, marginTop: 10, color: "#c98787" }}>Disable MFA</button> : <div style={{ marginTop: 10, padding: 12, border: "1px solid #2a2222", background: "#151111", borderRadius: 8 }}><div style={{ color: "#777", fontSize: 10, lineHeight: 1.45, marginBottom: 8 }}>Confirm disabling MFA with one current authenticator code.</div><input autoFocus inputMode="numeric" maxLength={6} placeholder="6-digit authenticator code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))} style={fieldStyle}/><div style={{ display: "flex", gap: 8, marginTop: 8 }}><button disabled={accountBusy} onClick={() => void turnOffMfa()} style={{ ...buttonStyle, color: "#c98787" }}>Confirm disable</button><button disabled={accountBusy} onClick={() => { setMfaCode(""); setShowDisableMfaConfirm(false); }} style={buttonStyle}>Cancel</button></div></div>}</div>}{formStatus("mfa")}</>)}
 
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Current access</div>
-            {account?.plan ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{account.plan.label}</div>{planStatus(account.plan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}{accountError && <div style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>Could not refresh account access. Showing the last known state.</div>}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>Account access unavailable.</div>}
+            {account?.plan ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{account.plan.label}</div>{planStatus(account.plan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}{accountLoadError && <div style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>Could not refresh account access. Showing the last known state.</div>}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>Account access unavailable.</div>}
             <button onClick={() => setActive("plan")} style={{ ...buttonStyle, marginTop: 12 }}>View plans</button>
           </>)}
 
-          {accountMessage && <div style={{ marginBottom: 14, color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}{accountError && <div style={{ marginBottom: 14, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(accountError)}</div>}
+          {accountStatusForm === null && accountMessage && <div style={{ marginBottom: 14, color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}{[accountStatusForm === null ? accountError : null, accountLoadError].filter((text, index, all): text is string => !!text && all.indexOf(text) === index).map(text => <div key={text} style={{ marginBottom: 14, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(text)}</div>)}
           <button disabled={accountBusy} onClick={() => void onDisconnectTelegram()} style={{ ...buttonStyle, width: "100%", color: "#c98787" }}>Sign out of BeatGaler</button>
         </>}
 
@@ -572,7 +607,7 @@ export default function SettingsPanel(props: Props) {
             </div>
           </div>
 
-          {platform.kind === "web" && currentPlan?.initial_checkout_allowed === false && portalAvailable && !planError && <div style={{ marginBottom: 18, padding: "14px 16px", border: "1px solid #30302a", borderRadius: 10, color: "#aaa", fontSize: 11 }}>
+          {currentPlan?.initial_checkout_allowed === false && portalAvailable && !planError && <div style={{ marginBottom: 18, padding: "14px 16px", border: "1px solid #30302a", borderRadius: 10, color: "#aaa", fontSize: 11 }}>
             Manage your existing subscription in Polar. Any plan or cancellation change appears here after the server confirms it.
             <button disabled={portalBusy} onClick={() => void openPortal()} style={{ ...buttonStyle, marginLeft: 12 }}>{portalBusy ? "Opening…" : "Manage subscription"}</button>
           </div>}
@@ -608,12 +643,12 @@ export default function SettingsPanel(props: Props) {
 
           {planCatalog.length === 0 && <div role={catalogError ? "alert" : undefined} style={{ padding: 18, border: "1px solid #232323", borderRadius: 12, color: "#aaa", fontSize: 11 }}>{catalogLoading ? "Loading plans…" : "Plan catalog unavailable. Prices and checkout cannot be shown."}{catalogError && <button onClick={() => void refreshCatalog()} style={{ ...buttonStyle, marginLeft: 10 }}>Retry</button>}</div>}
 
-          {platform.kind === "web" && currentPlan?.initial_checkout_allowed === false && portalAvailable === false && <div style={{ marginTop: 14, color: "#999", fontSize: 11 }}>Subscriber management is currently unavailable. Your current and scheduled access is shown above.</div>}
+          {currentPlan?.initial_checkout_allowed === false && portalAvailable === false && <div style={{ marginTop: 14, color: "#999", fontSize: 11 }}>Subscriber management is currently unavailable. Your current and scheduled access is shown above.</div>}
 
-          {platform.kind === "web" && <div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>}
+          <div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>
 
-          {accountMessage && <div style={{ marginTop: 12, color: "#83a783", fontSize: 10 }}>{accountMessage}</div>}
-          {accountError && <div style={{ marginTop: 12, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 10 }}>{sanitizeUserVisibleText(accountError)}</div>}
+          {accountStatusForm === null && accountMessage && <div style={{ marginTop: 12, color: "#83a783", fontSize: 10 }}>{accountMessage}</div>}
+          {accountStatusForm === null && accountError && <div style={{ marginTop: 12, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 10 }}>{sanitizeUserVisibleText(accountError)}</div>}
         </>}
 
         {active === "preferences" && <>{title("Preferences", "Control how BeatGaler behaves on this device.")}{card(<><div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0" }}><div><div style={{ fontSize: 13, color: "#bbb" }}>Incomplete file warnings</div><div style={{ fontSize: 10, color: "#555", marginTop: 3 }}>Warn when Samples or a project file is missing.</div></div>{switchButton(showIncompleteWarnings, toggleIncomplete)}</div>{!props.hideCustomCursor && <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 0 8px", borderTop: "1px solid #1c1c1c", marginTop: 8 }}><div><div style={{ fontSize: 13, color: "#bbb" }}>Custom cursor</div><div style={{ fontSize: 10, color: "#555", marginTop: 3 }}>Use the BeatGaler custom pointer.</div></div>{switchButton(customCursorEnabled, toggleCursor)}</div>}{platform.capabilities.playbackCache && <div style={{ padding: "14px 0 4px", borderTop: "1px solid #1c1c1c", marginTop: 8 }}><div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}><div><div style={{ fontSize: 13, color: "#bbb" }}>Playback cache</div><div style={{ fontSize: 10, color: "#555", marginTop: 3, maxWidth: 380 }}>Keeps recently played MASTER MP3s on this device so repeat playback starts instantly. BeatGaler removes older cached audio automatically when the limit is reached.</div></div><select disabled={cacheBusy || !cacheStatus} value={[0,500,1024,2048,5120,10240].includes(cacheStatus?.limit_mb ?? -1) ? String(cacheStatus?.limit_mb ?? 2048) : "custom"} onChange={(e) => { if (e.target.value !== "custom") void updateCacheLimit(Number(e.target.value)); }} style={{ background: "#151515", color: "#bbb", border: "1px solid #2a2a2a", borderRadius: 7, padding: "7px 9px", minWidth: 110 }}><option value="0">Off</option><option value="500">500 MB</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="5120">5 GB</option><option value="10240">10 GB</option><option value="custom">Custom…</option></select></div><div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12, flexWrap: "wrap" }}><span style={{ fontSize: 10, color: "#666" }}>Used: {cacheStatus ? formatBytes(cacheStatus.used_bytes) : "…"}{cacheStatus && cacheStatus.limit_mb > 0 ? ` of ${cacheStatus.limit_mb >= 1024 ? `${(cacheStatus.limit_mb / 1024).toFixed(cacheStatus.limit_mb % 1024 === 0 ? 0 : 1)} GB` : `${cacheStatus.limit_mb} MB`}` : ""}</span><input type="number" min={0} max={51200} step={100} value={customCacheMb} onChange={(e) => setCustomCacheMb(e.target.value)} style={{ width: 90, background: "#111", color: "#aaa", border: "1px solid #272727", borderRadius: 6, padding: "6px 7px", fontSize: 10 }} /><span style={{ fontSize: 10, color: "#555" }}>MB</span><button disabled={cacheBusy || !customCacheMb} onClick={() => void updateCacheLimit(Number(customCacheMb))} style={{ ...buttonStyle, padding: "6px 9px", fontSize: 10 }}>Set</button><button disabled={cacheBusy || !cacheStatus || cacheStatus.used_bytes === 0} onClick={() => void clearCache()} style={{ ...buttonStyle, padding: "6px 9px", fontSize: 10 }}>Clear cache</button></div></div>}{props.localCaches && localStorageBlock}</>)}</>}
@@ -652,100 +687,16 @@ export default function SettingsPanel(props: Props) {
 
         {active === "privacy" && <>
           {title("Beat Galer Privacy Policy", `Last updated: ${LEGAL_UPDATED}`)}
-          <div style={{ color: "#8a8a8a", fontSize: 12, lineHeight: 1.75, marginBottom: 18 }}>This Privacy Policy explains how Beat Galer ("we", "us", or "the App") collects, uses, stores, and protects information from people who use the Beat Galer desktop application and its associated cloud services (the "Service").<br/><br/>By using Beat Galer, you agree to the practices described in this policy. If you do not agree, please do not use the Service.</div>
+          <div style={{ color: "#8a8a8a", fontSize: 12, lineHeight: 1.75, marginBottom: 18 }}>This Privacy Policy explains how Beat Galer ("we", "us", or "the App") collects, uses, stores, and protects information from people who use the Beat Galer web application and its associated cloud services (the "Service").<br/><br/>By using Beat Galer, you agree to the practices described in this policy. If you do not agree, please do not use the Service.</div>
           {renderLegalSections(PRIVACY_SECTIONS)}
         </>}
 
         {active === "terms" && <>
           {title("Beat Galer Terms of Service", `Last updated: ${LEGAL_UPDATED}`)}
-          <div style={{ color: "#8a8a8a", fontSize: 12, lineHeight: 1.75, marginBottom: 18 }}>Welcome to Beat Galer. These Terms of Service ("Terms") govern your use of the Beat Galer desktop application and its associated cloud services (the "Service"), operated by [Developer or company name] ("we", "us", "our").<br/><br/>By downloading, installing, or using Beat Galer, you agree to these Terms. If you do not agree, do not use the Service.</div>
+          <div style={{ color: "#8a8a8a", fontSize: 12, lineHeight: 1.75, marginBottom: 18 }}>Welcome to Beat Galer. These Terms of Service ("Terms") govern your use of the Beat Galer web application and its associated cloud services (the "Service"), operated by [Developer or company name] ("we", "us", "our").<br/><br/>By using Beat Galer, you agree to these Terms. If you do not agree, do not use the Service.</div>
           {renderLegalSections(TERMS_SECTIONS)}
         </>}
 
-        {active === "tools" && platform.capabilities.developerTools && <>
-          {title("Tools", "Development, diagnostics, and application updates.")}
-
-          {card(<>
-            <div style={{ color: "#9b7f54", fontSize: 10, marginBottom: 12 }}>DEVELOPMENT ONLY</div>
-            <button
-              onClick={async () => {
-                const dir = await platform.system.getLogDirectory();
-                if (dir) await platform.system.revealPath(dir);
-              }}
-              style={{ ...buttonStyle, width: "100%" }}
-            >
-              Open log folder
-            </button>
-            <button
-              onClick={async () => {
-                const dir = await platform.system.getTemplatesDirectory();
-                if (dir) await platform.system.revealPath(dir);
-              }}
-              style={{ ...buttonStyle, width: "100%", marginTop: 8 }}
-            >
-              Open templates folder
-            </button>
-          </>)}
-
-          {card(<>
-            <div style={{ fontSize: 13, color: "#eee", marginBottom: 6 }}>App updates</div>
-            <div style={{ fontSize: 11, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>
-              Updates are verified before installation.
-            </div>
-
-            <button
-              disabled={updateBusy}
-              onClick={async () => {
-                setUpdateBusy(true);
-                setUpdateMessage(null);
-                try {
-                  const result = await platform.system.checkForUpdate();
-                  if (!result?.available) {
-                    setUpdateMessage("Beat Galer is up to date.");
-                    return;
-                  }
-                  setUpdateMessage(
-                    result.version
-                      ? `Beat Galer ${result.version} is available.`
-                      : "An update is available."
-                  );
-                } catch (error: any) {
-                  setUpdateMessage(sanitizeUserVisibleText(String(error?.message || error), "Update operation failed."));
-                } finally {
-                  setUpdateBusy(false);
-                }
-              }}
-              style={{ ...buttonStyle, width: "100%", opacity: updateBusy ? 0.6 : 1 }}
-            >
-              {updateBusy ? "Checking…" : "Check for updates"}
-            </button>
-
-            <button
-              disabled={updateBusy}
-              onClick={async () => {
-                setUpdateBusy(true);
-                setUpdateMessage("Installing update…");
-                try {
-                  await platform.system.installUpdate();
-                  setUpdateMessage("Update installed. Restart Beat Galer to finish.");
-                } catch (error: any) {
-                  setUpdateMessage(sanitizeUserVisibleText(String(error?.message || error), "Update operation failed."));
-                } finally {
-                  setUpdateBusy(false);
-                }
-              }}
-              style={{ ...buttonStyle, width: "100%", marginTop: 8, opacity: updateBusy ? 0.6 : 1 }}
-            >
-              Install update
-            </button>
-
-            {updateMessage && (
-              <div style={{ marginTop: 10, fontSize: 11, color: "#aaa", lineHeight: 1.4 }}>
-                {sanitizeUserVisibleText(updateMessage, "Update operation failed.")}
-              </div>
-            )}
-          </>)}
-        </>}
       </div>
     </main>
   </div>;

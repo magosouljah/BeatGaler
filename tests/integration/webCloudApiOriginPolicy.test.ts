@@ -12,13 +12,13 @@ describe("Web Cloud API origin policy", () => {
     vi.restoreAllMocks();
     window.localStorage.clear();
     window.sessionStorage.clear();
-    delete (window as Window & { __beatgalerCredentialedFetchInstalled?: boolean }).__beatgalerCredentialedFetchInstalled;
+    delete (window as Window & { __beatgalerWebFetchBoundaryInstalled?: boolean }).__beatgalerWebFetchBoundaryInstalled;
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 
   afterEach(() => {
     window.fetch = originalFetch;
-    delete (window as Window & { __beatgalerCredentialedFetchInstalled?: boolean }).__beatgalerCredentialedFetchInstalled;
+    delete (window as Window & { __beatgalerWebFetchBoundaryInstalled?: boolean }).__beatgalerWebFetchBoundaryInstalled;
     vi.doUnmock("../../src/platform");
   });
 
@@ -56,7 +56,7 @@ describe("Web Cloud API origin policy", () => {
       });
     }) as typeof window.fetch;
 
-    const accountGate = await import("../../src/components/AccountGate");
+    const accountGate = await import("../../src/features/auth/webSession");
     const expectedBase = `${window.location.origin}/beatgaler-api`;
 
     expect(accountGate.getResolvedCloudApiBase()).toBe(expectedBase);
@@ -69,4 +69,18 @@ describe("Web Cloud API origin policy", () => {
     expect(requestedUrls.some(url => url.startsWith(STALE_LOOPBACK_API))).toBe(false);
     expect(syncSession).toHaveBeenCalledWith(null, expectedBase);
   });
+
+  it("web resolver fails closed to the same-origin proxy: a remembered remote choice is dropped and nothing is probed", async () => {
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.doMock("../../src/platform", () => ({ platform: { kind: "web", external: {}, account: {}, cloudAuth: {} } }));
+    window.fetch = fetchSpy as unknown as typeof window.fetch;
+    window.localStorage.setItem(API_KEY, "https://desktop-7l93a0j.tailabe8ff.ts.net");
+    const session = await import("../../src/features/auth/webSession");
+    const proxy = `${window.location.origin}/beatgaler-api`;
+    expect(await session.resolveBeatGalerCloudApi()).toBe(proxy);
+    expect(window.localStorage.getItem(API_KEY)).toBe(proxy);
+    expect(session.getResolvedCloudApiBase()).toBe(proxy);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
 });

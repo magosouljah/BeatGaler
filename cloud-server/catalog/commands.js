@@ -11,12 +11,12 @@
 // El scheduling durable de los pasos es T10; aquí los pasos son funciones de módulo.
 
 const crypto = require('crypto');
-const { requireUserId } = require('./contract');
-const { canonicalJson, CatalogAuthorityError } = require('./authority');
+const { canonicalJson } = require('./authority');
 const { CatalogQueryError } = require('./cursor');
-const codec = require('./beat-projection');
+const { createLibraryTx } = require('./library-tx');
+const { deepDiff, applyPatchToDoc, tagsEqual, writeBeatDoc, refreshBeatTagFacets, PATCH_BEAT_COLUMNS, patchBeatDto } = require('./beat-projection');
 const rules = require('./metadata-rules');
-const { TUPLES, SORTS, STATEMENT_TIMEOUT_MS } = require('./queries');
+const { TUPLES, SORTS } = require('./queries');
 const facets = require('./facets');
 const { nameKey, assertNameFree } = require('./name-uniqueness');
 
@@ -34,21 +34,9 @@ const BULK_KINDS = Object.freeze(['BULK_PATCH', 'BULK_TRASH', 'BULK_RESTORE']);
 const inputInvalid = (reason, extra = {}) => new CatalogQueryError('INPUT_INVALID', 400, `input is invalid (${reason})`, { ...extra, reason });
 const notFound = (what) => new CatalogQueryError('NOT_FOUND', 404, `${what} is not accessible`, {});
 const sha256Hex = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-const sqlError = (error) => {
-  if (error instanceof CatalogAuthorityError) return error;
-  if (error?.code === '57014') return new CatalogQueryError('CATALOG_QUERY_TIMEOUT', 503, 'catalog statement timed out', { sqlstate: '57014' });
-  if (error?.code === 'BGL01' || error?.code === 'BGN04' || error?.code === 'BGA05') return new CatalogQueryError('CATALOG_NATIVE_RULE', 409, 'database native rule rejected the mutation', { sqlstate: error.code, detail: error.detail || null });
-  return new CatalogQueryError('CATALOG_UNAVAILABLE', 503, 'catalog is unavailable (SQL_ERROR)', { reason: 'SQL_ERROR', sqlstate: error?.code || null, sql_message: error?.code ? String(error.message).slice(0, 200) : null });
-};
 
 // ---------- documento canónico v2 y proyecciones (codec T04) ----------
-const DOC_KEYS = Object.freeze({ name: 'name', bpm: 'bpm', key: 'key', tags: 'tags', rating: 'rating', color: 'color', color2: 'color2', crop: 'image_crop' });
-function applyPatchToDoc(doc, set) {
-  const out = { ...doc };
-  for (const [field, value] of Object.entries(set)) out[DOC_KEYS[field]] = field === 'tags' ? [...value] : field === 'crop' ? (value === null ? null : { ...value }) : value;
-  return out;
-}
-function docChanged(before, after) { return codec.deepDiff(before, after).length > 0; }
+function docChanged(before, after) { return deepDiff(before, after).length > 0; }
 // T16/V09 — bulk add/remove de tags sobre BULK_PATCH (payload.tagsOp); nunca reemplaza el conjunto (eso sigue siendo TAG_RENAME
 // para un tag o PATCH individual para el set completo). Añade preservando orden y dedupe por norm_key; quita por norm_key.
 function addTagsToDoc(doc, tags) {
@@ -64,59 +52,6 @@ function removeTagsFromDoc(doc, tags) {
   const next = doc.tags.filter((t) => !(typeof t === 'string' && removeSet.has(rules.normalizeTag(t))));
   return next.length !== doc.tags.length ? { ...doc, tags: next } : null;
 }
-function beatRowsFromDoc(doc) {
-  const p = codec.projectBeat(doc);
-  const legacyJson = JSON.stringify(doc);
-  return { p, legacyJson, legacySha256: sha256Hex(legacyJson), legacyExportBytes: Buffer.byteLength(legacyJson, 'utf8') };
-}
-const BEAT_UPDATE_SQL = `UPDATE catalog_beats SET name = $4, bpm_text = $5, key_text = $6, rating = $7, color = $8, color2 = $9, bpm_sort_class = $10, bpm_sort = $11,
-    has_artwork = $12, legacy_json = $13, legacy_sha256 = $14, legacy_export_bytes = $15, name_display = $16, name_search = $17, key_display = $18, key_search = $19,
-    bpm_display = $20, rating_display = $21, search_text = $22, version = version + 1, updated_at = now()
-  WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3 RETURNING version::text AS version`;
-// T20-N perf (SLO_FAIL n=1M, EXPLAIN real sobre LAB): escribir SIEMPRE catalog_beat_tags/catalog_beat_tag_groups y
-// disparar refreshGroupsAndFacets aunque `tags` no cambie fuerza, para cualquier PATCH de metadata ajena a tags
-// (p.ej. solo `rating`), un recómputo de facetas que escanea TODO catalog_beat_tag_groups para cada norm_key del
-// beat (puede ser un tag muy popular) — coste O(tamaño del grupo), no O(1). `tagsChanged` (comparación exacta de
-// antes/después, ver tagsEqual) permite omitir ese trabajo cuando el conjunto/orden de tags es idéntico; los grupos
-// ya siguen state/manual_rank solos vía el FK ON UPDATE CASCADE de 0026, así que no hay pérdida de consistencia.
-function tagsEqual(a, b) {
-  const x = Array.isArray(a) ? a : []; const y = Array.isArray(b) ? b : [];
-  return x.length === y.length && x.every((v, i) => v === y[i]);
-}
-async function writeBeatDoc(client, uid, gen, beatId, doc, { tagsChanged = true } = {}) {
-  const { p, legacyJson, legacySha256, legacyExportBytes } = beatRowsFromDoc(doc);
-  const r = await client.query(BEAT_UPDATE_SQL, [uid, gen, beatId, p.name, p.bpmText, p.keyText, p.rating, p.color, p.color2, p.bpmSortClass, p.bpmSort, p.hasArtwork,
-    legacyJson, legacySha256, legacyExportBytes, p.nameDisplay, p.nameSearch, p.keyDisplay, p.keySearch, p.bpmDisplay, p.ratingDisplay, p.searchText]);
-  if (tagsChanged) {
-    await client.query('DELETE FROM catalog_beat_tag_groups WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3', [uid, gen, beatId]);
-    await client.query('DELETE FROM catalog_beat_tags WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3', [uid, gen, beatId]);
-    for (const t of p.tags) await client.query('INSERT INTO catalog_beat_tags(user_id, generation_id, beat_id, position, label, norm_key, search_key) VALUES ($1,$2,$3,$4,$5,$6,$7)', [uid, gen, beatId, t.position, t.label, t.normKey, t.searchKey]);
-  }
-  return { version: r.rows[0].version, normKeys: [...new Set(p.tags.map((t) => t.normKey))], tagsChanged };
-}
-// RECÓMPUTO COMPLETO (oráculo/reconstrucción, ver facets.js): reescribe los grupos de los beats y recuenta las facetas completas de
-// las claves dadas. Coste O(tamaño del grupo): ya NO lo usa ningún camino de mutación en línea (patch, trash/restore, bulk, rename,
-// import/replace usan facets.snapshotGroups/insertGroups/applyFacetDelta bajo el lock de biblioteca). Se conserva exportado para
-// pruebas y para reconstrucciones explícitas.
-async function refreshGroupsAndFacets(client, uid, gen, beatIds, normKeys, revision) {
-  if (beatIds.length) {
-    await client.query('DELETE FROM catalog_beat_tag_groups WHERE user_id = $1 AND generation_id = $2 AND beat_id = ANY($3::text[])', [uid, gen, beatIds]);
-    await client.query(`INSERT INTO catalog_beat_tag_groups(user_id, generation_id, beat_id, norm_key, projection_version, state, manual_rank, first_position, label_at_first_position)
-      SELECT DISTINCT ON (t.beat_id, t.norm_key) t.user_id, t.generation_id, t.beat_id, t.norm_key, t.projection_version, b.state, b.manual_rank, t.position, t.label
-      FROM catalog_beat_tags t JOIN catalog_beats b USING (user_id, generation_id, beat_id)
-      WHERE t.user_id = $1 AND t.generation_id = $2 AND t.beat_id = ANY($3::text[]) ORDER BY t.beat_id, t.norm_key, t.position`, [uid, gen, beatIds]);
-  }
-  const keys = [...new Set(normKeys)];
-  if (!keys.length) return;
-  await client.query('DELETE FROM catalog_facets WHERE user_id = $1 AND generation_id = $2 AND norm_key = ANY($3::text[])', [uid, gen, keys]);
-  await client.query(`WITH grp AS (SELECT * FROM catalog_beat_tag_groups WHERE user_id = $1 AND generation_id = $2 AND norm_key = ANY($3::text[]) AND state IN ('ACTIVE','TRASH')),
-    cnt AS (SELECT state, norm_key, projection_version, count(*) AS n FROM grp GROUP BY 1, 2, 3),
-    rep AS (SELECT DISTINCT ON (state, norm_key, projection_version) state, norm_key, projection_version, beat_id, first_position, label_at_first_position
-            FROM grp ORDER BY state, norm_key, projection_version, manual_rank, beat_id COLLATE "C")
-    INSERT INTO catalog_facets(user_id, generation_id, scope, norm_key, projection_version, beat_count, rep_beat_id, rep_position, rep_label, updated_revision)
-    SELECT $1, $2, c.state, c.norm_key, c.projection_version, c.n, r.beat_id, r.first_position, r.label_at_first_position, $4::bigint
-    FROM cnt c JOIN rep r USING (state, norm_key, projection_version)`, [uid, gen, keys, revision]);
-}
 async function normKeysOf(client, uid, gen, beatIds) {
   if (!beatIds.length) return [];
   return (await client.query('SELECT DISTINCT norm_key FROM catalog_beat_tags WHERE user_id = $1 AND generation_id = $2 AND beat_id = ANY($3::text[])', [uid, gen, beatIds])).rows.map((r) => r.norm_key);
@@ -126,41 +61,7 @@ async function normKeysOf(client, uid, gen, beatIds) {
 function createCatalogCommands({ pool = null, authority = null, now = () => new Date(), randomUUID = () => crypto.randomUUID() } = {}) {
   if (!authority || typeof authority.requireLibraryForMutation !== 'function') throw new Error('createCatalogCommands requires the catalog authority');
 
-  // Lock de biblioteca + autoridad/era/época (authority.requireLibraryForMutation) + IDLE; devuelve lib con revision actual.
-  async function mutationTx(userId, { era, epoch }, fn) {
-    const uid = requireUserId(userId);
-    await authority.availability();
-    if (!pool || typeof pool.connect !== 'function') throw new CatalogQueryError('CATALOG_UNAVAILABLE', 503, 'catalog is unavailable (POSTGRES_UNAVAILABLE)', { reason: 'POSTGRES_UNAVAILABLE' });
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      try {
-        await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`);
-        const q = await client.query('SELECT 1 FROM control_plane_flush_quarantine WHERE user_id = $1 AND resolved_at IS NULL LIMIT 1', [uid]);
-        if (q.rows.length) throw new CatalogAuthorityError('VAULT_QUARANTINED', 409, 'vault is quarantined by the control-plane flush', {});
-        const ctx = await authority.requireLibraryForMutation(client, { userId: uid, era, epoch }); // FOR UPDATE de catalog_libraries
-        if (ctx.migration_state !== 'IDLE') throw new CatalogQueryError('LIBRARY_FROZEN', 409, 'library is not accepting mutations', { migration_state: ctx.migration_state });
-        const out = await fn(client, ctx, uid);
-        await client.query('COMMIT');
-        return out;
-      } catch (error) {
-        // Un error con `commit` confirma lo escrito antes de propagarse (marcar CONFLICT en la selección debe sobrevivir al rechazo).
-        if (error && error.commit === true) await client.query('COMMIT').catch(() => {}); else await client.query('ROLLBACK').catch(() => {});
-        throw error;
-      }
-    } catch (error) { throw sqlError(error); } finally { client.release(); }
-  }
-  async function bumpRevision(client, uid, delta = { active: 0, trash: 0 }) {
-    const r = await client.query(`UPDATE catalog_libraries SET revision = revision + 1, active_count = active_count + $2, trash_count = trash_count + $3, updated_at = now()
-      WHERE user_id = $1 RETURNING revision::text AS revision`, [uid, delta.active, delta.trash]);
-    return r.rows[0].revision;
-  }
-  async function emitEvent(client, uid, gen, revision, kind, { beatId = null, version = null, operationId = null, payload = {} } = {}) {
-    const seq = (await client.query('SELECT coalesce(max(event_seq), 0) + 1 AS seq FROM catalog_events WHERE user_id = $1', [uid])).rows[0].seq;
-    await client.query('INSERT INTO catalog_events(user_id, event_seq, generation_id, revision, kind, beat_id, version, operation_id, payload_json) VALUES ($1,$2,$3,$4::bigint,$5,$6,$7::bigint,$8,$9)',
-      [uid, seq, gen, revision, kind, beatId, version, operationId, canonicalJson(payload)]);
-    return String(seq);
-  }
+  const libraryTx = createLibraryTx({ pool, authority, variant: 'commands' });
   // Idempotencia C5: misma clave y mismo hash → resultado persistido; distinto → 409 sin efectos.
   async function idempotency(client, uid, key, hash) {
     if (typeof key !== 'string' || !IDEMPOTENCY_KEY_RE.test(key)) throw inputInvalid('IDEMPOTENCY_KEY');
@@ -179,10 +80,9 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     return operationId;
   }
   const beatDto = async (client, uid, gen, beatId) => {
-    const r = (await client.query(`SELECT b.beat_id AS id, b.version::text AS version, b.state, b.name_display AS name, b.bpm_display AS bpm, b.key_display AS key, b.rating_display AS rating, b.color, b.color2, b.has_artwork,
-        (SELECT coalesce(array_agg(t.label ORDER BY t.position), '{}') FROM catalog_beat_tags t WHERE t.user_id = b.user_id AND t.generation_id = b.generation_id AND t.beat_id = b.beat_id) AS tags
+    const r = (await client.query(`SELECT ${PATCH_BEAT_COLUMNS}
       FROM catalog_beats b WHERE b.user_id = $1 AND b.generation_id = $2 AND b.beat_id = $3`, [uid, gen, beatId])).rows[0];
-    return r ? { id: r.id, version: r.version, state: r.state, name: r.name, bpm: r.bpm, key: r.key, tags: r.tags, rating: r.rating, color: r.color, color2: r.color2, hasArtwork: r.has_artwork } : null;
+    return patchBeatDto(r);
   };
   const lockBeats = async (client, uid, gen, beatIds) => (await client.query(`SELECT beat_id, state, version::text AS version, legacy_json, manual_rank::text AS manual_rank FROM catalog_beats
       WHERE user_id = $1 AND generation_id = $2 AND beat_id = ANY($3::text[]) ORDER BY beat_id COLLATE "C" FOR UPDATE`, [uid, gen, beatIds])).rows;
@@ -198,7 +98,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const expected = parseVersion(expectedVersion, ifMatch);
     const payload = { kind: 'PATCH', target: beatId, patch: v.set, expectedVersion: expected };
     const hash = sha256Hex(canonicalJson(payload));
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, publish }) => {
       const gen = ctx.generation_id;
       const replay = await idempotency(client, uid, idempotencyKey, hash);
       if (replay) return { ...replay.result, replay: true, operationId: replay.operationId };
@@ -229,12 +129,14 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
           const r = await client.query(`UPDATE catalog_beats SET has_artwork = false, updated_at = now()${changedDoc ? '' : ', version = version + 1'} WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3 RETURNING version::text AS version`, [uid, gen, beatId]);
           version = r.rows[0].version;
         }
-        const revision = await bumpRevision(client, uid);
+        const { revision } = await publish({ counters: { active: 0, trash: 0 } });
         if (tagsChanged) {
-          await facets.insertGroups(client, uid, gen, [beatId]);
-          await facets.applyFacetDelta(client, uid, gen, facetsBefore, await facets.snapshotGroups(client, uid, gen, [beatId]), revision);
+          await refreshBeatTagFacets(client, uid, gen, [beatId], facetsBefore, revision);
         }
-        const eventSeq = await emitEvent(client, uid, gen, revision, 'BEAT_PATCHED', { beatId, version, payload: { fields: Object.keys(v.set), ...(artworkSlot ? { artworkUnlinked: artworkSlot.file_id } : {}) } });
+        const { eventSeqs: [eventSeq] } = await publish({ events: [{
+          kind: 'BEAT_PATCHED', beatId, version,
+          payload: { fields: Object.keys(v.set), ...(artworkSlot ? { artworkUnlinked: artworkSlot.file_id } : {}) },
+        }] });
         result = { noop: false, beat: await beatDto(client, uid, gen, beatId), revision, eventSeq };
       }
       const operationId = await recordOperation(client, uid, ctx, { kind: 'PATCH', key: idempotencyKey, hash, payload, result });
@@ -290,7 +192,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const payload = { kind: mode, items: batch };
     const hash = sha256Hex(canonicalJson(payload));
     const from = mode === 'TRASH' ? 'ACTIVE' : 'TRASH';
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, publish }) => {
       const gen = ctx.generation_id;
       const replay = await idempotency(client, uid, idempotencyKey, hash);
       if (replay) return { ...replay.result, replay: true, operationId: replay.operationId };
@@ -313,9 +215,10 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
         results.push({ beatId: it.beatId, version });
       }
       const n = batch.length;
-      const revision = await bumpRevision(client, uid, mode === 'TRASH' ? { active: -n, trash: n } : { active: n, trash: -n });
+      const { revision } = await publish({ counters: mode === 'TRASH' ? { active: -n, trash: n } : { active: n, trash: -n } });
       await facets.applyFacetDelta(client, uid, gen, facetsBefore, await facets.snapshotGroups(client, uid, gen, ids), revision);
-      for (const r of results) await emitEvent(client, uid, gen, revision, mode === 'TRASH' ? 'BEAT_TRASHED' : 'BEAT_RESTORED', { beatId: r.beatId, version: r.version });
+      const kind = mode === 'TRASH' ? 'BEAT_TRASHED' : 'BEAT_RESTORED';
+      await publish({ events: results.map(({ beatId, version }) => ({ kind, beatId, version })) });
       const result = { items: results, revision };
       const operationId = await recordOperation(client, uid, ctx, { kind: mode, key: idempotencyKey, hash, payload, result });
       return { ...result, replay: false, operationId };
@@ -348,21 +251,12 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const params = [uid, selectionId];
     return (await client.query(`SELECT count(*)::text AS n ${MEMBERS_FROM} AND ${selectedPredicateSql(sort, params, '$2')}`, params)).rows[0].n;
   }
-  async function readTx(userId, fn) {
-    const uid = requireUserId(userId);
-    await authority.availability();
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      try { await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`); return await fn(client, uid); } finally { await client.query('COMMIT').catch(() => {}); }
-    } catch (error) { throw sqlError(error); } finally { client.release(); }
-  }
   async function createSelection({ userId, era, epoch, setId, sort = 'rating', defaultSelected = false, consumerId } = {}) {
     if (typeof setId !== 'string' || !ID_RE.test(setId)) throw inputInvalid('SET_ID');
     if (!SORTS.includes(sort)) throw inputInvalid('ENUM', { param: 'sort' });
     if (typeof defaultSelected !== 'boolean') throw inputInvalid('DEFAULT_SELECTED');
     if (typeof consumerId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(consumerId)) throw inputInvalid('CONSUMER');
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
       const set = (await client.query("SELECT status, generation_id, base_revision::text AS base_revision FROM catalog_query_sets WHERE user_id = $1 AND set_id = $2", [uid, setId])).rows[0];
       if (!set) throw notFound('query set');
       if (set.status !== 'READY' || set.generation_id !== ctx.generation_id || set.base_revision !== ctx.revision) throw new CatalogQueryError('CURSOR_STALE', 409, 'query set is not READY for the current revision', { set_status: set.status, set_revision: set.base_revision, current_revision: ctx.revision });
@@ -383,7 +277,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const payload = { kind: 'SELECTION_OP', selectionId, selectionVersion: String(selectionVersion), op: { kind: op.kind, beatIds: ids.length ? [...ids].sort() : undefined, fromBeatId: op.fromBeatId, toBeatId: op.toBeatId } };
     const hash = sha256Hex(canonicalJson(payload));
     if (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY_RE.test(idempotencyKey)) throw inputInvalid('IDEMPOTENCY_KEY');
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
       const s = (await client.query(`${SELECTION_SQL} FOR UPDATE OF s`, [uid, selectionId])).rows[0];
       if (!s) throw notFound('selection');
       const prior = (await client.query('SELECT op_seq::text AS op_seq, request_hash FROM catalog_selection_ops WHERE user_id = $1 AND selection_id = $2 AND idempotency_key = $3', [uid, selectionId, idempotencyKey])).rows[0];
@@ -423,7 +317,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   async function getSelection({ userId, selectionId, beatIds = [] } = {}) {
     if (typeof selectionId !== 'string' || !ID_RE.test(selectionId)) throw inputInvalid('SELECTION_ID');
     if (!Array.isArray(beatIds) || beatIds.length > 240 || beatIds.some((x) => typeof x !== 'string')) throw inputInvalid('FLAGS_IDS', { max: 240 });
-    return readTx(userId, async (client, uid) => {
+    return libraryTx.read(userId, async ({ client, uid }) => {
       const s = (await client.query(SELECTION_SQL, [uid, selectionId])).rows[0];
       if (!s) throw notFound('selection');
       const lib = (await client.query('SELECT revision::text AS revision FROM catalog_libraries WHERE user_id = $1', [uid])).rows[0];
@@ -438,7 +332,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   }
   async function releaseSelection({ userId, era, epoch, selectionId } = {}) {
     if (typeof selectionId !== 'string' || !ID_RE.test(selectionId)) throw inputInvalid('SELECTION_ID');
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid }) => {
       const s = (await client.query(`${SELECTION_SQL} FOR UPDATE OF s`, [uid, selectionId])).rows[0];
       if (!s) throw notFound('selection');
       if (s.status === 'FROZEN') throw new CatalogQueryError('SELECTION_CONFLICT', 409, 'selection is frozen by an operation', {});
@@ -453,7 +347,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     const target = rules.validateTag(to);
     if (!target.valid) throw inputInvalid('RENAME_TO', { reason: target.reason });
     const fromKey = rules.normalizeTag(from);
-    return readTx(userId, async (client, uid) => {
+    return libraryTx.read(userId, async ({ client, uid }) => {
       const lib = (await client.query('SELECT active_generation_id, revision::text AS revision, authority_epoch::text AS epoch, authority_era::text AS era FROM catalog_libraries WHERE user_id = $1 AND authority = \'POSTGRES\'', [uid])).rows[0];
       if (!lib) throw new CatalogQueryError('LIBRARY_RESET_REQUIRED', 409, 'no PostgreSQL library for this tenant', {});
       const counts = (await client.query(`SELECT b.state, count(*)::int AS n FROM catalog_beat_tag_groups g JOIN catalog_beats b USING (user_id, generation_id, beat_id)
@@ -520,7 +414,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
     }
     const payload = { kind, selectionId, selectionVersion: selectionVersion == null ? null : String(selectionVersion), patch: validatedPatch, rename: renameSpec, tagsOp: validatedTagsOp };
     const hash = sha256Hex(canonicalJson(payload));
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue }) => {
       const replay = await idempotency(client, uid, idempotencyKey, hash);
       if (replay) { const o = (await client.query(OP_SQL, [uid, replay.operationId])).rows[0]; return opDto(o, { replay: true }); }
       let extra = { expectedRevision: ctx.revision };
@@ -538,7 +432,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
       }
       const operationId = await recordOperation(client, uid, ctx, { kind, key: idempotencyKey, hash, payload, result: null, status: 'QUEUED', extra });
       // T10: los lotes los ejecuta el worker (job idempotente por operación).
-      await client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_id) DO NOTHING`, [`job-op-${operationId}`, uid, 'OPERATION_STEP', operationId, canonicalJson({ operationId })]);
+      await enqueue({ jobId: `job-op-${operationId}`, kind: 'OPERATION_STEP', operationId, payload: { operationId } });
       const o = (await client.query(OP_SQL, [uid, operationId])).rows[0];
       return opDto(o, { replay: false, created: true });
     });
@@ -547,7 +441,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   async function stepOperation({ userId, era, epoch, operationId, batch = BATCH_MAX } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
     if (!Number.isInteger(batch) || batch < 1 || batch > BATCH_MAX) throw inputInvalid('BATCH', { max: BATCH_MAX });
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, publish }) => {
       const gen = ctx.generation_id;
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
@@ -634,7 +528,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
           it.result = 'APPLIED'; it.toVersion = w.version; applied++; touched.push(row.beat_id); events.push(['TAGS_RENAMED', row.beat_id, w.version]);
         }
       }
-      const revision = touched.length ? await bumpRevision(client, uid, delta) : ctx.revision;
+      const { revision } = await publish({ counters: touched.length ? delta : undefined });
       // Facetas por delta bajo el lock de biblioteca; solo se reescriben los grupos de los beats cuyos tags cambiaron.
       const facetIds = [...new Set([...rewriteIds, ...stateOnly])];
       if (facetIds.length) {
@@ -642,7 +536,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
         const facetSet = new Set(facetIds);
         await facets.applyFacetDelta(client, uid, gen, facetsBefore.filter((r) => facetSet.has(r.beat_id)), await facets.snapshotGroups(client, uid, gen, facetIds), revision);
       }
-      for (const [kind, beatId, version] of events) await emitEvent(client, uid, gen, revision, kind, { beatId, version, operationId });
+      await publish({ events: events.map(([kind, beatId, version]) => ({ kind, beatId, version, operationId })) });
       await client.query('INSERT INTO catalog_operation_batches(user_id, operation_id, batch_seq, from_slot, to_slot, item_count, status, committed_revision) VALUES ($1,$2,$3,$4::bigint,$5::bigint,$6,\'COMMITTED\',$7::bigint)',
         [uid, operationId, batchSeq, take[0].slot ?? 0, take[take.length - 1].slot ?? 0, take.length, revision]);
       for (const it of items) await client.query('INSERT INTO catalog_operation_batch_items(user_id, operation_id, batch_seq, beat_id, result, from_version, to_version, detail) VALUES ($1,$2,$3,$4,$5,$6::bigint,$7::bigint,$8)',
@@ -655,13 +549,13 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
       await client.query(`UPDATE catalog_operations SET status = $3, confirmed = $4::bigint, not_executed = $5::bigint, next_slot = $6::bigint, frontier_beat_id = $7, expected_revision = $8::bigint, committed_revision = $8::bigint,
           completed_at = CASE WHEN $3 IN ('COMPLETED', 'PARTIAL') THEN now() ELSE NULL END WHERE user_id = $1 AND operation_id = $2`, [uid, operationId, status, confirmed, ne, nextSlot, frontier, revision]);
       if (finished && o.selection_id) await client.query("UPDATE catalog_selections SET status = 'INVALIDATED', updated_at = now() WHERE user_id = $1 AND selection_id = $2 AND status = 'FROZEN'", [uid, o.selection_id]);
-      if (finished) await emitEvent(client, uid, gen, revision, 'OPERATION_STATUS', { operationId, payload: { status } });
+      if (finished) await publish({ events: [{ kind: 'OPERATION_STATUS', operationId, payload: { status } }] });
       return opDto((await client.query(OP_SQL, [uid, operationId])).rows[0], { advanced: take.length, batchSeq, revision });
     });
   }
   async function getOperation({ userId, operationId, detailsAfter = null } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return readTx(userId, async (client, uid) => {
+    return libraryTx.read(userId, async ({ client, uid }) => {
       const o = (await client.query(OP_SQL, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       const params = [uid, operationId, BATCH_MAX + 1];
@@ -678,7 +572,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   }
   async function cancelOperation({ userId, era, epoch, operationId } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
       if (['COMPLETED', 'PARTIAL', 'CANCELLED'].includes(o.status)) return opDto(o, { changed: false });
@@ -696,14 +590,21 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   // CONFLICT → RUNNING solo con una revisión explícita igual a la actual (reanudar no es retry ciego).
   async function resumeOperation({ userId, era, epoch, operationId, revision } = {}) {
     if (typeof operationId !== 'string' || !ID_RE.test(operationId)) throw inputInvalid('OPERATION_ID');
-    if (!/^[1-9][0-9]{0,17}$/.test(String(revision ?? ''))) throw inputInvalid('REVISION');
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    const requestedRevision = String(revision ?? '');
+    if (!/^[1-9][0-9]{0,17}$/.test(requestedRevision)) throw inputInvalid('REVISION');
+    const jobId = `job-op-${operationId}-resume-${requestedRevision}`;
+    if (!ID_RE.test(jobId)) throw inputInvalid('OPERATION_ID');
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue }) => {
       const o = (await client.query(`${OP_SQL} FOR UPDATE OF o`, [uid, operationId])).rows[0];
       if (!o) throw notFound('operation');
-      if (o.status !== 'CONFLICT') throw new CatalogQueryError('OPERATION_TRANSITION_INVALID', 409, `operation is ${o.status}`, { status: o.status });
-      if (String(revision) !== ctx.revision) throw new CatalogQueryError('REVISION_MISMATCH', 409, 'revision provided is not the current one', { current_revision: ctx.revision });
+      if (o.status !== 'CONFLICT') {
+        const { rows } = await client.query("SELECT 1 FROM catalog_jobs WHERE job_id = $1 AND user_id = $2 AND operation_id = $3 AND kind = 'OPERATION_STEP'", [jobId, uid, operationId]);
+        if (rows.length) return opDto(o, { resumed: true, replay: true });
+        throw new CatalogQueryError('OPERATION_TRANSITION_INVALID', 409, `operation is ${o.status}`, { status: o.status });
+      }
+      if (requestedRevision !== ctx.revision) throw new CatalogQueryError('REVISION_MISMATCH', 409, 'revision provided is not the current one', { current_revision: ctx.revision });
       await client.query(`UPDATE catalog_operations SET status = 'RUNNING', expected_revision = $3::bigint, conflict_batch_seq = NULL WHERE user_id = $1 AND operation_id = $2`, [uid, operationId, ctx.revision]);
-      await client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (job_id) DO NOTHING`, [`job-op-${operationId}-resume-${ctx.revision}`, uid, 'OPERATION_STEP', operationId, canonicalJson({ operationId, resumedAt: ctx.revision })]);
+      await enqueue({ jobId, kind: 'OPERATION_STEP', operationId, payload: { operationId, resumedAt: ctx.revision } });
       return opDto((await client.query(OP_SQL, [uid, operationId])).rows[0], { resumed: true });
     });
   }
@@ -712,7 +613,7 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   async function listChanges({ userId, query = {} } = {}) {
     const after = query.after;
     if (typeof after !== 'string' || !/^(0|[1-9][0-9]{0,17})$/.test(after)) throw inputInvalid('AFTER');
-    return readTx(userId, async (client, uid) => {
+    return libraryTx.read(userId, async ({ client, uid }) => {
       const lib = (await client.query("SELECT revision::text AS revision, authority_epoch::text AS epoch, authority_era::text AS era, active_generation_id FROM catalog_libraries WHERE user_id = $1 AND authority = 'POSTGRES'", [uid])).rows[0];
       if (!lib) throw new CatalogQueryError('LIBRARY_RESET_REQUIRED', 409, 'no PostgreSQL library for this tenant', {});
       const bounds = (await client.query('SELECT coalesce(min(event_seq), 0)::text AS lo, coalesce(max(event_seq), 0)::text AS hi FROM catalog_events WHERE user_id = $1', [uid])).rows[0];
@@ -732,8 +633,6 @@ function createCatalogCommands({ pool = null, authority = null, now = () => new 
   });
 }
 
-let configured = null;
-function configureCatalogCommands(options = null) { configured = options && options.pool && options.authority ? createCatalogCommands(options) : null; return configured; }
-function currentCatalogCommands() { return configured; }
+function buildCatalogCommands(options = null) { return options && options.pool && options.authority ? createCatalogCommands(options) : null; }
 
-module.exports = { BATCH_MAX, BODY_METADATA_BYTES, BODY_BATCH_BYTES, TRASH_RETENTION_DAYS, EVENTS_PAGE_MAX, EVENTS_RETENTION, BULK_KINDS, applyPatchToDoc, docChanged, addTagsToDoc, removeTagsFromDoc, refreshGroupsAndFacets, normKeysOf, createCatalogCommands, configureCatalogCommands, currentCatalogCommands };
+module.exports = { BATCH_MAX, BODY_METADATA_BYTES, BODY_BATCH_BYTES, TRASH_RETENTION_DAYS, EVENTS_PAGE_MAX, EVENTS_RETENTION, BULK_KINDS, applyPatchToDoc, docChanged, addTagsToDoc, removeTagsFromDoc, normKeysOf, createCatalogCommands, buildCatalogCommands };

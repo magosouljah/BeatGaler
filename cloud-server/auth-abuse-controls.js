@@ -1,22 +1,31 @@
 "use strict";
 
+const { requiredEnv } = require('./runtime-env');
 const crypto = require("crypto");
+const { isIP } = require("node:net");
 
 const AUTH_ROUTES = new Set([
   "/auth/login",
   "/auth/register",
+  "/auth/signup/verify",
+  "/auth/signup/resend",
   "/auth/password/change",
 ]);
 
+// Anything but text counts as missing: turning it into text could throw, and skip the limits.
 function normalized(value) {
-  return String(value || "").trim().toLowerCase().slice(0, 320);
+  return (typeof value === "string" ? value : "").trim().toLowerCase().slice(0, 320);
 }
+
+// Marks a field that was sent but is not text.
+const INVALID = Symbol("invalid");
 
 function requestIp(req) {
   // Use Express' resolved IP identity (or the socket fallback). Do not trust a
   // client-controlled X-Forwarded-For header unless Express itself is later
   // configured with an explicit trusted-proxy policy.
-  return req.ip || req.socket?.remoteAddress || "unknown";
+  const ip = req.ip || req.socket?.remoteAddress;
+  return typeof ip === "string" && isIP(ip) ? ip : "invalid";
 }
 
 function opaque(value) {
@@ -24,7 +33,7 @@ function opaque(value) {
 }
 
 function createAuthAbuseControls(options = {}) {
-  const env = options.env || process.env;
+  const env = options.env || requiredEnv();
   const now = options.now || (() => Date.now());
   const sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const windowMs = Math.max(1_000, Number(env.BEATGALER_AUTH_RATE_WINDOW_MS || 60_000));
@@ -41,6 +50,11 @@ function createAuthAbuseControls(options = {}) {
     const stamp = now();
     let bucket = buckets.get(key);
     if (!bucket || stamp - bucket.startedAt >= windowMs) {
+      // Oldest first, so the expired ones do not pile up.
+      for (const [oldKey, old] of buckets) {
+        if (stamp - old.startedAt < windowMs) break;
+        buckets.delete(oldKey);
+      }
       bucket = { startedAt: stamp, count: 0 };
       buckets.set(key, bucket);
     }
@@ -49,13 +63,18 @@ function createAuthAbuseControls(options = {}) {
   }
 
   function dimensions(req) {
-    const body = req.body || {};
-    const account = normalized(body.identifier || body.email || body.username || body.beatgalerUserId);
-    const tenant = normalized(body.tenantId || body.tenant_id || body.beatgalerUserId || req.headers?.["x-beatgaler-installation-id"]);
+    const body = req.accountInput ?? req.body ?? {};
+    // The first field that is text. If none is but one was sent, it shares one key: its attempts still count (X139).
+    const first = values => values.map(normalized).find(Boolean) || (values.some(value => value != null && value !== "" && typeof value !== "string") ? INVALID : "");
+    const account = req.beatgalerSessionSecurity?.userId || first([body.email, body.identifier, body.username, body.beatgalerUserId]);
+    const tenant = first([body.installationId, body.tenantId, body.tenant_id, body.beatgalerUserId,
+      body.installationHeader, req.accountInput ? null : req.headers?.["x-beatgaler-installation-id"]]);
+    // Anyone can sign up with someone else's email, so it must not be limited by email alone (N4).
+    const from = /^\/auth\/register\/?$/i.test(String(req.path || "")) ? `|ip:${requestIp(req)}` : "";
     return {
       ip: `ip:${opaque(requestIp(req))}`,
-      account: account ? `account:${opaque(account)}` : "",
-      tenant: tenant ? `tenant:${opaque(tenant)}` : "",
+      account: account === INVALID ? "account:invalid" : account ? `account:${opaque(account + from)}` : "",
+      tenant: tenant === INVALID ? "tenant:invalid" : tenant ? `tenant:${opaque(tenant)}` : "",
     };
   }
 
@@ -64,16 +83,29 @@ function createAuthAbuseControls(options = {}) {
     return dims.account || dims.ip;
   }
 
-  async function middleware(req, res, next) {
+  function tooMany(res) {
+    res.setHeader?.("Retry-After", String(Math.max(1, Math.ceil(windowMs / 1000))));
+    return res.status(429).json({ error: "Too many authentication attempts. Please retry later." });
+  }
+
+  // A body that cannot be read is answered before the limits of its route, so it counts here. Returns whether it answered.
+  function rejectInvalidBody(req, res) {
+    if (!/^\/auth\//i.test(String(req.originalUrl || "")) || consume(dimensions({ ip: req.ip, socket: req.socket }).ip, ipMax).allowed) return false;
+    tooMany(res);
+    return true;
+  }
+
+  function ip(route, req, res, next) {
+    if (!AUTH_ROUTES.has(route)) return next();
+    if (!consume(`ip:${opaque(requestIp(req))}`, ipMax).allowed) return tooMany(res);
+    return next();
+  }
+
+  async function target(route, req, res, next) {
+    if (!AUTH_ROUTES.has(route)) return next();
     const dims = dimensions(req);
-    const checks = [
-      consume(dims.ip, ipMax),
-      consume(dims.account, accountMax),
-      consume(dims.tenant, tenantMax),
-    ];
-    if (checks.some(check => !check.allowed)) {
-      res.setHeader?.("Retry-After", String(Math.max(1, Math.ceil(windowMs / 1000))));
-      return res.status(429).json({ error: "Too many authentication attempts. Please retry later." });
+    if (![[dims.account, accountMax], [dims.tenant, tenantMax]].every(([key, limit]) => consume(key, limit).allowed)) {
+      return tooMany(res);
     }
 
     const key = failureKey(req);
@@ -93,47 +125,37 @@ function createAuthAbuseControls(options = {}) {
     };
     res.once?.("finish", record);
     res.once?.("close", record);
-    next();
+    return next();
   }
 
   return {
-    middleware,
+    ip, target,
+    middleware: (req, res, next) => ip(req.path, req, res, () => target(req.path, req, res, next)),
+    rejectInvalidBody,
     dimensions,
     constants: { windowMs, ipMax, accountMax, tenantMax, baseDelayMs, maxDelayMs },
   };
 }
 
-function installAuthAbuseControls(express, options = {}) {
-  if (express.application.__beatgalerAuthAbuseInstalled) return;
-  express.application.__beatgalerAuthAbuseInstalled = true;
-  const controls = createAuthAbuseControls(options);
-  const originalPost = express.application.post;
-  const originalJson = express.json;
+function installAuthAbuseControls(ctx, options = {}) {
+  if (!ctx || typeof ctx.entries !== "object" || ctx.entries === null) {
+    throw new TypeError("installAuthAbuseControls: a guard context with entries is required.");
+  }
+  ctx.entries.authAbuse ??= { controls: createAuthAbuseControls(options) };
+}
 
-  express.json = function patchedJson(...args) {
-    const parser = originalJson.apply(this, args);
-    return function guardedJson(req, res, next) {
-      parser(req, res, error => {
-        if (!error) return next();
-        const status = Number(error.status || error.statusCode || 400);
-        if (status === 413 || error.type === "entity.too.large") {
-          return res.status(413).json({ error: "Request body is too large." });
-        }
-        return res.status(400).json({ error: "Malformed JSON body." });
-      });
-    };
-  };
-
-  express.application.post = function patchedPost(routePath, ...handlers) {
-    if (AUTH_ROUTES.has(routePath)) {
-      return originalPost.call(this, routePath, controls.middleware, ...handlers);
-    }
-    return originalPost.call(this, routePath, ...handlers);
-  };
+function wrapAuthAbusePost(routePath, handlers) {
+  const { next, ctx } = this;
+  const controls = ctx?.entries.authAbuse?.controls;
+  if (controls && AUTH_ROUTES.has(routePath)) {
+    return next(routePath, controls.middleware, ...handlers);
+  }
+  return next(routePath, ...handlers);
 }
 
 module.exports = {
   AUTH_ROUTES,
   createAuthAbuseControls,
   installAuthAbuseControls,
+  wrapAuthAbusePost,
 };

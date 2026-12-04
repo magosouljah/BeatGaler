@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const {
-  ASSIGNMENT_LOCK_KEY,
   membershipLockKey,
   createDirectVaultAssignmentStore,
 } = require('../direct-vault-assignment');
@@ -105,27 +104,32 @@ function addVault(pool, id, chatId) {
 
 (async () => {
   const pool = fakePool();
-  const store = createDirectVaultAssignmentStore(pool);
+  const store = createDirectVaultAssignmentStore(pool, pool);
 
   await store.syncTransportBots([
     { id: 'Bot02' },
     { id: 'Bot01' },
     { id: 'BotBlocked', quarantined: true },
   ]);
-  assert.ok(pool.calls.some(call => call.sql.includes('pg_advisory_xact_lock') && call.params[0] === ASSIGNMENT_LOCK_KEY));
+  // E5 §3.2: the bot sync takes the two-integer assignment key (3, 0), never a bigint key.
+  const assignmentTakes = () => pool.calls.filter(call => call.sql.includes('pg_advisory_xact_lock'));
+  assert.deepEqual(assignmentTakes().map(call => [call.sql, call.params]),
+    [['SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [3, 0]]]);
 
   addVault(pool, 'vault-a', '-1001');
   addVault(pool, 'vault-b', '-1002');
   addVault(pool, 'vault-c', '-1003');
 
   const first = await store.assignIfMissing({ chatId: '-1001' });
+  // assignIfMissing takes the same (3, 0) key on its own transaction, separately from the sync.
+  assert.deepEqual(assignmentTakes().map(call => call.params), [[3, 0], [3, 0]]);
   assert.equal(first.transportBotId, 'Bot01', 'equal loads must use deterministic bot id ordering');
   assert.equal((await store.assignIfMissing({ vaultId: 'vault-a' })).transportBotId, 'Bot01', 'same vault must keep its persistent bot');
   assert.equal((await store.assignIfMissing({ vaultId: 'vault-b' })).transportBotId, 'Bot02', 'minimum persistent assignment count must win');
   assert.equal((await store.assignIfMissing({ vaultId: 'vault-c' })).transportBotId, 'Bot01', 'ties must remain deterministic');
   assert.ok(![...pool.vaults.values()].some(row => row.transport_bot_id === 'BotBlocked'));
 
-  const restartedStore = createDirectVaultAssignmentStore(pool);
+  const restartedStore = createDirectVaultAssignmentStore(pool, pool);
   assert.equal((await restartedStore.getAssignment('-1001')).transportBotId, 'Bot01', 'assignment must survive store recreation / Cloud restart');
   assert.equal((await restartedStore.markMembershipReady({ vaultId: 'vault-a' }, 'Bot01')).membershipState, 'ready');
   assert.equal((await restartedStore.markMembershipRepairNeeded({ vaultId: 'vault-a' }, 'Bot01')).membershipState, 'repair');
@@ -141,7 +145,7 @@ function addVault(pool, id, chatId) {
   assert.equal(lockCalls.some(call => ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(call.sql.replace(/\s+/g, ' ').trim())), false);
 
   const balancedPool = fakePool();
-  const balancedStore = createDirectVaultAssignmentStore(balancedPool);
+  const balancedStore = createDirectVaultAssignmentStore(balancedPool, balancedPool);
   const eightyBots = Array.from({ length: 80 }, (_, index) => ({ id: `Bot${String(index + 1).padStart(2, '0')}` }));
   await balancedStore.syncTransportBots(eightyBots);
   for (let index = 0; index < 160; index += 1) {

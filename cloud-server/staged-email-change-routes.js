@@ -35,11 +35,9 @@ function publicEmailChangeError(error) {
   return { error: safe.get(code) || 'Email change is temporarily unavailable.', code };
 }
 
-function installStagedEmailChangeRoutes(express, service) {
-  const application = express?.application;
-  if (!application || !service || application.__beatgalerStagedEmailChangeRoutesInstalled) return;
-  application.__beatgalerStagedEmailChangeRoutesInstalled = true;
-  const previousPost = application.post;
+function installStagedEmailChangeRoutes(ctx, service, { express } = {}) {
+  if (!ctx?.entries || !service || ctx.entries.stagedEmailChange) return;
+  const entry = ctx.entries.stagedEmailChange = {};
   let routesInstalled = false;
   let routesInstalling = false;
 
@@ -54,20 +52,22 @@ function installStagedEmailChangeRoutes(express, service) {
     if (routesInstalled || routesInstalling) return;
     routesInstalling = true;
     try {
-      app.post('/auth/email/change/start', (req, res) => {
-        void service.start(req, req?.body?.email)
+      // Se registran con el primer app.post(), antes del express.json() global: parser propio.
+      const bodyJson = express.json({ limit: '16kb' });
+      app.post('/auth/email/change/start', bodyJson, (req, res, next) => {
+        return service.start(req, req?.body?.email)
           .then(result => res.status(202).json(result))
-          .catch(error => fail(res, error));
+          .then(undefined, error => res.headersSent ? next(error) : fail(res, error));
       });
-      app.post('/auth/email/change/resend', (req, res) => {
-        void service.resend(req)
+      app.post('/auth/email/change/resend', bodyJson, (req, res, next) => {
+        return service.resend(req)
           .then(result => res.status(202).json(result))
-          .catch(error => fail(res, error));
+          .then(undefined, error => res.headersSent ? next(error) : fail(res, error));
       });
-      app.post('/auth/email/change/confirm', (req, res) => {
-        void service.confirm(req, req?.body?.token || req?.body?.code)
+      app.post('/auth/email/change/confirm', bodyJson, (req, res, next) => {
+        return service.confirm(req, req?.body?.token || req?.body?.code)
           .then(result => res.json(result))
-          .catch(error => fail(res, error));
+          .then(undefined, error => res.headersSent ? next(error) : fail(res, error));
       });
       routesInstalled = true;
     } finally {
@@ -75,13 +75,20 @@ function installStagedEmailChangeRoutes(express, service) {
     }
   }
 
-  application.post = function stagedEmailChangeRoutesPost(routePath, ...handlers) {
-    if (!routesInstalling) ensureRoutes(this);
-    return previousPost.call(this, routePath, ...handlers);
+  entry.post = function stagedEmailChangeRoutesPost(routePath, handlers) {
+    const { app, next } = this;
+    if (!routesInstalling) ensureRoutes(app);
+    return next(routePath, ...handlers);
   };
 }
 
+function wrapStagedEmailChangePost(routePath, handlers) {
+  const register = this.ctx?.entries.stagedEmailChange?.post;
+  return register ? register.call(this, routePath, handlers) : this.next(routePath, ...handlers);
+}
+
 module.exports = {
+  wrapStagedEmailChangePost,
   statusForEmailChangeError,
   publicEmailChangeError,
   installStagedEmailChangeRoutes,

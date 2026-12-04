@@ -1,12 +1,13 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { startPostgresControlPlane } = require('../postgres-bootstrap');
 
 test('failed migration signals the condition and closes the disposable pool', async () => {
-  let closed = false;
+  let closed = 0;
   let signalled = 0;
-  class Pool { async end() { closed = true; } }
+  class Pool extends EventEmitter { async end() { closed += 1; } }
   await assert.rejects(startPostgresControlPlane({
     env: { BEATGALER_POSTGRES_ENABLED: 'true', DATABASE_URL: 'postgres://example.invalid/test',
       BEATGALER_POSTGRES_SSL_MODE: 'disable' },
@@ -15,12 +16,12 @@ test('failed migration signals the condition and closes the disposable pool', as
     onMigrationError: () => { signalled += 1; },
   }), /synthetic migration failure/);
   assert.equal(signalled, 1);
-  assert.equal(closed, true);
+  assert.equal(closed, 2);
 });
 
 test('a broken condition logger cannot hide the migration error or skip pool close', async () => {
-  let closed = false;
-  class Pool { async end() { closed = true; } }
+  let closed = 0;
+  class Pool extends EventEmitter { async end() { closed += 1; } }
   await assert.rejects(startPostgresControlPlane({
     env: { BEATGALER_POSTGRES_ENABLED: 'true', DATABASE_URL: 'postgres://example.invalid/test',
       BEATGALER_POSTGRES_SSL_MODE: 'disable' },
@@ -28,5 +29,5 @@ test('a broken condition logger cannot hide the migration error or skip pool clo
     apply: async () => { throw new Error('original migration error'); },
     onMigrationError: () => { throw new Error('logger error'); },
   }), /original migration error/);
-  assert.equal(closed, true);
+  assert.equal(closed, 2);
 });

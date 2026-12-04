@@ -54,18 +54,16 @@ jobs:
           node --check cloud-server/auth-identity-preflight.js
           node --check cloud-server/scripts/auth-identity-preflight.cjs
           node --check cloud-server/account-lifecycle.js
-          node --check cloud-server/server-core-auth-bridge-loader.js
+          node --check cloud-server/cloud-account-composition.js
+          node --check cloud-server/cloud-authority-boot.js
+          node --check cloud-server/server-core.js
           node --check cloud-server/signup-activation-coordinator.js
-          node --check cloud-server/postgres-auth-multiprocess-compat.js
-          node --check cloud-server/control-plane-cutover-runtime.js
           node --check cloud-server/master-storage.js
           node --check cloud-server/server.js
           node --check cloud-server/tests/auth-public-registration-hardening.test.cjs
           node --check cloud-server/tests/auth-identity-preflight.test.cjs
           node --check cloud-server/tests/pending-signup-safety.test.mjs
           node --check cloud-server/tests/signup-activation-safety.test.cjs
-          node --check cloud-server/tests/server-core-auth-bridge-loader.test.cjs
-          node --check cloud-server/tests/postgres-auth-multiprocess-compat.test.cjs
           node --check cloud-server/tests/provider-identity-authority.test.cjs
           node --check cloud-server/tests/sensitive-auth-containment.test.cjs
           node --check cloud-server/tests/staged-email-change.test.cjs
@@ -79,6 +77,9 @@ jobs:
         run: npm ci --prefix cloud-server --ignore-scripts --no-audit --no-fund
       - name: Focused auth tests
         working-directory: cloud-server
+        env:
+          # Same network policy as scripts/run-cloud-tests.mjs: the tests that boot the Cloud bind only to loopback.
+          CATALOG_NET_POLICY: loopback
         run: npm run test:auth-hardening
 
   auth-postgres-live:
@@ -89,16 +90,21 @@ jobs:
         image: postgres:16@sha256:c1b3783309b6499c795eed7c20135a1a4d25cae1b575c3d52c6f536129a1b109
         env:
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: beatgaler_auth_ci
+          POSTGRES_DB: bgct_7_auth_1
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d beatgaler_auth_ci"
+          --health-cmd "pg_isready -U postgres -d bgct_7_auth_1"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
     env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/beatgaler_auth_ci
+      # The account tests only accept a disposable database with this name pattern, on this exact address.
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/bgct_7_auth_1
+      BEATGALER_TEST_PG_ALLOW: 127.0.0.1:5432
+      BEATGALER_ALLOW_DESTRUCTIVE_PG_TEST: "true"
+      # The activation workers preload catalog-net-guard; as in scripts/run-cloud-tests.mjs they may reach only loopback.
+      CATALOG_NET_POLICY: loopback
       BEATGALER_POSTGRES_SSL_MODE: disable
       BEATGALER_PUBLIC_REGISTRATION: "0"
     steps:
@@ -112,5 +118,16 @@ jobs:
         run: npm ci --prefix cloud-server --ignore-scripts --no-audit --no-fund
       - name: Verify X claim, rollback, two-process concurrency and first-email migration in PostgreSQL
         run: node cloud-server/tests/auth-identity-postgres.integration.cjs
+      # Each integration file owns its database, as in scripts/run-cloud-tests.mjs.
+      - name: Create a separate disposable database for the activation file
+        run: |
+          node -e "
+            const { Client } = require('./cloud-server/node_modules/pg');
+            (async () => {
+              const c = new Client({ connectionString: process.env.DATABASE_URL });
+              await c.connect(); await c.query('CREATE DATABASE bgct_7_auth_2'); await c.end();
+            })().catch((e) => { console.error(e.message); process.exit(1); });"
       - name: Inject activation and Telegram provisioning failures in PostgreSQL
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/bgct_7_auth_2
         run: node cloud-server/tests/signup-activation-postgres.integration.cjs

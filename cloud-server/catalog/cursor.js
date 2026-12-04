@@ -9,10 +9,10 @@
 
 const crypto = require('crypto');
 const { canonicalJson, CatalogAuthorityError } = require('./authority');
+const { readCatalogConfig, normalizeKeys, CURSOR_KEYS_ENV } = require('./config');
 
 const CURSOR_VERSION = 1;
 const CURSOR_MAX_BYTES = 16 * 1024;
-const CURSOR_KEYS_ENV = 'BEATGALER_CATALOG_CURSOR_KEYS';
 
 class CatalogQueryError extends CatalogAuthorityError {
   constructor(code, status, message, detail = {}) { super(code, status, message, detail); this.name = 'CatalogQueryError'; }
@@ -22,30 +22,20 @@ const invalid = (reason) => new CatalogQueryError('CURSOR_INVALID', 400, 'cursor
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 function hmac(secret, text) { return crypto.createHmac('sha256', secret).update(text, 'utf8').digest(); }
 
-function normalizeKeys(keys) {
-  if (!Array.isArray(keys) || keys.length === 0) throw new Error('cursor signer requires at least one key');
-  const out = keys.map((k) => {
-    if (!k || typeof k.kid !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(k.kid)) throw new Error('cursor key kid must match ^[A-Za-z0-9_-]{1,32}$');
-    const secret = Buffer.isBuffer(k.secret) ? k.secret : Buffer.from(String(k.secret || ''), /^[0-9a-f]+$/i.test(String(k.secret || '')) && String(k.secret).length % 2 === 0 ? 'hex' : 'utf8');
-    if (secret.length < 32) throw new Error(`cursor key ${k.kid} must have at least 32 bytes of secret`);
-    return Object.freeze({ kid: k.kid, secret, retired: k.retired === true });
-  });
-  if (new Set(out.map((k) => k.kid)).size !== out.length) throw new Error('cursor key kids must be unique');
-  if (!out.some((k) => !k.retired)) throw new Error('cursor signer needs one active (non-retired) key');
-  return out;
-}
-
 // Claves desde el entorno: JSON [{kid, secret(hex|utf8), retired?}]. Sin variable → clave efímera del proceso
 // (válida solo en LOCAL/CI de un proceso; T16 exige la variable en entornos activados).
-function keysFromEnv(env = process.env, { allowEphemeral = true, randomBytes = crypto.randomBytes } = {}) {
-  const raw = env[CURSOR_KEYS_ENV];
-  if (raw && String(raw).trim()) {
-    let parsed;
-    try { parsed = JSON.parse(raw); } catch { throw new Error(`${CURSOR_KEYS_ENV} must be a JSON array`); }
-    return { keys: normalizeKeys(parsed), source: 'env' };
+function keysFromConfig(cursorKeys, { allowEphemeral = true, randomBytes = crypto.randomBytes } = {}) {
+  if (cursorKeys) {
+    if (cursorKeys.error) throw new Error(cursorKeys.error);
+    const keys = cursorKeys.keys.map((key) => Object.freeze({ ...key, secret: Buffer.from(key.secret, 'hex') }));
+    return { keys, source: 'env' };
   }
   if (!allowEphemeral) throw new Error(`${CURSOR_KEYS_ENV} is required`);
   return { keys: normalizeKeys([{ kid: 'ephemeral', secret: randomBytes(32) }]), source: 'ephemeral' };
+}
+
+function keysFromEnv(env, options) {
+  return keysFromConfig(readCatalogConfig(env).cursorKeys, options);
 }
 
 function createCursorSigner({ keys, activeKid = null } = {}) {
@@ -85,4 +75,4 @@ function createCursorSigner({ keys, activeKid = null } = {}) {
   return Object.freeze({ sign, verify, activeKid: active.kid, kids: ring.map((k) => k.kid) });
 }
 
-module.exports = { CURSOR_VERSION, CURSOR_MAX_BYTES, CURSOR_KEYS_ENV, CatalogQueryError, createCursorSigner, keysFromEnv, normalizeKeys };
+module.exports = { CURSOR_VERSION, CURSOR_MAX_BYTES, CURSOR_KEYS_ENV, CatalogQueryError, createCursorSigner, keysFromEnv, keysFromConfig, normalizeKeys };

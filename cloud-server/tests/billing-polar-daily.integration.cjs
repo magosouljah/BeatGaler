@@ -6,11 +6,11 @@ const crypto=require('node:crypto');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
-const {Client}=require('pg');
+const {Client,Pool}=require('pg');
 const {MODE,ENTRY,HIGHEST,createCatalog}=require('../scripts/polar-sandbox-daily-config.cjs');
 const {databaseName,writeState,readState}=require('../scripts/polar-sandbox-daily-state.cjs');
 const {adoptRepair,RELAY_REASON,BOOKKEEPING_REASON}=require('../scripts/polar-sandbox-daily-repair-code.cjs');
-const {initializeDatabase,verifyMarker,snapshot}=require('../scripts/polar-sandbox-daily-e2e.cjs');
+const {dbUrl,initializeDatabase,verifyMarker,snapshot}=require('../scripts/polar-sandbox-daily-e2e.cjs');
 const {createBillingLifecycle}=require('../billing-lifecycle');
 const {createBillingReconciliationService}=require('../billing-reconciliation');
 const ADMIN=process.env.BILLING_E2E_TEST_ADMIN_URL;
@@ -19,7 +19,7 @@ test('daily equivalents persist pending change under unchanged monthly DB constr
   const state={schemaVersion:1,mode:MODE,provider:'polar',environment:'sandbox',runId,databaseName:databaseName(runId),commitSha:'a'.repeat(40),organizationId:'fixture-org',products:[],userId:`daily_${runId}`,startedAt:new Date().toISOString()};
   const cfg={mode:MODE,provider:'polar',environment:'sandbox',providerMappings:{[ENTRY]:{productId:'entry',priceId:'entry-price'},[HIGHEST]:{productId:'high',priceId:'high-price'}},amounts:{[ENTRY]:20000,[HIGHEST]:10000}};
   const catalog=createCatalog(cfg);
-  let pool;
+  let pool, externalWaitPool;
   const now=Date.now(), start=new Date(now-60000).toISOString(), end=new Date(now+86400000).toISOString(), nextEnd=new Date(now+172800000).toISOString();
   const sub={id:'fixture-sub',customer_id:'fixture-customer',product_id:'entry',price_id:'entry-price',status:'active',current_period_start:start,current_period_end:end};
   const adapter={provider:'polar',environment:'sandbox',catalog,getSubscription:async()=>sub,getOrder:async()=>{throw new Error('unused fixture lookup');}};const lifecycle=createBillingLifecycle({adapter});
@@ -28,6 +28,7 @@ test('daily equivalents persist pending change under unchanged monthly DB constr
   const first={id:'fixture-order-a',customer_id:sub.customer_id,subscription_id:sub.id,product_id:'entry',product_price_id:'entry-price',billing_reason:'subscription_create',paid:true,status:'paid',net_amount:20000,currency:'usd',items:[{product_price_id:'entry-price',start_timestamp:start,end_timestamp:end}]};
   try{
     pool=await initializeDatabase(ADMIN,state);await verifyMarker(pool,state);
+    externalWaitPool=new Pool({connectionString:dbUrl(ADMIN,state.databaseName),max:3});
     await pool.query('INSERT INTO users(id,email,created_at,updated_at) VALUES($1,$2,now(),now())',[state.userId,`${runId}@example.test`]);
     await apply('subscription.updated',sub);assert.equal((await snapshot(pool,lifecycle,state)).effectivePlanId,'free');
     await apply('order.paid',{order:first,subscription:sub});assert.equal((await snapshot(pool,lifecycle,state)).effectivePlanId,'paid_entry');
@@ -40,7 +41,7 @@ test('daily equivalents persist pending change under unchanged monthly DB constr
     assert.equal((await snapshot(pool,lifecycle,state)).nextPlanId,'highest_paid','paid Order replay must preserve the pending upgrade');
     await apply('order.updated',{order:first,subscription:sub});
     assert.equal((await snapshot(pool,lifecycle,state)).nextPlanId,null,'an authoritative canceled pending update is cleared');
-    const reconciler=createBillingReconciliationService({pool,lifecycle,logger:{emit(){}},adapter:{...adapter,
+    const reconciler=createBillingReconciliationService({pool, externalWaitPool,lifecycle,logger:{emit(){}},adapter:{...adapter,
       listSubscriptionsForUser:async()=>({items:[pending],truncated:false}),listOrdersForUser:async()=>({items:[first],truncated:false})}});
     assert.equal((await reconciler.reconcileUser({userId:state.userId,reconciliationId:'fixture-daily-repair'})).reconciled,true);
     assert.equal((await snapshot(pool,lifecycle,state)).nextPlanId,'highest_paid','real-provider reconciliation path retains pending metadata after projecting Orders');
@@ -93,7 +94,7 @@ test('daily equivalents persist pending change under unchanged monthly DB constr
     pool=await initializeDatabase(ADMIN,state);await verifyMarker(pool,state);assert.equal((await snapshot(pool,lifecycle,state)).payments.length,2);
     await assert.rejects(()=>verifyMarker(pool,{...state,commitSha:'b'.repeat(40)}));
   }finally{
-    if(pool)await pool.end();
+    await Promise.all([pool?.end(),externalWaitPool?.end()]);
     // Only the database created by this local fixture, with its exact generated name.
     assert.equal(state.databaseName,databaseName(runId));const admin=new Client({connectionString:ADMIN});await admin.connect();try{await admin.query(`DROP DATABASE IF EXISTS "${state.databaseName}"`);}finally{await admin.end();}
   }

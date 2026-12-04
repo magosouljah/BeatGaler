@@ -9,13 +9,33 @@
 
 const crypto = require('crypto');
 const { requireUserId } = require('./contract');
+const { readCatalogConfig, NATIVE_FLAG_ENV, ACCOUNT_DELETION_FLAG_ENV } = require('./config');
 
-const NATIVE_FLAG_ENV = 'BEATGALER_CATALOG_NATIVE_ENABLED';
-const ACCOUNT_DELETION_FLAG_ENV = 'BEATGALER_ACCOUNT_DELETION_ENABLED';
+// Alta nativa y reset de la CLI comparten las sentencias, con sus variantes de retorno y procedencia.
+function libraryBirthSql({ eraColumn, origin, revokeReason, valuesIndent, revokeJoin }) {
+  return Object.freeze({
+    insertLibrary: `INSERT INTO catalog_libraries(user_id, vault_id, authority, migration_state, authority_epoch, revision, active_generation_id,
+            active_count, trash_count, purging_count, pending_count, cleanup_enabled, restore_hold)
+          VALUES ($1, $2, 'POSTGRES', 'IDLE', 1, 1, $3, 0, 0, 0, 0, false, true) RETURNING ${eraColumn}`,
+    insertGeneration: `INSERT INTO catalog_generations(user_id, generation_id, snapshot_id, status, source_hash, raw_index, raw_index_sha256, descriptor_json, validated_at, origin)
+${valuesIndent}VALUES ($1, $2, $3, 'ACTIVE', $4, NULL, NULL, $5, now(), '${origin}')`,
+    insertCurrentChat: "INSERT INTO catalog_library_chats(provider, chat_id, user_id, vault_id, state) VALUES ('telegram', $1, $2, $3, 'CURRENT')",
+    revokeCapabilities: `UPDATE direct_capabilities SET status = 'REVOKED', revoked_at = now(), revoke_reason = '${revokeReason}'${revokeJoin}WHERE user_id = $1 AND status IN ('ACTIVE', 'AUTHORIZED')`,
+    finishBootstrap: 'UPDATE vaults SET index_bootstrap_pending = false, updated_at = now() WHERE id = $1 AND user_id = $2',
+  });
+}
+const PROVISION_LIBRARY_SQL = libraryBirthSql({
+  eraColumn: 'authority_era', origin: 'NATIVE', revokeReason: 'CATALOG_NATIVE', valuesIndent: '          ', revokeJoin: '\n          ',
+});
+const RESET_LIBRARY_SQL = libraryBirthSql({
+  eraColumn: 'authority_era::text AS era', origin: 'RESET', revokeReason: 'CATALOG_RESET', valuesIndent: '        ', revokeJoin: ' ',
+});
+
 const CATALOG_SESSION_PROTOCOL = 'catalog-v1';
 const INDEX_OPERATION_TYPES = Object.freeze(['get_index', 'replace_index', 'delete_messages']);
 // §8.5: ningún cliente nativo recibe credenciales de Telegram.
 const DIRECT_CREDENTIAL_KEYS = Object.freeze(['bot_token', 'telegram_api_id', 'telegram_api_hash', 'api_id', 'api_hash']);
+const PERMANENT_CREDENTIAL = /^(?:bot_token|(?:telegram_)?api_hash|(?:perm|permanent)_auth_key)$/i;
 const SQLSTATE = Object.freeze({
   LEGACY_WRITE_FORBIDDEN: 'BGL01', CASCADE_FORBIDDEN: 'BGC02', VAULT_REBIND_FORBIDDEN: 'BGR03', NATIVE_RULE: 'BGN04', AUTHORITY_FORBIDDEN: 'BGA05',
 });
@@ -43,14 +63,16 @@ function nativeGenerationDescriptor({ era, chatId, vaultId }) {
   return { schema: 'beatgaler.catalog.generation', version: 1, origin: 'NATIVE', authority_era: String(era), vault_id: String(vaultId), chat_id: String(chatId), beats: 0 };
 }
 
-function catalogNativeConfig(env = process.env) {
-  const nativeEnabled = String(env[NATIVE_FLAG_ENV] || '').trim().toLowerCase() === 'true';
-  const deletionRaw = String(env[ACCOUNT_DELETION_FLAG_ENV] || '').trim().toLowerCase();
-  if (deletionRaw === 'true' || deletionRaw === '1') {
+function authorityConfig({ nativeEnabled, accountDeletionRequested }) {
+  if (accountDeletionRequested) {
     // §6.1: no existe tarea que lo habilite (implementación T15, habilitación T24, cada una con autorización propia).
     throw new Error(`${ACCOUNT_DELETION_FLAG_ENV} cannot be enabled: controlled account deletion is not implemented (NATIVO r2.1 §6.1).`);
   }
   return Object.freeze({ nativeEnabled, accountDeletionEnabled: false });
+}
+
+function catalogNativeConfig(env) {
+  return authorityConfig(readCatalogConfig(env));
 }
 
 function parseTransportBotIds(text) {
@@ -60,15 +82,26 @@ function parseTransportBotIds(text) {
   return parsed.map((id) => id.trim());
 }
 
+function stripDirectPublicJson(body, rootOnlyKeys) {
+  // El replacer también ve los campos que aportan los métodos toJSON anidados.
+  let root;
+  let first = true;
+  const json = JSON.stringify(body, function (key, value) {
+    if (first) {
+      first = false;
+      root = value;
+      return value;
+    }
+    if (PERMANENT_CREDENTIAL.test(key) || (this === root && rootOnlyKeys.includes(key))) return undefined;
+    return value;
+  });
+  return json === undefined ? undefined : JSON.parse(json);
+}
+
 // Devuelve una copia sin credenciales de Telegram (§8.5, probado sobre el JSON serializado).
 function stripDirectCredentials(session) {
-  if (!session || typeof session !== 'object' || Array.isArray(session)) return session;
-  const out = {};
-  for (const [key, value] of Object.entries(session)) {
-    if (DIRECT_CREDENTIAL_KEYS.includes(key)) continue;
-    out[key] = value;
-  }
-  return out;
+  if (!session || typeof session !== 'object') return session;
+  return stripDirectPublicJson(session, ['telegram_api_id', 'api_id']);
 }
 function containsDirectCredentials(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
@@ -80,7 +113,7 @@ function containsDirectCredentials(value) {
 //  library_project_uploads (0017:5), library_legacy_project_copies (0017:17), library_trash_purges (0018:5),
 //  pin authority: vaults.index_pin_restricted_bot_id/index_pin_restricted_at (0016:6-7) y project_media_restricted_bot_id (0017:3),
 //  garbage_journal (0001:163), index_observations (0001:155), direct_operations no terminales (0001:139) y
-//  direct_capabilities de tipo INDEX (0005:3; tipos en direct-capability-boundary.js:21-23).
+//  direct_capabilities de tipo INDEX (0005:3; conjunto INDEX_OPERATION_TYPES).
 const VAULT_PREDICATE_SQL = (forUpdate) => `
   SELECT v.id, v.user_id, v.telegram_chat_id, v.catalog_native_eligible, v.index_bootstrap_pending, v.transport_bot_id,
     EXISTS (SELECT 1 FROM catalog_library_chats c WHERE c.provider = 'telegram' AND c.chat_id = v.telegram_chat_id) AS chat_known,
@@ -148,8 +181,8 @@ async function isQuarantined(client, userId) {
   return r.rows.length > 0;
 }
 
-function createCatalogAuthority({ pool = null, env = process.env, controlPlaneAuthority = null, randomUUID = () => crypto.randomUUID() } = {}) {
-  const config = catalogNativeConfig(env);
+function createCatalogAuthority({ pool = null, env, catalogConfig = readCatalogConfig(env), controlPlaneAuthority = null, randomUUID = () => crypto.randomUUID() } = {}) {
+  const config = authorityConfig(catalogConfig);
 
   // §3.4.1 Precondiciones de disponibilidad. Cualquier fallo: 503 sin efectos. Nunca "catálogo vacío".
   async function availability(client = pool) {
@@ -219,16 +252,12 @@ function createCatalogAuthority({ pool = null, env = process.env, controlPlaneAu
         if (!verdict.eligible) throw resetRequired(verdict.reasons);
         // 5. Escrituras en orden §3.4.5 (la FK a la generación es DEFERRABLE INITIALLY DEFERRED).
         const generationId = `native-${randomUUID()}`;
-        const lib = (await client.query(`INSERT INTO catalog_libraries(user_id, vault_id, authority, migration_state, authority_epoch, revision, active_generation_id,
-            active_count, trash_count, purging_count, pending_count, cleanup_enabled, restore_hold)
-          VALUES ($1, $2, 'POSTGRES', 'IDLE', 1, 1, $3, 0, 0, 0, 0, false, true) RETURNING authority_era`, [uid, vault.id, generationId])).rows[0];
+        const lib = (await client.query(PROVISION_LIBRARY_SQL.insertLibrary, [uid, vault.id, generationId])).rows[0];
         const descriptor = canonicalJson(nativeGenerationDescriptor({ era: lib.authority_era, chatId: vault.telegram_chat_id, vaultId: vault.id }));
-        await client.query(`INSERT INTO catalog_generations(user_id, generation_id, snapshot_id, status, source_hash, raw_index, raw_index_sha256, descriptor_json, validated_at, origin)
-          VALUES ($1, $2, $3, 'ACTIVE', $4, NULL, NULL, $5, now(), 'NATIVE')`, [uid, generationId, `native:${generationId.slice(7)}`, sha256Hex(descriptor), descriptor]);
-        await client.query(`INSERT INTO catalog_library_chats(provider, chat_id, user_id, vault_id, state) VALUES ('telegram', $1, $2, $3, 'CURRENT')`, [vault.telegram_chat_id, uid, vault.id]);
-        await client.query(`UPDATE direct_capabilities SET status = 'REVOKED', revoked_at = now(), revoke_reason = 'CATALOG_NATIVE'
-          WHERE user_id = $1 AND status IN ('ACTIVE', 'AUTHORIZED')`, [uid]);
-        await client.query('UPDATE vaults SET index_bootstrap_pending = false, updated_at = now() WHERE id = $1 AND user_id = $2', [vault.id, uid]);
+        await client.query(PROVISION_LIBRARY_SQL.insertGeneration, [uid, generationId, `native:${generationId.slice(7)}`, sha256Hex(descriptor), descriptor]);
+        await client.query(PROVISION_LIBRARY_SQL.insertCurrentChat, [vault.telegram_chat_id, uid, vault.id]);
+        await client.query(PROVISION_LIBRARY_SQL.revokeCapabilities, [uid]);
+        await client.query(PROVISION_LIBRARY_SQL.finishBootstrap, [vault.id, uid]);
         const created = (await client.query(LIBRARY_SQL(false), [uid])).rows[0];
         await client.query('COMMIT');
         return { created: true, context: contextOf(created) };
@@ -296,21 +325,9 @@ async function assertNoNativeActivation(pool, action = 'control-plane cutover') 
   }
 }
 
-// Singleton para server-core (igual que library-index-publication.configure): sin configurar, los helpers de origen no actúan.
-let configured = null;
-function configureCatalogAuthority(options = null) {
-  configured = options && options.pool ? createCatalogAuthority(options) : null;
-  return configured;
-}
-function currentCatalogAuthority() { return configured; }
-async function assertVaultRebindAllowedIfConfigured(input) {
-  if (!configured) return { native: false, configured: false };
-  return configured.assertVaultRebindAllowed(input);
-}
-
 module.exports = {
-  NATIVE_FLAG_ENV, ACCOUNT_DELETION_FLAG_ENV, CATALOG_SESSION_PROTOCOL, INDEX_OPERATION_TYPES, DIRECT_CREDENTIAL_KEYS, SQLSTATE,
+  RESET_LIBRARY_SQL,
+  NATIVE_FLAG_ENV, ACCOUNT_DELETION_FLAG_ENV, CATALOG_SESSION_PROTOCOL, DIRECT_CREDENTIAL_KEYS, SQLSTATE,
   CatalogAuthorityError, catalogNativeConfig, createCatalogAuthority, evaluateNativePredicate, nativeGenerationDescriptor, canonicalJson,
-  stripDirectCredentials, containsDirectCredentials, assertNativeStartupCompatible, assertNoNativeActivation,
-  configureCatalogAuthority, currentCatalogAuthority, assertVaultRebindAllowedIfConfigured,
+  stripDirectCredentials, stripDirectPublicJson, containsDirectCredentials, assertNativeStartupCompatible, assertNoNativeActivation,
 };

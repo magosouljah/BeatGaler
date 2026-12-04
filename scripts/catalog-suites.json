@@ -11,8 +11,7 @@
     "cloud-server/tests/postgres-schema.test.cjs",
     "cloud-server/tests/postgres-migration-runner.test.cjs",
     "tests/component-dom/",
-    "tests/helpers/",
-    "cloud-server/tests/project-master-message.test.cjs"
+    "tests/helpers/"
   ],
   "forbidden_case_files": [
     "cloud-server/tests/postgres-live.integration.cjs"
@@ -98,6 +97,16 @@
           "kind": "node-test"
         },
         {
+          "id": "m10-catalog-load-graph",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "cloud-server/tests/catalog/catalog-load-graph.test.cjs"
+          ],
+          "kind": "node-test"
+        },
+        {
           "id": "t05-catalog-authority",
           "cmd": [
             "node",
@@ -147,6 +156,16 @@
             "--test",
             "--test-reporter=tap",
             "cloud-server/tests/catalog/catalog-metadata-rules.test.cjs"
+          ],
+          "kind": "node-test"
+        },
+        {
+          "id": "c04-tag-normalization",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "cloud-server/tests/catalog/catalog-tag-normalization.test.cjs"
           ],
           "kind": "node-test"
         },
@@ -231,6 +250,28 @@
             "--test",
             "--test-reporter=tap",
             "cloud-server/tests/catalog/catalog-native-cli.test.cjs"
+          ],
+          "kind": "node-test",
+          "network": "deny"
+        },
+        {
+          "id": "x71-repair-live-transports-wiring",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "cloud-server/tests/catalog/catalog-repair-live-transports-wiring.test.cjs"
+          ],
+          "kind": "node-test",
+          "network": "deny"
+        },
+        {
+          "id": "native-transport-provisioning",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "cloud-server/tests/catalog/catalog-native-transport-provisioning.test.cjs"
           ],
           "kind": "node-test",
           "network": "deny"
@@ -372,6 +413,18 @@
             "--test-reporter=tap",
             "--test-concurrency=1",
             "cloud-server/tests/catalog/catalog-schema.integration.cjs"
+          ],
+          "kind": "node-test",
+          "timeout_ms": 300000
+        },
+        {
+          "id": "catalog-migration-constraints-integration",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "--test-concurrency=1",
+            "cloud-server/tests/catalog/catalog-migration-constraints.integration.cjs"
           ],
           "kind": "node-test",
           "timeout_ms": 300000
@@ -681,6 +734,18 @@
           ],
           "kind": "node-test",
           "timeout_ms": 900000
+        },
+        {
+          "id": "catalog-f3-equivalence-integration",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "--test-concurrency=1",
+            "cloud-server/tests/catalog/catalog-f3-equivalence.integration.cjs"
+          ],
+          "kind": "node-test",
+          "timeout_ms": 900000
         }
       ]
     },
@@ -796,17 +861,6 @@
             "--test",
             "--test-reporter=tap",
             "cloud-server/tests/catalog/catalog-transport-gateway.test.cjs"
-          ],
-          "kind": "node-test",
-          "network": "deny"
-        },
-        {
-          "id": "t12-project-master-message",
-          "cmd": [
-            "node",
-            "--test",
-            "--test-reporter=tap",
-            "cloud-server/tests/project-master-message.test.cjs"
           ],
           "kind": "node-test",
           "network": "deny"
@@ -1408,6 +1462,17 @@
             "--test",
             "--test-reporter=tap",
             "cloud-server/tests/catalog/catalog-backup-infra.test.cjs"
+          ],
+          "kind": "node-test",
+          "network": "deny"
+        },
+        {
+          "id": "t19-catalog-backup-secrets-static",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "cloud-server/tests/catalog/catalog-backup-secrets.static.test.cjs"
           ],
           "kind": "node-test",
           "network": "deny"

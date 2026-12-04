@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -22,7 +23,6 @@ fs.writeFileSync(poolFile, JSON.stringify({ bots: [bot] }));
 fs.writeFileSync(registryFile, JSON.stringify({
   version: 1,
   vaults: {
-    '-1007000000001': { persistent_marker: 'must-survive-cleanup' },
     '-1007000000002': { persistent_marker: 'must-survive-expiry' },
   },
   resolver: {
@@ -67,70 +67,36 @@ Module._load = function(request, parent, isMain) {
 };
 
 (async () => {
-  const direct = require('../direct-transport-control.js');
-  const { prepareAssignedLease } = require('../direct-persistent-session-runtime');
+  const direct = createDirectFixture();
+  const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
+  const { seedOperation } = require('./helpers/seed-operation.cjs');
   const runtimePool = [{ id: 'Bot01' }];
 
-  const first = prepareAssignedLease({
-    directTransport: direct,
-    status: direct.poolStatus(),
-    transportBotId: bot.id,
-    installationId: 'normal-close-installation',
-    chatId: '-1007000000001',
-  });
-  const firstOp = await direct.beginOperation({
-    installationId: first.lease.installation_id,
-    sessionId: first.lease.session_id,
-    generation: first.lease.generation,
-    credentialVersion: first.lease.credential_version,
-    kind: 'data',
-  });
-  assert.equal(firstOp.ok, true);
-
-  const stopped = await direct.stopSession({
-    installationId: first.lease.installation_id,
-    sessionId: first.lease.session_id,
-    generation: first.lease.generation,
-  });
-  assert.equal(stopped.ok, true);
-  assert.equal(stopped.released, true);
-  assert.equal(stopped.membership_preserved, true);
-  let state = direct.__test.stateSnapshot(runtimePool);
-  assert.equal(state.leases[first.lease.session_id], undefined, 'normal close must delete the local lease');
-  assert.equal(state.operations[firstOp.operation_id], undefined, 'normal close must delete lease-owned operations');
-  assert.equal(telegramClientConstructions, 0, 'normal close must not construct MASTER TelegramClient');
+  let state;
 
   const second = prepareAssignedLease({
-    directTransport: direct,
+    poolState: direct.poolState,
     status: direct.poolStatus(),
     transportBotId: bot.id,
     installationId: 'heartbeat-expired-installation',
     chatId: '-1007000000002',
   });
-  const secondOp = await direct.beginOperation({
-    installationId: second.lease.installation_id,
-    sessionId: second.lease.session_id,
-    generation: second.lease.generation,
-    credentialVersion: second.lease.credential_version,
-    kind: 'data',
-  });
-  assert.equal(secondOp.ok, true);
-  direct.__test.mutateState(runtimePool, current => {
+  const secondOp = { operation_id: seedOperation({ poolState: direct.poolState, pool: runtimePool, lease: second.lease, kind: 'data' }) };
+  assert.ok(direct.poolState.stateSnapshot(runtimePool).operations[secondOp.operation_id], 'seeded operation must exist before expiry');
+  direct.poolState.mutateState(runtimePool, current => {
     current.leases[second.lease.session_id].last_heartbeat_at = new Date(Date.now() - 120000).toISOString();
   });
 
-  await direct.cleanupExpiredSessions();
-  state = direct.__test.stateSnapshot(runtimePool);
+  await direct.sweep();
+  state = direct.poolState.stateSnapshot(runtimePool);
   assert.equal(state.leases[second.lease.session_id], undefined, 'heartbeat cleanup must delete the expired local lease');
   assert.equal(state.operations[secondOp.operation_id], undefined, 'heartbeat cleanup must delete expired lease operations');
   assert.equal(telegramClientConstructions, 0, 'heartbeat cleanup must not construct MASTER TelegramClient');
 
   const registry = JSON.parse(fs.readFileSync(registryFile, 'utf8'));
-  assert.equal(registry.vaults['-1007000000001'].persistent_marker, 'must-survive-cleanup');
   assert.equal(registry.vaults['-1007000000002'].persistent_marker, 'must-survive-expiry');
-  assert.equal(typeof direct.decommissionVaultMembership, 'function', 'membership removal must exist only as an explicit decommission operation');
 
-  console.log('PASS Direct persistent cleanup: normal close and heartbeat expiry remove local session state without MASTER or membership removal');
+  console.log('PASS Direct persistent cleanup: heartbeat expiry removes local session state without MASTER or membership removal');
 })().catch(error => {
   console.error(error?.stack || error);
   process.exitCode = 1;

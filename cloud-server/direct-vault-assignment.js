@@ -1,6 +1,9 @@
 'use strict';
 
-const ASSIGNMENT_LOCK_KEY = 'beatgaler:direct-vault-assignment:v1';
+const { createExternalWaitLock } = require('./postgres-external-wait');
+// E5 §3.2: the global first-assignment lock is the two-integer key (3, 0); the membership lock stays a bigint.
+const { lockAssignment } = require('./identity-admission');
+
 const MEMBERSHIP_LOCK_PREFIX = 'beatgaler:direct-vault-membership:v1';
 const MEMBERSHIP_STATES = Object.freeze(['pending', 'ready', 'repair']);
 
@@ -59,8 +62,9 @@ function membershipLockKey(selector) {
 }
 
 class DirectVaultAssignmentStore {
-  constructor(pool) {
+  constructor(pool, externalWaitPool) {
     this.pool = requiredPool(pool);
+    this.withExternalLock = createExternalWaitLock(requiredPool(externalWaitPool), 'hashtext($1)');
   }
 
   async getAssignment(vault) {
@@ -81,7 +85,7 @@ class DirectVaultAssignmentStore {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [ASSIGNMENT_LOCK_KEY]);
+      await lockAssignment(client);
       await client.query(
         `UPDATE transport_bots
          SET quarantined=true,updated_at=now()
@@ -117,7 +121,7 @@ class DirectVaultAssignmentStore {
       // This deliberately serializes all first-time assignments. They are rare,
       // and a global lock prevents two different vaults from observing the same
       // minimum count and both selecting the same bot concurrently.
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [ASSIGNMENT_LOCK_KEY]);
+      await lockAssignment(client);
       const where = vaultWhere(selector);
       const currentResult = await client.query(
         `SELECT id,user_id,telegram_chat_id,transport_bot_id,transport_membership_state,transport_membership_updated_at
@@ -168,22 +172,8 @@ class DirectVaultAssignmentStore {
   async withMembershipLock(vault, callback) {
     if (typeof callback !== 'function') throw new Error('Membership lock callback is required.');
     const lockKey = membershipLockKey(vault);
-    const client = await this.pool.connect();
-    let locked = false;
-    try {
-      // Session-level advisory lock: it remains held across Telegram network
-      // work without keeping an SQL transaction open. Every provisioning or
-      // repair caller for this vault uses the same key and therefore singleflights
-      // membership mutations across Cloud processes.
-      await client.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
-      locked = true;
-      return await callback();
-    } finally {
-      if (locked) {
-        try { await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]); } catch (_) {}
-      }
-      client.release();
-    }
+    // Keep membership mutations serialized across Cloud processes without an open transaction.
+    return this.withExternalLock(lockKey, () => callback());
   }
 
   async setMembershipState(vault, state, expectedTransportBotId = null) {
@@ -221,12 +211,11 @@ class DirectVaultAssignmentStore {
   }
 }
 
-function createDirectVaultAssignmentStore(pool) {
-  return new DirectVaultAssignmentStore(pool);
+function createDirectVaultAssignmentStore(pool, externalWaitPool) {
+  return new DirectVaultAssignmentStore(pool, externalWaitPool);
 }
 
 module.exports = {
-  ASSIGNMENT_LOCK_KEY,
   MEMBERSHIP_LOCK_PREFIX,
   MEMBERSHIP_STATES,
   normalizeVaultSelector,

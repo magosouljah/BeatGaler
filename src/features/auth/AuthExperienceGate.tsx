@@ -3,25 +3,23 @@ import React, { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   getBeatGalerInstallationId,
-  loginBeatGalerAccount,
   registerBeatGalerAccount,
   verifyBeatGalerSignup,
   resendBeatGalerSignup,
   resumeBeatGalerSignup,
   resolveBeatGalerCloudApi,
   restoreBeatGalerSession,
+  settleBeatGalerLogout,
+  storeWebCookieSession,
   type BeatGalerAccount,
   type OAuthProvider,
-} from "../../components/AccountGate";
+} from "./webSession";
+import { loginBeatGalerAccount } from "./webSignIn";
 import { UiButton, UiFeedback, UiField, UiSpinner } from "../../components/ui/DesignPrimitives";
 import { sanitizeUserVisibleText } from "../../lib/userVisibleError";
 import { platform } from "../../platform";
-import { getWebAccountGeneration, setActiveWebAccountId } from "./activeWebAccount";
+import { setActiveWebAccountId } from "./activeWebAccount";
 import { formatSignupVerificationCode } from "./signupVerificationCode";
-
-const WEB_SESSION_MARKER_KEY = "beatgaler:web-session-present:v1";
-const TOKEN_KEY = "beatgaler:account-session:v1";
-const CSRF_KEY = "beatgaler:web-csrf:v1";
 
 type Phase = "login" | "register" | "signup-verify" | "mfa" | "reset-request" | "reset-complete" | "offline";
 type OAuthState = "idle" | "opening" | "polling" | "blocked" | "cancelled" | "error";
@@ -66,22 +64,8 @@ async function publicAuthRequest(path: string, body: Record<string, unknown>) {
   return payload;
 }
 
-async function storeWebCookieSession(result: any): Promise<BeatGalerAccount> {
-  const user = result?.user as BeatGalerAccount;
-  if (!user?.id) throw new Error("Cloud did not confirm an account identity.");
-  setActiveWebAccountId(user.id);
-  const confirmedGeneration = getWebAccountGeneration();
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.setItem(WEB_SESSION_MARKER_KEY, "1");
-  if (result?.csrf_token) sessionStorage.setItem(CSRF_KEY, String(result.csrf_token));
-  const base = await resolveBeatGalerCloudApi();
-  await platform.cloudAuth.syncSession(null, base);
-  if (confirmedGeneration !== getWebAccountGeneration()) throw new Error("Sign-in was cancelled by an account change.");
-  window.dispatchEvent(new CustomEvent("beatgaler:account-updated", { detail: user }));
-  return user;
-}
-
 async function startWebOAuth(provider: OAuthProvider) {
+  await settleBeatGalerLogout();
   const base = await resolveBeatGalerCloudApi();
   const beatgalerUserId = await getBeatGalerInstallationId();
   const started = await publicAuthRequest("/auth/oauth/start", { provider, beatgalerUserId });
@@ -98,7 +82,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
 }) {
   const [account, setAccount] = useState<BeatGalerAccount | null>(null);
   const authRunRef = useRef(0);
-  const [checking, setChecking] = useState(platform.kind === "web");
+  const [checking, setChecking] = useState(true);
   const [phase, setPhase] = useState<Phase>(initialPhase);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,7 +108,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    if (platform.kind !== "web") return;
     let cancelled = false;
     const run = ++authRunRef.current;
     playTrace("AUTH_SESSION_START");
@@ -152,7 +135,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   }, []);
 
   useEffect(() => {
-    if (platform.kind !== "web" || checking || account || phase !== "login" || signupResumeChecked.current) return;
+    if (checking || account || phase !== "login" || signupResumeChecked.current) return;
     signupResumeChecked.current = true;
     void resumeBeatGalerSignup().then(result => {
       if ('signup_pending' in result) {
@@ -166,8 +149,9 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   }, [checking, account, phase]);
 
   useEffect(() => {
-    if (platform.kind !== "web") return;
-    const handleLoggedOut = () => {
+    const handleLoggedOut = (event: Event) => {
+      // E3: a sign-out the account caused itself (e.g. email change) explains why and keeps the address to sign in with.
+      const detail = (event as CustomEvent<{ notice?: string; email?: string } | null>).detail;
       authRunRef.current += 1;
       setActiveWebAccountId(null);
       flushSync(() => setAccount(null));
@@ -175,8 +159,8 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       setPhase("login");
       setBusy(false);
       setError(null);
-      setNotice(null);
-      setIdentifier("");
+      setNotice(typeof detail?.notice === "string" ? detail.notice : null);
+      setIdentifier(typeof detail?.email === "string" ? detail.email : "");
       setPassword("");
       setMfaCode("");
       setUseRecoveryCode(false);
@@ -222,7 +206,6 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
 
   useEffect(() => { if (account?.id) onAuthenticated?.(); }, [account?.id, onAuthenticated]);
 
-  if (platform.kind !== "web") return <>{children}</>;
   if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;
   if (checking) return <main className="bg-auth-shell" aria-busy="true"><div className="bg-auth-card bg-auth-card--loading"><UiSpinner label="Loading account"/><span>Loading your account…</span></div></main>;
 
@@ -360,7 +343,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     if (newPassword !== confirmNewPassword) { setError("Passwords do not match."); return; }
     setBusy(true); setError(null); setNotice(null);
     try {
-      await publicAuthRequest("/auth/password/reset/complete", { token: resetToken.trim(), newPassword });
+      await publicAuthRequest("/auth/password/reset/complete", { email: email.trim(), code: resetToken.trim(), newPassword });
       setPassword("");
       setNewPassword("");
       setConfirmNewPassword("");
@@ -457,7 +440,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
           : phase === "signup-verify" ? "Enter the code we sent to finish creating your account."
           : phase === "mfa" ? "Use your authenticator or one unused recovery code."
             : phase === "reset-request" ? "We will send reset instructions without revealing whether an account exists."
-                : phase === "reset-complete" ? "Paste the reset code and set a new password."
+                : phase === "reset-complete" ? "Enter the 6-digit code from the email and set a new password."
                   : phase === "offline" ? "Your saved session was kept. Retry when your connection is back."
                     : "Sign in to your BeatGaler account."}
       </p>
@@ -548,7 +531,8 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       </form>}
 
       {phase === "reset-complete" && <form className="bg-auth-form" onSubmit={completeReset}>
-        <UiField id="auth-reset-token" label="Reset code" autoFocus value={resetToken} onChange={event => setResetToken(event.target.value)} autoComplete="one-time-code" required />
+        <UiField id="auth-reset-email-confirm" label="Email" type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
+        <UiField id="auth-reset-token" name="code" label="Reset code" autoFocus value={resetToken} onChange={event => setResetToken(formatSignupVerificationCode(event.target.value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
         <UiField id="auth-reset-new-password" label="New password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
         <UiField id="auth-reset-confirm-password" label="Confirm new password" type="password" value={confirmNewPassword} onChange={event => setConfirmNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
         <UiButton type="submit" variant="primary" fullWidth loading={busy}>Reset password</UiButton>

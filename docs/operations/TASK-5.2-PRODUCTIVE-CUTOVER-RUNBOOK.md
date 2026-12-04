@@ -1,5 +1,7 @@
 # Task 5.2 — Productive control-plane cutover runbook
 
+> **Histórico (X80-C E6 (2026-12-02, unión 2 · U3a)).** El Cloud ya no ejecuta el cutover JSON→PostgreSQL ni exige `BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256`; los módulos `control-plane-*` se borraron. Este runbook solo documenta la migración ya hecha; la recuperación vigente es `POSTGRES-RESTORE.md`.
+
 Status: **NOT APPROVED FOR PRODUCTION YET**.
 
 This runbook defines the required software/operational sequence for moving BeatGaler control-plane authority from legacy JSON to PostgreSQL. It does **not** prove or provide production infrastructure by itself.
@@ -107,6 +109,8 @@ A key rotation is a maintenance operation. Do not rotate while uncontrolled cont
 CI proves the transaction, wrong/missing-key rejection and v7→v8 re-encryption on an isolated restored PostgreSQL database. It does **not** prove the real provider's KMS IAM, key lifecycle or deletion/retirement controls.
 
 ## Rollback after PostgreSQL writes exist
+
+> **HISTÓRICO (D23).** Este rollback a JSON es previo al LIVE (20-nov-2026) y nunca se usó. Ya no existe: PostgreSQL es la única autoridad (D17) y no hay vuelta a JSON ni a INDEX. La vía de recuperación vigente es restaurar PostgreSQL (backups automáticos / recuperación a un punto en el tiempo en RDS; requisitos en [TASK-5.2-AWS-PRODUCTION-CONTRACT.md](TASK-5.2-AWS-PRODUCTION-CONTRACT.md)). El procedimiento de restauración y sus huecos están en [POSTGRES-RESTORE.md](POSTGRES-RESTORE.md) (D20). El texto siguiente se conserva solo como registro y se retirará en M7.6b-b2.
 
 Never point authority back at the pre-cutover JSON snapshot.
 

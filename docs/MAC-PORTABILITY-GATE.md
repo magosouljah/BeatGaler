@@ -1,5 +1,7 @@
 # BeatGaler macOS Portability Gate
 
+> **Archivo histórico.** Procedimiento retirado el 01-12-2026 con la aplicación de escritorio.
+
 This gate is designed so Mac-specific regressions are found before a physical Mac is needed.
 
 ## Level A — Windows / portable gate

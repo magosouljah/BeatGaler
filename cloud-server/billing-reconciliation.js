@@ -1,5 +1,7 @@
 'use strict';
 
+const { createExternalWaitLock } = require('./postgres-external-wait');
+
 const crypto = require('crypto');
 const { BillingLifecycleError, createBillingLifecycle, resolveOffer, providerIds, currentOrderPeriod, orderProjection } = require('./billing-lifecycle');
 const { createBillingSafeLogger, safeErrorCode, sanitizeState, writeBillingAuditEvent } = require('./billing-safe-log');
@@ -153,8 +155,9 @@ function validLimit(value, fallback) {
   return number;
 }
 
-function createBillingReconciliationService({ pool, adapter, lifecycle = null, logger = null } = {}) {
+function createBillingReconciliationService({ pool, externalWaitPool, adapter, lifecycle = null, logger = null } = {}) {
   if (!pool || typeof pool.connect !== 'function' || typeof pool.query !== 'function') throw new BillingReconciliationError('PostgreSQL pool is required.', 'BILLING_RECONCILIATION_CONFIG_INVALID');
+  if (typeof externalWaitPool?.connect !== 'function') throw new BillingReconciliationError('External wait pool is required.', 'BILLING_RECONCILIATION_CONFIG_INVALID');
   if (!adapter || typeof adapter.listSubscriptionsForUser !== 'function' || typeof adapter.listOrdersForUser !== 'function') {
     throw new BillingReconciliationError('Provider discovery primitives are required.', 'BILLING_RECONCILIATION_CONFIG_INVALID');
   }
@@ -375,23 +378,17 @@ function createBillingReconciliationService({ pool, adapter, lifecycle = null, l
       effectivePlanBefore: accessBefore?.effectivePlanId || 'free', effectivePlanAfter: accessAfter?.effectivePlanId || 'free', entitlementGranted: afterRank > beforeRank };
   }
 
+  const withUserLock = createExternalWaitLock(externalWaitPool, 'hashtextextended($1, 0)');
+
   async function reconcileUser(options = {}) {
     const uid = requiredText(options.userId, 'userId');
-    const client = await pool.connect();
-    const lockName = `beatgaler:billing-user:${uid}`;
-    let locked = false;
-    try {
-      // Same session lock as the inbox, held across discovery and the repair.
-      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [lockName]);
-      locked = true;
+    // Same session lock as the inbox, held across discovery and the repair.
+    return withUserLock(`beatgaler:billing-user:${uid}`, async client => {
       if (!(await client.query('SELECT 1 FROM users WHERE id=$1', [uid])).rowCount) {
         throw new BillingReconciliationError('BeatGaler user does not exist.', 'BILLING_RECONCILIATION_USER_UNKNOWN');
       }
-      return await reconcileLocked(options, client);
-    } finally {
-      if (locked) await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockName]).catch(() => {});
-      client.release();
-    }
+      return reconcileLocked(options, client);
+    });
   }
 
   async function runSweep(candidates, runId, mode, shouldContinue) {

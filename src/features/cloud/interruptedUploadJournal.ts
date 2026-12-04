@@ -1,14 +1,10 @@
 import type { Beat } from "../../types";
 import { getActiveWebAccountId } from "../auth/activeWebAccount";
 
-const INTERRUPTED_UPLOADS_KEY = "beatgaler:active-cloud-uploads:v1";
 const WEB_INTERRUPTED_UPLOADS_PREFIX = "beatgaler:active-cloud-uploads:v2:";
 
 function uploadJournalKey(accountId = getActiveWebAccountId()): string | null {
-  if (typeof window !== "undefined" && !(window as any).__TAURI_INTERNALS__) {
-    return accountId ? `${WEB_INTERRUPTED_UPLOADS_PREFIX}${encodeURIComponent(accountId)}` : null;
-  }
-  return INTERRUPTED_UPLOADS_KEY;
+  return accountId ? `${WEB_INTERRUPTED_UPLOADS_PREFIX}${encodeURIComponent(accountId)}` : null;
 }
 
 export type ActiveCloudUpload = {

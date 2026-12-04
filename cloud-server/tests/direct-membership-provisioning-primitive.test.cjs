@@ -4,10 +4,17 @@ const assert = require('node:assert/strict');
 
 process.env.BEATGALER_DIRECT_TRANSPORT = 'false';
 
-const direct = require('../direct-transport-control.js');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
+const { createCatalogTelegramTransport } = require('../catalog-telegram-transport');
 
 async function main() {
-  const inviteAndPromote = direct?.__test?.inviteAndPromote;
+  let inviteAndPromote;
+  createDirectFixture({
+    configureCatalogTelegramTransport(dependencies) {
+      ({ inviteAndPromote } = dependencies);
+      return createCatalogTelegramTransport(dependencies);
+    },
+  });
   assert.equal(typeof inviteAndPromote, 'function', 'real Direct provisioning primitive must be testable');
 
   // Telegram can report USER_ALREADY_PARTICIPANT when repair races propagation
@@ -33,6 +40,7 @@ async function main() {
   assert.match(firstName, /InviteToChannel/i);
   assert.match(secondName, /EditAdmin/i);
   assert.equal(calls[1].adminRights.pinMessages, false, 'Direct bot must not be able to pin a client-authored INDEX');
+  assert.equal(calls[1].adminRights.deleteMessages, false, 'Direct bot must not be able to delete MASTER-owned messages');
 
   // Other Telegram failures are not swallowed. Repair stops after one attempt,
   // letting the persistent membership state remain REPAIR for an explicit retry.

@@ -8,8 +8,6 @@ const path = require('path');
 const db = require('../helpers/catalog-test-db.cjs');
 const mig = require('../../postgres-migrations.js');
 const authority = require('../../catalog/authority.js');
-const { createLegacyFence } = require('../../catalog/legacy-fence.js');
-const { mergeAuthSnapshotDelta } = require('../../postgres-auth-multiprocess-compat.js');
 
 const { Pool } = require(path.join(__dirname, '..', '..', 'node_modules', 'pg'));
 db.validateAdminTarget();
@@ -231,7 +229,7 @@ test('PASS 9+7d: cascadas y TRUNCATE rechazados; DELETE users sin §6.1 autoriza
   assert.equal(await count(pool, 'catalog_account_deletions'), 1, 'la evidencia mínima se conserva');
 }));
 
-test('PASS 10+7c: rebind en origen, trigger de respaldo, cuarentena del flush y rebind autorizado con el chat anterior RETIRED', () => withDb(async (pool) => {
+test('PASS 10+7c: guarda de rebind, trigger, cuarentena abierta y rebind autorizado con el chat anterior RETIRED', () => withDb(async (pool) => {
   await activate(pool);
   const u = await user(pool, 'rb', '-8001'); await pool.query('UPDATE vaults SET index_bootstrap_pending=true WHERE user_id=$1', [u]);
   const other = await user(pool, 'plain', '-8002');
@@ -246,23 +244,12 @@ test('PASS 10+7c: rebind en origen, trigger de respaldo, cuarentena del flush y 
     assert.equal(err?.code, 'BGR03', sql); assert.equal(err.detail, 'user_id=rb');
   }
   assert.equal(await one(pool, "UPDATE vaults SET title='t' WHERE user_id='rb'"), 'OK', 'otros campos siguen libres');
-  // Flush del control-plane: el nativo en conflicto queda en cuarentena, el otro hace COMMIT y la base no avanza para él.
-  const base = { users: [{ id: 'rb', storageChatId: '-8001', storageCreatedAt: 1 }, { id: 'plain', storageChatId: '-8002', storageCreatedAt: 1 }], sessions: {} };
-  const changed = JSON.parse(JSON.stringify(base)); changed.users[0].storageChatId = '-8009'; changed.users[1].storageChatId = '-8010';
-  const r = await mergeAuthSnapshotDelta(pool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
-  assert.deepEqual(r.quarantined, ['rb']);
-  assert.equal((await pool.query("SELECT telegram_chat_id FROM vaults WHERE user_id='plain'")).rows[0].telegram_chat_id, '-8010');
-  assert.equal((await pool.query("SELECT telegram_chat_id FROM vaults WHERE user_id='rb'")).rows[0].telegram_chat_id, '-8001');
-  const q = (await pool.query("SELECT field, attempts, resolved_at FROM control_plane_flush_quarantine WHERE user_id='rb'")).rows;
-  assert.deepEqual(q, [{ field: 'telegram_chat_id', attempts: 1, resolved_at: null }]);
+  // Una cuarentena anterior a E4d sigue bloqueando aunque el delta ya no escriba vaults.
+  await pool.query("INSERT INTO control_plane_flush_quarantine(user_id, field, value_sha256) VALUES ($1, 'telegram_chat_id', $2)", [u, H]);
   // §6.2.3 Fail-closed por usuario: el catálogo responde 409 VAULT_QUARANTINED mientras la cuarentena esté abierta.
   await assert.rejects(auth(pool).resolveContext({ userId: u }), (e) => e.code === 'VAULT_QUARANTINED' && e.status === 409);
   await assert.rejects(auth(pool).provisionLibrary({ userId: u }), (e) => e.code === 'VAULT_QUARANTINED');
   assert.equal((await auth(pool).resolveContext({ userId: other }).catch((e) => e)).code, 'LIBRARY_RESET_REQUIRED', 'el otro usuario no se ve afectado');
-  // Un segundo flush con el mismo delta reintenta y acumula intentos sin perderse.
-  const r2 = await mergeAuthSnapshotDelta(pool, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
-  assert.deepEqual(r2.quarantined, ['rb']);
-  assert.equal((await pool.query("SELECT attempts FROM control_plane_flush_quarantine WHERE user_id='rb'")).rows[0].attempts, 2);
   // Rebind autorizado (T17-N rebind-chat): ventana OPEN → el UPDATE pasa, el chat anterior queda RETIRED y las ubicaciones intactas.
   await pool.query("INSERT INTO catalog_chat_rebinds(rebind_id,user_id,vault_id,from_chat_id,to_chat_id) VALUES ('rb1','rb','v-rb','-8001','-8009')");
   assert.equal(await one(pool, "UPDATE vaults SET telegram_chat_id='-8008' WHERE user_id='rb'"), 'BGR03', 'solo hacia el chat del rebind');
@@ -331,8 +318,6 @@ test('PASS 11+12: reglas DB §7 en generaciones nativas; era/época ausente o vi
     await assert.rejects(a.requireLibraryForMutation(c2, { userId: u, era: stale.authority_era, epoch: stale.authority_epoch }), (e) => e.code === 'CATALOG_EPOCH_STALE' && e.detail.current_epoch === '2');
     await c2.query('ROLLBACK');
   } finally { c2.release(); }
-  await assert.rejects(createLegacyFence({ pool }).assertLegacyEntryAllowed({ userId: u }), (e) => e.status === 410);
-  await createLegacyFence({ pool }).assertLegacyEntryAllowed({ userId: 'nobody', chatId: '-1' });
 }));
 
 test('PASS 13: json + pool con activación no arranca; re-cutover JSON→PG con activación se niega sin escribir', () => withDb(async (pool) => {

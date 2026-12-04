@@ -7,7 +7,8 @@ const { Client, Pool } = require('pg');
 const express = require('express');
 const { webhooks } = require('@polar-sh/sdk/2026-04');
 const { createAccessRuntime } = require('../access-runtime');
-const { installSessionSecurity } = require('../session-security');
+const { createGuardContext, mountAccountRouteGuards, ROUTE_GUARD_TABLE } = require('../account-route-guards');
+const { createSessionSecurityRuntime } = require('../session-security');
 const { createPolarWebhookRoute, installPolarWebhookRoute } = require('../billing-webhook-route');
 const webhookRuntime = require('../billing-webhook-runtime');
 const { applyMigrations, listMigrations } = require('../postgres-migrations');
@@ -81,9 +82,9 @@ function adapterHarness(environment = 'sandbox') {
   };
 }
 
-function makeService(pool, adapter, options = {}) {
+function makeService(pool, externalWaitPool, adapter, options = {}) {
   return createDurableWebhookInbox({
-    pool,
+    pool, externalWaitPool,
     adapter,
     leaseMs: options.leaseMs || 2_000,
     lockTimeoutMs: options.lockTimeoutMs || 200,
@@ -101,16 +102,58 @@ async function expectCode(promise, ErrorClass, code) {
   });
 }
 
+function mountSessionAndPolar(app, currentInbox, ctx) {
+  const sessionsAtRawParser = [];
+  mountAccountRouteGuards(app, ROUTE_GUARD_TABLE, ctx);
+  const security = createSessionSecurityRuntime({ sessions: {
+    resolve() { assert.fail('Polar must not consult the session authority'); },
+  } });
+  app.use(security.requestMiddleware);
+  installPolarWebhookRoute(app, {
+    raw(options) {
+      const parse = express.raw(options);
+      return (req, res, next) => {
+        sessionsAtRawParser.push(req.beatgalerSessionSecurity);
+        return parse(req, res, next);
+      };
+    },
+  }, { currentInbox });
+  return sessionsAtRawParser;
+}
+
+test('Polar reaches the raw parser after the session exemption', async () => {
+  const ctx = createGuardContext();
+  const app = express();
+  const inbox = { async receive() { return { state: 'RECEIVED' }; } };
+  const sessionsAtRawParser = mountSessionAndPolar(app, () => inbox, ctx);
+  const server = await new Promise(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/webhooks/polar`, {
+      method: 'POST', headers: { authorization: 'Bearer forged' }, body: '{}',
+    });
+    assert.deepEqual(sessionsAtRawParser, [null], 'session must run and exempt Polar before raw parsing');
+    assert.equal(response.status, 202);
+    assert.equal((await response.json()).state, 'RECEIVED');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('Billing V1 webhook inbox persists first, deduplicates, retries and recovers leases in PostgreSQL', { skip: !ADMIN_URL }, async t => {
   const suffix = `${process.pid}_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
   const dbName = `beatgaler_webhook_v1_${suffix}`.replace(/[^a-zA-Z0-9_]/g, '_');
   const admin = new Client({ connectionString: ADMIN_URL });
   let pool = null;
+  let externalWaitPool = null;
 
   await admin.connect();
   try {
     await admin.query(`CREATE DATABASE ${quoteIdentifier(dbName)}`);
-    pool = new Pool({ connectionString: databaseUrl(ADMIN_URL, dbName), max: 8 });
+    const connectionString = databaseUrl(ADMIN_URL, dbName);
+    pool = new Pool({ connectionString, max: 8 });
+    externalWaitPool = new Pool({ connectionString, max: 3 });
     await applyMigrations(pool, listMigrations());
 
     await pool.query(`
@@ -138,12 +181,11 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
         provider: 'polar', environment: 'sandbox',
         verifyWebhook: ({ rawBody, headers }) => webhooks.validateEvent(new Uint8Array(rawBody), headers, secret),
       };
-      assert.equal(webhookRuntime.configure({ pool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: secret } }).ready, true);
+      assert.equal(webhookRuntime.configure({ pool, externalWaitPool, adapter, env: { POLAR_SANDBOX_WEBHOOK_SECRET: secret } }).ready, true);
+      // Exercise the same exemption even when the session middleware runs before raw parsing.
+      const ctx = createGuardContext();
       const app = express();
-      // The production session middleware is installed before the raw route.
-      installSessionSecurity(express, { dataDir: __dirname });
-      app.use((_req, _res, next) => next());
-      installPolarWebhookRoute(app, express, { currentInbox: webhookRuntime.current });
+      const sessionsAtRawParser = mountSessionAndPolar(app, webhookRuntime.current, ctx);
       app.use(express.json({ limit: '256kb' }));
       app.post('/ordinary-json', (req, res) => res.json(req.body));
       const server = await new Promise(resolve => {
@@ -171,6 +213,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       try {
         const before = await access.resolveUserPlan({ id: 'webhook_user_1' });
         const first = await deliver(raw, { ...headers, authorization: 'Bearer forged', cookie: '__Host-beatgaler_session=forged' });
+        assert.deepEqual(sessionsAtRawParser, [null], 'session must run and exempt Polar before raw parsing');
         assert.equal(first.status, 202);
         assert.equal(first.body.state, 'RECEIVED');
         assert.equal(first.body.duplicate, false);
@@ -252,7 +295,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
           };
         },
       };
-      const handler = createPolarWebhookRoute({ currentInbox: () => makeService(failingPool, h.adapter) });
+      const handler = createPolarWebhookRoute({ currentInbox: () => makeService(failingPool, failingPool, h.adapter) });
       const response = {
         statusCode: 200,
         status(code) { this.statusCode = code; return this; },
@@ -262,10 +305,10 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       assert.equal(response.statusCode, 503);
       assert.equal(response.body.code, 'WEBHOOK_INBOX_PERSIST_FAILED');
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM billing_webhook_events WHERE event_id='msg_step9_restart'")).rows[0].n, 0);
-      const first = await makeService(pool, h.adapter).receive(input);
+      const first = await makeService(pool, externalWaitPool, h.adapter).receive(input);
       assert.equal(first.duplicate, false);
       // Simulate process loss after COMMIT, before the HTTP response reaches Polar.
-      const restarted = makeService(pool, adapterHarness().adapter);
+      const restarted = makeService(pool, externalWaitPool, adapterHarness().adapter);
       const repeated = await restarted.receive(input);
       assert.equal(repeated.duplicate, true);
       assert.equal((await restarted.getEvent('msg_step9_restart')).state, 'RECEIVED');
@@ -275,7 +318,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('invalid signature fails before durable persistence', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.receive({
           rawBody: rawEvent({ data: { id: 'polar_sub_sig' } }),
@@ -291,7 +334,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('valid raw body is committed as RECEIVED before receive returns', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const raw = Buffer.from('{"type":"subscription.active","timestamp":"2026-09-11T22:30:00.000Z","data":{"id":"polar_sub_receive","customer_id":"polar_customer_1","status":"active","secret":"must-not-persist","card_number":"4242424242424242"}}');
       const result = await service.receive({ rawBody: raw, headers: webhookHeaders('msg_receive_1') });
 
@@ -326,7 +369,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('same webhook-id and exact verified bytes deduplicate without resetting state', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       const raw = rawEvent({ data: { id: 'polar_sub_duplicate', customer_id: 'polar_customer_1' } });
       const input = { rawBody: raw, headers: webhookHeaders('msg_duplicate_1') };
       const first = await service.receive(input);
@@ -343,8 +386,8 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
 
     await t.test('same provider delivery ID is isolated between sandbox and production', async () => {
       await resetInbox();
-      const sandbox = makeService(pool, adapterHarness('sandbox').adapter);
-      const production = makeService(pool, adapterHarness('production').adapter);
+      const sandbox = makeService(pool, externalWaitPool, adapterHarness('sandbox').adapter);
+      const production = makeService(pool, externalWaitPool, adapterHarness('production').adapter);
       const raw = rawEvent({ data: { id: 'polar_sub_cross_env', customer_id: 'polar_customer_1' } });
       const input = { rawBody: raw, headers: webhookHeaders('msg_cross_env_1') };
 
@@ -368,7 +411,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('reused webhook-id with altered signed content is an identity collision within one environment', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_collision', customer_id: 'polar_customer_1', status: 'active' } }),
         headers: webhookHeaders('msg_collision_1'),
@@ -392,7 +435,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('missing Standard Webhooks identity never reaches the inbox', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await expectCode(
         service.receive({
           rawBody: rawEvent({ data: { id: 'polar_sub_no_id' } }),
@@ -410,7 +453,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('unsupported verified event is persisted first and then becomes IGNORED', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ type: 'benefit.created', data: { id: 'polar_benefit_1', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_unsupported_1'),
@@ -425,7 +468,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('processing resolves only trusted bindings and commits handler mutation with PROCESSED', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_bound', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_bound_1'),
@@ -453,7 +496,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       await resetInbox();
       await pool.query("DELETE FROM audit_events WHERE id='audit_webhook_retry'");
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter, { retryBaseMs: 5, retryMaxMs: 5 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { retryBaseMs: 5, retryMaxMs: 5 });
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_retry', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_retry_1'),
@@ -507,7 +550,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('PROCESSING lease survives process loss and can be reclaimed only after expiry', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter, { leaseMs: 60_000 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { leaseMs: 60_000 });
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_crash', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_crash_1'),
@@ -533,7 +576,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     await t.test('new receipts do not wait for an unrelated in-flight processing lease', async () => {
       await resetInbox();
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter, { leaseMs: 60_000 });
+      const service = makeService(pool, externalWaitPool, h.adapter, { leaseMs: 60_000 });
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_inflight', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_inflight_1'),
@@ -565,7 +608,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
       `);
 
       const h = adapterHarness();
-      const service = makeService(pool, h.adapter);
+      const service = makeService(pool, externalWaitPool, h.adapter);
       await service.receive({
         rawBody: rawEvent({ data: { id: 'polar_sub_conflict', customer_id: 'polar_customer_1' } }),
         headers: webhookHeaders('msg_binding_conflict_1'),
@@ -586,7 +629,7 @@ test('Billing V1 webhook inbox persists first, deduplicates, retries and recover
     });
   } finally {
     try {
-      if (pool) await pool.end();
+      await Promise.all([pool?.end(), externalWaitPool?.end()]);
       await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(dbName)}`);
     } finally {
       await admin.end().catch(() => {});

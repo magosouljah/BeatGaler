@@ -8,9 +8,6 @@ vi.mock("../../src/lib/libraryStateManager", () => ({
 }));
 
 import { mergeActiveUploads, reloadStableLibrary } from "../../src/features/library/mergeActiveUploads";
-import { upsertConfirmedBeat } from "../../src/features/cloud/useCloudUploadQueue";
-import { getLibraryEventSourceId } from "../../src/features/cloud/useCloudLibraryEvents";
-import { getWebClientId } from "../../src/platform/webClientId";
 
 const beat = (id: string, status = "CLOUD_ONLY") => ({ id, name: id, tags: [], cloud_status: status }) as unknown as Beat;
 
@@ -39,22 +36,10 @@ describe("active upload authority reconciliation", () => {
     expect(mocks.reload).toHaveBeenCalledTimes(2);
   });
 
-  it("upserts a confirmed beat if absent and replaces without duplicating if present", () => {
-    const confirmed = beat("local", "CLOUD_ONLY");
-    expect(upsertConfirmedBeat([beat("other")], confirmed).map(item => item.id)).toEqual(["local", "other"]);
-    const replaced = upsertConfirmedBeat([beat("local", "UPLOADING"), beat("other")], confirmed);
-    expect(replaced.map(item => item.id)).toEqual(["local", "other"]);
-    expect(replaced[0].cloud_status).toBe("CLOUD_ONLY");
-  });
-
   it("stops protecting a failed or conflicted import after ownership ends", () => {
     const current = [beat("local", "ERROR")];
     expect(mergeActiveUploads([], current, new Set(["local"]))).toHaveLength(1);
     expect(mergeActiveUploads([], current, new Set())).toEqual([]);
   });
 
-  it("uses the stable Web installation identity for SSE", () => {
-    expect(getLibraryEventSourceId()).toBe(getWebClientId());
-    expect(getLibraryEventSourceId()).toBe(getLibraryEventSourceId());
-  });
 });

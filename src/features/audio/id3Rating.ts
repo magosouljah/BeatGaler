@@ -1,7 +1,7 @@
 // Rating (0–5 estrellas) de un MP3 a partir de su etiqueta ID3v2: frame POPM («Popularimeter», ID3v2.3/2.4) o POP (ID3v2.2).
 //
 // El valor del POPM es un byte 0–255 sin escala universal (Windows 1/64/128/196/255, Winamp/otros 31/95/159/223/255, BeatGaler 1/64/128/192/255 o
-// 51/102/153/204/255 según la versión). Se usa la MISMA escala por tramos que ya aplica el escritorio (`src-tauri/src/commands.rs`, lectura de POPM):
+// 51/102/153/204/255 según la versión). Se usa la escala por tramos para los valores POPM:
 // 0 → 0, 1–51 → 1, 52–114 → 2, 115–167 → 3, 168–204 → 4, ≥ 205 → 5. Se acepta cualquier identidad (email) del POPM; con varios, vale el primero con valor.
 // No se interpretan otras convenciones (TXXX «RATING», comentarios, ID3v1, APE, Vorbis): quedan en 0. Puro: sin red ni librerías externas.
 import { readBlobAsArrayBuffer } from "./mp3Metadata";

@@ -1,5 +1,6 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
 const { createPersistentCheckoutService } = require('./billing-checkout-persistent');
 // Canonical Web host from deploy/web/beatgaler.com.conf.
 const DEFAULT_WEB_ORIGIN = 'https://beatgaler.com';
@@ -21,14 +22,14 @@ function callbackOrigin(env) {
   return url.origin;
 }
 
-function configure({ pool, adapter, env = process.env }) {
+function configure({ pool, externalWaitPool, adapter, env = requiredEnv() }) {
   service = null;
   callbackUrls = null;
   failureCode = 'BILLING_CHECKOUT_UNAVAILABLE';
   try {
     const origin = callbackOrigin(env);
     const checkout = createPersistentCheckoutService({
-      pool, adapter, allowedCallbackOrigins: [origin],
+      pool, externalWaitPool, adapter, allowedCallbackOrigins: [origin],
     });
     callbackUrls = Object.freeze({
       successUrl: `${origin}/?billing=success`,

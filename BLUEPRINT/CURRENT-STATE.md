@@ -8,7 +8,7 @@
 | Sitios | `beatgaler.com` / `api.beatgaler.com` |
 | Desarrollo | `main` (no equivale a producción) |
 | Carpeta local | `E:\777\app\BeatGaler` |
-| Desktop/Tauri | Suspendido |
+| Aplicación de escritorio | Retirada del código activo por decisión del 01-12-2026 |
 | Marketing | `magosouljah/MarketingBeatGaler` (separado) |
 
 El responsable reportó pruebas funcionales satisfactorias de beta.2 el 26-10-2026. **Este documento no verifica el runtime de nuevo ni certifica todas las capacidades, cobros productivos, recuperación o escalabilidad.**

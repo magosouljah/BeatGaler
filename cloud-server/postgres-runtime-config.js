@@ -1,5 +1,7 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
+
 function integerEnv(value, fallback, { min, max, name }) {
   if (value == null || value === '') return fallback;
   const parsed = Number(value);
@@ -9,7 +11,7 @@ function integerEnv(value, fallback, { min, max, name }) {
   return parsed;
 }
 
-function postgresConfig(env = process.env) {
+function postgresConfig(env = requiredEnv()) {
   const enabled = String(env.BEATGALER_POSTGRES_ENABLED || '').toLowerCase() === 'true';
   const connectionString = String(env.DATABASE_URL || '').trim();
   if (enabled && !connectionString) {
@@ -23,6 +25,7 @@ function postgresConfig(env = process.env) {
     enabled,
     connectionString: enabled ? connectionString : '',
     max: integerEnv(env.BEATGALER_POSTGRES_POOL_MAX, 10, { min: 1, max: 100, name: 'BEATGALER_POSTGRES_POOL_MAX' }),
+    externalWaitMax: integerEnv(env.BEATGALER_POSTGRES_EXTERNAL_WAIT_POOL_MAX, 3, { min: 1, max: 100, name: 'BEATGALER_POSTGRES_EXTERNAL_WAIT_POOL_MAX' }),
     connectionTimeoutMillis: integerEnv(env.BEATGALER_POSTGRES_CONNECT_TIMEOUT_MS, 5000, { min: 100, max: 60000, name: 'BEATGALER_POSTGRES_CONNECT_TIMEOUT_MS' }),
     idleTimeoutMillis: integerEnv(env.BEATGALER_POSTGRES_IDLE_TIMEOUT_MS, 30000, { min: 1000, max: 600000, name: 'BEATGALER_POSTGRES_IDLE_TIMEOUT_MS' }),
     statementTimeoutMillis: integerEnv(env.BEATGALER_POSTGRES_STATEMENT_TIMEOUT_MS, 15000, { min: 100, max: 300000, name: 'BEATGALER_POSTGRES_STATEMENT_TIMEOUT_MS' }),
@@ -30,19 +33,26 @@ function postgresConfig(env = process.env) {
   });
 }
 
-function createPostgresPool(Pool, env = process.env) {
+function createPostgresPool(Pool, env = requiredEnv(), options = {}) {
   if (typeof Pool !== 'function') throw new Error('A PostgreSQL Pool constructor is required.');
+  const { externalWait = false } = options;
   const config = postgresConfig(env);
   if (!config.enabled) return null;
-  return new Pool({
+  const pool = new Pool({
     connectionString: config.connectionString,
-    max: config.max,
+    max: options.max ?? (externalWait ? config.externalWaitMax : config.max),
     connectionTimeoutMillis: config.connectionTimeoutMillis,
     idleTimeoutMillis: config.idleTimeoutMillis,
     statement_timeout: config.statementTimeoutMillis,
-    ssl: config.ssl,
-    application_name: 'beatgaler-cloud',
+    ssl: Object.hasOwn(options, 'ssl') ? options.ssl : config.ssl,
+    application_name: options.max === 1 ? 'beatgaler-cloud-save-queue' : externalWait ? 'beatgaler-cloud-external-wait' : 'beatgaler-cloud',
   });
+  pool.on('error', () => console.error('[postgres-pool] idle-client-error'));
+  // pg solo mantiene su propio oyente mientras el cliente está inactivo.
+  pool.on('connect', (client) => {
+    client.on('error', () => console.error('[postgres-pool] client-error'));
+  });
+  return pool;
 }
 
 module.exports = { postgresConfig, createPostgresPool };

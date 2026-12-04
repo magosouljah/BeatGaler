@@ -26,8 +26,6 @@
     "../src/features/playback/playbackReadiness.ts",
     "../src/features/state/beatRuntimeState.ts",
     "../src/features/dragdrop/externalDropEffect.ts",
-    "../src/features/dragdrop/nativeExternalImage.ts",
-    "../src/features/dragdrop/nativeDropArbiter.ts",
     "../src/lib/proceduralBeatBackground.ts",
     "component/componentLogic.test.ts",
     "../src/features/components/componentLogic.ts",

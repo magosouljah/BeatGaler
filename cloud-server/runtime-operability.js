@@ -1,5 +1,6 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
 const { operationsRuntime } = require('./operations-runtime');
 
 const DEFAULTS = Object.freeze({
@@ -23,7 +24,7 @@ function boundedInt(raw, fallback, min, max, name) {
   return value;
 }
 
-function runtimeConfig(env = process.env) {
+function runtimeConfig(env = requiredEnv()) {
   const nodeEnv = String(env.NODE_ENV || 'development').trim().toLowerCase() || 'development';
   const deploymentEnv = String(env.BEATGALER_DEPLOYMENT_ENV || (nodeEnv === 'production' ? '' : 'development')).trim().toLowerCase();
   if (nodeEnv === 'production' && !['staging', 'production'].includes(deploymentEnv)) {
@@ -50,6 +51,15 @@ function runtimeConfig(env = process.env) {
     socketTimeoutMs: boundedInt(env.BEATGALER_HTTP_SOCKET_TIMEOUT_MS, DEFAULTS.socketTimeoutMs, 1000, 1800000, 'BEATGALER_HTTP_SOCKET_TIMEOUT_MS'),
     shutdownGraceMs: boundedInt(env.BEATGALER_SHUTDOWN_GRACE_MS, DEFAULTS.shutdownGraceMs, 1000, 60000, 'BEATGALER_SHUTDOWN_GRACE_MS'),
   });
+}
+
+// A1: with no trusted proxy, every client behind it has the proxy's address, so they all share the limits by IP.
+function proxyStartupLines(config) {
+  const hops = config.trustProxy === false ? 0 : config.trustProxy;
+  return [
+    `[proxy] trust-proxy-hops=${hops}`,
+    ...(hops === 0 && config.nodeEnv === 'production' ? ['[proxy] trust-proxy-hops=0: todos los clientes comparten los límites por IP'] : []),
+  ];
 }
 
 function configureRuntimeDependencies({ pool = null, postgresRequired = false } = {}) {
@@ -87,9 +97,11 @@ async function readinessSnapshot({ config = runtimeConfig(), dependencies = runt
   return { ok: true, status: 'ready', dependencies: { postgres: pool ? 'ready' : 'disabled' } };
 }
 
+const routesInstalled = new WeakSet();
+
 function installRoutesAndProxy(app, config) {
-  if (app.__beatgalerRuntimeRoutesInstalled) return;
-  app.__beatgalerRuntimeRoutesInstalled = true;
+  if (routesInstalled.has(app)) return;
+  routesInstalled.add(app);
   app.set('trust proxy', config.trustProxy);
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, status: draining ? 'draining' : 'live', environment: config.deploymentEnv, sourceSha: config.sourceSha });
@@ -137,24 +149,28 @@ function installGracefulShutdown(server, { processLike = process, config = runti
   return close;
 }
 
-function installRuntimeOperability(express, { env = process.env, processLike = process, logger = console } = {}) {
-  const application = express?.application;
-  if (!application || application.__beatgalerRuntimePatchInstalled) return;
-  application.__beatgalerRuntimePatchInstalled = true;
+// Per-instance runtime: the boot context carries the config; listenWithRuntime and the use-guard read it.
+function installRuntimeOperability(ctx, { env = requiredEnv(), processLike = process, logger = console } = {}) {
+  if (!ctx?.entries || ctx.entries.runtime) return;
   const config = runtimeConfig(env);
-  const originalUse = application.use;
-  const originalListen = application.listen;
+  for (const line of proxyStartupLines(config)) (line.includes(': ') ? logger.warn : logger.log)?.call(logger, line);
+  ctx.entries.runtime = { config, processLike, logger };
+}
 
-  application.use = function runtimePatchedUse(...handlers) {
-    installRoutesAndProxy(this, config);
-    return originalUse.apply(this, handlers);
-  };
-  application.listen = function runtimePatchedListen(...args) {
-    installRoutesAndProxy(this, config);
-    const server = configureHttpServer(originalListen.apply(this, args), config);
-    installGracefulShutdown(server, { processLike, config, logger });
-    return server;
-  };
+// Same order as the former listen patch: routes/proxy, bind, HTTP limits, ordered shutdown. Without runtime: plain listen.
+function listenWithRuntime(app, runtime, ...args) {
+  if (!runtime) return app.listen(...args);
+  installRoutesAndProxy(app, runtime.config);
+  const server = configureHttpServer(app.listen(...args), runtime.config);
+  runtime.shutdown = installGracefulShutdown(server, { processLike: runtime.processLike, config: runtime.config, logger: runtime.logger });
+  return server;
+}
+
+function wrapRuntimeUse(routePathOrHandlers, handlers) {
+  const { app, next, ctx } = this;
+  const config = ctx?.entries.runtime?.config;
+  if (config) installRoutesAndProxy(app, config);
+  return next(routePathOrHandlers, ...handlers);
 }
 
 function _resetForTests() {
@@ -164,11 +180,14 @@ function _resetForTests() {
 
 module.exports = {
   runtimeConfig,
+  proxyStartupLines,
   configureRuntimeDependencies,
   readinessSnapshot,
   installRoutesAndProxy,
   configureHttpServer,
   installGracefulShutdown,
   installRuntimeOperability,
+  listenWithRuntime,
+  wrapRuntimeUse,
   _resetForTests,
 };

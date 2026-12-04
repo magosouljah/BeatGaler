@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebTransportWorkerClient } from "../../src/features/cloud/webTransportWorkerClient";
+globalThis.__BG_DIAG__ = true; // D11: estas pruebas leen las trazas, apagadas por defecto
 
 class FakeWorker {
   static instances: FakeWorker[] = [];
@@ -59,22 +60,6 @@ describe("Galer Cloud Web transport bootstrap deadlines", () => {
     secondWorker.respond();
     await replacement;
     expect(firstWorker.terminate).toHaveBeenCalledOnce();
-  });
-
-  it("keeps an INDEX request alive beyond the bootstrap timeout without terminating the Worker", async () => {
-    const client = new WebTransportWorkerClient(1000);
-    const request = client.getLibraryIndex();
-    const worker = FakeWorker.instances[0];
-
-    await vi.advanceTimersByTimeAsync(31_000);
-    expect(worker.terminate).not.toHaveBeenCalled();
-
-    worker.respond({ manifest: { schema: "beatgaler.telegram.library", version: 2, beats: [] }, messageId: 7 });
-    await expect(request).resolves.toEqual({
-      manifest: { schema: "beatgaler.telegram.library", version: 2, beats: [] },
-      messageId: 7,
-    });
-    expect(worker.terminate).not.toHaveBeenCalled();
   });
 
   it("clears the bootstrap deadline when the worker answers", async () => {
@@ -361,5 +346,55 @@ describe("Galer Cloud Web transport bootstrap deadlines", () => {
         expect.objectContaining({ ok: true, result: expect.objectContaining({ messageId: 32 }) }),
       ],
     });
+  });
+});
+
+describe("Galer Cloud Web transport invalidation publication (M10: comportamiento)", () => {
+  let invalidated = 0;
+  const onInvalidated = () => { invalidated += 1; };
+
+  beforeEach(() => {
+    FakeWorker.instances = [];
+    invalidated = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("Worker", FakeWorker);
+    const items = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => { items.set(key, value); },
+      removeItem: (key: string) => { items.delete(key); },
+    });
+    window.addEventListener("beatgaler:web-session-invalidated", onInvalidated);
+  });
+
+  afterEach(() => {
+    window.removeEventListener("beatgaler:web-session-invalidated", onInvalidated);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const session = { chat_id: "-1001234567890", transport_user_id: "4242", temp_auth: { expected_bot_id: "4242", api_id: 1 } } as any;
+
+  it("does not publish an invalidation for a worker that never initialized the data plane", async () => {
+    const client = new WebTransportWorkerClient(1000);
+    const pending = client.initialize(session, []);
+    const rejection = expect(pending).rejects.toThrow();
+    FakeWorker.instances[0].onerror?.({} as ErrorEvent);
+    await rejection;
+    await client.shutdown();
+    expect(invalidated).toBe(0);
+  });
+
+  it("publishes exactly one invalidation after an initialized data plane is lost", async () => {
+    const client = new WebTransportWorkerClient(1000);
+    const pending = client.initialize(session, []);
+    FakeWorker.instances[0].respond();
+    await pending;
+    expect(invalidated).toBe(0);
+
+    FakeWorker.instances[0].onerror?.({} as ErrorEvent);
+    expect(invalidated).toBe(1);
+    await client.shutdown();
+    expect(invalidated).toBe(1);
   });
 });

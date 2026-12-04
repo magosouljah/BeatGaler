@@ -1,6 +1,6 @@
-# T02 — Arnés del catálogo PostgreSQL. Ejecución autorizada por el usuario (2026-11-08) solo en la rama LOCAL.
-# GitHub no expone workflow_dispatch mientras el workflow no exista en main (y no se hace merge), así que,
-# igual que el probe G0, se dispara con push a LOCAL que cambie este YAML o el propio arnés. Ninguna otra rama lo activa.
+# T02 — Arnés del catálogo PostgreSQL. Se dispara en push a main o a una rama de revisión `local/**` cuando cambia el catálogo,
+# su arnés o CUALQUIER migración SQL (las suites aplican la cadena completa de migraciones); también por workflow_dispatch.
+# Web y Cloud generales se comprueban en ci.yml.
 # Instancia dedicada: service container desechable, sin puertos publicados al host,
 # misma imagen que el descriptor G0 (run 42416790955). Sin secretos, AWS, Telegram ni DATABASE_URL.
 name: catalog-checks
@@ -9,21 +9,18 @@ on:
   push:
     branches:
       - main
-      - local/landing-gallery-unificada
+      - 'local/**'
     paths:
       - .github/workflows/catalog-checks.yml
       - scripts/catalog-check.cjs
       - scripts/catalog-suites.json
-      - cloud-server/tests/helpers/catalog-*
+      - cloud-server/tests/helpers/**
       - cloud-server/tests/catalog-harness/**
       - cloud-server/tests/catalog/**
+      - cloud-server/tests/fixtures/catalog/**
       - cloud-server/catalog/**
-      - cloud-server/migrations/0026_catalog_core.sql
-      - cloud-server/migrations/0027_catalog_native.sql
-      - cloud-server/migrations/0028_catalog_queries.sql
-      - cloud-server/migrations/0029_catalog_commands.sql
-      - cloud-server/migrations/0030_catalog_transfer_operations.sql
-      - cloud-server/catalog-worker.js
+      - cloud-server/migrations/**
+      - cloud-server/catalog-*.js
       - src/lib/metadataValidation.ts
       - src/features/library/catalog/**
       - tests/component-dom/catalog*
@@ -32,12 +29,47 @@ on:
       - tests/catalog-harness/run-typecheck.mjs
       - cloud-server/server-core.js
       - cloud-server/server.js
-      - cloud-server/library-index-publication.js
-      - cloud-server/vault-index-pointer-store.js
-      - cloud-server/direct-index-pin-authority.js
       - cloud-server/direct-capability-boundary.js
-      - cloud-server/postgres-auth-multiprocess-compat.js
+      - cloud-server/cloud-account-composition.js
       - cloud-server/tests/postgres-schema.test.cjs
+      - cloud-server/tests/postgres-migration-runner.test.cjs
+      - tests/catalog-harness/run-browser-harness.mjs
+      - tests/component-dom/addBeatRename.test.tsx
+      - tests/component-dom/importPickDrop.test.tsx
+      - tests/component-dom/playbarNextRecovery.test.ts
+      - tests/component-dom/uiPolish.test.tsx
+      - cloud-server/postgres-migrations.js
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/catalog-checks.yml
+      - scripts/catalog-check.cjs
+      - scripts/catalog-suites.json
+      - cloud-server/tests/helpers/**
+      - cloud-server/tests/catalog-harness/**
+      - cloud-server/tests/catalog/**
+      - cloud-server/tests/fixtures/catalog/**
+      - cloud-server/catalog/**
+      - cloud-server/migrations/**
+      - cloud-server/catalog-*.js
+      - src/lib/metadataValidation.ts
+      - src/features/library/catalog/**
+      - tests/component-dom/catalog*
+      - tests/helpers/catalogFakeApi.ts
+      - tests/catalog-harness/run-vitest.mjs
+      - tests/catalog-harness/run-typecheck.mjs
+      - cloud-server/server-core.js
+      - cloud-server/server.js
+      - cloud-server/direct-capability-boundary.js
+      - cloud-server/cloud-account-composition.js
+      - cloud-server/tests/postgres-schema.test.cjs
+      - cloud-server/tests/postgres-migration-runner.test.cjs
+      - tests/catalog-harness/run-browser-harness.mjs
+      - tests/component-dom/addBeatRename.test.tsx
+      - tests/component-dom/importPickDrop.test.tsx
+      - tests/component-dom/playbarNextRecovery.test.ts
+      - tests/component-dom/uiPolish.test.tsx
       - cloud-server/postgres-migrations.js
   workflow_dispatch:
     inputs:
@@ -57,7 +89,7 @@ concurrency:
 
 jobs:
   catalog-checks:
-    if: github.repository == 'magosouljah/BeatGaler' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/local/landing-gallery-unificada')
+    if: github.repository == 'magosouljah/BeatGaler' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/local/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container:

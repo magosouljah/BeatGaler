@@ -1,5 +1,7 @@
 # BeatGaler — Design System incremental
 
+`DESIGN/` vive ahora en el repositorio aparte BeatGaler Studio (`E:\777\app\beatgaler-studio`).
+
 **Dirección aprobada:** MASTER es un taller minimalista de componentes reales con navegación lateral redimensionable, reglas primero y componentes después. Su contrato de interfaz y crecimiento está en **[MASTER.md](MASTER.md)**. No implementar dashboard, inspector, catálogo inventado, editor global ni simuladores Fluid/Tablet/Phone.
 
 ## Fuente de verdad

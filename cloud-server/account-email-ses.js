@@ -1,5 +1,7 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
+const { sha256WithEncoding: sha256 } = require('./auth-helpers');
 const crypto = require('node:crypto');
 const https = require('node:https');
 
@@ -15,13 +17,13 @@ const EMAIL_TEMPLATES = Object.freeze({
   password_reset: Object.freeze({
     name: 'RESET_PASSWORD',
     subject: 'Reset your BeatGaler password',
-    intro: 'Use this one-time reset code to reset your BeatGaler password:',
+    intro: 'Enter this 6-digit code in BeatGaler, together with this email address, to reset your password. It works once and expires in 15 minutes:',
     requiresToken: true,
   }),
   email_change_confirmation: Object.freeze({
     name: 'CONFIRM_EMAIL_CHANGE',
     subject: 'Confirm your new BeatGaler email',
-    intro: 'Use this one-time verification code to confirm your new BeatGaler sign-in email:',
+    intro: 'Enter this 6-digit code in BeatGaler Settings to confirm your new sign-in email. It works once and expires in 15 minutes:',
     requiresToken: true,
   }),
   email_changed_notice: Object.freeze({
@@ -31,10 +33,6 @@ const EMAIL_TEMPLATES = Object.freeze({
     requiresToken: false,
   }),
 });
-
-function sha256(value, encoding = 'hex') {
-  return crypto.createHash('sha256').update(value).digest(encoding);
-}
 
 function hmac(key, value, encoding) {
   return crypto.createHmac('sha256', key).update(value).digest(encoding);
@@ -134,7 +132,7 @@ function renderAccountEmail(kind, token, expiresAt) {
   };
 }
 
-function resolveSesConfig(env = process.env) {
+function resolveSesConfig(env = requiredEnv()) {
   const region = String(env.BEATGALER_SES_REGION || env.AWS_REGION || env.AWS_DEFAULT_REGION || '').trim();
   const fromEmail = String(env.BEATGALER_SES_FROM_EMAIL || '').trim();
   return { region, fromEmail };
@@ -264,7 +262,7 @@ function sendHttps(requestImpl, input) {
 }
 
 function createSesEmailNotifier({
-  env = process.env,
+  env = requiredEnv(),
   credentialsProvider = null,
   requestImpl = https.request,
   now = () => new Date(),

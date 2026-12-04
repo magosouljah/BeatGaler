@@ -1,31 +1,23 @@
 'use strict';
-// T05-N — Autoridad nativa y cerco de capa 1 sin PostgreSQL real (pools falsos, red denegada). NATIVO r2.1 §3, §5.1, §6.2, §8.5, §12.
+// T05-N — Autoridad nativa sin PostgreSQL real (pools falsos, red denegada). NATIVO r2.1 §3, §5.1, §6.2, §8.5, §12.
 // Las pruebas contra PostgreSQL real están en catalog-authority.integration.cjs (suite T05 del runner).
-process.env.DIRECT_DIAGNOSTICS_DIR = process.env.DIRECT_DIAGNOSTICS_DIR || require('path').join(__dirname, '..', '..', '..', 'tmp', 't05-diag');
+process.env.DIRECT_DIAGNOSTICS_DIR ||= require('node:path').join(require('node:os').tmpdir(), 'diag');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const authority = require('../../catalog/authority.js');
-const fence = require('../../catalog/legacy-fence.js');
-const quarantine = require('../../catalog/flush-quarantine.js');
-const { installDirectCapabilityBoundary } = require('../../direct-capability-boundary.js');
-const { mergeAuthSnapshotDelta } = require('../../postgres-auth-multiprocess-compat.js');
 const { createUserStorageLifecycle } = require('../../user-storage-lifecycle.js');
 
 const ENV_ON = { BEATGALER_CATALOG_NATIVE_ENABLED: 'true' };
 const ACTIVATION_ROW = { environment_id: 'lab', run_id: 'r1', transport_bot_ids: '["Bot20"]', direct_token_exposure: 'FRESH_BOTS', activated_at: new Date() };
 
 // Pool falso: responde por patrón y registra toda sentencia que escriba.
-function fakePool({ catalogUsers = [], catalogChats = [], activation = ACTIVATION_ROW, library = null, vault = null, quarantined = false, onQuery = null } = {}) {
+function fakePool({ activation = ACTIVATION_ROW, library = null, vault = null, quarantined = false, onQuery = null } = {}) {
   const statements = [];
   const writes = () => statements.filter((s) => /^\s*(INSERT|UPDATE|DELETE|TRUNCATE)/i.test(s));
   async function query(sql, params = []) {
     statements.push(String(sql));
     if (onQuery) { const r = onQuery(String(sql), params); if (r !== undefined) return r; }
     const text = String(sql);
-    if (/catalog-legacy-fence/.test(text)) {
-      if (/catalog_library_chats/.test(text)) return { rows: catalogChats.includes(String(params[0])) ? [{ '?column?': 1 }] : [] };
-      return { rows: catalogUsers.includes(String(params[0])) ? [{ '?column?': 1 }] : [] };
-    }
     if (/FROM catalog_native_activation/.test(text)) return { rows: activation ? [activation] : [] };
     if (/FROM control_plane_flush_quarantine WHERE user_id/.test(text)) return { rows: quarantined ? [{ '?column?': 1 }] : [] };
     if (/FROM catalog_libraries l\s+LEFT JOIN catalog_generations/.test(text)) return { rows: library ? [library] : [] };
@@ -124,34 +116,12 @@ test('provision con pool falso: orden de escrituras §3.4.5 e idempotencia por f
   assert.equal(pool.writes().length, before, 'la segunda provisión no escribe');
 });
 
-test('stripDirectCredentials: la sesión catalog-v1 serializada no contiene bot_token, api_id ni api_hash (§8.5, PASS 7b)', () => {
+test('stripDirectCredentials: la sesión serializada tras strip no contiene bot_token, api_id ni api_hash (§8.5, PASS 7b)', () => {
   const session = { ok: true, mode: 'telegram-direct-botapi-local', bot_token: '123:abc', telegram_api_id: 1, telegram_api_hash: 'h', chat_id: '-1001', generation: 2 };
   const stripped = authority.stripDirectCredentials(session);
   assert.equal(authority.containsDirectCredentials(JSON.stringify(session)), true);
   assert.equal(authority.containsDirectCredentials(JSON.stringify(stripped)), false);
   assert.deepEqual(Object.keys(stripped), ['ok', 'mode', 'chat_id', 'generation']);
-  // Valores ficticios solo para construir la respuesta en memoria: no hay red ni Telegram en esta suite.
-  process.env.TELEGRAM_API_ID = process.env.TELEGRAM_API_ID || '1';
-  process.env.TELEGRAM_API_HASH = process.env.TELEGRAM_API_HASH || 'test-only-hash';
-  const dtc = require('../../direct-transport-control.js');
-  const runtime = { id: 's1', bot: { id: 'Bot20', telegram_user_id: '7', telegram_username: 'bot' }, chatId: '-1001', token: 'secret-token', generation: 1, credentialVersion: 1, startedAt: 0, resolverChatId: null };
-  const legacy = JSON.stringify(dtc.__test.sessionPublic(runtime, 'ACTIVE'));
-  const native = JSON.stringify(dtc.__test.sessionPublic(runtime, 'ACTIVE', { protocol: authority.CATALOG_SESSION_PROTOCOL }));
-  assert.equal(authority.containsDirectCredentials(legacy), true, 'el modo legacy sigue igual');
-  assert.equal(authority.containsDirectCredentials(native), false);
-  assert.equal(native.includes('secret-token'), false);
-  assert.ok(JSON.parse(native).protocol === 'catalog-v1');
-});
-
-
-
-
-test('respondLegacyFence solo responde a errores del cerco', () => {
-  const sent = [];
-  const res = { status(c) { sent.push(c); return this; }, json(p) { sent.push(p.code); return this; } };
-  assert.equal(fence.respondLegacyFence(res, new Error('x')), false);
-  assert.equal(fence.respondLegacyFence(res, new fence.CatalogLegacyFenceError('fenced')), true);
-  assert.deepEqual(sent, [410, 'LEGACY_CLIENT_UNSUPPORTED']);
 });
 
 test('guardas §12: json + pool con activación/bibliotecas no arranca; re-cutover con activación se niega (PASS 13)', async () => {
@@ -173,73 +143,65 @@ test('guardas §12: json + pool con activación/bibliotecas no arranca; re-cutov
   assert.equal(statements.filter((s) => /^(INSERT|UPDATE|DELETE)/i.test(s.trim())).length, 0);
 });
 
-test('flush §6.2: cuarentena por usuario, los demás hacen COMMIT y el respaldo del trigger reintenta una sola vez (PASS 7c)', async () => {
-  const base = { users: [{ id: 'a', storageChatId: '-1001', storageCreatedAt: 1 }, { id: 'b', storageChatId: '-1002', storageCreatedAt: 1 }], sessions: {} };
-  const changed = JSON.parse(JSON.stringify(base));
-  changed.users[0].storageChatId = '-1009'; // a es nativo: conflicto
-  changed.users[1].storageChatId = '-1008'; // b no es nativo: se vuelca
-  const statements = [];
-  const client = { async query(sql, params) {
-    statements.push({ sql: String(sql), params });
-    if (/flush-quarantine/.test(sql)) return { rows: [{ user_id: 'a', id: 'a', telegram_chat_id: '-1001', native: true, open_rebind_to: null }, { user_id: 'b', id: 'b', telegram_chat_id: '-1002', native: false, open_rebind_to: null }] };
-    if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
-    return { rows: [], rowCount: 0 };
-  }, release() {} };
-  const result = await mergeAuthSnapshotDelta({ async connect() { return client; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
-  assert.deepEqual(result.quarantined, ['a']);
-  const vaultInserts = statements.filter((s) => /INSERT INTO vaults/.test(s.sql)).map((s) => s.params[1]);
-  assert.deepEqual(vaultInserts, ['b']);
-  const q = statements.find((s) => /INSERT INTO control_plane_flush_quarantine/.test(s.sql));
-  assert.deepEqual([q.params[0], q.params[1]], ['a', 'telegram_chat_id']);
-  assert.ok(statements.findIndex((s) => /INSERT INTO control_plane_flush_quarantine/.test(s.sql)) < statements.findIndex((s) => s.sql === 'BEGIN'), 'cuarentena antes de BEGIN');
-  assert.ok(statements.some((s) => s.sql === 'COMMIT'));
-
-  // Respaldo del trigger: la pre-comprobación no ve el conflicto, el trigger lo rechaza con BGR03 y DETAIL user_id.
-  let attempts = 0; const log = [];
-  const client2 = { async query(sql, params) {
-    log.push({ sql: String(sql), params });
-    if (/flush-quarantine/.test(sql)) return { rows: [] };
-    if (/INSERT INTO vaults/.test(sql) && params[1] === 'a') { attempts += 1; throw Object.assign(new Error('CATALOG_VAULT_REBIND_FORBIDDEN'), { code: 'BGR03', detail: 'user_id=a' }); }
-    if (/count\(DISTINCT user_id\)/.test(sql)) return { rows: [{ n: 1 }] };
-    return { rows: [], rowCount: 0 };
-  }, release() {} };
-  const r2 = await mergeAuthSnapshotDelta({ async connect() { return client2; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base);
-  assert.equal(attempts, 1, 'un solo reintento sin el usuario');
-  assert.deepEqual(r2.quarantined, ['a']);
-  assert.equal(log.filter((s) => s.sql === 'ROLLBACK').length, 1);
-  assert.equal(log.filter((s) => s.sql === 'COMMIT').length, 1);
-  // El primer intento aborta en 'a' (primera fila); el reintento vuelca solo 'b'.
-  assert.deepEqual(log.filter((s) => /INSERT INTO vaults/.test(s.sql)).map((s) => s.params[1]), ['a', 'b']);
-  // Si vuelve a fallar en el reintento, el flush se detiene (fail-closed sistémico).
-  const client3 = { async query(sql, params) {
-    if (/flush-quarantine/.test(sql)) return { rows: [] };
-    if (/INSERT INTO vaults/.test(sql)) throw Object.assign(new Error('x'), { code: 'BGR03', detail: `user_id=${params[1]}` });
-    return { rows: [], rowCount: 0 };
-  }, release() {} };
-  await assert.rejects(mergeAuthSnapshotDelta({ async connect() { return client3; } }, changed, { key: Buffer.alloc(32, 7), keyVersion: 1 }, base), /CONTROL_PLANE_FLUSH_HALTED/);
-  assert.equal(quarantine.triggerQuarantineUser({ code: 'BGR03', detail: 'user_id=zz' }), 'zz');
-  assert.equal(quarantine.triggerQuarantineUser({ code: '23505' }), null);
-});
-
-test('rechazo en origen §6.2.1: recoverMissing no verifica ni toca Telegram si el rebind está prohibido (PASS 10)', async () => {
-  let verified = 0;
+test('rechazo en origen §6.2.1: el núcleo nunca sustituye un vault ni toca Telegram si ya existe (PASS 10)', async () => {
+  const unexpected = async () => assert.fail('operación inesperada');
+  const vault = { telegram_chat_id: '-1001' };
   const lifecycle = createUserStorageLifecycle({
-    validateStoredChatId: (v) => v, createPrivateUserStorageGroup: async () => ({ botApiChatId: '-2', title: 't' }),
-    verifyPrivateUserStorageGroup: async () => { verified += 1; return { status: 'missing', definitive: true }; },
-    ensurePrivateUserStorageBotAbsent: async () => {}, masterStorageReady: () => true, storageGroupLimit: 10, getProvisionedStorageCount: () => 0,
-    saveAuthData: () => {}, clearStorageBindingsForUser: () => {}, rebindStorageBindingsForUser: () => {}, ensureEmptyIndexForStorage: async () => {},
-    assertVaultRebindAllowed: async ({ userId }) => { if (userId === 'native') throw new authority.CatalogAuthorityError('CATALOG_VAULT_REBIND_FORBIDDEN', 409, 'rebind'); return { native: false }; },
+    validateStoredChatId: (v) => v, createPrivateUserStorageGroup: unexpected, verifyPrivateUserStorageGroup: unexpected,
+    ensurePrivateUserStorageBotAbsent: unexpected, masterStorageReady: () => assert.fail('no consulta MASTER'), storageGroupLimit: 10,
+    vaults: { read: async () => vault, flush: unexpected, begin: unexpected, assign: unexpected, cancel: unexpected },
+    ensureEmptyIndexForStorage: unexpected,
   });
-  const user = { id: 'native', storageChatId: '-1001' };
-  await assert.rejects(lifecycle.recoverMissing(user, { expectedStorageChatId: '-1001' }), /CATALOG_VAULT_REBIND_FORBIDDEN/);
-  assert.equal(verified, 0);
-  assert.equal(user.storageChatId, '-1001');
-  assert.deepEqual(await authority.assertVaultRebindAllowedIfConfigured({ userId: 'x' }), { native: false, configured: false });
+  // E4c retiró `recoverMissing`: solo `rebind-chat` cambia el chat de un vault.
+  assert.equal(lifecycle.recoverMissing, undefined);
+  assert.equal(await lifecycle.ensureAssigned({ id: 'native', storageChatId: '-1009' }), vault);
 });
 
-test('§6.1 deshabilitado: la autoridad no expone ninguna ruta de borrado de cuenta', () => {
+test('la guarda del catálogo exige un rebind abierto para el chat de una biblioteca nativa', async () => {
+  const pool = fakePool({ onQuery(sql, params) {
+    if (/^SELECT 1 FROM catalog_libraries/.test(sql)) return { rows: params[0] === 'native' ? [{}] : [] };
+    assert.match(sql, /FROM catalog_chat_rebinds WHERE user_id = \$1 AND state = 'OPEN'/);
+    return { rows: params[1] === '-1001' && params[2] === '-1002' ? [{}] : [] };
+  } });
+  const catalog = authority.createCatalogAuthority({ pool, env: ENV_ON, controlPlaneAuthority: 'postgres' });
+  const input = { userId: 'native', fromChatId: '-1001', toChatId: '-1002' };
+  assert.deepEqual(await catalog.assertVaultRebindAllowed({ ...input, userId: 'legacy' }), { native: false });
+  await assert.rejects(catalog.assertVaultRebindAllowed({ ...input, toChatId: '-1009' }),
+    { code: 'CATALOG_VAULT_REBIND_FORBIDDEN', status: 409 });
+  assert.deepEqual(await catalog.assertVaultRebindAllowed(input), { native: true, rebind: true });
+  assert.deepEqual(pool.writes(), []);
+});
+
+test('§6.1 deshabilitado: la autoridad no expone ninguna ruta de borrado de cuenta', async () => {
   const a = authority.createCatalogAuthority({ pool: fakePool(), env: ENV_ON, controlPlaneAuthority: 'postgres' });
   assert.deepEqual(Object.keys(a).filter((k) => /delet|purge|remove/i.test(k)), []);
-  const src = require('fs').readFileSync(require.resolve('../../catalog/authority.js'), 'utf8');
-  assert.equal(/INSERT INTO catalog_account_deletions/.test(src), false);
+  // Comportamiento: provisión completa, resolución y guarda de rebind no tocan jamás la tabla de borrados.
+  const libRow = { user_id: 'u1', vault_id: 'v1', authority: 'POSTGRES', migration_state: 'IDLE', authority_era: 'era-1', authority_epoch: '1', revision: '1',
+    active_generation_id: 'native-x', active_count: '0', trash_count: '0', purging_count: '0', pending_count: '0', cleanup_enabled: false, restore_hold: true,
+    generation_origin: 'NATIVE', generation_status: 'ACTIVE', current_chat_id: '-1001' };
+  let libraryRows = [];
+  const pool = fakePool({ vault: eligibleVault(), onQuery: (sql) => {
+    if (/FROM catalog_libraries l\s+LEFT JOIN catalog_generations/.test(sql)) return { rows: libraryRows };
+    if (/^INSERT INTO catalog_libraries/.test(sql.trim())) { libraryRows = [libRow]; return { rows: [{ authority_era: 'era-1' }] }; }
+  } });
+  const live = authority.createCatalogAuthority({ pool, env: ENV_ON, controlPlaneAuthority: 'postgres', randomUUID: () => 'x' });
+  await live.provisionLibrary({ userId: 'u1' });
+  await live.resolveContext({ userId: 'u1' });
+  await live.assertVaultRebindAllowed({ userId: 'u1' }).catch(() => {});
+  assert.ok(pool.writes().length >= 5, 'la provisión escribió');
+  assert.equal(pool.statements.some((s) => /catalog_account_deletions/i.test(s)), false);
+});
+
+test('§6.1: el arranque de la autoridad rechaza habilitar borrado antes de usar el pool', (t) => {
+  const query = t.mock.fn();
+  const connect = t.mock.fn();
+  for (const flag of ['true', '1']) {
+    assert.throws(() => authority.createCatalogAuthority({
+      env: { ...ENV_ON, BEATGALER_ACCOUNT_DELETION_ENABLED: flag },
+      pool: { query, connect },
+      controlPlaneAuthority: 'postgres',
+    }), /BEATGALER_ACCOUNT_DELETION_ENABLED cannot be enabled/, flag);
+  }
+  assert.equal(query.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
 });

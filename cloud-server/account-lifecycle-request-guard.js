@@ -1,34 +1,28 @@
 'use strict';
 
-function bearerToken(req) {
-  const raw = String(req?.headers?.authorization || '');
-  const match = raw.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : '';
+const { bearerTokenOptionalRequest: bearerToken } = require('./auth-helpers');
+const { requestSession, sendSessionInvalid } = require('./session-authority');
+
+function installLifecycleRequestGuard(ctx) {
+  if (!ctx?.entries || ctx.entries.lifecycleRequestGuard) return;
+  ctx.entries.lifecycleRequestGuard = true;
 }
 
-function installLifecycleRequestGuard(express, runtime) {
-  const application = express?.application;
-  if (!application || !runtime?._test?.sessionInfoFromRequest || application.__beatgalerLifecycleRequestGuardInstalled) return;
-  application.__beatgalerLifecycleRequestGuardInstalled = true;
-  const previousUse = application.use;
-
-  application.use = function patchedLifecycleGuardUse(...handlers) {
-    if (!this.__beatgalerLifecycleRequestGuardAttached) {
-      this.__beatgalerLifecycleRequestGuardAttached = true;
-      previousUse.call(this, (req, res, next) => {
-        // SessionSecurity runs immediately before this guard and normalizes a
-        // Web cookie/rotated alias back to the canonical account bearer.
-        const token = bearerToken(req);
-        if (!token) return next();
-        if (runtime._test.sessionInfoFromRequest(req)) return next();
-        return res.status(401).json({
-          error: 'Session expired or revoked. Sign in again.',
-          code: 'SESSION_REQUIRED',
-        });
-      });
-    }
-    return previousUse.call(this, ...handlers);
-  };
+function wrapLifecycleRequestGuardUse(routePathOrHandlers, handlers) {
+  const { app, next, ctx } = this;
+  const installed = ctx?.entries.lifecycleRequestGuard;
+  const state = ctx?.state.get(app) || {};
+  if (installed && !state.lifecycleRequestGuardAttached) {
+    ctx.state.set(app, { ...state, lifecycleRequestGuardAttached: true });
+    next((req, res, proceed) => {
+      // SessionSecurity runs immediately before this guard. It has already resolved and rejected presented credentials.
+      // `null` means there was none, including for signed Polar deliveries. If it did not run, a Bearer proves nothing.
+      if (req.beatgalerSessionSecurity === null || !bearerToken(req)) return proceed();
+      if (requestSession(req)) return proceed();
+      return sendSessionInvalid(res);
+    });
+  }
+  return next(routePathOrHandlers, ...handlers);
 }
 
-module.exports = { installLifecycleRequestGuard };
+module.exports = { installLifecycleRequestGuard, wrapLifecycleRequestGuardUse };

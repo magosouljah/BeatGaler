@@ -1,6 +1,6 @@
 import ReactDOM from "react-dom";
 import type { Beat } from "../../../types";
-import type { CloudFileRecord } from "../../../lib/tauri";
+
 
 export type BeatDownloadKind = "MP3" | "WAV" | "PROJECT" | "ALL";
 
@@ -8,7 +8,7 @@ export default function CloudFilesModal({
   beat, files, busyId, downloadedIds, onDownload, onClose,
 }: {
   beat: Beat;
-  files: CloudFileRecord[];
+  files: Array<{ file_type: string }>;
   busyId: string | null;
   downloadedIds: Set<string>;
   onDownload: (kind: BeatDownloadKind) => void;

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const { EventEmitter } = require('node:events');
 const { postgresConfig, createPostgresPool } = require('../postgres-runtime-config.js');
 
 assert.equal(postgresConfig({}).enabled, false);
@@ -8,8 +9,11 @@ assert.throws(() => postgresConfig({ BEATGALER_POSTGRES_ENABLED: 'true' }), /req
 assert.throws(() => postgresConfig({ BEATGALER_POSTGRES_SSL_MODE: 'prefer' }), /disable or require/);
 assert.throws(() => postgresConfig({ BEATGALER_POSTGRES_POOL_MAX: '0' }), /between 1 and 100/);
 
-class FakePool {
-  constructor(options) { this.options = options; }
+class FakePool extends EventEmitter {
+  constructor(options) {
+    super();
+    this.options = options;
+  }
 }
 
 assert.equal(createPostgresPool(FakePool, {}), null);

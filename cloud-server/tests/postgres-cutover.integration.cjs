@@ -16,16 +16,11 @@ const {
   verifyCutoverSnapshotBundle,
 } = require('../cutover-snapshot-bundle.js');
 const {
-  exportCurrentPostgresForRollback,
-  commitPostgresRollback,
-  assertJsonRollbackSnapshot,
-} = require('../postgres-rollback-preparation.js');
-const {
-  PostgresControlPlaneRuntime,
   assertCutoverReady,
   loadAuthSnapshot,
   loadPersistentSnapshot,
 } = require('../postgres-control-plane-runtime.js');
+const { runnerDatabase } = require('./helpers/accounts-postgres.cjs');
 const { replaceLegacyEntitlementsForCutover } = require('../access-grant-store.js');
 
 function databaseUrl(base, database) {
@@ -39,8 +34,7 @@ function raw(value) {
 }
 
 (async () => {
-  const baseUrl = process.env.DATABASE_URL;
-  if (!baseUrl) throw new Error('DATABASE_URL is required.');
+  const { url: baseUrl } = runnerDatabase();
 
   const dbName = `beatgaler_cutover_${crypto.randomBytes(5).toString('hex')}`;
   const admin = new Pool({ connectionString: databaseUrl(baseUrl, 'postgres'), ssl: false, max: 1 });
@@ -196,12 +190,7 @@ function raw(value) {
     const stageCountAfterCommit = await pool.query('SELECT count(*)::int n FROM control_plane_cutover_stages');
     assert.equal(stageCountAfterCommit.rows[0].n, 0);
 
-    const runtime = new PostgresControlPlaneRuntime({
-      pool,
-      expectedSnapshotSha256: finalStage.snapshot.manifest_sha256,
-      cryptoConfig,
-    });
-    const initial = await runtime.initialize();
+    const initial = { auth: await loadAuthSnapshot(pool, cryptoConfig), persistent: await loadPersistentSnapshot(pool) };
     assert.equal(initial.auth.users.length, 1);
     assert.equal(initial.auth.users[0].email, 'final-before-switch@example.com');
     assert.equal(initial.auth.users[0].mfaSecret, 'JBSWY3DPEHPK3PXP');
@@ -209,78 +198,9 @@ function raw(value) {
     assert.equal(initial.auth.users[0].providers.google.refreshToken, 'refresh-before');
     assert.equal(initial.auth.users[0].providers.google.name, 'Cutover User');
     assert.equal(initial.auth.sessions[sessionA].userId, 'usr_cutover_1');
-    assert.equal(initial.persistent.messageRedirects['installation-cutover:101'], 102);
-
-    const sessionB = 'b'.repeat(64);
-    const afterAuth = JSON.parse(JSON.stringify(initial.auth));
-    afterAuth.users[0].email = 'after@example.com';
-    afterAuth.users[0].providers = {};
-    delete afterAuth.users[0].mfaSecret;
-    afterAuth.users[0].planState = { basePlanId: 'highest_paid', grants: [] };
-    afterAuth.sessions = {
-      [sessionB]: { userId: 'usr_cutover_1', createdAt: 7000, expiresAt: 9999999999999 },
-    };
-    await runtime.saveAuthSnapshot(afterAuth);
-
-    const afterPersistent = JSON.parse(JSON.stringify(initial.persistent));
-    delete afterPersistent.pendingTopicDeletes['installation-cutover:beat-old'];
-    afterPersistent.messageRedirects['installation-cutover:102'] = 103;
-    await runtime.savePersistentSnapshot(afterPersistent);
-    await runtime.flush();
-
-    const persistedAuth = await loadAuthSnapshot(pool, cryptoConfig);
-    const persistedState = await loadPersistentSnapshot(pool);
-    assert.equal(persistedAuth.users[0].email, 'after@example.com');
-    assert.deepEqual(persistedAuth.users[0].providers || {}, {});
-    assert.equal(persistedAuth.users[0].mfaSecret, undefined);
-    assert.equal(persistedAuth.users[0].planState.basePlanId, 'paid_entry');
-    assert.deepEqual(persistedAuth.users[0].planState.grants.map(grant => grant.id), ['grant-cutover']);
-    assert.equal(persistedAuth.sessions[sessionA], undefined);
-    assert.equal(persistedAuth.sessions[sessionB].userId, 'usr_cutover_1');
-    assert.equal(persistedState.pendingTopicDeletes['installation-cutover:beat-old'], undefined);
-    assert.equal(persistedState.messageRedirects['installation-cutover:102'], 103);
-
-    await assert.rejects(() => assertJsonRollbackSnapshot(pool, '', {
-      authRaw: finalAuthRaw,
-      persistentRaw: finalPersistentRaw,
-    }), /refused while PostgreSQL cutover is READY/);
-
-    const rollback = await exportCurrentPostgresForRollback(pool, { cryptoConfig });
-    assert.equal(rollback.auth.users[0].email, 'after@example.com');
-    assert.equal(rollback.auth.sessions[sessionB].userId, 'usr_cutover_1');
-    assert.equal(rollback.auth.sessions[sessionA], undefined);
-    assert.equal(rollback.persistent.messageRedirects['installation-cutover:102'], 103);
-    assert.match(rollback.snapshot.manifest_sha256, /^[0-9a-f]{64}$/);
-
-    const committedRollback = await commitPostgresRollback(pool, {
-      originalCutoverSnapshotSha256: finalStage.snapshot.manifest_sha256,
-      rollbackExportSha256: rollback.snapshot.manifest_sha256,
-    });
-    assert.equal(committedRollback.state, 'ROLLED_BACK');
-    assert.equal(committedRollback.rollback_export_sha256, rollback.snapshot.manifest_sha256);
-    await assert.rejects(() => assertCutoverReady(pool, finalStage.snapshot.manifest_sha256), /ROLLED_BACK/);
-    await assert.rejects(() => assertJsonRollbackSnapshot(pool, rollback.snapshot.manifest_sha256, {
-      authRaw: finalAuthRaw,
-      persistentRaw: finalPersistentRaw,
-    }), /do not match/);
-    const jsonRollback = await assertJsonRollbackSnapshot(pool, rollback.snapshot.manifest_sha256, {
-      authRaw: rollback.authRaw,
-      persistentRaw: rollback.persistentRaw,
-    });
-    assert.equal(jsonRollback.rollbackExportSha256, rollback.snapshot.manifest_sha256);
-
-    const bulkAuth = JSON.parse(JSON.stringify(persistedAuth));
-    bulkAuth.sessions = Object.fromEntries(Array.from({ length: 800 }, (_, index) => [
-      crypto.createHash('sha256').update(`bulk-session-${index}`).digest('hex'),
-      { userId: 'usr_cutover_1', createdAt: 7000, expiresAt: 9999999999999 },
-    ]));
-    await runtime.saveAuthSnapshot(bulkAuth);
-    await runtime.flush();
-    assert.equal(Object.keys((await loadAuthSnapshot(pool, cryptoConfig)).sessions).length, 800);
-    bulkAuth.sessions = {};
-    await runtime.saveAuthSnapshot(bulkAuth);
-    await runtime.flush();
-    assert.equal(Object.keys((await loadAuthSnapshot(pool, cryptoConfig)).sessions).length, 0);
+    assert.deepEqual(initial.persistent, finalPersistent);
+    assert.equal(initial.auth.users[0].planState.basePlanId, 'paid_entry');
+    assert.deepEqual(initial.auth.users[0].planState.grants.map(grant => grant.id), ['grant-cutover']);
 
     console.log(JSON.stringify({
       postgres_cutover_proven: true,
@@ -290,16 +210,12 @@ function raw(value) {
       exact_final_snapshot_commit_required: true,
       import_twice_idempotent: true,
       oauth_mfa_envelope_roundtrip_proven: true,
-      post_cutover_writes_persisted: true,
-      blind_json_rollback_rejected: true,
-      rollback_current_state_exported: true,
-      rollback_exact_digest_required: true,
       json_disk_dual_write_used: false,
       production_kms_proven: false,
       production_pitr_proven: false,
       production_rpo_rto_proven: false,
     }));
-    console.log('PASS PostgreSQL staged cutover + final delta + rollback integration');
+    console.log('PASS PostgreSQL staged cutover + final delta integration');
   } finally {
     if (pool) await pool.end().catch(() => {});
     await admin.query(`DROP DATABASE IF EXISTS "${dbName}"`).catch(() => {});

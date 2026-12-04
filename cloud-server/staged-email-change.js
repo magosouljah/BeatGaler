@@ -1,7 +1,10 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
+const { normalizeEmail, validEmailAfterNormalization: validEmail, sha256String: sha256 } = require('./auth-helpers');
 const crypto = require('node:crypto');
 const { markVerifiedEmail } = require('./email-verification-authority');
+const { emailKey, exclusiveIdentityWrite, lockIdentityKey } = require('./identity-claims');
 
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
@@ -10,19 +13,6 @@ const MAX_DELIVERIES = 5;
 
 function coded(message, code, extras = {}) {
   return Object.assign(new Error(message), { code, ...extras });
-}
-
-function normalizeEmail(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function validEmail(value) {
-  const email = normalizeEmail(value);
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
-}
-
-function sha256(value) {
-  return crypto.createHash('sha256').update(String(value || '')).digest('hex');
 }
 
 function sameHash(a, b) {
@@ -41,25 +31,27 @@ function createStagedEmailChange({
   emailNotifier,
   commitLocalEmail,
   flushAuthority = async () => {},
-  env = process.env,
+  // Open event streams check their session again when this change deletes it.
+  notifySessionsRevoked = () => {},
+  env = requiredEnv(),
   now = () => Date.now(),
   randomBytes = size => crypto.randomBytes(size),
 } = {}) {
   if (!pool || typeof pool.connect !== 'function') throw new Error('Staged email change requires PostgreSQL.');
-  if (!runtime?._test?.sessionInfoFromRequest || !runtime?._test?.consumeReauth || !runtime?._test?.revokeUserSessions) {
+  if (!runtime?.api?.session?.sessionInfoFromRequest || !runtime?.api?.session?.consumeReauth || !runtime?.api?.session?.revokeUserSessions) {
     throw new Error('Staged email change requires account lifecycle authority.');
   }
   if (typeof commitLocalEmail !== 'function') throw new Error('Staged email change requires local identity commit callback.');
   const ttlMs = Math.max(5 * 60 * 1000, Math.min(60 * 60 * 1000, Number(env.BEATGALER_EMAIL_CHANGE_TTL_MS || DEFAULT_TTL_MS)));
 
   function session(req) {
-    const info = runtime._test.sessionInfoFromRequest(req);
+    const info = runtime.api.session.sessionInfoFromRequest(req);
     if (!info) throw coded('Session expired. Sign in again.', 'SESSION_REQUIRED');
     return info;
   }
 
   function consumeReauth(req) {
-    const result = runtime._test.consumeReauth(req, reauthToken(req));
+    const result = runtime.api.session.consumeReauth(req, reauthToken(req));
     if (!result?.ok) throw coded('Recent reauthentication is required.', result?.code || 'REAUTH_REQUIRED');
     return result;
   }
@@ -244,7 +236,7 @@ function createStagedEmailChange({
         const attempts = Number(row.attempt_count || 0) + 1;
         await client.query(`
           UPDATE auth_email_changes
-          SET attempt_count=$2,state=CASE WHEN $2 >= $3 THEN 'FAILED' ELSE state END,updated_at=now()
+          SET attempt_count=$2::int,state=CASE WHEN $2::int >= $3::int THEN 'FAILED' ELSE state END,updated_at=now()
           WHERE user_id=$1
         `, [String(userId), attempts, MAX_ATTEMPTS]);
         await client.query('COMMIT');
@@ -269,49 +261,10 @@ function createStagedEmailChange({
     // Revoke all existing sessions/capabilities before the identity swap. If
     // revocation fails, the old email remains authoritative and the token can
     // be retried safely.
-    await runtime._test.revokeUserSessions(String(info.userId), 'email_change');
+    await runtime.api.session.revokeUserSessions(String(info.userId), 'email_change');
     await flushAuthority();
 
-    const tokenHash = sha256(token);
-    const client = await pool.connect();
-    let row;
-    try {
-      await client.query('BEGIN');
-      const pending = await client.query('SELECT * FROM auth_email_changes WHERE user_id=$1 FOR UPDATE', [String(info.userId)]);
-      row = pending.rows[0];
-      if (!row || row.state !== 'PENDING' || !sameHash(row.token_hash, tokenHash) || new Date(row.expires_at).getTime() <= now()) {
-        throw coded('Email-change code is invalid or expired.', 'EMAIL_CHANGE_INVALID');
-      }
-      const user = await currentDbUser(client, info.userId, { lock: true });
-      if (!user || normalizeEmail(user.email) !== normalizeEmail(row.old_email)) {
-        throw coded('The account email changed while this request was pending. Start again.', 'EMAIL_CHANGE_STALE');
-      }
-      try {
-        await assertEmailAvailable(client, row.new_email, info.userId);
-      } catch (error) {
-        await client.query("UPDATE auth_email_changes SET state='CONFLICT',updated_at=now() WHERE user_id=$1", [String(info.userId)]);
-        throw error;
-      }
-      await client.query('UPDATE users SET email=$2,updated_at=now() WHERE id=$1', [String(info.userId), normalizeEmail(row.new_email)]);
-      await markVerifiedEmail(pool, String(info.userId), row.new_email, { verifiedAt: new Date(now()), client });
-      await client.query(`
-        UPDATE auth_email_changes
-        SET state='CONFIRMED',confirmed_at=now(),updated_at=now()
-        WHERE user_id=$1
-      `, [String(info.userId)]);
-      await client.query("UPDATE direct_capabilities SET status='REVOKED',revoked_at=now(),revoke_reason='email_change' WHERE user_id=$1 AND status IN ('ACTIVE','AUTHORIZED')", [String(info.userId)]);
-      await client.query('DELETE FROM auth_sessions WHERE user_id=$1', [String(info.userId)]);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
-
-    // PostgreSQL committed the identity swap. Re-read its authoritative row so
-    // a crash here can be repaired by the worker without the original session.
-    await reconcileConfirmedUser(String(info.userId));
+    const row = await exclusiveIdentityWrite(() => commitEmailChange(info, sha256(token)));
 
     let oldEmailNotified = false;
     if (typeof emailNotifier === 'function' && row.old_email) {
@@ -340,7 +293,58 @@ function createStagedEmailChange({
     };
   }
 
-  async function reconcileConfirmedUser(userId) {
+  async function commitEmailChange(info, tokenHash) {
+    const client = await pool.connect();
+    let row;
+    try {
+      await client.query('BEGIN');
+      const pending = await client.query('SELECT * FROM auth_email_changes WHERE user_id=$1 FOR UPDATE', [String(info.userId)]);
+      row = pending.rows[0];
+      if (!row || row.state !== 'PENDING' || !sameHash(row.token_hash, tokenHash) || new Date(row.expires_at).getTime() <= now()) {
+        throw coded('Email-change code is invalid or expired.', 'EMAIL_CHANGE_INVALID');
+      }
+      const user = await currentDbUser(client, info.userId, { lock: true });
+      if (!user || normalizeEmail(user.email) !== normalizeEmail(row.old_email)) {
+        throw coded('The account email changed while this request was pending. Start again.', 'EMAIL_CHANGE_STALE');
+      }
+      await lockIdentityKey(client, emailKey(row.new_email));
+      try {
+        await assertEmailAvailable(client, row.new_email, info.userId);
+      } catch (error) {
+        await client.query("UPDATE auth_email_changes SET state='CONFLICT',updated_at=now() WHERE user_id=$1", [String(info.userId)]);
+        throw error;
+      }
+      await client.query('UPDATE users SET email=$2,updated_at=now() WHERE id=$1', [String(info.userId), normalizeEmail(row.new_email)]);
+      await markVerifiedEmail(pool, String(info.userId), row.new_email, { verifiedAt: new Date(now()), client });
+      await client.query(`
+        UPDATE auth_email_changes
+        SET state='CONFIRMED',confirmed_at=now(),updated_at=now()
+        WHERE user_id=$1
+      `, [String(info.userId)]);
+      await client.query("UPDATE direct_capabilities SET status='REVOKED',revoked_at=now(),revoke_reason='email_change' WHERE user_id=$1 AND status IN ('ACTIVE','AUTHORIZED')", [String(info.userId)]);
+      await client.query('DELETE FROM auth_sessions WHERE user_id=$1', [String(info.userId)]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      // Another process took the email first.
+      if (error?.code === '23505') throw coded('That email is already attached to another BeatGaler account.', 'EMAIL_CHANGE_CONFLICT');
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    notifySessionsRevoked(String(info.userId));
+    // PostgreSQL committed the identity swap. Re-read its authoritative row so
+    // a crash here can be repaired by the worker without the original session.
+    await adoptConfirmedUser(String(info.userId));
+    return row;
+  }
+
+  function reconcileConfirmedUser(userId) {
+    return exclusiveIdentityWrite(() => adoptConfirmedUser(userId));
+  }
+
+  async function adoptConfirmedUser(userId) {
     const result = await pool.query(`
       SELECT c.user_id,c.new_email,c.confirmed_at,u.username,u.username_source
       FROM auth_email_changes c JOIN users u ON u.id=c.user_id
@@ -350,6 +354,7 @@ function createStagedEmailChange({
     if (!row) return false;
     await markVerifiedEmail(pool, row.user_id, row.new_email, { verifiedAt: row.confirmed_at || new Date(now()) });
     await commitLocalEmail(String(row.user_id), normalizeEmail(row.new_email), row);
+    await flushAuthority();
     return true;
   }
 
@@ -405,42 +410,6 @@ function createStagedEmailChange({
   };
 }
 
-function installStagedEmailChange(express, service) {
-  const application = express?.application;
-  if (!application || !service || application.__beatgalerStagedEmailChangeInstalled) return;
-  application.__beatgalerStagedEmailChangeInstalled = true;
-  const previousPost = application.post;
-
-  function fail(res, error) {
-    const code = String(error?.code || 'EMAIL_CHANGE_UNAVAILABLE');
-    const status = code === 'SESSION_REQUIRED' || code.startsWith('REAUTH_') ? 401
-      : code === 'EMAIL_CHANGE_CONFLICT' ? 409
-      : code === 'EMAIL_CHANGE_DELIVERY_UNAVAILABLE' || code === 'EMAIL_CHANGE_DELIVERY_FAILED' || code === 'EMAIL_VERIFICATION_AUTHORITY_UNAVAILABLE' ? 503
-      : 400;
-    return res.status(status).json({ error: error?.message || 'Email change is temporarily unavailable.', code });
-  }
-
-  application.post = function stagedEmailChangePost(routePath, ...handlers) {
-    const pathName = String(routePath || '');
-    if (pathName === '/auth/email/change/start') {
-      return previousPost.call(this, routePath, (req, res) => {
-        void service.start(req, req?.body?.email).then(result => res.status(202).json(result)).catch(error => fail(res, error));
-      });
-    }
-    if (pathName === '/auth/email/change/resend') {
-      return previousPost.call(this, routePath, (req, res) => {
-        void service.resend(req).then(result => res.status(202).json(result)).catch(error => fail(res, error));
-      });
-    }
-    if (pathName === '/auth/email/change/confirm') {
-      return previousPost.call(this, routePath, (req, res) => {
-        void service.confirm(req, req?.body?.token || req?.body?.code).then(result => res.json(result)).catch(error => fail(res, error));
-      });
-    }
-    return previousPost.call(this, routePath, ...handlers);
-  };
-}
-
 function createStagedEmailChangeNoticeWorker(service, { intervalMs = 30_000, onError = () => {} } = {}) {
   let timer = null;
   async function tick() {
@@ -475,6 +444,5 @@ module.exports = {
   sameHash,
   reauthToken,
   createStagedEmailChange,
-  installStagedEmailChange,
   createStagedEmailChangeNoticeWorker,
 };

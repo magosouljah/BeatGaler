@@ -4,6 +4,7 @@
 // vault, la era, la época, la generación y la consulta (filtros + orden); se muestra como provisional (sin interacción) y se revalida
 // siempre contra PostgreSQL. Cualquier fallo de almacenamiento (no disponible, cuota llena, datos corruptos) se trata como «sin copia».
 import type { CatalogBeatDto, CatalogContext, CatalogPage } from "./catalogApi";
+import { CATALOG_IDB_TIMEOUTS, createIdbConnection, resolveIdbFactory } from "./catalogIdb";
 
 export const FIRST_BLOCK_CACHE_VERSION = 1;
 export const FIRST_BLOCK_CACHE_DB = "beatgaler-catalog-first-block";
@@ -11,7 +12,6 @@ export const FIRST_BLOCK_CACHE_MAX_ITEMS = 240;
 export const FIRST_BLOCK_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 export const FIRST_BLOCK_CACHE_MAX_ENTRIES_PER_ACCOUNT = 8;
 export const FIRST_BLOCK_CACHE_MAX_ENTRIES = 24;
-const READ_TIMEOUT_MS = 250;
 
 export interface FirstBlockIdentity { accountId: string; vaultId: string; era: string; epoch: string; generationId: string }
 export interface FirstBlockEntry extends FirstBlockIdentity {
@@ -74,7 +74,7 @@ export function createFirstBlockCache(options: { backend: FirstBlockBackend | nu
     if (!backend) return null;
     const key = entryKey(id, queryKey);
     // Una lectura lenta no puede retrasar el arranque normal: pasado el plazo se arranca sin copia.
-    const raw = await withTimeout(backend.get(key), options.readTimeoutMs ?? READ_TIMEOUT_MS, null);
+    const raw = await withTimeout(backend.get(key), options.readTimeoutMs ?? CATALOG_IDB_TIMEOUTS.firstBlock.read, null);
     if (raw == null) return null;
     const entry = validateEntry(raw, id, queryKey);
     if (!entry) { await backend.delete([key]).catch(() => {}); return null; } // corrupto / de otra versión → se descarta
@@ -85,7 +85,7 @@ export function createFirstBlockCache(options: { backend: FirstBlockBackend | nu
   // `pick` elige únicamente la de identidad y consulta exactas; así abrir IndexedDB no se suma al camino crítico (primera visita incluida).
   function candidates(accountId: string): Promise<unknown[]> {
     if (!backend) return Promise.resolve([]);
-    return withTimeout(backend.all().then((all) => all.filter((e) => (e as FirstBlockEntry)?.accountId === accountId)), options.readTimeoutMs ?? READ_TIMEOUT_MS, []);
+    return withTimeout(backend.all().then((all) => all.filter((e) => (e as FirstBlockEntry)?.accountId === accountId)), options.readTimeoutMs ?? CATALOG_IDB_TIMEOUTS.firstBlock.read, []);
   }
   async function pick(list: Promise<unknown[]> | unknown[], id: FirstBlockIdentity, queryKey: string): Promise<FirstBlockEntry | null> {
     const key = entryKey(id, queryKey);
@@ -178,26 +178,12 @@ export function memoryFirstBlockBackend(): FirstBlockBackend & { map: Map<string
   };
 }
 
-export function indexedDbFirstBlockBackend(factory: IDBFactory | undefined = typeof indexedDB === "undefined" ? undefined : indexedDB): FirstBlockBackend | null {
-  if (!factory) return null;
-  let dbp: Promise<IDBDatabase> | null = null;
-  const open = () => (dbp ??= new Promise<IDBDatabase>((resolve, reject) => {
-    let req: IDBOpenDBRequest;
-    try { req = factory.open(FIRST_BLOCK_CACHE_DB, 1); } catch (e) { reject(e); return; }
-    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains("entries")) req.result.createObjectStore("entries", { keyPath: "key" }); };
-    req.onsuccess = () => { const db = req.result; db.onversionchange = () => { db.close(); dbp = null; }; resolve(db); };
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error("indexedDB blocked"));
-  }).catch((e) => { dbp = null; throw e; }));
-  const tx = async <T,>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> => {
-    const db = await open();
-    return new Promise<T | undefined>((resolve, reject) => {
-      const t = db.transaction("entries", mode); const r = fn(t.objectStore("entries"));
-      t.oncomplete = () => resolve(r ? r.result : undefined);
-      t.onerror = () => reject(t.error ?? (r ? r.error : null));
-      t.onabort = () => reject(t.error ?? new Error("transaction aborted"));
-    });
-  };
+export function indexedDbFirstBlockBackend(factory?: IDBFactory | null): FirstBlockBackend | null {
+  const idb = resolveIdbFactory(factory);
+  if (!idb) return null;
+  // Un open() fallido se reintenta y onversionchange cierra la conexión.
+  const conn = createIdbConnection({ factory: idb, name: FIRST_BLOCK_CACHE_DB, version: 1, stores: [{ name: "entries", keyPath: "key" }], settle: "transaction", retryOpen: true, closeOnVersionChange: true, timeouts: CATALOG_IDB_TIMEOUTS.firstBlock });
+  const tx = <T,>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> => conn.run<T>(mode, ["entries"], (t) => fn(t.objectStore("entries")));
   return {
     get: (k) => tx("readonly", (s) => s.get(k)),
     put: async (e) => { await tx("readwrite", (s) => { s.put(e); }); },

@@ -1,6 +1,8 @@
 'use strict';
 
+const { requiredEnv } = require('./runtime-env');
 const { callbackOrigin } = require('./billing-web-checkout-runtime');
+const { admitSession } = require('./identity-admission');
 
 class PortalError extends Error {
   constructor(code, status) {
@@ -24,7 +26,7 @@ function portalUrl(value, environment) {
   return url.toString();
 }
 
-function createPortalService({ pool, adapter, env = process.env, now = Date.now }) {
+function createPortalService({ pool, adapter, env = requiredEnv(), now = Date.now }) {
   if (!pool || typeof pool.query !== 'function' || adapter?.provider !== 'polar' ||
       !['sandbox', 'production'].includes(adapter.environment) ||
       typeof adapter.getCustomerByExternalId !== 'function' ||
@@ -32,6 +34,15 @@ function createPortalService({ pool, adapter, env = process.env, now = Date.now 
     throw new Error('BILLING_PORTAL_CONFIG_INVALID');
   }
   const returnUrl = `${callbackOrigin(env)}/?billing=portal-return`;
+
+  async function admitActor(actor) {
+    try {
+      await admitSession((sql, values) => pool.query(sql, values), actor);
+    } catch (error) {
+      if (error?.code === 'SESSION_INVALID') throw new PortalError('SESSION_INVALID', 401);
+      throw error;
+    }
+  }
 
   async function subscription(userId) {
     const result = await pool.query(`
@@ -60,7 +71,10 @@ function createPortalService({ pool, adapter, env = process.env, now = Date.now 
 
   return Object.freeze({
     async available(userId) { return Boolean(await subscription(userId)); },
-    async create(userId) {
+    // E5 §8: the actor is admitted in PostgreSQL before asking Polar and again before the URL leaves.
+    async create(actor) {
+      const userId = actor?.userId;
+      await admitActor(actor);
       const row = await subscription(userId);
       if (!row) throw new PortalError('BILLING_PORTAL_NO_SUBSCRIPTION', 404);
       // The provider must resolve the same customer by the authenticated user's
@@ -71,15 +85,21 @@ function createPortalService({ pool, adapter, env = process.env, now = Date.now 
         throw new PortalError('BILLING_PORTAL_CUSTOMER_MISMATCH', 409);
       }
       const session = await adapter.createCustomerPortal({ userId, returnUrl });
-      return { url: portalUrl(session?.url, adapter.environment), entitlementGranted: false };
+      const url = portalUrl(session?.url, adapter.environment);
+      await admitActor(actor);
+      return { url, entitlementGranted: false };
     },
   });
 }
 
-function createPortalHandlers({ getUser, currentPortal }) {
+function createPortalHandlers({ getUser, getActor, currentPortal }) {
+  if (typeof getActor !== 'function') throw new TypeError('The portal requires the request actor.');
   async function handle(req, res, create) {
     const user = getUser(req);
-    if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
+    const actor = getActor(req);
+    if (!user || !actor || actor.userId !== String(user.id)) {
+      return res.status(401).json({ error: 'Session expired. Sign in again.' });
+    }
     res.setHeader?.('Cache-Control', 'no-store');
     const service = currentPortal();
     if (!service) return res.status(503).json({ error: 'Subscriber management is unavailable.', code: 'BILLING_PORTAL_UNAVAILABLE' });
@@ -88,9 +108,12 @@ function createPortalHandlers({ getUser, currentPortal }) {
     }
     try {
       return create
-        ? res.json({ ok: true, portal: await service.create(user.id) })
+        ? res.json({ ok: true, portal: await service.create(actor) })
         : res.json({ ok: true, available: await service.available(user.id) });
     } catch (error) {
+      if (error instanceof PortalError && error.code === 'SESSION_INVALID') {
+        return res.status(401).json({ error: 'Session expired. Sign in again.' });
+      }
       const status = error instanceof PortalError ? error.status : 503;
       const code = error instanceof PortalError ? error.code : 'BILLING_PORTAL_UNAVAILABLE';
       return res.status(status).json({ error: 'Subscriber management is unavailable.', code });

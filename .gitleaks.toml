@@ -37,3 +37,23 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^docs[\/]plans[\/]catalogo-postgresql[\/]contract-map.json$''']
 regexes = ['''^t01-[a-z0-9-]+$''']
+
+[[allowlists]]
+description = "Fixed fake password salts (sequential hex) used by account test harnesses"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^cloud-server[\/]tests[\/](helpers[\/]composition-cloud\.cjs|postgres-auth-compat\.test\.cjs)$''']
+regexes = [
+  '''^\s*const passwordSalt = '0123456789abcdef0123456789abcdef';\s*$''',
+  '''^\s*await require\('\.\./\.\./password-kdf'\)\.verifyPassword\('warmup', \{ id: 'warmup', passwordSalt: '0123456789abcdef0123456789abcdef', passwordHash: '00' \}\);\s*$''',
+  '''^\s*passwordSalt: '00112233445566778899aabbccddeeff',\s*$''',
+]
+
+[[allowlists]]
+description = "Fake TOTP seed (base32 of 'Testsecret') and labelled fake tokens in the account projection test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^cloud-server[\/]tests[\/]account-projection\.test\.cjs$''']
+regexes = ['''^\s*pendingMfaSecret: 'KRSXG5CTMVRXEZLU', accessToken: 'secret-access-token-0003', refreshToken: 'secret-refresh-token-0004',\s*$''']

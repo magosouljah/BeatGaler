@@ -1,10 +1,12 @@
 /** Visual QA only. This entry is excluded from the production build.
- * Renders the actual AppShell, BeatCard and Player with isolated UI state.
+ * Renders GalleryChrome, catalog BeatCards and Player with isolated UI state.
  * No accounts, Cloud calls, user data or real audio are used by this fixture.
  */
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
-import AppShell from "../../src/app/AppShell";
+import GalleryChrome from "../../src/features/design/GALLERY/GalleryChrome";
+import { CatalogBeatCard } from "../../src/features/library/catalog/CatalogBeatCards";
+import Player from "../../src/components/Player";
 import LibraryUxBridge from "../../src/features/library/LibraryUxBridge";
 import { useTagFilters } from "../../src/features/tags/useTagFilters";
 import { useTagColors } from "../../src/lib/tagColors";
@@ -39,28 +41,62 @@ function GalleryFixture() {
   const [progress,setProgress]=useState(1/6);const [volume,setVolume]=useState(.7);
   const [notice,setNotice]=useState("");
   const filtered=selectFilteredAndSortedBeats(beats,search,filter.includedTags,filter.excludedTags,sortBy,"any");
-  const selectedBeats=beats.filter(beat=>selectedIds.has(beat.id));
-  const finishSelection=()=>{setSelectMode(false);setSelected(new Set());};
-  const scope={...filter, search,setSearch,sortBy,setSortBy,tagColors,allTags:tags,beats,filteredBeats:filtered,displayedBeats:filtered,
-    audio:{playingId:currentBeat?.id,isPlaying:playing,progress,duration:180,volume},currentBeat,
-    connectionState:"online",cloudSessionVerified:true,settings:{incomplete_warnings_enabled:false},
-    backgroundUploadErrors:{},interruptedUploadNotices:[],deferredLibraryReloadRef:{current:false},
-    selectedIds,selectMode,selectedBeats,revealedBeatIds:new Set(beats.map(beat=>beat.id)),sensors:[],
-    openableCloudProjectIds:new Set(),offlineBusyIds:new Set(),queuedBeats:[],tagFrequency:new Map(),tagSuggestions:tags,
-    handleTagClick:(tag:string,event:{altKey:boolean})=>filter.toggleTagFilter(tag,event.altKey?"exclude":"include"),
-    toggleSelection:(beat:Beat|null)=>{setSelectMode(true);if(beat)setSelected(current=>{const next=new Set(current);next.has(beat.id)?next.delete(beat.id):next.add(beat.id);return next;});},
-    toggleSelectAll:()=>setSelected(current=>current.size===filtered.length?new Set():new Set(filtered.map(beat=>beat.id))),
-    finishSelection,clearSelection:finishSelection,handleWarm:noop,
-    handlePlay:(beat:Beat)=>{setCurrentBeat(beat);setPlaying(beat.id===currentBeat?.id?!playing:true);},
-    togglePause:()=>setPlaying(value=>!value),seek:(ratio:number)=>setProgress(ratio),setVolume,
-    handleNext:()=>setCurrentBeat(beats[(beats.indexOf(currentBeat!)+1)%beats.length]),handlePrev:()=>setCurrentBeat(beats[(beats.indexOf(currentBeat!)+23)%beats.length]),
-    cycleRepeat:noop,toggleShuffle:noop,toggleQueue:noop,repeatMode:"off",shuffleEnabled:false,
-    rejectOfflineMutation:()=>false,reloadLibrary:()=>setNotice("Reload handler invoked (fixture only)"),
-    setShowAdd:()=>setNotice("Add beat handler invoked (fixture only)"),setShowSettings:()=>setNotice("Settings handler invoked (fixture only)"),
-    handleDisconnectTelegramAccount:()=>setNotice("Logout handler invoked (fixture only)"),openTagRename:()=>setNotice("Rename handler invoked (fixture only)"),
-    setDrawer:()=>setNotice("Detail handler invoked (fixture only)"),handleEditBulk:noop,handleRemoveBulk:noop,
+  const finishSelection = () => { setSelectMode(false); setSelected(new Set()); };
+  const showNotice = (message: string) => setNotice(message);
+  const play = (beat: Beat) => {
+    setPlaying(beat.id === currentBeat?.id ? !playing : true);
+    setCurrentBeat(beat);
   };
-  return <><LibraryUxBridge/><AppShell scope={scope}/><div role="status" style={{position:"fixed",bottom:0,left:0,zIndex:20000,fontSize:10,padding:"3px 8px",color:"#888",background:"#0c0c0c"}}>Visual QA � isolated state � no Cloud/audio {notice}</div></>;
+  const select = (beat: Beat | null) => {
+    setSelectMode(true);
+    if (!beat) return;
+    setSelected(current => {
+      const next = new Set(current);
+      if (next.has(beat.id)) next.delete(beat.id);
+      else next.add(beat.id);
+      return next;
+    });
+  };
+  const advance = (offset: number) => {
+    const index = currentBeat ? beats.indexOf(currentBeat) : 0;
+    setCurrentBeat(beats[(index + offset + beats.length) % beats.length]);
+  };
+  const detail = () => showNotice("Detail handler invoked (fixture only)");
+  const add = () => showNotice("Add beat handler invoked (fixture only)");
+  const frequencies = new Map<string, number>();
+  return (
+    <div className="bg-design lab-gallery-page bg-product-gallery">
+      <LibraryUxBridge />
+      <GalleryChrome scope={{
+        ...filter, tagColors, allTags: tags, search, setSearch, sortBy, setSortBy,
+        displayedBeats: filtered, selectMode, finishSelection, toggleSelection: select,
+        handleTagClick: (tag, event) => filter.toggleTagFilter(tag, event.altKey ? "exclude" : "include"),
+        openTagRename: () => showNotice("Rename handler invoked (fixture only)"),
+        rejectOfflineMutation: () => false, setShowAdd: add,
+        reloadLibrary: () => showNotice("Reload handler invoked (fixture only)"),
+        setShowSettings: () => showNotice("Settings handler invoked (fixture only)"),
+        handleDisconnectTelegramAccount: () => showNotice("Logout handler invoked (fixture only)"),
+      }} />
+      <div className="lab-gallery-main" data-library-scroll>
+        <div className="lab-gallery-grid">
+          {filtered.map(beat => (
+            <CatalogBeatCard key={beat.id} beat={beat} tagFrequency={frequencies}
+              showIncompleteWarnings={false} playing={playing && beat.id === currentBeat?.id}
+              selected={selectedIds.has(beat.id)} selectedCount={selectedIds.size} selectMode={selectMode}
+              networkOnline onPlay={play} onWarm={noop} onDetail={detail} onEdit={detail}
+              onDelete={noop} onAddToQueue={noop} onCloudFiles={noop} onToggleSelect={select}
+              onBulkEdit={noop} onBulkDelete={noop} />
+          ))}
+        </div>
+      </div>
+      {currentBeat && <Player beat={currentBeat} playing={playing} progress={progress} duration={180} volume={volume}
+        queue={[]} currentIndex={-1} showQueue={false} canShowQueue={false} shuffleEnabled={false} repeatMode="off"
+        onToggle={() => setPlaying(value => !value)} onSeek={setProgress}
+        onPrev={() => advance(-1)} onNext={() => advance(1)} onVolumeChange={setVolume}
+        onToggleShuffle={noop} onCycleRepeat={noop} onToggleQueue={noop} onPlayQueueIndex={noop}
+        canAddBeat onAddBeat={add} onDetail={detail} onEdit={detail} onDelete={noop} onAddToQueue={noop} />}
+      <div role="status" style={{ position: "fixed", bottom: 0, left: 0, zIndex: 20000 }}>{notice}</div>
+    </div>
+  );
 }
-createRoot(document.getElementById("root")!).render(<GalleryFixture/>);
-
+createRoot(document.getElementById("root")!).render(<GalleryFixture />);

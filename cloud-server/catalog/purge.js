@@ -23,9 +23,9 @@
 
 const crypto = require('crypto');
 const { requireUserId } = require('./contract');
-const { canonicalJson, CatalogAuthorityError } = require('./authority');
+const { canonicalJson } = require('./authority');
 const { CatalogQueryError } = require('./cursor');
-const { STATEMENT_TIMEOUT_MS } = require('./queries');
+const { createLibraryTx, PurgeStepError } = require('./library-tx');
 const facets = require('./facets');
 
 const ENUMERATE_BATCH = 50;
@@ -43,15 +43,6 @@ const PARKED_REASON = 'PROVIDER_UNCERTAIN';
 const inputInvalid = (reason, extra = {}) => new CatalogQueryError('INPUT_INVALID', 400, `input is invalid (${reason})`, { ...extra, reason });
 const notFound = (what) => new CatalogQueryError('NOT_FOUND', 404, `${what} is not accessible`, {});
 const sha256Hex = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-const sqlError = (error) => {
-  if (error instanceof CatalogAuthorityError || error instanceof CatalogQueryError || error instanceof PurgeStepError) return error;
-  if (error?.code === '57014') return new CatalogQueryError('CATALOG_QUERY_TIMEOUT', 503, 'catalog statement timed out', { sqlstate: '57014' });
-  if (['BGL01', 'BGN04', 'BGA05', 'BGC02'].includes(error?.code)) return new CatalogQueryError('CATALOG_NATIVE_RULE', 409, 'database native rule rejected the mutation', { sqlstate: error.code, detail: error.detail || null });
-  return new CatalogQueryError('CATALOG_UNAVAILABLE', 503, 'catalog is unavailable (SQL_ERROR)', { reason: 'SQL_ERROR', sqlstate: error?.code || null, sql_message: error?.code ? String(error.message).slice(0, 200) : null });
-};
-class PurgeStepError extends Error {
-  constructor(code, message, { transient = true, retryAfterMs = 0, reason = null } = {}) { super(message); this.name = 'PurgeStepError'; this.code = code; this.transient = transient; this.retryAfterMs = retryAfterMs; this.reason = reason; }
-}
 
 // Evaluaciones puras (también las usa la prueba unitaria).
 // Beat: lo que impide sacarlo del catálogo (sigue en la papelera, restaurable).
@@ -85,33 +76,8 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   const hasGateway = () => Boolean(gateway && typeof gateway.deleteMessage === 'function' && typeof gateway.probeAbsence === 'function');
   const hasJournal = () => Boolean(journal && typeof journal.append === 'function' && typeof journal.verify === 'function');
 
-  async function mutationTx(userId, { era, epoch }, fn, { allowFrozen = false } = {}) {
-    const uid = requireUserId(userId);
-    await authority.availability();
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      try {
-        await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`);
-        const q = await client.query('SELECT 1 FROM control_plane_flush_quarantine WHERE user_id = $1 AND resolved_at IS NULL LIMIT 1', [uid]);
-        if (q.rows.length) throw new CatalogAuthorityError('VAULT_QUARANTINED', 409, 'vault is quarantined by the control-plane flush', {});
-        const ctx = await authority.requireLibraryForMutation(client, { userId: uid, era, epoch });
-        if (!allowFrozen && ctx.migration_state !== 'IDLE') throw new CatalogQueryError('LIBRARY_FROZEN', 409, 'library is not accepting mutations', { migration_state: ctx.migration_state });
-        const out = await fn(client, ctx, uid);
-        await client.query('COMMIT');
-        return out;
-      } catch (error) { if (error && error.commit === true) await client.query('COMMIT').catch(() => {}); else await client.query('ROLLBACK').catch(() => {}); throw error; }
-    } catch (error) { throw sqlError(error); } finally { client.release(); }
-  }
-  async function readTx(userId, fn) {
-    const uid = requireUserId(userId);
-    await authority.availability();
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      try { await client.query(`SET LOCAL statement_timeout = ${STATEMENT_TIMEOUT_MS}`); return await fn(client, uid); } finally { await client.query('COMMIT').catch(() => {}); }
-    } catch (error) { throw sqlError(error); } finally { client.release(); }
-  }
+  const libraryTx = createLibraryTx({ pool, authority, variant: 'purge' });
+  const { translateError: sqlError } = libraryTx;
   const libFlags = async (client, uid) => (await client.query('SELECT restore_hold, cleanup_enabled FROM catalog_libraries WHERE user_id = $1', [uid])).rows[0];
   // Los pasos del worker no traen cabeceras C5: la era/época vigentes se leen en una consulta corta (igual que worker.libraryHeaders).
   async function libraryHeaders(userId) {
@@ -137,11 +103,11 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
     return { operationId: p.purge_id, purgeId: p.purge_id, kind: 'PURGE', status: p.status, scope: p.scope, baseRevision: p.base_revision, epoch: p.authority_epoch, progress: { total: p.total_items, purged: p.purged_items, blocked: p.blocked_items, pending: Math.max(0, p.total_items - p.purged_items - p.blocked_items), objects: Object.fromEntries(objects.map((o) => [o.status, o.n])) },
       cleanup, items: items.map((i) => ({ beatId: i.beat_id, status: i.status, blockReason: i.block_reason, objectsTotal: i.objects_total, objectsDeleted: i.objects_deleted })), lastError: p.last_error, createdAt: p.created_at, updatedAt: p.updated_at, completedAt: p.completed_at, durable: true, ...extra };
   }
-  const enqueueCleanupJob = (client, uid, purgeId) => client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, 'PURGE', $3, $4) ON CONFLICT (job_id) DO NOTHING`, [`job-pclean-${randomUUID()}`.slice(0, 64), uid, purgeId, canonicalJson({ purgeId })]);
+  const enqueueCleanupJob = (enqueue, purgeId) => enqueue({ jobId: `job-pclean-${randomUUID()}`.slice(0, 64), kind: 'PURGE', operationId: purgeId, payload: { purgeId } });
   const hasActiveJob = async (client, uid, purgeId) => (await client.query("SELECT 1 FROM catalog_jobs WHERE user_id = $1 AND kind = 'PURGE' AND operation_id = $2 AND state IN ('QUEUED', 'LEASED') LIMIT 1", [uid, purgeId])).rows.length > 0;
 
   // ---------- catálogo: un beat sale definitivamente de la biblioteca (TRASH, o PURGING de antes de E81) → PURGED ----------
-  async function purgeFromCatalog(client, uid, gen, beatId, purgeId, fromState, revision, objectsTotal) {
+  async function purgeFromCatalog(client, uid, gen, beatId, purgeId, fromState, revision, objectsTotal, publish) {
     const facetsBefore = await facets.snapshotGroups(client, uid, gen, [beatId]);
     await client.query("UPDATE catalog_beats SET state = 'PURGED', version = version + 1, updated_at = now() WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3", [uid, gen, beatId]);
     await client.query("UPDATE catalog_file_versions SET status = 'DELETED' WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3 AND status <> 'DELETED'", [uid, gen, beatId]);
@@ -151,11 +117,12 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
     await client.query(`INSERT INTO catalog_tombstones(user_id, generation_id, beat_id, source, deleted_at, assets_known) VALUES ($1, $2, $3, 'CATALOG', now(), true) ON CONFLICT (user_id, generation_id, beat_id) DO UPDATE SET deleted_at = coalesce(catalog_tombstones.deleted_at, now())`, [uid, gen, beatId]);
     // concesiones de medios vivas: el beat ya no es accesible (media.js también lo niega por estado)
     await client.query(`UPDATE catalog_media_grants SET status = 'REVOKED' WHERE user_id = $1 AND status = 'ACTIVE' AND object_id IN (SELECT object_id FROM catalog_purge_objects WHERE user_id = $1 AND purge_id = $2 AND beat_id = $3)`, [uid, purgeId, beatId]);
-    const counter = fromState === 'PURGING' ? 'purging_count' : 'trash_count';
-    const rev = (await client.query(`UPDATE catalog_libraries SET revision = revision + 1, ${counter} = ${counter} - 1, updated_at = now() WHERE user_id = $1 RETURNING revision::text AS revision`, [uid])).rows[0].revision;
-    const seq = (await client.query('SELECT coalesce(max(event_seq), 0) + 1 AS seq FROM catalog_events WHERE user_id = $1', [uid])).rows[0].seq;
     // 0029 no define BEAT_PURGED: evento OPERATION_STATUS con payload explícito (kind PURGE, status PURGED)
-    await client.query('INSERT INTO catalog_events(user_id, event_seq, generation_id, revision, kind, beat_id, version, operation_id, payload_json) VALUES ($1,$2,$3,$4::bigint,$5,$6,NULL,$7,$8)', [uid, seq, gen, rev, 'OPERATION_STATUS', beatId, purgeId, canonicalJson({ kind: 'PURGE', status: 'PURGED', beatId, objects: objectsTotal })]);
+    await publish({
+      counters: fromState === 'PURGING' ? { purging: -1 } : { trash: -1 },
+      events: [{ kind: 'OPERATION_STATUS', beatId, version: null, operationId: purgeId,
+        payload: { kind: 'PURGE', status: 'PURGED', beatId, objects: objectsTotal } }],
+    });
     await client.query("UPDATE catalog_purge_items SET status = 'PURGED', block_reason = NULL, purged_at = now(), enumerated_at = coalesce(enumerated_at, now()), objects_total = $4 WHERE user_id = $1 AND purge_id = $2 AND beat_id = $3", [uid, purgeId, beatId, objectsTotal]);
     metrics.purged++;
   }
@@ -167,14 +134,14 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   }
   // Estados anteriores a E81 (beats que quedaron en PURGING, purgas DELETING): el catálogo se cierra igual que ahora (PURGED) y sus objetos
   // pendientes siguen como limpieza durable del mismo manifiesto. Bajo el lock de biblioteca.
-  async function settlePriorPurging(client, uid, gen, revision) {
+  async function settlePriorPurging(client, uid, gen, revision, publish) {
     const rows = (await client.query(`SELECT b.beat_id, (SELECT i.purge_id FROM catalog_purge_items i JOIN catalog_purges p ON p.user_id = i.user_id AND p.purge_id = i.purge_id
           WHERE i.user_id = b.user_id AND i.beat_id = b.beat_id AND p.generation_id = b.generation_id ORDER BY p.created_at DESC LIMIT 1) AS purge_id
         FROM catalog_beats b WHERE b.user_id = $1 AND b.generation_id = $2 AND b.state = 'PURGING' ORDER BY b.beat_id COLLATE "C" FOR UPDATE`, [uid, gen])).rows;
     for (const r of rows) {
       if (!r.purge_id) continue; // sin manifiesto no hay de dónde sacar sus referencias: se deja para el operador (no se inventa)
       const n = (await client.query('SELECT count(*)::int AS n FROM catalog_purge_objects WHERE user_id = $1 AND purge_id = $2 AND beat_id = $3', [uid, r.purge_id, r.beat_id])).rows[0].n;
-      await purgeFromCatalog(client, uid, gen, r.beat_id, r.purge_id, 'PURGING', revision, n);
+      await purgeFromCatalog(client, uid, gen, r.beat_id, r.purge_id, 'PURGING', revision, n, publish);
     }
     const live = (await client.query("SELECT purge_id FROM catalog_purges WHERE user_id = $1 AND status = 'DELETING' FOR UPDATE", [uid])).rows;
     for (const p of live) {
@@ -185,7 +152,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   }
   // Reanudación explícita: lo diferido cuya causa ya no aplica vuelve a PENDING, lo incierto aparcado vuelve a reconciliarse (solo consulta),
   // y cada purga con trabajo accionable y sin job vivo recibe uno. REJECTED y el tope de intentos no se tocan (operador).
-  async function resumeCleanupTx(client, uid) {
+  async function resumeCleanupTx(client, uid, enqueue) {
     const flags = await libFlags(client, uid);
     const ready = [];
     if (!flags.restore_hold) ready.push('RESTORE_HOLD');
@@ -197,7 +164,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
     const unparked = hasGateway() ? (await client.query('UPDATE catalog_purge_objects SET block_reason = NULL WHERE user_id = $1 AND status = $2 AND block_reason = $3', [uid, 'UNCERTAIN', PARKED_REASON])).rowCount : 0;
     const purges = (await client.query(`SELECT DISTINCT purge_id FROM catalog_purge_objects WHERE user_id = $1 AND (status IN ('PENDING', 'JOURNALED', 'DELETING') OR (status = 'UNCERTAIN' AND block_reason IS NULL))`, [uid])).rows;
     let jobs = 0;
-    for (const p of purges) if (!(await hasActiveJob(client, uid, p.purge_id))) { await enqueueCleanupJob(client, uid, p.purge_id); jobs++; }
+    for (const p of purges) if (!(await hasActiveJob(client, uid, p.purge_id))) { await enqueueCleanupJob(enqueue, p.purge_id); jobs++; }
     metrics.resumed += requeued + unparked;
     return { requeued, unparked, jobs };
   }
@@ -210,15 +177,15 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
     const ids = kind === 'ITEMS' ? [...new Set((beatIds || []).map(String))] : [];
     if (kind === 'ITEMS' && (ids.length === 0 || ids.length > 240)) throw inputInvalid('PURGE_ITEMS', { max: 240 });
     const hash = sha256Hex(canonicalJson({ kind, ids }));
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue, publish }) => {
       const replay = (await client.query('SELECT purge_id, request_hash FROM catalog_purges WHERE user_id = $1 AND idempotency_key = $2', [uid, idempotencyKey])).rows[0];
       if (replay) { if (replay.request_hash !== hash) throw new CatalogQueryError('IDEMPOTENCY_MISMATCH', 409, 'idempotency key was used with a different request', { operation_id: replay.purge_id }); return purgeDto(client, uid, replay.purge_id, { replay: true, created: false }); }
       const gen = ctx.generation_id;
-      await settlePriorPurging(client, uid, gen, ctx.revision);
+      await settlePriorPurging(client, uid, gen, ctx.revision, publish);
       // Solo la fase de catálogo (ENUMERATING, breve y sin Telegram) es exclusiva; la limpieza física de purgas anteriores no impide otra.
       const live = (await client.query("SELECT purge_id FROM catalog_purges WHERE user_id = $1 AND status = 'ENUMERATING' FOR UPDATE", [uid])).rows[0];
       if (live) {
-        if (!(await hasActiveJob(client, uid, live.purge_id))) { await enqueueCleanupJob(client, uid, live.purge_id); const e = new CatalogQueryError('PURGE_IN_PROGRESS', 409, 'another purge is already in progress for this library', { operation_id: live.purge_id, resumed: true }); e.commit = true; throw e; }
+        if (!(await hasActiveJob(client, uid, live.purge_id))) { await enqueueCleanupJob(enqueue, live.purge_id); const e = new CatalogQueryError('PURGE_IN_PROGRESS', 409, 'another purge is already in progress for this library', { operation_id: live.purge_id, resumed: true }); e.commit = true; throw e; }
         throw new CatalogQueryError('PURGE_IN_PROGRESS', 409, 'another purge is already in progress for this library', { operation_id: live.purge_id });
       }
       // límite de papelera capturado en la revisión actual: lo enviado a la papelera después queda fuera (TAREAS §T15.1)
@@ -234,9 +201,9 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
         VALUES ($1, $2, $3, $4::bigint, $5::bigint, $6, $7, $8, $9, 'ENUMERATING', -1, $10)`, [uid, purgeId, gen, ctx.authority_epoch, ctx.revision, kind, kind === 'ALL_TRASH' && limit >= 0 ? limit : null, idempotencyKey, hash, kind === 'ITEMS' ? ids.length : 0]); // papelera vacía → limit NULL (ningún item entra)
       if (kind === 'ITEMS') for (const id of ids) await client.query("INSERT INTO catalog_purge_items(user_id, purge_id, beat_id, status) VALUES ($1, $2, $3, 'PENDING')", [uid, purgeId, id]);
       // el worker (C8) recorre la papelera en lotes y luego limpia objetos; el job nace en la misma transacción que la intención
-      await client.query(`INSERT INTO catalog_jobs(job_id, user_id, kind, operation_id, payload_json) VALUES ($1, $2, 'PURGE', $3, $4) ON CONFLICT (job_id) DO NOTHING`, [`job-purge-${purgeId}`.slice(0, 64), uid, purgeId, canonicalJson({ purgeId })]);
+      await enqueue({ jobId: `job-purge-${purgeId}`.slice(0, 64), kind: 'PURGE', operationId: purgeId, payload: { purgeId } });
       // una acción explícita del usuario reanuda la limpieza diferida de purgas anteriores (si su causa ya no aplica)
-      await resumeCleanupTx(client, uid);
+      await resumeCleanupTx(client, uid, enqueue);
       metrics.requested++;
       return purgeDto(client, uid, purgeId, { replay: false, created: true, status: 'ENUMERATING' });
     });
@@ -245,7 +212,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   // ---------- fase de catálogo (worker): lotes ≤50 → manifiesto de limpieza + PURGED en la misma transacción ----------
   async function enumerateStep({ userId, purgeId, batch = ENUMERATE_BATCH } = {}) {
     const h = await libraryHeaders(userId);
-    return mutationTx(userId, h, async (client, ctx, uid) => {
+    return libraryTx.continuePurge(userId, h, async ({ client, ctx, uid, publish }) => {
       const p = (await client.query(`${PURGE_SQL} FOR UPDATE`, [uid, purgeId])).rows[0]; if (!p) throw notFound('purge');
       if (p.status !== 'ENUMERATING') return { purgeId, status: p.status, enumerated: 0, done: true };
       if (p.generation_id !== ctx.generation_id || p.authority_epoch !== ctx.authority_epoch) { await client.query("UPDATE catalog_purges SET status = 'BLOCKED', last_error = 'EPOCH_CHANGED', completed_at = now(), updated_at = now() WHERE user_id = $1 AND purge_id = $2", [uid, purgeId]); return { purgeId, status: 'BLOCKED', enumerated: 0, done: true }; }
@@ -286,7 +253,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
         }
         // manifiesto ANTES de sacar el beat del catálogo (misma transacción): las referencias de limpieza nunca se pierden
         for (const o of objects.values()) await client.query(`INSERT INTO catalog_purge_objects(user_id, purge_id, object_id, beat_id, file_id, part_index, chat_id, message_id, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint, 'PENDING') ON CONFLICT DO NOTHING`, [uid, purgeId, o.objectId, r.beat_id, o.fileId, o.partIndex, o.chatId, o.messageId]);
-        await purgeFromCatalog(client, uid, gen, r.beat_id, purgeId, 'TRASH', ctx.revision, objects.size);
+        await purgeFromCatalog(client, uid, gen, r.beat_id, purgeId, 'TRASH', ctx.revision, objects.size, publish);
         enumerated++; metrics.itemsEnumerated++;
       }
       const cursor = p.scope === 'ALL_TRASH' && rows.length ? Number(rows[rows.length - 1].export_position) : p.enumeration_cursor;
@@ -294,7 +261,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
       await client.query('UPDATE catalog_purges SET enumeration_cursor = $3, updated_at = now() WHERE user_id = $1 AND purge_id = $2', [uid, purgeId, cursor]);
       const status = done ? await finishPurgeRow(client, uid, purgeId) : 'ENUMERATING';
       return { purgeId, status, enumerated, done };
-    }, { allowFrozen: true });
+    });
   }
 
   // ---------- fase de limpieza física (worker): un objeto por paso ----------
@@ -325,7 +292,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   const countDeleted = (client, uid, purgeId, beatId) => client.query("UPDATE catalog_purge_items SET objects_deleted = (SELECT count(*) FROM catalog_purge_objects WHERE user_id = $1 AND purge_id = $2 AND beat_id = $3 AND status = 'DELETED') WHERE user_id = $1 AND purge_id = $2 AND beat_id = $3", [uid, purgeId, beatId]);
   // DELETED condicionado a la generación de borrado (un objeto re-adoptado o restaurado no se marca); recuento del item.
   async function confirmDeleted(userId, purgeId, po, evidence) {
-    return mutationTx(userId, await libraryHeaders(userId), async (client, _ctx, uid) => {
+    return libraryTx.continuePurge(userId, await libraryHeaders(userId), async ({ client, uid }) => {
       const r = await client.query("UPDATE catalog_media_objects SET status = 'DELETED' WHERE user_id = $1 AND object_id = $2 AND status = 'DELETING' AND deletion_generation = $3 RETURNING object_id", [uid, po.object_id, po.generation]);
       if (!r.rows.length) { await client.query("UPDATE catalog_purge_objects SET status = 'UNCERTAIN', block_reason = $4, last_error = 'DELETION_GENERATION_MISMATCH' WHERE user_id = $1 AND purge_id = $2 AND object_id = $3", [uid, purgeId, po.object_id, PARKED_REASON]); metrics.objectsUncertain++; return { purgeId, objectId: po.object_id, deleted: false, outcome: 'UNCERTAIN', reason: 'GENERATION_MISMATCH' }; }
       await client.query("UPDATE catalog_purge_objects SET status = 'DELETED', block_reason = NULL, deleted_at = now(), last_error = NULL WHERE user_id = $1 AND purge_id = $2 AND object_id = $3", [uid, purgeId, po.object_id]);
@@ -333,12 +300,12 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
       await countDeleted(client, uid, purgeId, po.beat_id);
       metrics.objectsDeleted++;
       return { purgeId, objectId: po.object_id, deleted: true, outcome: 'DELETED', evidence };
-    }, { allowFrozen: true });
+    });
   }
   async function cleanupStep({ userId, purgeId } = {}) {
     // (1) tx corta: siguiente objeto; revalidar bajo lock de biblioteca (ya tomado por requireLibraryForMutation) y luego objeto
     const h = await libraryHeaders(userId);
-    const picked = await mutationTx(userId, h, async (client, ctx, uid) => {
+    const picked = await libraryTx.continuePurge(userId, h, async ({ client, ctx, uid }) => {
       const p = (await client.query(PURGE_SQL, [uid, purgeId])).rows[0]; if (!p) throw notFound('purge');
       const po = await nextObject(client, uid, purgeId);
       if (!po) return { none: true, status: p.status };
@@ -365,7 +332,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
       if (obj.status !== 'DELETING') await client.query("UPDATE catalog_media_objects SET status = 'DELETING', deletion_generation = $3 WHERE user_id = $1 AND object_id = $2", [uid, po.object_id, p.generation_id]);
       await client.query('UPDATE catalog_purge_objects SET attempts = attempts + 1 WHERE user_id = $1 AND purge_id = $2 AND object_id = $3', [uid, purgeId, po.object_id]);
       return { none: false, po: { ...po, attempt: po.attempts + 1, generation: obj.status === 'DELETING' && obj.deletion_generation ? obj.deletion_generation : p.generation_id }, uid };
-    }, { allowFrozen: true });
+    });
     if (!picked.po) return { purgeId, ...picked };
     const { po, uid } = picked;
     if (picked.reconcile) {
@@ -434,13 +401,13 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   }
   async function getPurge({ userId, purgeId } = {}) {
     if (typeof purgeId !== 'string' || !ID_RE.test(purgeId)) throw inputInvalid('PURGE_ID');
-    return readTx(userId, (client, uid) => purgeDto(client, uid, purgeId));
+    return libraryTx.read(userId, ({ client, uid }) => purgeDto(client, uid, purgeId));
   }
   // cancel: solo detiene la fase de catálogo (lo no enumerado sigue en la papelera). Lo ya eliminado de la biblioteca es definitivo y su
   // limpieza física continúa.
   async function cancelPurge({ userId, era, epoch, purgeId } = {}) {
     if (typeof purgeId !== 'string' || !ID_RE.test(purgeId)) throw inputInvalid('PURGE_ID');
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
       const p = (await client.query(`${PURGE_SQL} FOR UPDATE`, [uid, purgeId])).rows[0]; if (!p) throw notFound('purge');
       if (p.status !== 'ENUMERATING') return purgeDto(client, uid, purgeId, { changed: false });
       const open = (await client.query("UPDATE catalog_purge_items SET status = 'BLOCKED', block_reason = 'BEAT_STATE' WHERE user_id = $1 AND purge_id = $2 AND status = 'PENDING'", [uid, purgeId])).rowCount;
@@ -450,14 +417,14 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   }
   // Reanudación de la limpieza por evento explícito (operador / CLI): mismas reglas que al pedir una purga.
   async function resumeCleanup({ userId, era, epoch } = {}) {
-    return mutationTx(userId, { era, epoch }, async (client, ctx, uid) => ({ settled: await settlePriorPurging(client, uid, ctx.generation_id, ctx.revision), ...(await resumeCleanupTx(client, uid)) }));
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid, enqueue, publish }) => ({ settled: await settlePriorPurging(client, uid, ctx.generation_id, ctx.revision, publish), ...(await resumeCleanupTx(client, uid, enqueue)) }));
   }
   // ---------- restore_hold: solo con el journal externo reconciliado y cleanup aprobado; al liberarse se reanuda lo diferido ----------
   async function releaseRestoreHold({ userId, era, epoch } = {}) {
     if (!journal || typeof journal.list !== 'function') throw new CatalogQueryError('JOURNAL_UNAVAILABLE', 503, 'deletion journal is required to reconcile restore_hold', {});
     const uid = requireUserId(userId);
     const entries = await journal.list(uid);
-    return mutationTx(userId, { era, epoch }, async (client, _ctx, u) => {
+    return libraryTx.mutate(userId, { era, epoch }, async ({ client, uid: u, enqueue }) => {
       const flags = await libFlags(client, u);
       if (!flags.cleanup_enabled) throw new CatalogQueryError('CLEANUP_DISABLED', 409, 'cleanup is not enabled for this library (owner approval, T24)', {});
       const unresolved = [];
@@ -467,7 +434,7 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
       }
       if (unresolved.length) throw new CatalogQueryError('RESTORE_HOLD_PENDING', 409, 'deletion journal has entries not reflected in SQL; reconcile before releasing restore_hold', { unresolved: unresolved.slice(0, 20), count: unresolved.length });
       await client.query('UPDATE catalog_libraries SET restore_hold = false, updated_at = now() WHERE user_id = $1', [u]);
-      const resumed = await resumeCleanupTx(client, u);
+      const resumed = await resumeCleanupTx(client, u, enqueue);
       return { userId: u, restoreHold: false, journalEntries: entries.length, cleanupResumed: resumed.requeued };
     });
   }
@@ -475,8 +442,6 @@ function createCatalogPurge({ pool = null, authority = null, gateway = null, jou
   return Object.freeze({ requestPurge, enumerateStep, cleanupStep, step, getPurge, cancelPurge, resumeCleanup, releaseRestoreHold, metrics, PurgeStepError, limits: Object.freeze({ ENUMERATE_BATCH, OBJECT_MAX_ATTEMPTS }) });
 }
 
-let configured = null;
-function configureCatalogPurge(options = null) { configured = options && options.pool && options.authority ? createCatalogPurge(options) : null; return configured; }
-function currentCatalogPurge() { return configured; }
+function buildCatalogPurge(options = null) { return options && options.pool && options.authority ? createCatalogPurge(options) : null; }
 
-module.exports = { ENUMERATE_BATCH, OBJECT_MAX_ATTEMPTS, BLOCK_REASONS, KEPT_REASONS, DEFERRED_REASONS, PurgeStepError, evaluateBeatBlock, evaluateObjectBlock, classifyProviderError, createCatalogPurge, configureCatalogPurge, currentCatalogPurge };
+module.exports = { ENUMERATE_BATCH, OBJECT_MAX_ATTEMPTS, BLOCK_REASONS, KEPT_REASONS, DEFERRED_REASONS, PurgeStepError, evaluateBeatBlock, evaluateObjectBlock, classifyProviderError, createCatalogPurge, buildCatalogPurge };

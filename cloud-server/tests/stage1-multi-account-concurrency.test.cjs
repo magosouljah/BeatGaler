@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -64,7 +65,7 @@ function botForAccount(index) {
 function prepareAccount(direct, prepareAssignedLease, index, installationSuffix = '') {
   const botId = botForAccount(index);
   return prepareAssignedLease({
-    directTransport: direct,
+    poolState: direct.poolState,
     status: direct.poolStatus(),
     transportBotId: botId,
     installationId: `stage1-install-${index}${installationSuffix}`,
@@ -72,19 +73,11 @@ function prepareAccount(direct, prepareAssignedLease, index, installationSuffix 
   }).lease;
 }
 
-function opArgs(lease, kind) {
-  return {
-    installationId: lease.installation_id,
-    sessionId: lease.session_id,
-    generation: lease.generation,
-    credentialVersion: lease.credential_version,
-    kind,
-  };
-}
-
 (async () => {
-  const direct = require('../direct-transport-control.js');
-  const { prepareAssignedLease } = require('../direct-persistent-session-runtime');
+  const direct = createDirectFixture();
+  const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
+  const { seedOperation } = require('./helpers/seed-operation.cjs');
+  const runtimePool = bots.map(bot => ({ id: bot.id }));
 
   assert.equal(direct.enabled(), true);
   assert.deepEqual(direct.poolStatus().bots.map(bot => bot.id), ['Bot01', 'Bot02', 'Bot03']);
@@ -117,53 +110,32 @@ function opArgs(lease, kind) {
   const vaultB = leases[3];
   assert.equal(vaultA.bot_id, 'Bot01');
   assert.equal(vaultB.bot_id, 'Bot01');
-  const opA = await direct.beginOperation(opArgs(vaultA, 'replace_index'));
-  const opB = await direct.beginOperation(opArgs(vaultB, 'get_index'));
-  assert.equal(opA.ok, true, 'vault A operation should start');
-  assert.equal(opB.ok, true, 'vault B must not be blocked by vault A on the same bot');
+  // X1d: operation admission (beginOperation/index_busy/endOperation) was retired
+  // with the unregistered /transport/operation/* routes. Operations are seeded as
+  // persisted state; what stays live is the accounting by bot in poolStatus().
+  const opA = seedOperation({ poolState: direct.poolState, pool: runtimePool, lease: vaultA, kind: 'replace_index' });
+  const opB = seedOperation({ poolState: direct.poolState, pool: runtimePool, lease: vaultB, kind: 'get_index' });
   status = direct.poolStatus();
   assert.equal(status.operations, 2);
   assert.equal(status.bots.find(bot => bot.id === 'Bot01').active_operations, 2);
 
-  // A second device on the SAME vault must be serialized against the active
-  // INDEX operation, proving the lock boundary is vault-scoped rather than global.
+  // A second device on the SAME vault is a separate session of the same bot; expiring
+  // it must not touch the other sessions or their operations.
   const secondDevice = prepareAssignedLease({
-    directTransport: direct,
+    poolState: direct.poolState,
     status: direct.poolStatus(),
     transportBotId: vaultA.bot_id,
     installationId: 'stage1-install-0-device-2',
     chatId: vaultA.chat_id,
   }).lease;
-  const blockedSameVault = await direct.beginOperation(opArgs(secondDevice, 'get_index'));
-  assert.equal(blockedSameVault.ok, false);
-  assert.equal(blockedSameVault.wait, true);
-  assert.equal(blockedSameVault.reason, 'index_busy');
-
-  await direct.endOperation({
-    installationId: vaultA.installation_id,
-    sessionId: vaultA.session_id,
-    generation: vaultA.generation,
-    operationId: opA.operation_id,
+  direct.poolState.mutateState(runtimePool, state => {
+    state.leases[secondDevice.session_id].last_heartbeat_at = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   });
-  const admittedSameVault = await direct.beginOperation(opArgs(secondDevice, 'get_index'));
-  assert.equal(admittedSameVault.ok, true, 'same vault must proceed once its previous INDEX operation ends');
-
-  await direct.endOperation({
-    installationId: vaultB.installation_id,
-    sessionId: vaultB.session_id,
-    generation: vaultB.generation,
-    operationId: opB.operation_id,
-  });
-  await direct.endOperation({
-    installationId: secondDevice.installation_id,
-    sessionId: secondDevice.session_id,
-    generation: secondDevice.generation,
-    operationId: admittedSameVault.operation_id,
-  });
-  await direct.stopSession({
-    installationId: secondDevice.installation_id,
-    sessionId: secondDevice.session_id,
-    generation: secondDevice.generation,
+  await direct.sweep();
+  assert.equal(direct.poolStatus().operations, 2, 'expiring one session leaves the other operations');
+  direct.poolState.mutateState(runtimePool, state => {
+    delete state.operations[opA];
+    delete state.operations[opB];
   });
 
   status = direct.poolStatus();
@@ -185,10 +157,10 @@ function opArgs(lease, kind) {
   // Simulate one browser disappearing. Only that expired session is reaped;
   // the other 79 accounts stay active and persistent membership is untouched.
   const expired = leases[1];
-  direct.__test.mutateState(bots.map(bot => ({ id: bot.id })), state => {
+  direct.poolState.mutateState(bots.map(bot => ({ id: bot.id })), state => {
     state.leases[expired.session_id].last_heartbeat_at = new Date(Date.now() - 120000).toISOString();
   });
-  await direct.cleanupExpiredSessions();
+  await direct.sweep();
 
   status = direct.poolStatus();
   assert.equal(status.sessions, 79, 'heartbeat cleanup must remove exactly the expired account');
@@ -196,7 +168,7 @@ function opArgs(lease, kind) {
   assert.equal(status.operations, 0);
   assert.equal(telegramClientConstructions, 0, 'session concurrency/cleanup must not open MASTER');
 
-  console.log('PASS Stage 1 multi-account concurrency: 3/10/80 sessions, bot sharing, vault-scoped operations, cleanup isolation');
+  console.log('PASS Stage 1 multi-account concurrency: 3/10/80 sessions, bot sharing, operation accounting, cleanup isolation');
 })().catch(error => {
   console.error(error?.stack || error);
   process.exitCode = 1;

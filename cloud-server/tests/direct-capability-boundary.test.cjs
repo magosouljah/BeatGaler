@@ -2,18 +2,12 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const crypto = require("node:crypto");
 const {
-  normalizeOperationKind,
-  normalizeScope,
+  createDirectCapabilityStore,
   createMemoryStore,
-  installDirectCapabilityBoundary,
-  verifyAuthorizedCapability,
+  createPostgresStore,
 } = require("../direct-capability-boundary");
-const directTransport = require("../direct-transport-capability-view");
-const { activeOperationIdsForSessionState, validateCapabilitySessionState } = require("../direct-transport-capability-view");
-const { installProductiveTempAuthBoundary } = require("../productive-temp-auth-boundary");
-const { installHttpContainment } = require("../http-containment");
+const { installProductiveTempAuthBoundary, wrapProductiveTempAuthPost } = require("../productive-temp-auth-boundary");
 
 function record(overrides = {}) {
   return {
@@ -50,17 +44,6 @@ function request(overrides = {}) {
   };
 }
 
-function createFakeExpress() {
-  const routes = new Map();
-  const application = {
-    post(routePath, ...handlers) {
-      routes.set(routePath, handlers);
-      return application;
-    },
-  };
-  return { application, routes };
-}
-
 async function runRoute(handlers, req) {
   let resolveSent;
   const sent = new Promise(resolve => { resolveSent = resolve; });
@@ -85,58 +68,27 @@ async function runRoute(handlers, req) {
   return sent;
 }
 
-function authHash(token) {
-  return crypto.createHash("sha256").update(token).digest("hex");
+// The productive temp-auth wrapper registers its boundary in front of the route handlers.
+function routeWithTempAuth(routePath, handler) {
+  const ctx = { entries: {} };
+  installProductiveTempAuthBoundary(ctx);
+  return wrapProductiveTempAuthPost.call({ ctx, next: (_route, ...handlers) => handlers }, routePath, [handler]);
 }
 
-function capabilityRouteRequest(body, overrides = {}) {
-  return {
-    headers: { authorization: "Bearer session-secret" },
-    beatgalerAuthorizedUserId: "user-a",
-    beatgalerAuthorizedTenantId: "tenant-a",
-    beatgalerAuthorizedInstallationId: "install-a",
-    body,
-    ...overrides,
+// A scripted PostgreSQL client: each query is recorded and answered by the first matching rule.
+function scriptedPool(rules) {
+  const queries = [];
+  let released = 0;
+  const client = {
+    async query(sql, values = []) {
+      queries.push(sql.replace(/\s+/g, " ").trim());
+      const rule = rules.find(([pattern]) => pattern.test(sql));
+      return rule ? rule[1](values) : { rows: [], rowCount: 0 };
+    },
+    release() { released += 1; },
   };
+  return { pool: { connect: async () => client, query: client.query }, queries, released: () => released };
 }
-
-test("operation kinds are deny-by-default", () => {
-  assert.equal(normalizeOperationKind("download"), "download");
-  assert.throws(() => normalizeOperationKind("data"), /DIRECT_CAPABILITY_DENIED/);
-  assert.throws(() => normalizeOperationKind("admin_anything"), /DIRECT_CAPABILITY_DENIED/);
-});
-
-test("STEP 4 transport writes require the same installation owner boundary as INDEX commit", () => {
-  const routes = new Map();
-  const express = { application: {
-    post(route, ...handlers) { routes.set(route, handlers); return this; },
-    get() { return this; },
-  } };
-  installHttpContainment(express);
-  for (const route of ["/transport/index/commit", "/transport/index/publish", "/transport/index/bootstrap-state",
-    "/transport/quota/reserve", "/transport/quota/renew", "/transport/quota/cancel",
-    "/transport/project/authorize", "/transport/project/upload"]) {
-    express.application.post(route, () => {});
-  }
-  const ownerBoundary = routes.get("/transport/index/commit")[0];
-  for (const route of ["/transport/index/publish", "/transport/index/bootstrap-state", "/transport/quota/reserve", "/transport/quota/renew",
-    "/transport/quota/cancel", "/transport/project/authorize", "/transport/project/upload"]) {
-    assert.equal(routes.get(route)[0], ownerBoundary, `${route} must bind the installation before capability checks`);
-  }
-});
-
-test("scope requires an explicit allowlisted object and rejects wildcard ids", () => {
-  assert.deepEqual(normalizeScope("download", { objectType: "message", objectIds: [102, 101, 101] }), {
-    object_type: "message", object_ids: ["101", "102"],
-  });
-  assert.throws(() => normalizeScope("download", null), /SCOPE_REQUIRED/);
-  assert.throws(() => normalizeScope("download", { objectType: "beat", objectIds: ["beat-a"] }), /SCOPE_DENIED/);
-  assert.throws(() => normalizeScope("download", { objectType: "message", objectIds: ["*"] }), /SCOPE_INVALID/);
-  assert.throws(() => normalizeScope("get_index", { objectType: "index", objectIds: ["old"] }), /canonical pinned index/);
-  assert.deepEqual(normalizeScope("get_index", { objectType: "index", objectIds: ["pinned"] }), {
-    object_type: "index", object_ids: ["pinned"],
-  });
-});
 
 test("authorize is one-shot and finish consumes only an authorized capability", async () => {
   const store = createMemoryStore({ now: () => 2_000, maxActivePerTenant: 4 });
@@ -249,122 +201,6 @@ test("renewal rejects mismatched, revoked, consumed and expired capabilities", a
   assert.equal(expired.reason, "expired");
 });
 
-test("boundary renews public capabilities without exposing internal operation ids", async () => {
-  const previousValidate = directTransport.validateCapabilitySession;
-  directTransport.validateCapabilitySession = () => ({ ok: true });
-  try {
-    let now = 2_000;
-    const store = createMemoryStore({ now: () => now, maxActivePerTenant: 4 });
-    const fakeExpress = createFakeExpress();
-    installDirectCapabilityBoundary(fakeExpress, {
-      store,
-      now: () => now,
-      env: { BEATGALER_DIRECT_CAPABILITY_TTL_MS: "30000" },
-    });
-    const renewedOperationIds = [];
-    const endedOperationIds = [];
-    fakeExpress.application.post("/transport/operation/begin", (_req, res) => res.json({
-      ok: true,
-      operation_id: "op_internal_renew",
-      internal_operation_id: "op_internal_renew",
-    }));
-    fakeExpress.application.post("/transport/operation/renew", (req, res) => {
-      renewedOperationIds.push(req.body.operationId);
-      return res.json({ ok: true, operation_id: req.body.operationId, liveness_timeout_ms: 15_000 });
-    });
-    fakeExpress.application.post("/transport/operation/end", (req, res) => {
-      endedOperationIds.push(req.body.operationId);
-      return res.json({ ok: true, operation_id: req.body.operationId });
-    });
-    fakeExpress.application.post("/transport/session/stop", (_req, res) => res.json({ ok: true }));
-
-    const beginRequest = capabilityRouteRequest({
-      sessionId: "session-a",
-      generation: 1,
-      kind: "commit_import",
-      scope: { objectType: "beat", objectIds: ["beat-a"] },
-    });
-    const begin = await runRoute(fakeExpress.routes.get("/transport/operation/begin"), beginRequest);
-    assert.equal(begin.statusCode, 200);
-    const capability = begin.payload.operation_id;
-    assert.match(capability, /^cap_/);
-    assert.equal(begin.payload.capability.token, capability);
-    assert.doesNotMatch(JSON.stringify(begin.payload), /op_internal_renew/);
-
-    const authorize = await runRoute(fakeExpress.routes.get("/transport/capability/authorize"), capabilityRouteRequest({
-      sessionId: "session-a", generation: 1, operationId: capability, kind: "commit_import",
-      scope: { objectType: "beat", objectIds: ["beat-a"] },
-    }));
-    assert.equal(authorize.statusCode, 200);
-    assert.equal(authorize.payload.operation_id, capability);
-
-    const publicationRequest = capabilityRouteRequest({
-      sessionId: "session-a", generation: 1, operationId: capability, kind: "commit_import",
-      scope: { objectType: "beat", objectIds: ["beat-a"] },
-    });
-    assert.equal((await verifyAuthorizedCapability(publicationRequest)).operation_id, capability);
-    await assert.rejects(
-      verifyAuthorizedCapability(capabilityRouteRequest({
-        sessionId: "session-a", generation: 1, operationId: capability, kind: "commit_import",
-        scope: { objectType: "beat", objectIds: ["beat-b"] },
-      })),
-      error => error?.code === "DIRECT_CAPABILITY_SCOPE_DENIED",
-    );
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      now += 5_000;
-      const renewed = await runRoute(fakeExpress.routes.get("/transport/operation/renew"), capabilityRouteRequest({
-        sessionId: "session-a", generation: 1, operationId: capability,
-      }));
-      assert.equal(renewed.statusCode, 200);
-      assert.equal(renewed.payload.operation_id, capability);
-      assert.doesNotMatch(JSON.stringify(renewed.payload), /op_internal_renew/);
-    }
-    assert.deepEqual(renewedOperationIds, ["op_internal_renew", "op_internal_renew"]);
-    assert.equal(store.__records.get(authHash(capability)).status, "AUTHORIZED");
-
-    for (const change of [
-      { body: { sessionId: "session-b", generation: 1, operationId: capability } },
-      { body: { sessionId: "session-a", generation: 2, operationId: capability } },
-      { beatgalerAuthorizedInstallationId: "install-b", body: { sessionId: "session-a", generation: 1, operationId: capability } },
-    ]) {
-      const rejected = await runRoute(fakeExpress.routes.get("/transport/operation/renew"), capabilityRouteRequest(change.body, change));
-      assert.equal(rejected.statusCode, 403);
-      assert.match(rejected.payload.code, /DIRECT_CAPABILITY_(SCOPE_DENIED|REPLAY_OR_EXPIRED)/);
-    }
-
-    const ended = await runRoute(fakeExpress.routes.get("/transport/operation/end"), capabilityRouteRequest({
-      sessionId: "session-a", generation: 1, operationId: capability,
-    }));
-    assert.equal(ended.statusCode, 200);
-    assert.equal(ended.payload.operation_id, capability);
-    assert.deepEqual(endedOperationIds, ["op_internal_renew"]);
-    const consumed = await runRoute(fakeExpress.routes.get("/transport/operation/renew"), capabilityRouteRequest({
-      sessionId: "session-a", generation: 1, operationId: capability,
-    }));
-    assert.equal(consumed.statusCode, 403);
-    await assert.rejects(
-      verifyAuthorizedCapability(publicationRequest),
-      error => error?.code === "DIRECT_CAPABILITY_REPLAY_OR_EXPIRED",
-    );
-
-    const secondBegin = await runRoute(fakeExpress.routes.get("/transport/operation/begin"), beginRequest);
-    const secondCapability = secondBegin.payload.operation_id;
-    await runRoute(fakeExpress.routes.get("/transport/capability/authorize"), capabilityRouteRequest({
-      sessionId: "session-a", generation: 1, operationId: secondCapability, kind: "commit_import",
-      scope: { objectType: "beat", objectIds: ["beat-a"] },
-    }));
-    const stopped = await runRoute(fakeExpress.routes.get("/transport/session/stop"), capabilityRouteRequest({ sessionId: "session-a" }));
-    assert.equal(stopped.statusCode, 200);
-    const revoked = await runRoute(fakeExpress.routes.get("/transport/operation/renew"), capabilityRouteRequest({
-      sessionId: "session-a", generation: 1, operationId: secondCapability,
-    }));
-    assert.equal(revoked.statusCode, 403);
-  } finally {
-    directTransport.validateCapabilitySession = previousValidate;
-  }
-});
-
 test("tenant ceiling counts authorized operations as live", async () => {
   const store = createMemoryStore({ now: () => 2_000, maxActivePerTenant: 2 });
   await store.issue(record({ capability_hash: "a".repeat(64), internal_operation_id: "op-1" }));
@@ -418,44 +254,6 @@ test("orphaned authorized capabilities are revoked when their Direct operations 
   assert.equal(store.__records.get("f".repeat(64)).status, "ACTIVE");
 });
 
-test("Direct capability view returns only operations owned by the exact live session", () => {
-  const nowMs = Date.parse("2026-08-28T18:00:30.000Z");
-  const state = {
-    leases: {
-      "session-a": {
-        session_id: "session-a",
-        installation_id: "install-a",
-        bot_id: "bot-a",
-        generation: 1,
-        status: "ACTIVE",
-        last_heartbeat_at: "2026-08-28T18:00:00.000Z",
-      },
-    },
-    bots: { "bot-a": { quarantined: false } },
-    operations: {
-      "op-1": { operation_id: "op-1", session_id: "session-a", installation_id: "install-a" },
-      "op-2": { operation_id: "op-2", session_id: "session-b", installation_id: "install-a" },
-      "op-3": { operation_id: "op-3", session_id: "session-a", installation_id: "install-b" },
-    },
-  };
-  assert.deepEqual(
-    activeOperationIdsForSessionState(
-      state,
-      { installationId: "install-a", sessionId: "session-a", generation: 1 },
-      { nowMs, heartbeatTimeoutMs: 60_000 },
-    ),
-    ["op-1"],
-  );
-  assert.equal(
-    activeOperationIdsForSessionState(
-      state,
-      { installationId: "install-a", sessionId: "session-a", generation: 2 },
-      { nowMs, heartbeatTimeoutMs: 60_000 },
-    ),
-    null,
-  );
-});
-
 test("an abandoned pre-authorize capability can only be cleaned up", async () => {
   const store = createMemoryStore({ now: () => 2_000, maxActivePerTenant: 4 });
   await store.issue(record());
@@ -482,33 +280,8 @@ test("lease end, auth changes and incident revoke ACTIVE or AUTHORIZED capabilit
   assert.equal(store.__records.get("d".repeat(64)).status, "REVOKED");
 });
 
-test("live Direct capability view rejects expiry, inactive leases and quarantined bots", () => {
-  const nowMs = Date.parse("2026-08-28T18:00:30.000Z");
-  const baseState = {
-    leases: {
-      "session-a": {
-        session_id: "session-a",
-        installation_id: "install-a",
-        bot_id: "bot-a",
-        generation: 1,
-        status: "ACTIVE",
-        last_heartbeat_at: "2026-08-28T18:00:00.000Z",
-      },
-    },
-    bots: { "bot-a": { quarantined: false } },
-  };
-  const input = { installationId: "install-a", sessionId: "session-a", generation: 1 };
-  assert.deepEqual(validateCapabilitySessionState(baseState, input, { nowMs, heartbeatTimeoutMs: 60_000 }), { ok: true });
-  assert.equal(validateCapabilitySessionState(baseState, input, { nowMs: nowMs + 31_000, heartbeatTimeoutMs: 60_000 }).reason, "lease_expired");
-  assert.equal(validateCapabilitySessionState({ ...baseState, leases: { "session-a": { ...baseState.leases["session-a"], status: "QUARANTINED" } } }, input, { nowMs, heartbeatTimeoutMs: 60_000 }).ok, false);
-  assert.equal(validateCapabilitySessionState({ ...baseState, bots: { "bot-a": { quarantined: true } } }, input, { nowMs, heartbeatTimeoutMs: 60_000 }).reason, "bot_quarantined");
-  assert.equal(validateCapabilitySessionState(baseState, { ...input, generation: 2 }, { nowMs, heartbeatTimeoutMs: 60_000 }).reason, "lease_inactive");
-});
-
 test("productive temp-auth strips permanent secrets from error and no-refresh response paths", async () => {
-  const fakeExpress = createFakeExpress();
-  installProductiveTempAuthBoundary(fakeExpress);
-  fakeExpress.application.post("/transport/session/start", (_req, res) => res.json({
+  const start = routeWithTempAuth("/transport/session/start", (_req, res) => res.json({
     ok: false,
     error: "denied",
     bot_token: "must-not-leak",
@@ -516,7 +289,7 @@ test("productive temp-auth strips permanent secrets from error and no-refresh re
     telegram_api_hash: "must-not-leak",
     credential_envelope: "must-not-leak",
   }));
-  fakeExpress.application.post("/transport/session/heartbeat", (_req, res) => res.json({
+  const heartbeat = routeWithTempAuth("/transport/session/heartbeat", (_req, res) => res.json({
     ok: true,
     status: "ACTIVE",
     bot_token: "must-not-leak",
@@ -524,14 +297,14 @@ test("productive temp-auth strips permanent secrets from error and no-refresh re
     telegram_api_hash: "must-not-leak",
   }));
 
-  const sessionResult = await runRoute(fakeExpress.routes.get("/transport/session/start"), {
+  const sessionResult = await runRoute(start, {
     path: "/transport/session/start",
     body: {},
   });
   assert.equal(sessionResult.statusCode, 200);
   assert.deepEqual(sessionResult.payload, { ok: false, error: "denied" });
 
-  const heartbeatResult = await runRoute(fakeExpress.routes.get("/transport/session/heartbeat"), {
+  const heartbeatResult = await runRoute(heartbeat, {
     path: "/transport/session/heartbeat",
     body: {},
   });
@@ -539,81 +312,40 @@ test("productive temp-auth strips permanent secrets from error and no-refresh re
   assert.deepEqual(heartbeatResult.payload, { ok: true, status: "ACTIVE" });
 });
 
-test("sensitive account routes revoke the whole authenticated capability set and ignore body installation hints", async () => {
-  const calls = [];
-  const store = {
-    async revokeAuthSession(input) {
-      calls.push(input);
-      return 2;
-    },
-  };
-  const fakeExpress = createFakeExpress();
-  installDirectCapabilityBoundary(fakeExpress, { store });
-  const cases = [
-    ["/auth/logout", "logout"],
-    ["/auth/password/change", "password_change"],
-    ["/auth/account/delete", "account_delete"],
-  ];
-  for (const [routePath] of cases) {
-    fakeExpress.application.post(routePath, (_req, res) => res.json({ ok: true }));
-  }
-  for (const [routePath, reason] of cases) {
-    const result = await runRoute(fakeExpress.routes.get(routePath), {
-      headers: { authorization: "Bearer session-secret" },
-      body: { beatgalerUserId: "attacker-controlled-installation" },
-    });
-    assert.equal(result.statusCode, 200);
-    assert.deepEqual(result.payload, { ok: true });
-    const call = calls.at(-1);
-    assert.deepEqual(call, { authSessionHash: authHash("session-secret"), reason });
-    assert.equal(Object.hasOwn(call, "installationId"), false);
+test("issuing a PostgreSQL capability admits the live actor session in its own transaction first", async () => {
+  const live = scriptedPool([
+    [/FOR SHARE/, () => ({ rows: [{ id: "user-a" }], rowCount: 1 })],
+    [/FROM auth_sessions s JOIN users u/, values => ({ rows: values[1] === "b".repeat(64) ? [{ email: null }] : [], rowCount: 1 })],
+    [/count\(\*\)/, () => ({ rows: [{ n: 0 }] })],
+  ]);
+  await createPostgresStore(live.pool).issue(record());
+  const order = live.queries.map(sql => sql.split(" ").slice(0, 2).join(" "));
+  assert.deepEqual(order.slice(0, 4), ["BEGIN", "SELECT id", "SELECT u.email", "SELECT pg_advisory_xact_lock(hashtextextended($1,"]);
+  assert.ok(live.queries.some(sql => sql.startsWith("INSERT INTO direct_capabilities")));
+  assert.equal(live.queries.at(-1), "COMMIT");
+  assert.equal(live.released(), 1);
+  // A closed session (or an account with a tombstone, which the same read excludes) gets no capability.
+  for (const sessionHash of ["c".repeat(64), "not-a-hash"]) {
+    const closed = scriptedPool([
+      [/FOR SHARE/, () => ({ rows: [{ id: "user-a" }], rowCount: 1 })],
+      [/FROM auth_sessions s JOIN users u/, () => ({ rows: [], rowCount: 0 })],
+    ]);
+    await assert.rejects(createPostgresStore(closed.pool).issue(record({ auth_session_hash: sessionHash })), { code: "SESSION_INVALID" });
+    assert.equal(closed.queries.some(sql => sql.startsWith("INSERT")), false);
+    assert.equal(closed.queries.at(-1), "ROLLBACK");
+    assert.equal(closed.released(), 1);
   }
 });
 
-test("sensitive account route fails closed when durable capability revocation fails", async () => {
-  const store = {
-    async revokeAuthSession() {
-      throw new Error("injected store failure");
-    },
-  };
-  const fakeExpress = createFakeExpress();
-  installDirectCapabilityBoundary(fakeExpress, { store });
-  fakeExpress.application.post("/auth/password/change", (_req, res) => res.json({ ok: true }));
-  const result = await runRoute(fakeExpress.routes.get("/auth/password/change"), {
-    headers: { authorization: "Bearer session-secret" },
-    body: { beatgalerUserId: "attacker-controlled-installation" },
-  });
-  assert.equal(result.statusCode, 503);
-  assert.equal(result.payload.code, "DIRECT_CAPABILITY_REVOKE_FAILED");
-  assert.match(result.payload.error, /revocation could not be committed/i);
-});
-
-test("lease stop uses only canonical installation state and does not continue on revoke failure", async () => {
-  let revokeInput = null;
-  let downstreamRan = false;
-  const store = {
-    async revokeSession(input) {
-      revokeInput = input;
-      throw new Error("injected store failure");
-    },
-  };
-  const fakeExpress = createFakeExpress();
-  installDirectCapabilityBoundary(fakeExpress, { store });
-  fakeExpress.application.post("/transport/session/stop", (_req, res) => {
-    downstreamRan = true;
-    return res.json({ ok: true });
-  });
-  const result = await runRoute(fakeExpress.routes.get("/transport/session/stop"), {
-    headers: { authorization: "Bearer session-secret" },
-    beatgalerAuthorizedInstallationId: "install-canonical",
-    body: { beatgalerUserId: "install-spoofed", sessionId: "session-a" },
-  });
-  assert.deepEqual(revokeInput, {
-    installationId: "install-canonical",
-    sessionId: "session-a",
-    reason: "lease_end",
-  });
-  assert.equal(downstreamRan, false);
-  assert.equal(result.statusCode, 503);
-  assert.equal(result.payload.code, "DIRECT_CAPABILITY_REVOKE_FAILED");
+test("each composition builds its own store; invalid options fail before any state", async () => {
+  const env = { BEATGALER_DIRECT_TENANT_ACTIVE_CAP: "1" };
+  const a = createDirectCapabilityStore({ env, now: () => 1_000 });
+  const b = createDirectCapabilityStore({ env, now: () => 1_000 });
+  assert.notEqual(a, b);
+  await a.issue(record());
+  await assert.rejects(() => a.issue(record({ capability_hash: "c".repeat(64) })), /DIRECT_TENANT_CAP_REACHED/);
+  assert.equal((await b.authorize(request())).reason, "unknown");
+  await b.issue(record());
+  assert.throws(() => createDirectCapabilityStore(null), TypeError);
+  assert.throws(() => createDirectCapabilityStore({ pool: {}, env }), /pool is required/);
 });

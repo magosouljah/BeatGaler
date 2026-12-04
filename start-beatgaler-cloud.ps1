@@ -104,11 +104,11 @@ if (-not $cloudPortOpen) {
     throw "BeatGaler Cloud server did not open port 4000. Check the Cloud Server window."
 }
 
-Write-Host "Starting BeatGaler Tauri dev..."
+Write-Host "Starting BeatGaler Web dev..."
 $appCmd = @"
 `$env:BEATGALER_CLOUD_API='http://127.0.0.1:4000'
 Set-Location '$repo'
-npm run tauri dev
+npm run dev:web
 "@
 Start-Process powershell.exe -ArgumentList @(
     "-NoExit",
@@ -121,6 +121,6 @@ Write-Host ""
 Write-Host "Started:"
 Write-Host "  Telegram Bot API : http://127.0.0.1:8081"
 Write-Host "  BeatGaler Cloud  : http://127.0.0.1:4000"
-Write-Host "  BeatGaler app    : npm run tauri dev"
+Write-Host "  BeatGaler app    : npm run dev:web"
 Write-Host ""
 Write-Host "Keep the three PowerShell windows open while testing."

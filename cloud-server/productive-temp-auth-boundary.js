@@ -5,6 +5,7 @@ const { readFile, readdir } = require("node:fs/promises");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const { pathToFileURL } = require("node:url");
+const { stripDirectPublicJson } = require("./catalog/authority");
 
 const TARGET_ROUTES = new Set([
   "/transport/session/start",
@@ -334,14 +335,17 @@ function stripPermanentSecrets(session) {
     credential_envelope: _legacyEnvelope,
     ...safe
   } = session;
-  return safe;
+  return stripDirectPublicJson(safe, ["telegram_api_id", "credential_envelope"]);
 }
 
-async function transformSession(session, metadata) {
+// `deps` solo se inyecta en pruebas; en producción los defaults son las funciones de este módulo.
+async function transformSession(session, metadata, deps = {}) {
+  const authorize = deps.authorizePermanent || authorizePermanent;
+  const buildBinding = deps.buildBindingEnvelope || buildBindingEnvelope;
   if (!session || typeof session !== "object") return session;
   const safe = stripPermanentSecrets(session);
   if (session.ok !== true) return safe;
-  const state = await authorizePermanent(session);
+  const state = await authorize(session);
   const bootstrap = {
     version: 1,
     dc_id: state.dcId,
@@ -360,7 +364,7 @@ async function transformSession(session, metadata) {
       temp_auth: bootstrap,
     };
   }
-  const binding = await buildBindingEnvelope(state, metadata);
+  const binding = await buildBinding(state, metadata);
   return {
     ...safe,
     mode: "galer-direct-temp-mtproto",
@@ -396,46 +400,52 @@ async function transformTransportBody(req, body) {
   return stripPermanentSecrets(body);
 }
 
-function installProductiveTempAuthBoundary(express) {
-  const application = express?.application;
-  if (!application || application.__beatgalerTempAuthBoundaryInstalled) return;
-  application.__beatgalerTempAuthBoundaryInstalled = true;
+function installProductiveTempAuthBoundary(ctx) {
+  if (!ctx?.entries || ctx.entries.tempAuthBoundary) return;
+  ctx.entries.tempAuthBoundary = { installed: true };
   // Load the pinned mtcute bundle while Cloud starts, before simultaneous
   // browser sessions enter the productive authorization boundary.
   void loadMtcuteInternals().catch(error => {
     console.error('[direct-temp-auth] mtcute prewarm failed:', error?.message || error);
   });
-  const originalPost = application.post;
-  application.post = function patchedPost(route, ...handlers) {
-    if (!TARGET_ROUTES.has(route)) return originalPost.call(this, route, ...handlers);
-    const boundary = (req, res, next) => {
-      const originalJson = res.json.bind(res);
-      let sent = false;
-      res.json = body => {
-        if (sent) return res;
-        sent = true;
-        void timeout(
-          transformTransportBody(req, body),
-          `${route} temporary authorization boundary`,
-          BOUNDARY_TIMEOUT_MS,
-        ).then(
-          transformed => originalJson(transformed),
-          error => {
-            console.error(`[direct-temp-auth] ${route} boundary failed:`, error?.message || error);
-            if (!res.headersSent) res.status(503);
-            originalJson({ ok: false, error: "Temporary transport authorization is unavailable." });
-          },
-        );
-        return res;
-      };
-      next();
+}
+
+function wrapProductiveTempAuthPost(route, handlers) {
+  const { next, ctx } = this;
+  if (!ctx?.entries.tempAuthBoundary || !TARGET_ROUTES.has(route)) return next(route, ...handlers);
+  const boundary = (req, res, next) => {
+    const originalJson = res.json.bind(res);
+    let sent = false;
+    let failed = false;
+    res.json = body => {
+      if (failed) return originalJson(body);
+      if (sent) return res;
+      sent = true;
+      void timeout(
+        transformTransportBody(req, body),
+        `${route} temporary authorization boundary`,
+        BOUNDARY_TIMEOUT_MS,
+      ).then(
+        transformed => originalJson(transformed),
+        error => {
+          console.error(`[direct-temp-auth] ${route} boundary failed:`, error?.message || error);
+          if (!res.headersSent) res.status(503);
+          originalJson({ ok: false, error: "Temporary transport authorization is unavailable." });
+        },
+      ).catch(error => {
+        failed = true;
+        next(error);
+      });
+      return res;
     };
-    return originalPost.call(this, route, boundary, ...handlers);
+    next();
   };
+  return next(route, boundary, ...handlers);
 }
 
 module.exports = {
   installProductiveTempAuthBoundary,
+  wrapProductiveTempAuthPost,
   stripPermanentSecrets,
   // Direct B (catálogo): mismo bloque de vinculación, sin pasar por las rutas legacy (/transport/session/*).
   transformSession,

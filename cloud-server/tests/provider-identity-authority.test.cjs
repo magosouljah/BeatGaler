@@ -90,6 +90,9 @@ function fakeDatabase() {
         p.profile = { ...(p.profile || {}), ...JSON.parse(String(params[2])) };
         return { rows: [] };
       }
+      if (text.startsWith('SELECT 1 FROM auth_sessions AS s WHERE s.session_key_hash=$1 AND s.user_id=$2')) {
+        return { rows: (params[0] === 'live-session' && params[1] === 'usr_b') || (params[0] === 'fixture-session' && params[1] === 'usr_a') ? [{}] : [] };
+      }
       if (text.startsWith('SELECT id FROM users WHERE lower(email)=lower($1)')) return { rows: [] };
       throw new Error(`Unexpected SQL in test: ${text}`);
     },
@@ -199,7 +202,29 @@ function fakeDatabase() {
     const authority = createProviderIdentityAuthority({ pool: db.pool, getBridge: () => ({
       setUsernameByUserId() {}, adoptIdentityUser() {},
     }) });
-    const result = await authority.prepareX({ identity: { id: 'x-new', username: 'pepito' }, linkUserId: 'usr_b', registrationOpen: false });
+    // X126: sin la sesión iniciadora viva no se confirma nada, y la sesión se lee con el usuario ya bloqueado.
+    for (const linkSessionHash of [undefined, null, 'revoked-session']) {
+      const withBridge = fakeDatabase();
+      withBridge.providers.delete('x:x-b');
+      await assert.rejects(createProviderIdentityAuthority({ pool: withBridge.pool, getBridge: () => ({
+        setUsernameByUserId() {}, adoptIdentityUser() { assert.fail('no debe adoptar la identidad'); },
+      }) }).prepareX({ identity: { id: 'x-new', username: 'newhandle' }, linkUserId: 'usr_b', linkSessionHash }),
+      { code: 'OAUTH_LINK_SESSION_INVALID' });
+      const texts = withBridge.queries.map(([text]) => text);
+      assert.equal(texts.at(-1), 'ROLLBACK');
+      assert.equal(texts.some(text => /^(COMMIT|INSERT|UPDATE)/.test(text)), false);
+      assert.ok(texts.findIndex(text => text.endsWith('WHERE id=$1 FOR UPDATE')) < texts.findIndex(text => text.startsWith('SELECT 1 FROM auth_sessions')));
+      assert.equal(withBridge.providers.has('x:x-new'), false);
+    }
+    // Tampoco se modifica una cuenta que ya tiene ese X vinculado.
+    const relinked = fakeDatabase();
+    await assert.rejects(createProviderIdentityAuthority({ pool: relinked.pool, getBridge: () => ({
+      setUsernameByUserId() {}, adoptIdentityUser() { assert.fail('no debe adoptar la identidad'); },
+    }) }).prepareX({ identity: { id: 'x-b', username: 'newhandle' }, linkUserId: 'usr_b', linkSessionHash: 'revoked-session' }),
+    { code: 'OAUTH_LINK_SESSION_INVALID' });
+    assert.equal(relinked.queries.some(([text]) => /^(COMMIT|INSERT|UPDATE)/.test(text)), false);
+    const result = await authority.prepareX({ identity: { id: 'x-new', username: 'pepito' }, linkUserId: 'usr_b',
+      linkSessionHash: 'live-session', registrationOpen: false });
     assert.equal(result.created, true);
     assert.equal(result.existingUserId, 'usr_b');
     assert.equal(db.providers.get('x:x-new').user_id, 'usr_b');
@@ -230,17 +255,17 @@ function fakeDatabase() {
       getBridge: () => ({ disconnectProviderByUserId(...args) { bridgeCalls.push(args); } }),
       flushAuthority: async () => { flushes += 1; },
     });
-    await assert.rejects(authority.prepareDisconnect({ provider: 'x', userId: 'usr_a' }),
+    await assert.rejects(authority.prepareDisconnect({ sessionHash: 'fixture-session', provider: 'x', userId: 'usr_a' }),
       error => error?.code === 'LAST_SIGNIN_METHOD_REQUIRED');
     assert.equal(db.providers.has('x:x-a'), true);
     db.providers.set('google:g-a', { user_id: 'usr_a', provider: 'google', provider_subject: 'g-a' });
-    const result = await authority.prepareDisconnect({ provider: 'x', userId: 'usr_a' });
+    const result = await authority.prepareDisconnect({ sessionHash: 'fixture-session', provider: 'x', userId: 'usr_a' });
     assert.equal(result.connected, true);
     assert.equal(db.providers.has('x:x-a'), false);
     assert.match(db.users.get('usr_a').username, /^pepito#\d{4}$/);
     assert.deepEqual(bridgeCalls[0], ['usr_a', 'x', db.users.get('usr_a').username]);
     assert.equal(flushes, 3);
-    await authority.prepareDisconnect({ provider: 'x', userId: 'usr_a' });
+    await authority.prepareDisconnect({ sessionHash: 'fixture-session', provider: 'x', userId: 'usr_a' });
     assert.equal(bridgeCalls.length, 2);
   }
 

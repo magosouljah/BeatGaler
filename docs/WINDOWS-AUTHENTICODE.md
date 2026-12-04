@@ -1,5 +1,7 @@
 # Windows Authenticode + RFC3161 release seam
 
+> **Archivo histórico.** Procedimiento retirado el 01-12-2026 con la aplicación de escritorio.
+
 **Owner: `RO`**  
 **External signing provider: `PENDING_OWNER_PROVIDER`**  
 **Production signing state: `NO-GO`**

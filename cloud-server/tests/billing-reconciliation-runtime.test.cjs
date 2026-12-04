@@ -7,7 +7,8 @@ const { createBillingSafeLogger } = require('../billing-safe-log');
 const { main } = require('../scripts/billing-reconcile-user.cjs');
 
 const adapter = { provider: 'polar', environment: 'sandbox' };
-const options = { pool: {}, adapter, authority: 'postgres', pendingMs: 100, commercialMs: 100 };
+const pool = {};
+const options = { pool, externalWaitPool: pool, adapter, authority: 'postgres', pendingMs: 100, commercialMs: 100 };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check) {
   const deadline = Date.now() + 2000;

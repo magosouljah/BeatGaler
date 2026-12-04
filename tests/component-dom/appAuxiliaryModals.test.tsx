@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Beat } from "../../src/types";
 import CloudFilesModal from "../../src/features/downloads/components/CloudFilesModal";
-import BeatFileDropModal from "../../src/features/dragdrop/components/BeatFileDropModal";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -82,65 +81,5 @@ describe("CloudFilesModal extraction", () => {
     expect(close).not.toBeNull();
     await click(close!);
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("BeatFileDropModal extraction", () => {
-  it("keeps file-role availability, selection and Escape close", async () => {
-    const onChoose = vi.fn();
-    const onClose = vi.fn();
-
-    await render(
-      <BeatFileDropModal
-        beat={makeBeat()}
-        filePath="C:/drop/replacement.mp3"
-        fileName="replacement.mp3"
-        fileExtension="mp3"
-        isDirectory={false}
-        onChoose={onChoose}
-        onClose={onClose}
-      />
-    );
-
-    expect(host?.querySelector("button")).toBeNull();
-    expect(document.body.textContent).toContain("What are you adding?");
-    expect(document.body.textContent).toContain("replacement.mp3");
-    const buttons = Array.from(document.body.querySelectorAll("button"));
-    const master = buttons.find(button => button.textContent?.includes("MASTER MP3"));
-    const wav = buttons.find(button => button.textContent?.includes("WAV HQ"));
-    const projectFolder = buttons.find(button => button.textContent?.includes("Add folder to Project"));
-    expect((master as HTMLButtonElement).disabled).toBe(false);
-    expect((wav as HTMLButtonElement).disabled).toBe(true);
-    expect((projectFolder as HTMLButtonElement).disabled).toBe(true);
-
-    await click(master!);
-    expect(onChoose).toHaveBeenCalledWith("main");
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the project-folder option available for directory drops", async () => {
-    const onChoose = vi.fn();
-    await render(
-      <BeatFileDropModal
-        beat={makeBeat()}
-        filePath="C:/drop/Project Assets"
-        fileName="Project Assets"
-        fileExtension=""
-        isDirectory
-        onChoose={onChoose}
-        onClose={() => undefined}
-      />
-    );
-
-    const projectFolder = Array.from(document.body.querySelectorAll("button"))
-      .find(button => button.textContent?.includes("Add folder to Project"));
-    expect(projectFolder).toBeDefined();
-    expect((projectFolder as HTMLButtonElement).disabled).toBe(false);
-    await click(projectFolder!);
-    expect(onChoose).toHaveBeenCalledWith("projectFolder");
   });
 });

@@ -33,10 +33,15 @@ describe("F2 11.2 complete Auth UI", () => {
 
   it("exposes login, signup OTP and password recovery without the legacy verification flow", async () => {
     const { host, root } = await renderGate();
-    expect(host.querySelector("main.bg-auth-shell")).not.toBeNull();
+    const forbiddenPlanControl = /simulat|dev[- ]?switch|switch (to|plan)|plan_id/i;
+    expect(host.querySelector("main.bg-auth-shell .bg-auth-card form")).not.toBeNull();
+    expect(host.querySelector("button.bg-button--primary")).not.toBeNull();
+    expect(host.textContent).not.toMatch(forbiddenPlanControl);
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Welcome back");
     expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.autocomplete).toBe("email");
     expect(host.querySelector<HTMLInputElement>("#auth-login-password")?.autocomplete).toBe("current-password");
+    expect(host.querySelector('label[for="auth-login-identifier"]')?.textContent).toBe("Email");
+    expect(host.querySelector('label[for="auth-login-password"]')?.textContent).toBe("Password");
     expect(button(host, "Verify email")).toBeUndefined();
     expect(host.querySelector("#auth-verify-token")).toBeNull();
 
@@ -49,6 +54,10 @@ describe("F2 11.2 complete Auth UI", () => {
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Create your account");
     expect(host.querySelector<HTMLInputElement>("#auth-register-email")?.autocomplete).toBe("email");
     expect(host.querySelector<HTMLInputElement>("#auth-register-password")?.autocomplete).toBe("new-password");
+    expect(host.querySelector<HTMLInputElement>("#auth-register-confirm")?.autocomplete).toBe("new-password");
+    expect(host.querySelector<HTMLInputElement>("#auth-register-username")?.autocomplete).toBe("username");
+    expect(host.querySelector('label[for="auth-register-email"]')?.textContent).toBe("Email");
+    expect(host.textContent).not.toMatch(forbiddenPlanControl);
 
     await act(async () => root.unmount());
     host.remove();
@@ -173,6 +182,41 @@ describe("F2 11.2 complete Auth UI", () => {
     host.remove();
   });
 
+  // E5: a provider sign-in started right after "Sign out" waits for the sign-out to end, so it neither carries the old
+  // session cookie ("Session invalid") nor offers the old account's installation.
+  it("starts provider sign-in after an in-flight sign-out ends, on a new installation", async () => {
+    localStorage.setItem("beatgaler:web-session-present:v1", "1");
+    const { logoutBeatGalerAccount, getBeatGalerInstallationId } = await import("../../src/features/auth/webSession");
+    const before = await getBeatGalerInstallationId();
+    const logout = Promise.withResolvers<Response>();
+    const order: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const route = String(input).slice(SAME_ORIGIN_API.length);
+      order.push(`${route} ${JSON.parse(String(init?.body || "{}")).beatgalerUserId}`);
+      if (route === "/auth/session") return new Response(JSON.stringify({ error: "x", code: "SESSION_INVALID" }), { status: 401 });
+      if (route === "/auth/logout") return logout.promise;
+      if (route === "/auth/oauth/start") return new Response(JSON.stringify({ flow_id: "f", authorization_url: "https://accounts.example.test/o" }));
+      if (route === "/auth/signup/status") return new Response("{}", { status: 400 });
+      throw new Error(`Unexpected request: ${route}`);
+    }));
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { host, root } = await renderGate();
+    localStorage.setItem("beatgaler:web-session-present:v1", "1");
+    const sameId = await getBeatGalerInstallationId();
+    const signedOut = logoutBeatGalerAccount();
+    await act(async () => button(host, "Continue with Google")?.click());
+    expect(order.some(line => line.startsWith("/auth/oauth/start"))).toBe(false);
+    await act(async () => { logout.resolve(new Response(JSON.stringify({ ok: true }))); await signedOut; });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const after = await getBeatGalerInstallationId();
+    expect(after).not.toBe(sameId);
+    expect(order).toContain(`/auth/logout ${sameId}`);
+    expect(order.at(-1)).toBe(`/auth/oauth/start ${after}`);
+    expect(before).toMatch(/^beatgaler-web-/);
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
   it("returns the Web auth gate to sign-in when the current account logs out", async () => {
     const onAuthenticated = vi.fn();
     localStorage.setItem("beatgaler:web-session-present:v1", "1");
@@ -214,6 +258,60 @@ describe("F2 11.2 complete Auth UI", () => {
     expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.value).toBe("");
     expect(host.querySelector<HTMLInputElement>("#auth-login-password")?.value).toBe("");
 
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it("E3: explains an email-change sign-out and keeps the new address to sign in with", async () => {
+    const { host, root } = await renderGate();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("beatgaler:account-logged-out", { detail: {
+        email: "new@example.test", notice: "Your sign-in email is now new@example.test. Every session was signed out.",
+      } }));
+      await Promise.resolve();
+    });
+    expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Welcome back");
+    expect(host.textContent).toContain("Your sign-in email is now new@example.test. Every session was signed out.");
+    expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.value).toBe("new@example.test");
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it("E2: resets the password with the account email and the short code", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url === `${SAME_ORIGIN_API}/auth/password/reset/request`) return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      if (url === `${SAME_ORIGIN_API}/auth/password/reset/complete`) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const setValue = (input: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const { host, root } = await renderGate();
+    await act(async () => button(host, "Forgot password?")?.click());
+    await act(async () => setValue(host.querySelector<HTMLInputElement>("#auth-reset-email")!, "producer@example.test"));
+    await act(async () => {
+      host.querySelector("form.bg-auth-form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    const code = host.querySelector<HTMLInputElement>("#auth-reset-token")!;
+    expect(code.pattern).toBe("[0-9]{3}-[0-9]{3}");
+    expect(code.inputMode).toBe("numeric");
+    expect(host.querySelector<HTMLInputElement>("#auth-reset-email-confirm")?.value).toBe("producer@example.test");
+    await act(async () => {
+      setValue(code, "123456");
+      setValue(host.querySelector<HTMLInputElement>("#auth-reset-new-password")!, "new password 1");
+      setValue(host.querySelector<HTMLInputElement>("#auth-reset-confirm-password")!, "new password 1");
+    });
+    expect(code.value).toBe("123-456");
+    await act(async () => {
+      code.closest("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    const call = fetchMock.mock.calls.find(([input]) => String(input) === `${SAME_ORIGIN_API}/auth/password/reset/complete`);
+    expect(JSON.parse(String(call![1]?.body))).toMatchObject({ email: "producer@example.test", code: "123-456", newPassword: "new password 1" });
     await act(async () => root.unmount());
     host.remove();
   });

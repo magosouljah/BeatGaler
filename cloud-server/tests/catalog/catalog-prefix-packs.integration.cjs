@@ -62,7 +62,7 @@ async function nativeLibrary(pool) {
   await pool.query("INSERT INTO vaults(id, user_id, telegram_chat_id, transport_bot_id) VALUES ($1, $2, $3, 'Bot20')", [`v-${id}`, id, `-100${seq}`]);
   await pool.query('UPDATE vaults SET index_bootstrap_pending = true WHERE id = $1', [`v-${id}`]);
   const ctx = (await authority.createCatalogAuthority({ pool, env: { BEATGALER_CATALOG_NATIVE_ENABLED: 'true' }, controlPlaneAuthority: 'postgres' }).provisionLibrary({ userId: id })).context;
-  return { userId: id, era: ctx.authority_era, epoch: ctx.authority_epoch, chatId: `-100${seq}` };
+  return { userId: id, era: ctx.authority_era, epoch: ctx.authority_epoch, generationId: ctx.generation_id, chatId: `-100${seq}` };
 }
 const hdrOf = (lib) => ({ userId: lib.userId, era: lib.era, epoch: lib.epoch });
 const i32 = (s) => crypto.createHash('md5').update(String(s)).digest().readUInt32BE(0);
@@ -212,7 +212,10 @@ test('reemplazo, papelera y subida fallida; ticket Ãºnico, caducidad, cancelaciÃ
     man = await m.packs.manifest({ userId: lib.userId }); assert.equal(man.pendingCount, 0); assert.equal(man.entries.length, 4);
     assert.equal(man.entries.find((e) => e.fileSha256 === sha(a2)).prefixSha256, sha(a2.subarray(0, P)), 'el MAIN nuevo lleva el prefijo del MP3 reemplazado');
     // aislamiento: otro usuario no ve nada de esta biblioteca ni puede publicar en ella
-    const om = await m.packs.manifest({ userId: other.userId }); assert.equal(om.main, null); assert.equal(om.entries.length, 0); assert.equal(om.current, 0);
+    assert.deepEqual(await m.packs.manifest({ userId: other.userId }), {
+      generationId: other.generationId, prefixBytes: P, threshold: 5, main: null, entries: [], pending: [],
+      current: 0, pendingCount: 0, rebuild: false, building: false,
+    });
     await assert.rejects(m.packs.publishMain({ ...hdrOf(other), packId: r3.ticket.packId, receipt: { messageId: r3.sent.messageId } }), code('NOT_FOUND'));
     assert.equal(m.cloud.sendPart, 0); assert.equal(m.cloud.downloadPart, 0); assert.equal(m.server.counters().deletes, 0);
   });

@@ -1,18 +1,32 @@
 'use strict';
 
+const express = require('express');
+const { requiredEnv } = require('./runtime-env');
 const crypto = require('node:crypto');
+const { isIP } = require('node:net');
+const { signupInput } = require('./pending-signup-boundary');
 
 const SEND_ROUTES = new Set([
   '/auth/register',
+  '/auth/signup/resend',
   '/auth/email/verification/request',
   '/auth/password/reset/request',
   '/auth/email/change/start',
   '/auth/email/change/resend',
 ]);
 
+// Anyone can send these with someone else's email, so a limit by email alone would let them lock out its owner (N4).
+// Their target is the email from each address. The ones that always send a message to an existing account also have a
+// quota by email, which only stops new messages: the owner already has the ones that used it up, and they still work.
+const ANONYMOUS_EMAIL_ROUTES = new Set(['/auth/register', '/auth/password/reset/request', '/auth/email/verification/request']);
+const SIGNUP_ROUTES = new Set(['/auth/signup/verify', '/auth/signup/resend', '/auth/signup/status']);
+// The same parser and limit as the routes' own (account-lifecycle.js, server-core.js).
+const parseBody = express.json({ limit: '256kb' });
+
 const PROTECTED_ROUTES = new Set([
   '/auth/login',
   '/auth/register',
+  ...SIGNUP_ROUTES,
   '/auth/password/change',
   '/auth/password/reset/request',
   '/auth/password/reset/complete',
@@ -29,8 +43,9 @@ const PROTECTED_ROUTES = new Set([
   '/auth/mfa/disable',
 ]);
 
+// Anything but text counts as missing: turning it into text could throw, and skip the limits.
 function normalized(value) {
-  return String(value || '').trim().toLowerCase().slice(0, 320);
+  return (typeof value === 'string' ? value : '').trim().toLowerCase().slice(0, 320);
 }
 
 function opaque(value) {
@@ -38,7 +53,8 @@ function opaque(value) {
 }
 
 function requestIp(req) {
-  return String(req?.ip || req?.socket?.remoteAddress || 'unknown');
+  const ip = req?.ip || req?.socket?.remoteAddress;
+  return typeof ip === 'string' && isIP(ip) ? ip : 'invalid';
 }
 
 function positiveInt(value, fallback) {
@@ -46,7 +62,7 @@ function positiveInt(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function routePolicy(routePath, env = process.env) {
+function routePolicy(routePath, env = requiredEnv()) {
   const route = String(routePath || '');
   const minute = positiveInt(env.BEATGALER_AUTH_DURABLE_WINDOW_MS, 60_000);
   const sendWindow = positiveInt(env.BEATGALER_AUTH_SEND_WINDOW_MS, 10 * 60_000);
@@ -56,6 +72,10 @@ function routePolicy(routePath, env = process.env) {
 
   if (route === '/auth/login' || route === '/auth/reauth') {
     return { windowMs: minute, ipMax: positiveInt(env.BEATGALER_AUTH_LOGIN_IP_MAX, 30), targetMax: positiveInt(env.BEATGALER_AUTH_LOGIN_TARGET_MAX, 12) };
+  }
+  if (route === '/auth/signup/verify') {
+    // Each code allows five attempts; this limits trying the codes of many signups. Ten minutes is how long a code lasts.
+    return { windowMs: sendWindow, ipMax: positiveInt(env.BEATGALER_AUTH_SEND_IP_MAX, 30), targetMax: genericTarget };
   }
   if (SEND_ROUTES.has(route)) {
     return {
@@ -73,13 +93,52 @@ function routePolicy(routePath, env = process.env) {
 }
 
 function targetIdentity(req, runtime) {
+  const userId = req.beatgalerSessionSecurity?.userId;
+  if (userId) return `user:${userId}`;
   try {
-    const info = runtime?._test?.sessionInfoFromRequest?.(req);
+    const info = runtime?.api?.session?.sessionInfoFromRequest?.(req);
     if (info?.userId) return `user:${info.userId}`;
   } catch {}
-  const body = req?.body || {};
-  const value = normalized(body.email || body.identifier || body.username || body.beatgalerUserId || body.flowId || body.provider);
+  const body = req.accountInput ?? req.body ?? {};
+  // The routers publish the installation as `installationId`. `provider` is never a target: every anonymous OAuth start
+  // shares it, so 20 starts in ten minutes would close Google or X sign-in to everyone (corte-accounts-load, 3).
+  const values = [body.email, body.identifier, body.username, body.beatgalerUserId, body.installationId, body.flowId];
+  const value = values.map(normalized).find(Boolean);
+  // X139: a field that is not text, when none is, shares one key: its attempts count there and by IP.
+  if (!value && values.some(item => item != null && item !== '' && typeof item !== 'string')) return 'invalid-input';
   return value ? `input:${value}` : '';
+}
+
+// By signup and address. Whoever starts it again (N5) gets the same ID, and could otherwise use up the owner's limit.
+// Code guessing is also limited by email (pending-signup-runtime.js, MAX_CODE_FAILURES_PER_EMAIL).
+function signupTarget(req) {
+  try {
+    const { signupId } = req.accountInput ?? signupInput(req);
+    return signupId ? `signup:${normalized(signupId)}|ip:${requestIp(req)}` : '';
+  } catch {
+    return '';
+  }
+}
+
+// Who these routes write to, or ''. It reads the email as their handlers do, which also accept other types: otherwise
+// those would escape the quota. If it throws here, it also throws there, before sending anything.
+function quotaEmail(route, req, runtime) {
+  const body = req.accountInput ?? req.body ?? {};
+  try {
+    if (route === '/auth/password/reset/request') return String(body.email || body.identifier || '').trim().toLowerCase();
+    // N5: replacing someone else's pending signup sends a new message to the same address.
+    if (route === '/auth/register') return typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const anonymous = !targetIdentity(req, runtime).startsWith('user:');
+    return route === '/auth/email/verification/request' && anonymous ? String(body.email || '').trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function routeTarget(route, req, runtime) {
+  if (SIGNUP_ROUTES.has(route)) return signupTarget(req);
+  const target = targetIdentity(req, runtime);
+  return target.startsWith('input:') && ANONYMOUS_EMAIL_ROUTES.has(route) ? `${target}|ip:${requestIp(req)}` : target;
 }
 
 function createDurableRateLimitStore(pool, { now = () => Date.now() } = {}) {
@@ -124,29 +183,21 @@ function createDurableRateLimitStore(pool, { now = () => Date.now() } = {}) {
   return { consume, cleanupExpired };
 }
 
-function createDurableAuthAbuseControls({ pool, runtime = null, env = process.env, now = () => Date.now() } = {}) {
-  const store = createDurableRateLimitStore(pool, { now });
+function createDurableAuthAbuseControls({ pool, runtime = null, env = requiredEnv(), now = () => Date.now(),
+  store = createDurableRateLimitStore(pool, { now }) } = {}) {
   let cleanupCounter = 0;
 
-  async function middlewareFor(routePath, req, res, next) {
+  async function stage(routePath, req, res, next, check) {
     const policy = routePolicy(routePath, env);
-    const ipKey = `ip:${requestIp(req)}`;
-    const target = targetIdentity(req, runtime);
-    const checks = [
-      store.consume(`${routePath}:ip`, ipKey, policy.ipMax, policy.windowMs),
-      ...(target ? [store.consume(`${routePath}:target`, target, policy.targetMax, policy.windowMs)] : []),
-      ...(policy.globalMax ? [store.consume('auth-email-send:global', 'global', policy.globalMax, policy.globalWindowMs)] : []),
-    ];
-    let results;
+    let blocked = null;
     try {
-      results = await Promise.all(checks);
+      // In order, and only while allowed: a rejected request must not use up the limits that others share (N4).
+      blocked = await check(routePath, req, policy);
       cleanupCounter += 1;
       if (cleanupCounter % 500 === 0) void store.cleanupExpired().catch(() => {});
-    } catch (error) {
-      console.error('[auth-abuse] durable rate limit store unavailable:', error?.message || String(error));
+    } catch {
       return res.status(503).json({ error: 'Authentication service is temporarily unavailable.', code: 'AUTH_RATE_LIMIT_STORE_UNAVAILABLE' });
     }
-    const blocked = results.find(result => !result.allowed);
     if (blocked) {
       res.setHeader?.('Retry-After', String(Math.max(1, Math.ceil(blocked.retryAfterMs / 1000))));
       return res.status(429).json({ error: 'Too many authentication attempts. Please retry later.', code: 'AUTH_RATE_LIMITED' });
@@ -154,23 +205,118 @@ function createDurableAuthAbuseControls({ pool, runtime = null, env = process.en
     return next();
   }
 
-  return { middlewareFor, store, routePolicy: route => routePolicy(route, env) };
+  async function blockedIp(routePath, req, policy) {
+    const ip = await store.consume(`${routePath}:ip`, `ip:${requestIp(req)}`, policy.ipMax, policy.windowMs);
+    return ip.allowed ? null : ip;
+  }
+
+  async function blockedTarget(routePath, req, policy) {
+    const target = routeTarget(routePath, req, runtime);
+    if (target) {
+      const result = await store.consume(`${routePath}:target`, target, policy.targetMax, policy.windowMs);
+      if (!result.allowed) return result;
+    }
+    const email = quotaEmail(routePath, req, runtime);
+    if (email) {
+      const quota = await store.consume(`${routePath}:email`, email, policy.targetMax, policy.windowMs);
+      if (!quota.allowed) {
+        req.beatgalerEmailQuotaUsedUp = true;
+        return null;
+      }
+    }
+    if (!policy.globalMax) return null;
+    const total = await store.consume('auth-email-send:global', 'global', policy.globalMax, policy.globalWindowMs);
+    return total.allowed ? null : total;
+  }
+
+  const ip = (path, req, res, next) => stage(path, req, res, next, blockedIp);
+  const target = (path, req, res, next) => stage(path, req, res, next, blockedTarget);
+  return { ip, target, middlewareFor: (path, req, res, next) => ip(path, req, res, () => target(path, req, res, next)),
+    store, routePolicy: route => routePolicy(route, env) };
 }
 
-function installDurableAuthAbuseControls(express, options = {}) {
-  const application = express?.application;
-  if (!application || application.__beatgalerDurableAuthAbuseInstalled || !options.pool) return null;
-  application.__beatgalerDurableAuthAbuseInstalled = true;
+// R1 (X80-C corte): at most `max` requests of one target (the key of its quota: account, email or signup) go past this
+// stage at once; the others wait here, in memory and without a PostgreSQL client, up to `queueMs` and then get 503.
+// One account whose rows are locked or whose connections hang then holds at most `max` clients of the pool, and the
+// rest of the accounts keep theirs (corte-accounts-load.integration.cjs, 2a-2c).
+function withTargetConcurrency(controls, { runtime = null, max = 3, queueMs = 2000, queueMax = 64 } = {}) {
+  const lanes = new Map();
+  function busy(res) {
+    res.setHeader?.('Retry-After', '1');
+    return res.status(503).json({ error: 'This account is busy. Please retry.', code: 'ACCOUNT_BUSY' });
+  }
+  function leave(key, lane) {
+    const waiter = lane.waiting.shift();
+    if (waiter) return waiter.admit();
+    lane.active -= 1;
+    if (lane.active === 0 && lanes.get(key) === lane) lanes.delete(key);
+  }
+  function target(path, req, res, next) {
+    const key = routeTarget(String(path || ''), req, runtime);
+    if (!key) return controls.target(path, req, res, next);
+    let lane = lanes.get(key);
+    if (!lane) lanes.set(key, lane = { active: 0, waiting: [] });
+    const enter = () => {
+      let left = false;
+      const release = () => {
+        if (left) return;
+        left = true;
+        leave(key, lane);
+      };
+      res.once('finish', release);
+      res.once('close', release);
+      return controls.target(path, req, res, next);
+    };
+    if (lane.active < max) {
+      lane.active += 1;
+      return enter();
+    }
+    if (lane.waiting.length >= queueMax) return busy(res);
+    const waiter = {};
+    const drop = () => {
+      const index = lane.waiting.indexOf(waiter);
+      if (index < 0) return false;
+      lane.waiting.splice(index, 1);
+      clearTimeout(waiter.timer);
+      return true;
+    };
+    waiter.timer = setTimeout(() => { if (drop()) busy(res); }, queueMs);
+    // The slot passes from the request that left to this one: `active` does not change.
+    waiter.admit = () => {
+      clearTimeout(waiter.timer);
+      void Promise.resolve(enter()).catch(error => next(error));
+    };
+    res.once('close', drop);
+    lane.waiting.push(waiter);
+    return undefined;
+  }
+  return Object.freeze({ ...controls, target,
+    middlewareFor: (path, req, res, next) => controls.ip(path, req, res, () => target(path, req, res, next)),
+    inFlight: key => lanes.get(key)?.active ?? 0 });
+}
+
+function installDurableAuthAbuseControls(ctx, options = {}) {
+  if (!ctx?.entries || ctx.entries.durableAuthAbuse || !options.pool) return null;
+  ctx.entries.durableAuthAbuse = {};
   const controls = createDurableAuthAbuseControls(options);
-  const previousPost = application.post;
-  application.post = function durableAuthAbusePost(routePath, ...handlers) {
-    const pathName = String(routePath || '');
-    if (!PROTECTED_ROUTES.has(pathName)) return previousPost.call(this, routePath, ...handlers);
-    return previousPost.call(this, routePath, (req, res, next) => {
-      void controls.middlewareFor(pathName, req, res, next);
-    }, ...handlers);
-  };
+  ctx.entries.durableAuthAbuse.controls = controls;
   return controls;
+}
+
+function wrapDurableAuthAbusePost(routePath, handlers) {
+  const { next, ctx } = this;
+  const controls = ctx?.entries.durableAuthAbuse?.controls;
+  if (!controls) return next(routePath, ...handlers);
+  const pathName = String(routePath || '');
+  if (!PROTECTED_ROUTES.has(pathName)) return next(routePath, ...handlers);
+  return next(routePath, function enforceDurableAuthAbuse(req, res, next) {
+    // The signup routes answer their own body errors (X139) and read the signup from its cookie.
+    if (req._body || SIGNUP_ROUTES.has(pathName)) return controls.middlewareFor(pathName, req, res, next);
+    // Routes registered before the app-wide parser (account lifecycle, email change) parse their body after this guard,
+    // and N4 needs its email. Parse it here as they do; their parser then skips it. A body that cannot be parsed still
+    // counts by address before its error goes on (N4).
+    return parseBody(req, res, error => controls.middlewareFor(pathName, req, res, error ? () => next(error) : next));
+  }, ...handlers);
 }
 
 module.exports = {
@@ -184,4 +330,6 @@ module.exports = {
   createDurableRateLimitStore,
   createDurableAuthAbuseControls,
   installDurableAuthAbuseControls,
+  wrapDurableAuthAbusePost,
+  withTargetConcurrency,
 };

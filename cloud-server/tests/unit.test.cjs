@@ -1,10 +1,12 @@
 'use strict';
 
 const assert = require('assert');
+const { createDirectFixture } = require('./helpers/direct-control-fixture.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const Module = require('module');
+const { after, test: nodeTest } = require('node:test');
 
 function test(name, fn) {
   try {
@@ -60,7 +62,7 @@ passed += test('lower temporary grant cannot downgrade a higher base plan', () =
 }) ? 1 : 0;
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-direct-unit-'));
-const poolFile = path.join(tmp, 'transport-bots.json');
+const poolFile = path.join(tmp, 'pool-fixture.json');
 const stateFile = path.join(tmp, 'transport-pool-state.json');
 fs.writeFileSync(poolFile, JSON.stringify({ bots: [
   { id: 'Bot01', token: 'fake-1' },
@@ -75,10 +77,10 @@ process.env.DIRECT_TOKEN_ROTATION_ENABLED = 'false';
 process.env.DIRECT_HEARTBEAT_INTERVAL_MS = '60000';
 process.env.DIRECT_HEARTBEAT_TIMEOUT_MS = '300000';
 
-const direct = withFakeTelegram(() => require('../direct-transport-control.js'));
-const { prepareAssignedLease } = require('../direct-persistent-session-runtime');
+const direct = withFakeTelegram(createDirectFixture);
+const { prepareAssignedLease } = require('./helpers/prepare-assigned-lease.cjs');
 function prepare(botId, installationId, chatId) {
-  return prepareAssignedLease({ directTransport: direct, status: direct.poolStatus(), transportBotId: botId, installationId, chatId });
+  return prepareAssignedLease({ poolState: direct.poolState, status: direct.poolStatus(), transportBotId: botId, installationId, chatId });
 }
 const pool = [
   { id: 'Bot01', token: 'fake-1' },
@@ -86,9 +88,17 @@ const pool = [
   { id: 'Bot03', token: 'fake-3' },
 ];
 
-passed += test('Direct defaults keep token rotation disabled during normal sessions', () => {
-  assert.equal(direct.TOKEN_ROTATION_ENABLED, false);
-}) ? 1 : 0;
+nodeTest('Direct defaults keep token rotation disabled during normal sessions', async (t) => {
+  const env = process.env;
+  process.env = { ...env, BEATGALER_DIRECT_TRANSPORT: 'true', TELEGRAM_API_ID: '12345', TELEGRAM_API_HASH: 'fake-api-hash' };
+  t.after(() => { process.env = env; });
+  const control = createDirectFixture();
+  fs.writeFileSync(stateFile, JSON.stringify({ bots: { Bot01: { rotation_pending: true } } }));
+  await control.sweep();
+  const bot = control.poolStatus().bots.find(bot => bot.id === 'Bot01');
+  assert.equal(bot.quarantined, false);
+  assert.equal(bot.rotation_pending, false);
+});
 
 passed += test('Direct heartbeat contract remains 60 seconds / 5 minutes', () => {
   const status = direct.poolStatus();
@@ -102,7 +112,7 @@ passed += test('repeated sessions use only the explicitly assigned bot', () => {
     const result = prepare('Bot02', `install-${i}`, `vault-${i}`);
     assert.equal(result.lease.bot_id, 'Bot02');
   }
-  assert.equal(direct.__test.leasesForBot(direct.__test.stateSnapshot(pool), 'Bot02').length, 6);
+  assert.equal(direct.poolStatus().bots.find(bot => bot.id === 'Bot02').active_vaults, 6);
 }) ? 1 : 0;
 
 passed += test('assigned bot wins despite higher active load and stale FIFO order', () => {
@@ -118,7 +128,7 @@ passed += test('assigned bot wins despite higher active load and stale FIFO orde
   }));
   const result = prepare('Bot01', 'new', 'new');
   assert.equal(result.lease.bot_id, 'Bot01');
-  assert.equal(direct.__test.leasesForBot(direct.__test.stateSnapshot(pool), 'Bot01').length, 3);
+  assert.equal(direct.poolStatus().bots.find(bot => bot.id === 'Bot01').active_vaults, 3);
 }) ? 1 : 0;
 
 passed += test('quarantined and rotating assigned bots fail without fallback', () => {
@@ -129,20 +139,20 @@ passed += test('quarantined and rotating assigned bots fail without fallback', (
   }));
   assert.throws(() => prepare('Bot01', 'blocked1', 'vault1'), { code: 'TRANSPORT_ASSIGNMENT_BOT_QUARANTINED' });
   assert.throws(() => prepare('Bot02', 'blocked2', 'vault2'), { code: 'TRANSPORT_ASSIGNMENT_BOT_ROTATING' });
-  assert.equal(Object.keys(direct.__test.stateSnapshot(pool).leases).length, 0);
+  assert.equal(Object.keys(direct.poolState.stateSnapshot(pool).leases).length, 0);
   assert.equal(prepare('Bot03', 'new2', 'new2').lease.bot_id, 'Bot03');
 }) ? 1 : 0;
 
 passed += test('pool state drops obsolete FIFO while preserving configured bots', () => {
   fs.writeFileSync(stateFile, JSON.stringify({ version:4, queue:['Bot01','Bot01','unknown'], bots:{}, leases:{}, operations:{}, metrics:{}, rotation:{} }));
-  const state = direct.__test.stateSnapshot(pool);
+  const state = direct.poolState.stateSnapshot(pool);
   assert.equal(state.queue, undefined);
   assert.deepEqual(Object.keys(state.bots).sort(), ['Bot01','Bot02','Bot03']);
   assert.deepEqual(direct.poolStatus().queue, []);
 }) ? 1 : 0;
 
-const { stripPermanentSecrets } = require('../productive-temp-auth-boundary.js');
-const { wrapWebTransportSession } = require('../web-transport-envelope.js');
+const { createGuardContext, mountAccountRouteGuards } = require('../account-route-guards');
+const { installProductiveTempAuthBoundary, stripPermanentSecrets, transformSession } = require('../productive-temp-auth-boundary.js');
 
 passed += test('productive transport boundary strips permanent credentials before client response', () => {
   const safe = stripPermanentSecrets({
@@ -170,34 +180,79 @@ passed += test('productive transport boundary strips permanent credentials befor
   assert.equal(safe.credential_version, 3);
 }) ? 1 : 0;
 
-passed += test('legacy Web envelope is inert and cannot create a client credential envelope', () => {
-  const session = {
+nodeTest('temporary-auth boundary declares its mode and never returns permanent secrets', async () => {
+  const permanent = {
+    ok: true,
     session_id: 'session-1',
-    bot_token: 'server-only',
-    telegram_api_id: 12345,
-    telegram_api_hash: 'server-only-hash',
+    bot_token: 'fixture-bot-token',
+    telegram_api_id: 123,
+    telegram_api_hash: 'fixture-api-hash',
+    credential_envelope: { ciphertext: 'fixture-envelope' },
+    permanent_auth_key: 'fixture-permanent-key',
   };
-  const wrapped = wrapWebTransportSession(session, { kty: 'RSA', n: 'ignored', e: 'AQAB' });
-  assert.strictEqual(wrapped, session);
-  assert.equal(wrapped.credential_envelope, undefined);
-  const source = fs.readFileSync(path.join(__dirname, '..', 'web-transport-envelope.js'), 'utf8');
-  assert(!source.includes('publicEncrypt'));
-  assert(!source.includes('RSA-OAEP'));
-}) ? 1 : 0;
-
-passed += test('canonical Cloud entrypoint installs temporary-auth boundary before route registration', () => {
-  const entrySource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  const installAt = entrySource.indexOf('installProductiveTempAuthBoundary(express)');
-  const coreAt = entrySource.indexOf('require("./server-core")');
-  assert(installAt >= 0 && coreAt > installAt);
-
-  const boundarySource = fs.readFileSync(path.join(__dirname, '..', 'productive-temp-auth-boundary.js'), 'utf8');
-  for (const route of ['/transport/session/start', '/transport/session/heartbeat', '/transport/operation/begin']) {
-    assert(boundarySource.includes(route));
+  const state = { dcId: 2, apiId: 123, authorizedBotId: 'bot-1' };
+  const seen = [];
+  const deps = {
+    authorizePermanent: async session => { seen.push(session); return state; },
+    buildBindingEnvelope: async () => ({ encrypted_message: 'fixture-binding' }),
+  };
+  const withoutKey = await transformSession(permanent, null, deps);
+  const withKey = await transformSession(permanent, { expiresAt: 99 }, deps);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], permanent);
+  assert.equal(withoutKey.mode, 'galer-direct-temp-mtproto');
+  assert.equal(withoutKey.temp_auth_required, true);
+  assert.equal(withKey.mode, 'galer-direct-temp-mtproto');
+  assert.equal(withKey.temp_auth_required, false);
+  assert.deepEqual(withKey.temp_auth.binding, { encrypted_message: 'fixture-binding' });
+  for (const out of [withoutKey, withKey]) {
+    const wire = JSON.stringify(out);
+    for (const secret of ['fixture-bot-token', 'fixture-api-hash', 'fixture-envelope', 'fixture-permanent-key']) {
+      assert(!wire.includes(secret), secret);
+    }
+    assert.equal(out.bot_token, undefined);
+    assert.equal(out.telegram_api_hash, undefined);
+    assert.equal(out.session_id, 'session-1');
   }
-  assert(boundarySource.includes('mode: "galer-direct-temp-mtproto"'));
-  assert(boundarySource.includes('temp_auth_required'));
-}) ? 1 : 0;
+  const failed = await transformSession({ ...permanent, ok: false }, null, deps);
+  assert.equal(failed.mode, undefined);
+  assert.equal(failed.bot_token, undefined);
+});
 
-fs.rmSync(tmp, { recursive: true, force: true });
-console.log(`PASS cloud/direct unit tests: ${passed}/13`);
+nodeTest('registered transport routes sanitize responses before sending them', async () => {
+  const routes = new Map();
+  const application = { post(route, ...handlers) { routes.set(route, handlers); } };
+  const guardContext = createGuardContext();
+  installProductiveTempAuthBoundary(guardContext);
+  const app = Object.create(application);
+  mountAccountRouteGuards(app, undefined, guardContext);
+
+  const permanent = {
+    bot_token: 'fixture-bot-token',
+    telegram_api_id: 123,
+    telegram_api_hash: 'fixture-api-hash',
+    credential_envelope: { ciphertext: 'fixture-envelope' },
+  };
+  const denied = { ok: false, error: 'denied' };
+  const refresh = { ok: true, session_id: 'session-1' };
+  const retry = { ...refresh, refresh_required: true, temp_auth_required: true };
+  const cases = [
+    ['/transport/session/start', { ...denied, ...permanent }, denied],
+    ['/transport/session/heartbeat', { ...refresh, ...permanent, credential_refresh: permanent }, retry],
+    ['/transport/operation/begin', { ...refresh, ...permanent, credential_refresh: permanent }, retry],
+  ];
+  for (const [route, body, expected] of cases) {
+    app.post(route, (_req, res) => res.json(body));
+    const actual = await new Promise(resolve => {
+      const req = { path: route, body: {} };
+      const res = { json: resolve };
+      const handlers = routes.get(route).values();
+      const next = () => handlers.next().value(req, res, next);
+      next();
+    });
+    assert.deepEqual(actual, expected, route);
+  }
+});
+
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+console.log(`PASS cloud/direct synchronous checks: ${passed}/10`);

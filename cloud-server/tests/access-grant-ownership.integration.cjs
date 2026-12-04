@@ -2,158 +2,103 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const { Client, Pool } = require('pg');
-const { applyMigrations } = require('../postgres-migrations');
-const {
-  PostgresControlPlaneRuntime,
-  encryptionCallbacks,
-  replaceAuthSnapshot,
-  writeCutoverMarker,
-} = require('../postgres-control-plane-runtime');
+const { createHmac } = require('node:crypto');
+const { encryptionCallbacks } = require('../postgres-control-plane-runtime');
 const { exportLegacyAccounts } = require('../legacy-exporter');
+const { password } = require('./helpers/accounts-postgres.cjs');
+const { seedAccount } = require('./helpers/u4b-postgres.cjs');
+const { json, signIn, startOAuth, startSignup, withClouds } = require('./helpers/identity-clouds.cjs');
 
-const ADMIN_URL = process.env.BEATGALER_STEP1_TEST_ADMIN_URL || '';
-const SHA = 'a'.repeat(64);
-const cryptoConfig = { key: Buffer.alloc(32, 37), keyVersion: 1 };
-
-function databaseUrl(adminUrl, databaseName) {
-  const url = new URL(adminUrl);
-  url.pathname = `/${databaseName}`;
-  return url.toString();
+function totp(secret) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...secret].map(char => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => Number.parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  return String((digest.readUInt32BE(digest.at(-1) & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
-function authSnapshot(overrides = {}) {
-  return {
-    users: [{
-      id: 'usr_f3_step1',
-      username: 'step1#0001',
-      usernameSource: 'beatgaler',
-      email: 'initial@example.com',
-      passwordSalt: '11'.repeat(16),
-      passwordHash: '22'.repeat(64),
-      createdAt: Date.parse('2026-10-08T00:00:00Z'),
-      providers: {},
-      planState: { basePlanId: 'free', grants: [] },
-      ...overrides,
-    }],
-    sessions: {},
-  };
-}
+test('La autoridad de cuentas conserva los derechos comerciales durante mutaciones y reinicio', { timeout: 120_000 }, async () => {
+  await withClouds(async ({ pool, cloud }) => {
+    const account = await seedAccount(pool, 'grant-owner', 71);
+    const userRows = async id => (await pool.query('SELECT * FROM entitlements WHERE user_id=$1 ORDER BY id', [id])).rows;
+    await pool.query(`INSERT INTO entitlements(id,user_id,plan_id,source,source_key,starts_at,expires_at,issued_by_actor)
+      VALUES('base_u4b',$1,'free','base_plan',NULL,now()-interval '1 day',NULL,NULL),
+        ('support_u4b',$1,'highest_paid','support','ticket-u4b',now()-interval '1 day',now()+interval '1 day','support-agent'),
+        ('welcome_u4b',$1,'paid_entry','welcome','welcome:v1',now()-interval '1 day',now()+interval '7 days','access:welcome')`, [account.id]);
+    const original = await userRows(account.id);
+    assert.equal(original.length, 3);
 
-async function entitlementRows(pool) {
-  const result = await pool.query(`
-    SELECT id,user_id,plan_id,source,source_key,starts_at,expires_at,revoked_at,
-           revocation_reason,issued_by_actor,created_at
-    FROM entitlements WHERE user_id='usr_f3_step1' ORDER BY id
-  `);
-  return result.rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [
-    key, value instanceof Date ? value.toISOString() : value,
-  ])));
-}
+    const first = await cloud('grants');
+    const changedPassword = 'new-grant-fixture-password';
+    const token = await signIn(first, account, account.installation);
+    const request = async (route, body, auth = token, status = 200) =>
+      json(await first.call('POST', '/auth/' + route, { body, token: auth }), status);
+    const permit = (auth, secret) => request('reauth', { password: secret }, auth);
+    // Cambiar la clave exige correo verificado: se verifica por la vía real (petición con sesión → correo → confirmación).
+    await first.call('POST', '/auth/email/verification/request', { body: { email: account.email }, token });
+    await first.settledDeliveries();
+    const verification = first.allMail().find(mail => mail.kind === 'email_verification' && mail.to === account.email);
+    assert.ok(verification, 'correo de verificación de la cuenta sembrada');
+    assert.equal(json(await first.call('POST', '/auth/email/verification/confirm', { body: { token: verification.token } })).verified, true);
+    const firstPlan = json(await first.call('GET', '/plans/me', { token })).plan;
+    assert.equal(firstPlan.effective_plan_id, 'highest_paid');
 
-test('Auth persistence never owns commercial entitlements, including after restart', { skip: !ADMIN_URL }, async t => {
-  const dbName = `beatgaler_f3s1_${crypto.randomBytes(6).toString('hex')}`;
-  assert.match(dbName, /^beatgaler_f3s1_[0-9a-f]{12}$/);
-  const admin = new Client({ connectionString: ADMIN_URL });
-  let pool;
-  await admin.connect();
-  try {
-    await admin.query(`CREATE DATABASE "${dbName}"`);
-    pool = new Pool({ connectionString: databaseUrl(ADMIN_URL, dbName), max: 4 });
-    await applyMigrations(pool);
-    await replaceAuthSnapshot(pool, authSnapshot(), cryptoConfig);
-    await pool.query('DELETE FROM entitlements WHERE user_id=$1', ['usr_f3_step1']);
-    await pool.query(`
-      INSERT INTO entitlements(id,user_id,plan_id,source,starts_at,expires_at)
-      VALUES('base_f3_step1','usr_f3_step1','free','base_plan',$1,NULL)
-    `, ['2026-10-08T00:00:00Z']);
-    await pool.query(`
-      INSERT INTO entitlements(id,user_id,plan_id,source,source_key,starts_at,expires_at,
-                               revoked_at,revocation_reason,issued_by_actor)
-      VALUES('grant_f3_step1','usr_f3_step1','highest_paid','support','support-ticket-7',
-             $1,$2,NULL,NULL,'support-agent')
-    `, ['2026-10-08T01:00:00Z', '2026-10-15T01:00:00Z']);
-    const original = await entitlementRows(pool);
-    assert.equal(original.length, 2);
+    const updated = await request('password/change', { currentPassword: password, newPassword: changedPassword });
+    assert.ok(updated.token);
+    assert.deepEqual(await userRows(account.id), original);
 
-    await t.test('A/B: email, password, OAuth, MFA and sessions leave grants byte-for-byte identical', async () => {
-      const changed = authSnapshot({
-        email: 'changed@example.com',
-        passwordSalt: '33'.repeat(16),
-        passwordHash: '44'.repeat(64),
-        mfaSecret: 'JBSWY3DPEHPK3PXP',
-        providers: { google: { id: 'google-f3-step1', email: 'changed@example.com', accessToken: 'test-token' } },
-        planState: { basePlanId: 'highest_paid', grants: [{ id: 'stale_grant', planId: 'paid_entry', source: 'stale', startsAt: 1, expiresAt: 9999999999999 }] },
-      });
-      changed.sessions['b'.repeat(64)] = { userId: 'usr_f3_step1', createdAt: Date.parse('2026-10-08T02:00:00Z'), expiresAt: Date.parse('2026-11-08T02:00:00Z') };
-      await replaceAuthSnapshot(pool, changed, cryptoConfig);
-      assert.deepEqual(await entitlementRows(pool), original);
-      const account = await pool.query('SELECT email,password_hash FROM users WHERE id=$1', ['usr_f3_step1']);
-      assert.equal(account.rows[0].email, 'changed@example.com');
-      assert.equal(account.rows[0].password_hash, '44'.repeat(64));
-      assert.equal((await pool.query('SELECT count(*)::int n FROM auth_sessions')).rows[0].n, 1);
-      assert.equal((await pool.query('SELECT count(*)::int n FROM provider_identities')).rows[0].n, 1);
-      assert.equal((await pool.query('SELECT count(*)::int n FROM mfa_factors')).rows[0].n, 1);
-    });
+    const newEmail = 'updated-grant-owner@example.test';
+    const emailPermit = await permit(updated.token, changedPassword);
+    await request('email/change/start', { email: newEmail, reauthToken: emailPermit.reauth_token }, updated.token, 202);
+    await first.settledDeliveries();
+    const confirmation = first.allMail().find(mail => mail.kind === 'email_change_confirmation' && mail.to === newEmail);
+    assert.ok(confirmation);
+    assert.equal((await request('email/change/confirm', { token: confirmation.token }, updated.token)).email, newEmail);
+    assert.deepEqual(await userRows(account.id), original);
 
-    await t.test('C: restart and a stale planState cannot reapply basePlanId or grants', async () => {
-      await writeCutoverMarker(pool, SHA);
-      const runtime = new PostgresControlPlaneRuntime({ pool, expectedSnapshotSha256: SHA, cryptoConfig });
-      const initial = await runtime.initialize();
-      assert.equal(initial.auth.users[0].planState.basePlanId, 'free');
-      assert.deepEqual(initial.auth.users[0].planState.grants.map(grant => grant.id), ['grant_f3_step1']);
-      initial.auth.users[0].planState = { basePlanId: 'highest_paid', grants: [] };
-      initial.auth.users[0].email = 'after-restart@example.com';
-      await runtime.saveAuthSnapshot(initial.auth);
-      await runtime.flush();
-      assert.deepEqual(await entitlementRows(pool), original);
-      const restarted = new PostgresControlPlaneRuntime({ pool, expectedSnapshotSha256: SHA, cryptoConfig });
-      const reloaded = await restarted.initialize();
-      assert.equal(reloaded.auth.users[0].email, 'after-restart@example.com');
-      assert.equal(reloaded.auth.users[0].planState.basePlanId, 'free');
-      assert.deepEqual(reloaded.auth.users[0].planState.grants.map(grant => grant.id), ['grant_f3_step1']);
-    });
+    const renewed = json(await first.call('POST', '/auth/login', {
+      body: { email: newEmail, password: changedPassword, beatgalerUserId: account.installation },
+    })).token;
+    const linkPermit = await permit(renewed, changedPassword);
+    const oauth = await startOAuth(first, 'grant-link', account.installation,
+      { token: renewed, reauthToken: linkPermit.reauth_token });
+    assert.equal((await oauth.callback()).status, 200);
+    assert.equal(json(await oauth.poll()).linked, true);
+    assert.deepEqual(await userRows(account.id), original);
 
-    await t.test('D: historic welcome survives Auth restart; issuance API is removed', async () => {
-      const at = new Date('2026-10-08T03:00:00Z');
-      assert.equal((await entitlementRows(pool)).filter(row => row.source === 'welcome').length, 0);
-      await pool.query(`
-        INSERT INTO entitlements(id,user_id,plan_id,source,source_key,starts_at,expires_at,issued_by_actor)
-        VALUES('welcome_historic_f3','usr_f3_step1','paid_entry','welcome','welcome:v1',$1,$2,'access:welcome')
-      `, [at, new Date(at.getTime() + 7 * 86400_000)]);
-      const historical = (await entitlementRows(pool)).filter(row => row.source === 'welcome');
-      assert.equal(historical.length, 1);
-      assert.equal(historical[0].plan_id, 'paid_entry');
-      assert.equal(historical[0].starts_at, at.toISOString());
-      assert.equal(historical[0].expires_at, new Date(at.getTime() + 7 * 86400_000).toISOString());
-      assert.equal(Object.hasOwn(require('../access-grant-store'), 'issueWelcomeGrant'), false);
-      assert.equal(Object.hasOwn(require('../access-grant-runtime'), 'issueWelcomeAfterActivation'), false);
-      const restarted = new PostgresControlPlaneRuntime({ pool, expectedSnapshotSha256: SHA, cryptoConfig });
-      const snapshot = (await restarted.initialize()).auth;
-      await restarted.saveAuthSnapshot(snapshot);
-      await restarted.flush();
-      assert.deepEqual((await entitlementRows(pool)).filter(row => row.source === 'welcome'), historical);
-    });
+    const setup = await request('mfa/setup', {}, renewed);
+    assert.ok((await request('mfa/enable', { code: totp(setup.secret) }, renewed)).recovery_codes.length);
+    assert.deepEqual(await userRows(account.id), original);
 
-    await t.test('legacy rollback export cannot reactivate a revoked commercial grant', async () => {
-      await pool.query(`
-        INSERT INTO entitlements(id,user_id,plan_id,source,source_key,starts_at,expires_at,
-                                 revoked_at,revocation_reason)
-        VALUES('revoked_f3_step1','usr_f3_step1','highest_paid','support','old-ticket',
-               $1,$2,$3,'manual_revocation')
-      `, ['2026-10-08T00:00:00Z', '2026-10-15T00:00:00Z', '2026-10-09T00:00:00Z']);
-      const runtime = new PostgresControlPlaneRuntime({ pool, expectedSnapshotSha256: SHA, cryptoConfig });
-      const loaded = (await runtime.initialize()).auth.users[0];
-      assert.equal(loaded.planState.grants.some(grant => grant.id === 'revoked_f3_step1'), false);
-      const exported = await exportLegacyAccounts(pool, {
-        decryptSecretFromStorage: encryptionCallbacks(cryptoConfig).decrypt,
-      });
-      assert.equal(exported.users[0].planState.grants.some(grant => grant.id === 'revoked_f3_step1'), false);
-    });
-  } finally {
-    if (pool) await pool.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${dbName}"`);
-    await admin.end();
-  }
+    const signup = await startSignup(first, 'no-welcome-u4b', 'grant-new-installation');
+    const activated = json(await signup.verify());
+    assert.equal(activated.status, 'ACTIVE');
+    assert.deepEqual((await userRows(signup.userId)).filter(row => row.source === 'welcome'), []);
+    assert.deepEqual(await userRows(account.id), original);
+
+    await first.stop();
+    const restarted = await cloud('grants-restarted');
+    const plan = json(await restarted.call('GET', '/plans/me', { token: renewed })).plan;
+    assert.equal(plan.effective_plan_id, 'highest_paid');
+    assert.deepEqual(await userRows(account.id), original);
+
+    // The revocation is stamped by the PostgreSQL clock and judged by the Cloud's (billing-access-resolver: revoked once
+    // revokedAt <= now). The lab PostgreSQL runs in another VM whose clock may lead this one: wait until the Cloud's clock
+    // has reached the stamp (bounded) instead of asserting before the revocation exists for it.
+    const { rows: [stamp] } = await pool.query(`UPDATE entitlements SET revoked_at=now(), revocation_reason='manual_revocation'
+      WHERE id='support_u4b' RETURNING (extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_ms`);
+    const lead = stamp.revoked_ms - Date.now();
+    console.log(`[grant-ownership] PostgreSQL clock lead over the Cloud: ${Math.round(lead)} ms`);
+    assert.ok(lead < 5000, `PostgreSQL clock leads the Cloud by ${Math.round(lead)} ms`);
+    if (lead >= 0) await new Promise(resolve => setTimeout(resolve, lead + 1));
+    const afterRevocation = json(await restarted.call('GET', '/plans/me', { token: renewed })).plan;
+    assert.equal(afterRevocation.effective_plan_id, 'paid_entry', `revoked grant still applied (PostgreSQL lead ${Math.round(lead)} ms)`);
+    const crypto = encryptionCallbacks({ key: Buffer.alloc(32, 7), keyVersion: 1 });
+    const exported = await exportLegacyAccounts(pool, { decryptSecretFromStorage: crypto.decrypt });
+    const legacy = exported.users.find(user => user.id === account.id);
+    assert.ok(legacy.planState.grants.some(grant => grant.id === 'welcome_u4b'));
+    assert.ok(!legacy.planState.grants.some(grant => grant.id === 'support_u4b'));
+  });
 });

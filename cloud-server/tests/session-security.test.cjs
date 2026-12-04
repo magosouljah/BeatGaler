@@ -1,290 +1,130 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const {
-  createSessionSecurityRuntime,
-  SESSION_COOKIE,
-  CSRF_COOKIE,
-  ROTATED_TOKEN_PREFIX,
-} = require('../session-security');
+const { once } = require('node:events');
+const { test } = require('node:test');
+const express = require('express');
+const { createAccountEntryRoutes } = require('../account-entry-routes');
+const { createSessionSecurityRuntime, SESSION_COOKIE, CSRF_COOKIE } = require('../session-security');
+const { createSessionAuthority } = require('../session-authority');
+const { createMemoryFixture } = require('./helpers/identity-memory.cjs');
+const { sha256String } = require('../auth-helpers');
 
-function sha256(value) {
-  return crypto.createHash('sha256').update(String(value)).digest('hex');
-}
-
-function makeRes() {
-  const headers = new Map();
-  return {
-    statusCode: 200,
-    body: null,
-    setHeader(name, value) { headers.set(String(name).toLowerCase(), value); return this; },
-    getHeader(name) { return headers.get(String(name).toLowerCase()); },
-    status(code) { this.statusCode = code; return this; },
-    json(value) { this.body = value; return this; },
-    headers,
+async function fixture(t) {
+  const f = createMemoryFixture();
+  const userId = f.seed.user({ username: 'one#0001', email: 'one@example.test' });
+  const proof = { kind: 'password', userId, generation: '1' };
+  const [a, b] = [await f.port.sessions.issue({ userId, proof }), await f.reopen().sessions.issue({ userId, proof })];
+  const observed = [];
+  const faults = new Set();
+  const sessions = createSessionAuthority({
+    ...f.port.sessions,
+    accounts: f.port.accounts,
+    ...Object.fromEntries(['resolve', 'list', 'revoke', 'revokeAll'].map(name => [name, input => {
+      observed.push(name);
+      if (faults.has(name)) throw Object.assign(new Error('private database data'), { code: 'IDENTITY_COMMIT_INDETERMINATE' });
+      return f.port.sessions[name](input);
+    }])),
+  });
+  const security = createSessionSecurityRuntime({ sessions });
+  const app = express();
+  app.use(security.cors);
+  app.use((req, res, next) => {
+    if (req.headers.origin === 'https://app.example.test') {
+      res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    return next();
+  });
+  const payload = { ok: true, token: a, account: { token: a, user: { id: userId } } };
+  app.post('/issue', (req, res) => security.sendSession(req, res, payload, a));
+  app.post('/issue-at', express.json(), (req, res) => security.sendSession(req, res, payload, a, { expiresAt: new Date(Date.now() + req.body.inMs) }));
+  const pass = (_path, _req, _res, next) => next();
+  app.use(createAccountEntryRoutes({ sessions, security, durable: { ip: pass, target: pass }, memory: { ip: pass, target: pass },
+    registrationOpen: () => true, deliveryConfigured: false, resolveUserPlan: async () => 'test',
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, 'listening');
+  const call = async (path, headers = {}, data = {}) => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + path, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(data), signal: AbortSignal.timeout(5000),
+    });
+    return { status: response.status, headers: response.headers, body: await response.json() };
   };
+  return { call, a, b, userId, f, observed, faults, payload };
 }
 
-function cookieHeader(name, value) {
-  return `${name}=${encodeURIComponent(value)}`;
-}
+const web = { 'x-beatgaler-client': 'web', origin: 'https://app.example.test' };
 
-function baseReq({ token = '', cookie = '', csrf = '', pathName = '/auth/account', method = 'POST', web = false, body = {} } = {}) {
-  const headers = { host: 'cloud.example.test' };
-  if (token) headers.authorization = `Bearer ${token}`;
-  if (cookie) headers.cookie = cookie;
-  if (csrf) headers['x-beatgaler-csrf'] = csrf;
-  if (web) {
-    headers['x-beatgaler-client'] = 'web';
-    headers.origin = 'https://app.example.test';
+test('session cookies keep main\'s fixed Max-Age whatever this process believes about the expiry (PostgreSQL decides it)', async t => {
+  const f = await fixture(t);
+  const maxAge = async inMs => (await f.call('/issue-at', web, { inMs })).headers.getSetCookie()
+    .map(cookie => Number(/; Max-Age=(\d+);/.exec(cookie)[1]));
+  // A clock ahead or behind PostgreSQL (expiry seen as past, near or beyond 30 days) never changes the cookie.
+  for (const inMs of [30 * 86_400_000 + 5000, 9_500, -86_400_000]) assert.deepEqual(await maxAge(inMs), [2592000, 2592000]);
+});
+const auth = token => ({ ...web, cookie: SESSION_COOKIE + '=' + token + '; ' + CSRF_COOKIE + '=csrf',
+  'x-beatgaler-csrf': 'csrf' });
+
+test('the Web receives only host-bound cookies even when a caller supplied a nested token', async t => {
+  const f = await fixture(t);
+  const result = await f.call('/issue', web);
+  assert.equal(result.status, 200);
+  assert.equal(JSON.stringify(result.body).includes(f.a), false);
+  assert.equal(result.body.session_transport, 'cookie');
+  assert.deepEqual(result.body.account, { user: { id: f.userId } });
+  assert.equal(f.payload.account.token, f.a);
+  const cookies = result.headers.getSetCookie();
+  assert.equal(cookies.length, 2);
+  assert.match(cookies[0], /^__Host-beatgaler_session=.*; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=None$/);
+  assert.match(cookies[1], /^__Host-beatgaler_csrf=.*; Path=\/; Max-Age=\d+; Secure; SameSite=None$/);
+  assert.equal(result.headers.get('access-control-allow-credentials'), 'true');
+  assert.match(result.headers.get('access-control-allow-headers'), /X-BeatGaler-CSRF/);
+  const legacy = await f.call('/issue');
+  assert.equal(legacy.body.token, f.a);
+  assert.deepEqual(legacy.headers.getSetCookie(), []);
+});
+
+test('a store outage wins over CSRF and preserves browser cookies on reads and revocations', async t => {
+  const { faults, call, observed, a, b } = await fixture(t);
+  faults.add('resolve');
+  const broken = await call('/auth/account', { ...auth(a), 'x-beatgaler-csrf': 'wrong' });
+  assert.equal(broken.status, 503);
+  assert.equal(broken.body.code, 'SESSION_AUTHORITY_UNAVAILABLE');
+  assert.deepEqual(broken.headers.getSetCookie(), []);
+  assert.deepEqual(observed, ['resolve']);
+  faults.delete('resolve');
+  const listed = await call('/auth/sessions', auth(a));
+  assert.equal(listed.body.sessions.length, 2);
+  assert.equal(listed.body.sessions.filter(row => row.current).length, 1);
+  assert.ok(listed.body.sessions.every(row => /^ses_[a-f0-9]{24}$/.test(row.id)));
+  assert.equal(JSON.stringify(listed.body).includes(a), false);
+  assert.equal(JSON.stringify(listed.body).includes(sha256String(b)), false);
+  const target = listed.body.sessions.find(row => !row.current).id;
+  const paths = { list: '/auth/sessions', revoke: '/auth/sessions/revoke', revokeAll: '/auth/sessions/revoke-all' };
+  for (const operation of ['list', 'revoke', 'revokeAll']) {
+    faults.add(operation);
+    const result = await call(paths[operation], auth(a), { session_id: target });
+    assert.equal(result.status, 503);
+    assert.equal(result.body.code, 'SESSION_AUTHORITY_UNAVAILABLE');
+    assert.deepEqual(result.headers.getSetCookie(), []);
+    faults.delete(operation);
   }
-  return { method, path: pathName, url: pathName, headers, body };
-}
+  const wrong = await call('/auth/sessions/revoke', auth(a), { session_id: 'ses_absent' });
+  assert.equal(wrong.status, 404);
+  assert.equal(wrong.body.code, 'SESSION_NOT_FOUND');
+});
 
-function writeAccounts(dir, sessions) {
-  fs.writeFileSync(path.join(dir, 'accounts-data.json'), JSON.stringify({ users: [{ id: 'usr_1', username: 'one#0001' }], sessions }, null, 2));
-}
-
-async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-session-security-'));
-  const now = 1_800_000_000_000;
-  const tokenOne = 'core-session-one';
-  const tokenTwo = 'core-session-two';
-  const hashOne = sha256(tokenOne);
-  const hashTwo = sha256(tokenTwo);
-  writeAccounts(dir, {
-    [hashOne]: { userId: 'usr_1', createdAt: now - 10_000, expiresAt: now + 100_000 },
-    [hashTwo]: { userId: 'usr_1', createdAt: now - 5_000, expiresAt: now + 100_000 },
-  });
-
-  const revokedCapabilities = [];
-  const runtime = createSessionSecurityRuntime({
-    dataDir: dir,
-    now: () => now,
-    randomBytes: size => Buffer.alloc(size, 7),
-    getCapabilityStore: () => ({
-      async revokeAuthSession(input) { revokedCapabilities.push(input); return 1; },
-    }),
-  });
-
-  {
-    const csrf = 'csrf-token';
-    const req = baseReq({
-      cookie: `${cookieHeader(SESSION_COOKIE, tokenOne)}; ${cookieHeader(CSRF_COOKIE, csrf)}`,
-      pathName: '/auth/account',
-      web: true,
-    });
-    const res = makeRes();
-    let nextCalled = false;
-    runtime.requestMiddleware(req, res, () => { nextCalled = true; });
-    assert.equal(nextCalled, false);
-    assert.equal(res.statusCode, 403);
-    assert.equal(res.body.code, 'CSRF_REQUIRED');
-
-    req.headers['x-beatgaler-csrf'] = csrf;
-    const res2 = makeRes();
-    runtime.requestMiddleware(req, res2, () => { nextCalled = true; });
-    assert.equal(nextCalled, true);
-    assert.equal(req.headers.authorization, `Bearer ${tokenOne}`);
-  }
-
-  {
-    const req = baseReq({ pathName: '/auth/login', web: true, body: { beatgalerUserId: 'web-installation' } });
-    const res = makeRes();
-    runtime.decorateResponse('/auth/login', req, res, () => {});
-    res.json({ ok: true, token: tokenOne, user: { id: 'usr_1' } });
-    assert.equal(res.body.token, undefined);
-    assert.equal(res.body.session_transport, 'cookie');
-    assert.ok(res.body.csrf_token);
-    const cookies = res.getHeader('Set-Cookie');
-    assert.ok(Array.isArray(cookies));
-    const session = cookies.find(value => value.startsWith(`${SESSION_COOKIE}=`));
-    const csrf = cookies.find(value => value.startsWith(`${CSRF_COOKIE}=`));
-    assert.match(session, /HttpOnly/);
-    assert.match(session, /Secure/);
-    assert.match(session, /SameSite=None/);
-    assert.match(csrf, /Secure/);
-  }
-
-  {
-    const req = baseReq({ pathName: '/auth/signup/verify', web: true });
-    const res = makeRes();
-    runtime.decorateResponse('/auth/signup/verify', req, res, () => {});
-    res.json({ ok: true, token: tokenOne, user: { id: 'usr_1' } });
-    assert.equal(res.body.token, undefined);
-    assert.equal(res.body.session_transport, 'cookie');
-  }
-
-  {
-    const emailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-email-confirm-cookie-'));
-    writeAccounts(emailDir, { [hashOne]: { userId: 'usr_1', createdAt: now - 10_000, expiresAt: now + 100_000 } });
-    const emailRuntime = createSessionSecurityRuntime({ dataDir: emailDir, now: () => now });
-    const req = baseReq({ pathName: '/auth/email/change/confirm', web: true });
-    req.beatgalerSessionSecurity = { ok: true, innerHash: hashOne, presentedHash: hashOne };
-    const res = makeRes();
-    emailRuntime.decorateResponse('/auth/email/change/confirm', req, res, () => {});
-    res.json({ ok: true, sessions_revoked: true });
-    const cookies = res.getHeader('Set-Cookie');
-    assert.equal(cookies.filter(value => value.includes('Max-Age=0')).length, 2);
-    fs.rmSync(emailDir, { recursive: true, force: true });
-  }
-
-  {
-    const req = baseReq({ token: tokenOne, pathName: '/auth/sessions', body: { beatgalerUserId: 'desktop-a' } });
-    const res = makeRes();
-    runtime.requestMiddleware(req, res, () => {});
-    runtime.listSessions(req, res);
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.body.sessions.length, 2);
-    assert.equal(res.body.sessions.filter(item => item.current).length, 1);
-    assert.ok(res.body.sessions.every(item => /^ses_[0-9a-f]{24}$/.test(item.id)));
-    assert.equal(JSON.stringify(res.body).includes(tokenOne), false);
-    assert.equal(JSON.stringify(res.body).includes(hashOne), false);
-  }
-
-  {
-    const req = baseReq({ token: tokenTwo, pathName: '/auth/sessions/revoke', body: { session_id: runtime.publicSessionId(hashTwo) } });
-    const res = makeRes();
-    runtime.requestMiddleware(req, res, () => {});
-    await runtime.revokeOne(req, res);
-    assert.equal(res.body.current_revoked, true);
-    assert.deepEqual(revokedCapabilities.at(-1), { authSessionHash: hashTwo, reason: 'session_revoke_one' });
-
-    const blocked = baseReq({ token: tokenTwo, pathName: '/auth/account' });
-    const blockedRes = makeRes();
-    let nextCalled = false;
-    runtime.requestMiddleware(blocked, blockedRes, () => { nextCalled = true; });
-    assert.equal(nextCalled, false);
-    assert.equal(blockedRes.statusCode, 401);
-    assert.equal(blockedRes.body.code, 'SESSION_REVOKED');
-  }
-
-  {
-    const req = baseReq({ token: tokenOne, pathName: '/auth/password/change', body: { beatgalerUserId: 'desktop-a' } });
-    const res = makeRes();
-    runtime.requestMiddleware(req, res, () => {});
-    runtime.decorateResponse('/auth/password/change', req, res, () => {});
-    res.json({ ok: true });
-    assert.equal(res.body.session_rotated, true);
-    assert.ok(res.body.token.startsWith(ROTATED_TOKEN_PREFIX));
-    const rotated = res.body.token;
-
-    const oldReq = baseReq({ token: tokenOne, pathName: '/auth/account' });
-    const oldRes = makeRes();
-    let oldNext = false;
-    runtime.requestMiddleware(oldReq, oldRes, () => { oldNext = true; });
-    assert.equal(oldNext, false);
-    assert.equal(oldRes.body.code, 'SESSION_ROTATED');
-
-    const newReq = baseReq({ token: rotated, pathName: '/auth/account' });
-    const newRes = makeRes();
-    let newNext = false;
-    runtime.requestMiddleware(newReq, newRes, () => { newNext = true; });
-    assert.equal(newNext, true);
-    assert.equal(newReq.headers.authorization, `Bearer ${tokenOne}`);
-
-    const restarted = createSessionSecurityRuntime({ dataDir: dir, now: () => now, getCapabilityStore: () => ({ revokeAuthSession: async () => 0 }) });
-    const restartAliasReq = baseReq({ token: rotated, pathName: '/auth/account' });
-    const restartAliasRes = makeRes();
-    let restartNext = false;
-    restarted.requestMiddleware(restartAliasReq, restartAliasRes, () => { restartNext = true; });
-    assert.equal(restartNext, false);
-    assert.equal(restartAliasRes.body.code, 'SESSION_ROTATION_EXPIRED');
-
-    const restartOldReq = baseReq({ token: tokenOne, pathName: '/auth/account' });
-    const restartOldRes = makeRes();
-    restarted.requestMiddleware(restartOldReq, restartOldRes, () => { restartNext = true; });
-    assert.equal(restartOldRes.body.code, 'SESSION_ROTATED');
-  }
-
-  {
-    const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-session-security-all-'));
-    writeAccounts(freshDir, {
-      [hashOne]: { userId: 'usr_1', createdAt: now - 10_000, expiresAt: now + 100_000 },
-      [hashTwo]: { userId: 'usr_1', createdAt: now - 5_000, expiresAt: now + 100_000 },
-    });
-    const revoked = [];
-    const allRuntime = createSessionSecurityRuntime({
-      dataDir: freshDir,
-      now: () => now,
-      getCapabilityStore: () => ({ async revokeAuthSession(input) { revoked.push(input); } }),
-    });
-    const req = baseReq({ token: tokenOne, pathName: '/auth/sessions/revoke-all' });
-    const res = makeRes();
-    allRuntime.requestMiddleware(req, res, () => {});
-    await allRuntime.revokeAll(req, res);
-    assert.equal(res.body.revoked_count, 2);
-    assert.deepEqual(new Set(revoked.map(item => item.authSessionHash)), new Set([hashOne, hashTwo]));
-    fs.rmSync(freshDir, { recursive: true, force: true });
-  }
-
-  {
-    const pgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-session-security-pg-'));
-    writeAccounts(pgDir, { [hashOne]: { userId: 'usr_1', createdAt: now - 10_000, expiresAt: now + 100_000 } });
-    let live = true;
-    const pgRuntime = createSessionSecurityRuntime({
-      dataDir: pgDir,
-      now: () => now,
-      pool: { async query(sql, params) {
-        assert.match(sql, /FROM auth_sessions/);
-        assert.deepEqual(params, [hashOne, 'usr_1']);
-        return { rows: live ? [{ '?column?': 1 }] : [] };
-      } },
-    });
-    const request = () => new Promise(resolve => {
-      const res = makeRes();
-      pgRuntime.requestMiddleware(baseReq({ token: tokenOne }), res, () => resolve({ accepted: true, res }));
-      setImmediate(() => { if (res.body) resolve({ accepted: false, res }); });
-    });
-    assert.equal((await request()).accepted, true);
-    live = false;
-    const revoked = await request();
-    assert.equal(revoked.accepted, false);
-    assert.equal(revoked.res.body.code, 'SESSION_REVOKED');
-    fs.rmSync(pgDir, { recursive: true, force: true });
-  }
-
-  {
-    const pgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beatgaler-session-security-shared-'));
-    writeAccounts(pgDir, { [hashOne]: { userId: 'usr_1', createdAt: now - 10_000, expiresAt: now + 100_000 } });
-    const durable = new Set([hashOne, hashTwo]);
-    const revoked = [];
-    const shared = createSessionSecurityRuntime({
-      dataDir: pgDir,
-      now: () => now,
-      pool: { async query(sql, params) {
-        if (sql.startsWith('SELECT 1 FROM auth_sessions')) return { rows: durable.has(params[0]) ? [{}] : [] };
-        if (sql.startsWith('SELECT session_key_hash,created_at,expires_at FROM auth_sessions')) {
-          return { rows: [...durable].map(session_key_hash => ({ session_key_hash, created_at: new Date(now - 1_000), expires_at: new Date(now + 100_000) })) };
-        }
-        if (sql.startsWith('DELETE FROM auth_sessions WHERE user_id=$1')) { durable.clear(); return { rows: [] }; }
-        throw new Error(`Unexpected session SQL: ${sql}`);
-      } },
-      getCapabilityStore: () => ({ async revokeAuthSession(input) { revoked.push(input.authSessionHash); } }),
-    });
-    const req = baseReq({ token: tokenOne, pathName: '/auth/sessions/revoke-all' });
-    const res = makeRes();
-    await new Promise(resolve => shared.requestMiddleware(req, res, resolve));
-    const listed = makeRes();
-    shared.listSessions(req, listed);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(listed.body.sessions.length, 2, 'sessions from another process are listed');
-    await shared.revokeAll(req, res);
-    assert.equal(res.body.revoked_count, 2);
-    assert.deepEqual(new Set(revoked), new Set([hashOne, hashTwo]));
-    assert.equal(durable.size, 0);
-    fs.rmSync(pgDir, { recursive: true, force: true });
-  }
-
-  fs.rmSync(dir, { recursive: true, force: true });
-  console.log('session-security: PASS');
-}
-
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
+test('closing all sessions revokes their capabilities and clears the browser cookies after COMMIT', async t => {
+  const { call, a, b, userId, f } = await fixture(t);
+  const capabilities = [a, b].map(token => f.seed.capability(userId, sha256String(token)));
+  const result = await call('/auth/sessions/revoke-all', auth(a));
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { ok: true, revoked_count: 2, current_revoked: true });
+  assert.equal(result.headers.getSetCookie().filter(line => line.includes('Max-Age=0')).length, 2);
+  assert.deepEqual(capabilities.map(id => f.capabilityStatus(id)), ['REVOKED', 'REVOKED']);
+  assert.equal((await call('/auth/account', auth(a))).status, 401);
+  assert.equal((await call('/auth/account', auth(b))).status, 401);
 });
