@@ -1,13 +1,14 @@
 // The state of one publication, with no interface: generate the video, connect the channel, publish. Nothing is
-// uploaded before publish() is called, and a failed upload keeps the generated video so it is not rendered again.
+// uploaded before publish() is called. A failed or cancelled upload keeps the generated video and the upload itself, so
+// publishing again continues where it stopped.
 import type { PublisherSources } from "./publisherSources";
 import type { YouTubeChannel, YouTubeSession } from "./youtubeAccess";
-import type { YouTubeVideoDetails } from "./youtubeUpload";
+import type { YouTubeUpload, YouTubeVideoDetails } from "./youtubeUpload";
 
 type PublishStage = "idle" | "generating" | "ready" | "uploading" | "published";
 interface PublishSnapshot {
   readonly stage: PublishStage;
-  /** 0–100 while generating. */
+  /** 0–100 while generating or uploading. */
   readonly progress: number;
   readonly video: { readonly blob: Blob; readonly generatedInMs: number } | null;
   readonly channel: YouTubeChannel | null;
@@ -19,7 +20,7 @@ export interface PublishSessionPorts {
   loadSources(): Promise<PublisherSources>;
   render(audio: Blob, artwork: Blob, signal: AbortSignal, progress: (percent: number) => void): Promise<Blob>;
   connect(signal: AbortSignal): Promise<YouTubeSession>;
-  upload(details: YouTubeVideoDetails, video: Blob, token: string, signal: AbortSignal): Promise<string>;
+  startUpload(details: YouTubeVideoDetails, video: Blob): YouTubeUpload;
   revoke(token: string): Promise<void>;
   now?(): number;
 }
@@ -35,6 +36,8 @@ export function createPublishSession(ports: PublishSessionPorts) {
   let access: YouTubeSession | null = null;
   let work: AbortController | null = null;
   let link: AbortController | null = null;
+  /** The upload of the current video with these details, kept until it ends so that a new try continues it. */
+  let pending: { readonly video: Blob; readonly details: string; readonly upload: YouTubeUpload } | null = null;
   let closed = false;
 
   const set = (patch: Partial<PublishSnapshot>) => {
@@ -48,6 +51,7 @@ export function createPublishSession(ports: PublishSessionPorts) {
   async function generate(artwork: Blob | null = null): Promise<void> {
     if (closed || busy()) return;
     const controller = work = new AbortController();
+    pending = null;
     set({ stage: "generating", progress: 0, video: null, url: null, error: null });
     const startedAt = now();
     try {
@@ -96,12 +100,16 @@ export function createPublishSession(ports: PublishSessionPorts) {
     if (!access) { set({ error: "Connect your YouTube channel first." }); return; }
     if (access.expiresAt <= now()) { access = null; set({ channel: null, error: "Your Google session expired. Connect again." }); return; }
     const controller = work = new AbortController();
-    set({ stage: "uploading", error: null });
+    // The details travel when the upload is opened: with other details, or another video, it is a new upload.
+    const sent = JSON.stringify(details);
+    if (pending?.video !== video || pending.details !== sent) pending = { video, details: sent, upload: ports.startUpload(details, video) };
+    set({ stage: "uploading", progress: 0, error: null });
     try {
-      const url = await ports.upload(details, video, access.token, controller.signal);
-      set({ stage: "published", url });
+      const url = await pending.upload.send(access.token, controller.signal, (percent) => { if (work === controller) set({ progress: percent }); });
+      pending = null;
+      set({ stage: "published", progress: 100, url });
     } catch (error) {
-      set({ stage: "ready", error: controller.signal.aborted ? null : messageOf(error, "Could not upload the video.") });
+      set({ stage: "ready", progress: 100, error: controller.signal.aborted ? null : messageOf(error, "Could not upload the video.") });
     } finally {
       if (work === controller) work = null;
     }
@@ -114,7 +122,7 @@ export function createPublishSession(ports: PublishSessionPorts) {
   function close(): void {
     work?.abort(); link?.abort();
     closed = true;
-    access = null; snapshot = INITIAL;
+    access = null; pending = null; snapshot = INITIAL;
     listeners.clear();
   }
 

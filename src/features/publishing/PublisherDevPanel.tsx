@@ -6,7 +6,7 @@ import { createPublishSession, type PublishSession } from "./publishSession";
 import { loadPublisherSources, type PublisherCatalogPorts } from "./publisherSources";
 import { renderStillBeatVideo } from "./stillVideoEngine";
 import { connectYouTube, prepareYouTubeAccess, revokeYouTube } from "./youtubeAccess";
-import { uploadYouTubeVideo, type YouTubeVisibility } from "./youtubeUpload";
+import { createYouTubeUpload, type YouTubeVisibility } from "./youtubeUpload";
 
 interface PublisherDevPanelProps {
   beat: { id: string; name: string; tags: string[] };
@@ -19,7 +19,7 @@ export default function PublisherDevPanel({ beat, catalog, onClose }: PublisherD
   useEffect(() => {
     const created = createPublishSession({
       loadSources: () => loadPublisherSources(beat.id, catalog),
-      render: renderStillBeatVideo, connect: connectYouTube, upload: uploadYouTubeVideo, revoke: revokeYouTube,
+      render: renderStillBeatVideo, connect: connectYouTube, startUpload: createYouTubeUpload, revoke: revokeYouTube,
     });
     setSession(created);
     // Without a Google client the generation can still be tried; connecting explains what is missing.
@@ -58,7 +58,7 @@ function Panel({ beat, session, onClose }: { beat: PublisherDevPanelProps["beat"
         <input id="publisher-image" className="bg-field" type="file" accept="image/*" disabled={busy} onChange={(event) => setImage(event.target.files?.[0] ?? null)} />
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 14 }}>
           <UiButton onClick={() => void session.generate(image)} loading={state.stage === "generating"} disabled={busy}>{state.video ? "Generate again" : "Generate video"}</UiButton>
-          {state.stage === "generating" && <span role="status">{state.progress}%</span>}
+          {busy && <span role="status">{state.stage === "uploading" ? `Uploading ${state.progress}%` : `${state.progress}%`}</span>}
           {state.video && <span data-publisher-video-bytes={state.video.blob.size}>{(state.video.blob.size / 1_048_576).toFixed(1)} MB · generated in {Math.round(state.video.generatedInMs / 1000)} s</span>}
         </div>
         {preview && <video src={preview} controls style={{ width: "100%", marginTop: 14, borderRadius: 8, background: "#000" }} />}

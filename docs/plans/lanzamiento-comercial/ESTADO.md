@@ -384,3 +384,30 @@ Rama `local/ola1-20261205`.
 ## P-8 — Renderización anticipada
 
 **Cierre (2026-12-05): descartada**, por la regla del plan. El beat más largo medido (6 minutos) se genera en unos 6 segundos, por debajo del umbral de 10. No se escribe código. Se reabre solo si los fondos de vídeo en loop (P-9) cambian estos tiempos.
+
+## P-5 — Subida reanudable por trozos
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Qué cambia para quien publica:** el vídeo se sube por trozos y se ve el avance. Si la red se corta, la subida espera, pregunta a YouTube cuánto recibió y sigue desde ahí. Si aun así falla o se cancela, al pulsar **Publish** otra vez continúa donde se quedó: ni se genera el vídeo de nuevo ni se empieza la subida de cero.
+- **Una sola pieza, `youtubeUpload.ts`.** `createYouTubeUpload(detalles, vídeo)` devuelve una subida con una única acción, `send`. Llamarla otra vez tras un fallo continúa la misma subida. Sustituye a `uploadYouTubeVideo` (un solo envío), que se borra.
+- **Protocolo:** el reanudable de Google, directo desde el navegador (D4). Trozos de 2 MB. Antes de continuar tras un fallo siempre se pregunta a YouTube qué tiene: si el vídeo ya llegó entero y solo se perdió la respuesta, se recoge su enlace y no se duplica.
+- **Reintentos:** ante un corte de red o un fallo temporal de YouTube, hasta 5 esperas crecientes (1, 2, 4, 8 y 16 s). El contador vuelve a cero cada vez que la subida avanza. Agotadas, se informa y queda lista para continuar a mano.
+- **Lo que no se reintenta:** permiso caducado (se pide reconectar; la subida se conserva), subida que YouTube ya no reconoce o rechaza (se descarta y la siguiente empieza de nuevo), cupo agotado.
+- **`publishSession`:** guarda la subida pendiente mientras el vídeo y los datos (título, descripción, visibilidad…) sean los mismos. Si cambian los datos o se genera otro vídeo, empieza una subida nueva: los datos viajan al abrirla. El avance de la subida usa el mismo campo de progreso que la generación.
+- **Sin cambios:** nada se sube antes de **Publish**; el permiso solo viaja a la dirección de subida de Google; el Publisher sigue solo en desarrollo.
+- **Pruebas:** con un YouTube de mentira que sigue el protocolo: trozos y avance, corte a mitad y continuación, respuesta final perdida sin duplicar, reintentos agotados, permiso caducado, subida caducada, cancelación, y continuación al publicar de nuevo desde `publishSession`.
+- **No se puede comprobar aquí:** el Google real. En particular, que el navegador pueda leer de la respuesta de Google cuánto se ha recibido. El ejemplo oficial de Google para navegador lo hace así.
+
+### Cierre (2026-12-05)
+
+- **Entregado:** `createYouTubeUpload` en `youtubeUpload.ts`; `publishSession` conserva la subida pendiente y publica su avance; el panel de desarrollo lo muestra («Uploading 40%»).
+- **Borrado:** `uploadYouTubeVideo` (un solo envío) y sus pruebas, sustituidas por `tests/component-dom/youtubeUpload.test.ts`.
+- **Criterio del plan:** cortar la red a mitad no obliga a generar de nuevo ni a empezar la subida de cero. Comprobado con un YouTube de mentira que sigue el protocolo: corte a mitad de un trozo, respuesta final perdida (no duplica el vídeo), reintentos agotados y continuación al publicar otra vez, permiso caducado, subida caducada y cancelación.
+- **Comprobado en Chrome real, en local:** el navegador entrega la respuesta «sigue» de este protocolo (código 308) con el dato de cuánto se recibió, también entre orígenes distintos. Era la duda técnica principal.
+- **Comprobaciones:** tipos sin errores; pruebas de componentes e integración 148 archivos, 1038 pruebas; sonda del Publisher en Chrome real sin cambios (vídeo 1920×1080, Publish apagado sin canal).
+- **Revisión de limpieza:** `knip` sin avisos en `src/features/publishing/`. Sin referencias a la función borrada.
+- **Sin verificar:** el Google real. En concreto, que Google permita al navegador leer ese dato de avance (su ejemplo oficial para navegador lo usa), y el comportamiento con una subida real cortada.
+- **Pendiente para P-4:** los mensajes de error de la subida son provisionales; la interfaz definitiva decidirá cómo se muestran.

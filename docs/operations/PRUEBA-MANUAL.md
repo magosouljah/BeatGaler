@@ -56,7 +56,7 @@ Sin más opciones, **Connect YouTube** responde que no está disponible: la prue
 node scripts/prueba-manual.cjs --cliente-google <identificador>.apps.googleusercontent.com
 ```
 
-Con esa opción, **Publish** sube el vídeo al canal real que elijas. Déjalo en *Private* mientras pruebas.
+Con esa opción, **Publish** sube el vídeo al canal real que elijas y muestra el avance. Déjalo en *Private* mientras pruebas. Si la subida se corta o la cancelas, pulsa **Publish** otra vez: continúa donde se quedó.
 
 Comprobación automática de la generación, con la prueba arrancada con `--publisher`:
 

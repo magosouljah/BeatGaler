@@ -1,4 +1,4 @@
-// P-1: el estado de una publicación y de dónde salen el audio y la portada, con dobles (sin Google ni Telegram).
+// P-1 / P-5: el estado de una publicación y de dónde salen el audio y la portada, con dobles (sin Google ni Telegram).
 import { describe, expect, it, vi } from "vitest";
 import { createPublishSession, type PublishSessionPorts } from "../../src/features/publishing/publishSession";
 import { loadPublisherSources } from "../../src/features/publishing/publisherSources";
@@ -6,22 +6,25 @@ import type { CatalogBeatFile } from "../../src/features/library/catalog/catalog
 
 const audio = new Blob(["audio"]);
 const cover = new Blob(["cover"]);
-const video = new Blob(["video-bytes"], { type: "video/webm" });
+const video = new Blob(["video-bytes"], { type: "video/mp4" });
+const published = "https://www.youtube.com/watch?v=abc";
+type Send = (token: string, signal: AbortSignal, progress: (percent: number) => void) => Promise<string>;
 const details = { title: "Beat", description: "", tags: [], visibility: "private" as const, publishAt: null };
 const channel = { id: "UC1", name: "Canal", avatarUrl: null };
 
-function setup(over: Partial<PublishSessionPorts> = {}) {
+function setup({ send: sending, ...over }: Partial<PublishSessionPorts> & { send?: Send } = {}) {
   let clock = 1_000;
+  const send = vi.fn<Send>(sending ?? (async (_token, _signal, progress) => { progress(50); return published; }));
   const ports = {
     loadSources: vi.fn(async () => ({ audio, artwork: cover as Blob | null })),
     render: vi.fn(async (_a: Blob, _i: Blob, _s: AbortSignal, progress: (p: number) => void) => { progress(40); clock += 8_000; return video; }),
     connect: vi.fn(async () => ({ channel, token: "tok", expiresAt: clock + 3_600_000 })),
-    upload: vi.fn(async () => "https://www.youtube.com/watch?v=abc"),
+    startUpload: vi.fn(() => ({ send })),
     revoke: vi.fn(async () => {}),
     now: () => clock,
     ...over,
   };
-  return { ports, session: createPublishSession(ports), advance: (ms: number) => { clock += ms; } };
+  return { ports, send, session: createPublishSession(ports), advance: (ms: number) => { clock += ms; } };
 }
 
 describe("publicación: generar, conectar y publicar", () => {
@@ -33,7 +36,7 @@ describe("publicación: generar, conectar y publicar", () => {
     expect(ports.render.mock.calls[0].slice(0, 2)).toEqual([audio, cover]);
     expect(session.getSnapshot()).toMatchObject({ stage: "ready", progress: 100, video: { blob: video, generatedInMs: 8_000 }, error: null });
     expect(seen).toContain(40);
-    expect(ports.upload).not.toHaveBeenCalled();
+    expect(ports.startUpload).not.toHaveBeenCalled();
     expect(ports.connect).not.toHaveBeenCalled();
   });
   it("usa la imagen elegida antes que la portada, y pide una si el beat no tiene", async () => {
@@ -49,25 +52,29 @@ describe("publicación: generar, conectar y publicar", () => {
   it("no publica sin vídeo ni sin canal conectado", async () => {
     const { ports, session } = setup();
     await session.publish(details);
-    expect(ports.upload).not.toHaveBeenCalled();
+    expect(ports.startUpload).not.toHaveBeenCalled();
     await session.generate();
     await session.publish(details);
-    expect(ports.upload).not.toHaveBeenCalled();
+    expect(ports.startUpload).not.toHaveBeenCalled();
     expect(session.getSnapshot()).toMatchObject({ stage: "ready", error: "Connect your YouTube channel first." });
   });
   it("publica solo al pedirlo: sube el vídeo generado con el permiso del canal y devuelve el enlace", async () => {
-    const { ports, session } = setup();
+    const { ports, send, session } = setup();
     await session.generate();
     await session.connect();
     expect(session.getSnapshot().channel).toEqual(channel);
-    expect(ports.upload).not.toHaveBeenCalled();
+    expect(ports.startUpload).not.toHaveBeenCalled();
+    const seen: number[] = [];
+    session.subscribe(() => { const { stage, progress } = session.getSnapshot(); if (stage === "uploading") seen.push(progress); });
     await session.publish(details);
-    expect(ports.upload).toHaveBeenCalledExactlyOnceWith(details, video, "tok", expect.any(AbortSignal));
-    expect(session.getSnapshot()).toMatchObject({ stage: "published", url: "https://www.youtube.com/watch?v=abc", error: null });
+    expect(ports.startUpload).toHaveBeenCalledExactlyOnceWith(details, video);
+    expect(send).toHaveBeenCalledExactlyOnceWith("tok", expect.any(AbortSignal), expect.any(Function));
+    expect(seen).toEqual([0, 50]);
+    expect(session.getSnapshot()).toMatchObject({ stage: "published", url: published, error: null });
   });
-  it("si la subida falla conserva el vídeo y permite reintentar sin generarlo otra vez", async () => {
-    const upload = vi.fn().mockRejectedValueOnce(new Error("YouTube API HTTP 500")).mockResolvedValueOnce("https://www.youtube.com/watch?v=abc");
-    const { ports, session } = setup({ upload });
+  it("si la subida falla conserva el vídeo, y publicar de nuevo continúa la misma subida sin generar otra vez", async () => {
+    const send = vi.fn<Send>().mockRejectedValueOnce(new Error("YouTube API HTTP 500")).mockResolvedValueOnce(published);
+    const { ports, session } = setup({ send });
     await session.generate();
     await session.connect();
     await session.publish(details);
@@ -75,6 +82,20 @@ describe("publicación: generar, conectar y publicar", () => {
     await session.publish(details);
     expect(session.getSnapshot().stage).toBe("published");
     expect(ports.render).toHaveBeenCalledTimes(1);
+    expect(ports.startUpload).toHaveBeenCalledTimes(1);
+  });
+  it("con otros datos o con otro vídeo no continúa la subida anterior: abre una nueva", async () => {
+    const send = vi.fn<Send>().mockRejectedValue(new Error("sin red"));
+    const { ports, session } = setup({ send });
+    await session.generate();
+    await session.connect();
+    await session.publish(details);
+    await session.publish({ ...details, title: "Otro título" });
+    expect(ports.startUpload).toHaveBeenCalledTimes(2);
+    expect(ports.startUpload).toHaveBeenLastCalledWith({ ...details, title: "Otro título" }, video);
+    await session.generate();
+    await session.publish({ ...details, title: "Otro título" });
+    expect(ports.startUpload).toHaveBeenCalledTimes(3);
   });
   it("con el permiso de Google caducado pide conectar de nuevo y no sube", async () => {
     const { ports, session, advance } = setup();
@@ -82,7 +103,7 @@ describe("publicación: generar, conectar y publicar", () => {
     await session.connect();
     advance(3_600_001);
     await session.publish(details);
-    expect(ports.upload).not.toHaveBeenCalled();
+    expect(ports.startUpload).not.toHaveBeenCalled();
     expect(session.getSnapshot()).toMatchObject({ stage: "ready", channel: null, error: "Your Google session expired. Connect again." });
   });
   it("cancelar la generación vuelve al principio sin error", async () => {
@@ -95,12 +116,12 @@ describe("publicación: generar, conectar y publicar", () => {
     expect(session.getSnapshot()).toMatchObject({ stage: "idle", video: null, error: null });
   });
   it("cancelar la subida conserva el vídeo", async () => {
-    const upload = vi.fn((_d: unknown, _v: Blob, _t: string, signal: AbortSignal) => new Promise<string>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted"))); }));
-    const { session } = setup({ upload });
+    const send = vi.fn<Send>((_token, signal) => new Promise<string>((_resolve, reject) => { signal.addEventListener("abort", () => reject(new Error("aborted"))); }));
+    const { session } = setup({ send });
     await session.generate();
     await session.connect();
     const running = session.publish(details);
-    await vi.waitFor(() => expect(upload).toHaveBeenCalled());
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
     session.cancel();
     await running;
     expect(session.getSnapshot()).toMatchObject({ stage: "ready", video: { blob: video }, error: null });
@@ -120,7 +141,7 @@ describe("publicación: generar, conectar y publicar", () => {
     expect(session.getSnapshot()).toMatchObject({ stage: "idle", video: null, channel: null });
     await session.publish(details);
     await session.generate();
-    expect(ports.upload).not.toHaveBeenCalled();
+    expect(ports.startUpload).not.toHaveBeenCalled();
     expect(ports.render).toHaveBeenCalledTimes(1);
   });
 });

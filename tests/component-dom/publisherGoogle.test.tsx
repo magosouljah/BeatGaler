@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// P-1: lo que el Publisher habla con Google (permiso y subida) con un Google de mentira, y su entrada en la tarjeta.
+// P-1: el permiso que el Publisher pide a Google, con un Google de mentira, y su entrada en la tarjeta.
+// La subida del vídeo está en youtubeUpload.test.ts.
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -102,58 +103,6 @@ describe("permiso de Google para YouTube", () => {
     vi.resetModules();
     vi.stubEnv("DEV", true);
     expect((await import("../../src/features/publishing/publisherSwitch")).publisherDevEnabled).toBe(true);
-  });
-});
-
-describe("subida del vídeo a YouTube", () => {
-  const video = new Blob(["0123456789"], { type: "video/webm" });
-  const details = { title: "Mi beat", description: "Texto", tags: ["trap"], visibility: "unlisted" as const, publishAt: null };
-  const session = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=xyz";
-  const opened = (location: string | null = session) => ({ ok: true, headers: new Headers(location ? { Location: location } : {}) });
-  const done = (id: unknown = "abc_-123") => ({ ok: true, json: async () => ({ id }) });
-  async function run(responses: unknown[], over: Partial<typeof details> & { publishAt?: string | null } = {}) {
-    const fetcher = vi.fn();
-    for (const response of responses) fetcher.mockResolvedValueOnce(response);
-    vi.stubGlobal("fetch", fetcher);
-    const { uploadYouTubeVideo } = await import("../../src/features/publishing/youtubeUpload");
-    const result = uploadYouTubeVideo({ ...details, ...over }, video, "tok", new AbortController().signal);
-    return { fetcher, result };
-  }
-
-  it("abre la subida con los datos del vídeo y envía los bytes solo a Google", async () => {
-    const { fetcher, result } = await run([opened(), done()]);
-    expect(await result).toBe("https://www.youtube.com/watch?v=abc_-123");
-    const [startUrl, start] = fetcher.mock.calls[0];
-    expect(new URL(startUrl).origin + new URL(startUrl).pathname).toBe("https://www.googleapis.com/upload/youtube/v3/videos");
-    expect(start.headers).toMatchObject({ Authorization: "Bearer tok", "X-Upload-Content-Type": "video/webm", "X-Upload-Content-Length": "10" });
-    expect(JSON.parse(start.body)).toEqual({ snippet: { title: "Mi beat", description: "Texto", tags: ["trap"], categoryId: "10" }, status: { privacyStatus: "unlisted" } });
-    const [target, put] = fetcher.mock.calls[1];
-    expect(String(target)).toBe(session);
-    expect(put).toMatchObject({ method: "PUT", body: video });
-  });
-  it("un vídeo público programado se sube privado con su fecha de publicación", async () => {
-    const when = new Date(Date.now() + 86_400_000).toISOString();
-    const { fetcher, result } = await run([opened(), done()], { visibility: "public", publishAt: when });
-    await result;
-    expect(JSON.parse(fetcher.mock.calls[0][1].body).status).toEqual({ privacyStatus: "private", publishAt: when });
-  });
-  it("rechaza una fecha pasada sin llamar a Google", async () => {
-    const { fetcher, result } = await run([], { visibility: "public", publishAt: new Date(Date.now() - 60_000).toISOString() });
-    await expect(result).rejects.toThrow("Choose a future publication time.");
-    expect(fetcher).not.toHaveBeenCalled();
-  });
-  it("no envía el permiso ni el vídeo a una dirección que no sea la de subida de Google", async () => {
-    for (const location of ["https://evil.example/upload/youtube/v3/videos", "http://www.googleapis.com/upload/youtube/v3/videos", "https://www.googleapis.com/other", null]) {
-      const { fetcher, result } = await run([opened(location)]);
-      await expect(result).rejects.toThrow(/upload session/);
-      expect(fetcher).toHaveBeenCalledTimes(1);
-    }
-  });
-  it("cuenta el motivo que da YouTube cuando rechaza, y avisa si no confirma el vídeo", async () => {
-    const refused = await run([{ ok: false, status: 403, json: async () => ({ error: { errors: [{ reason: "quotaExceeded" }] } }) }]);
-    await expect(refused.result).rejects.toThrow("YouTube API HTTP 403 (quotaExceeded)");
-    const unconfirmed = await run([opened(), done(null)]);
-    await expect(unconfirmed.result).rejects.toThrow("did not confirm a video ID");
   });
 });
 
