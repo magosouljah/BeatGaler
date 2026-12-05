@@ -511,7 +511,8 @@ test('M7.5n-n0 · confirmación de correo adopta el usuario en el Cloud que resp
     const confirmed = await cloud.request('email/change/confirm', { headers, body: { token: delivery.token } });
     // Contrato E5: el aviso al email antiguo va al outbox (`false` en la respuesta) y sale después por el worker.
     assert.deepEqual(json(confirmed, 200, clearCookies), { ok: true, email, sessions_revoked: true, old_email_notified: false });
-    assert.deepEqual((await cloud.delivered()).filter(mail => mail.kind === 'email_changed_notice'),
+    assert.deepEqual((await cloud.delivered()).filter(mail => mail.kind === 'email_changed_notice')
+      .map(({ idempotency_key: key, ...rest }) => (assert.ok(key, 'mail carries its outbox id'), rest)),
       [{ kind: 'email_changed_notice', to: account.email }]);
     assert.equal((await userRow(pool, account.id)).email, email);
     assert.deepEqual(await sessionHashes(pool, account), []);

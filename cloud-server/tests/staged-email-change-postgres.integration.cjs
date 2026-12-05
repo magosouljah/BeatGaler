@@ -71,7 +71,8 @@ test('X77: HTTP staged change counts each refusal and never certifies the wrong 
   for (let attempt = 0; attempt < 200 && !sent.length && !alerts.length; attempt += 1) await delay(10);
   await worker.stop();
   assert.deepEqual(alerts, []);
-  assert.deepEqual(sent, [{ kind: 'email_changed_notice', secret: { email: 'old@example.test' } }]);
+  assert.deepEqual(sent.map(({ id, ...rest }) => (assert.ok(id, 'worker passes the outbox id'), rest)),
+    [{ kind: 'email_changed_notice', secret: { email: 'old@example.test' } }]);
   const proof = await pool.query('SELECT email_hash FROM user_email_verifications WHERE user_id=$1', [userId]);
   assert.deepEqual(proof.rows, [{ email_hash: sha256String('next@example.test') }],
     'H10: sending the old-address notice cannot recreate proof for the previous address');

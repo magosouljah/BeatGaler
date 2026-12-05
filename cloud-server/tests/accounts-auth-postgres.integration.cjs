@@ -84,7 +84,8 @@ test('M7.1e: cambio escalonado de email con reenvío, rotación del código y re
     const confirmed = await cloud.post('email/change/confirm', { token: second.token }, token);
     // Contrato E5: el aviso al email antiguo queda en el outbox, así que la respuesta dice `false` y el correo sale después.
     assert.deepEqual(confirmed, { ok: true, email, sessions_revoked: true, old_email_notified: false });
-    assert.deepEqual((await cloud.delivered()).filter(message => message.kind === 'email_changed_notice'),
+    assert.deepEqual((await cloud.delivered()).filter(message => message.kind === 'email_changed_notice')
+      .map(({ idempotency_key: key, ...rest }) => (assert.ok(key, 'mail carries its outbox id'), rest)),
       [{ kind: 'email_changed_notice', to: account.email }]);
     assert.deepEqual(await sessionHashes(pool, account), []);
     await cloud.post('sessions', {}, token, 401);
