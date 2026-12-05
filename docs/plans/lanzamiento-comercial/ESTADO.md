@@ -314,3 +314,34 @@ Rama `local/ola1-20261205` · Origen: `local/youtube-publisher@3d7cce9` (rama ar
 - **Archivos:** `src/features/publishing/` (7 nuevos), `BeatCard.tsx`, `CatalogBeatCards.tsx`, `CatalogAppShell.tsx`, `src/types/index.ts`, `scripts/prueba-manual.cjs`, `scripts/prueba-manual/sonda-publisher.mjs`, `docs/operations/PRUEBA-MANUAL.md` y las pruebas.
 - **Sin verificar:** Google real. Ni la ventana de permisos, ni la lectura del canal, ni la subida se han probado contra Google: hace falta el identificador de cliente y el visto bueno del propietario. Las pruebas de esa parte usan un Google de mentira.
 - **Límites conocidos del flujo actual** (los resuelven P-3 y P-5): generar tarda lo que dura el beat y exige la pestaña visible; solo Chrome o Edge; la subida va en un único envío, sin reanudar.
+
+## P-2 — Benchmark del Publisher
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Qué se entrega:** una medición que cualquiera puede repetir con una orden, y una tabla de tiempos por etapa guardada en el repositorio (`P-2-BENCHMARK.md`).
+- **Dónde vive:** `scripts/publisher-bench/`. Es una herramienta, no parte de la aplicación: no se publica con ella.
+  - `bench.mjs`: prepara los archivos de prueba, abre la página de medición en un navegador real y escribe los resultados.
+  - `bench.html` y `benchPage.ts`: la página que ejecuta cada motor y mide sus etapas.
+  - `candidateEngine.ts`: el motor candidato (WebCodecs + MP4). Es un prototipo para medir. Si gana, P-3 lo convierte en el motor del producto dentro de `src/features/publishing/` y borra el prototipo.
+- **Motor actual:** se mide el de verdad, `realtimeVideoEngine.ts`, sin copiarlo.
+- **Motor candidato:** imagen fija a 1920×1080 codificada en H.264 con muy pocos fotogramas (1 por segundo), y el audio de dos formas: recodificado a AAC, y copiado tal cual cuando el original es MP3. Empaquetado en MP4.
+- **Dependencia nueva, solo de desarrollo:** `mediabunny` (escribe MP4 en el navegador; licencia MPL-2.0; sin dependencias de ejecución). Se elige en vez de escribir un empaquetador propio: es la pieza con más riesgo de errores sutiles. Si P-3 confirma el motor, pasa a dependencia del producto.
+- **Archivos de prueba:** se generan con `ffmpeg` fuera del repositorio (audio de 1, 3 y 6 minutos en MP3 y WAV; imágenes de 1000, 3000 y 6000 píxeles de lado). Cada vídeo resultante se comprueba con `ffprobe` (duración, medidas, pistas).
+- **Qué se mide:** lectura de la imagen, decodificación del audio, fotogramas y codificación, empaquetado, total, tamaño del resultado, memoria máxima y fluidez de la página mientras genera (mayor parón entre fotogramas de pantalla). También 5 vídeos seguidos y un equipo modesto simulado (procesador frenado 4 veces).
+- **Lo que este equipo no permite medir, y queda escrito como pendiente:** Edge, Firefox y Safari (solo hay Chrome instalado); un equipo modesto de verdad; la subida y el procesamiento de YouTube (hace falta el Google real); la descarga del beat desde Telegram real.
+- **Reglas:** nada real. La página se sirve en local y no sale a Internet.
+
+### Cierre (2026-12-05)
+
+- **Entregado:** [P-2-BENCHMARK.md](P-2-BENCHMARK.md) con la conclusión, lo aprendido para P-3, lo pendiente y las tablas por etapa. Herramienta en `scripts/publisher-bench/` (`bench.mjs`, `bench.html`, `benchPage.ts`, `candidateEngine.ts`).
+- **Resultado:** un beat de 6 minutos tarda 362 s con el motor actual y entre 2,9 y 7,5 s con el candidato, según el ajuste. Se elige el candidato (T13).
+- **Hallazgo principal para P-3:** el codificador de la tarjeta gráfica, que Chrome elige por defecto aquí, tarda el doble que el de software y deja archivos más grandes. Hay que pedir el de software y pocos fotogramas.
+- **Medido:** Chrome 152 sin ventana en un Athlon 3000G. 36 casos en la pasada completa; todos los vídeos comprobados con `ffprobe` y reproducidos enteros con `ffmpeg`.
+- **Cambio respecto al diseño:** se añadió `--filtro <texto>` para repetir un solo caso, y una fila de referencia con la página en reposo, necesaria para interpretar la fluidez.
+- **Dependencia nueva de desarrollo:** `mediabunny` 1.66.5 (`package.json` y `package-lock.json`).
+- **Comprobaciones:** tipos de la aplicación sin errores; `test:node` 88/88. Los dos archivos TypeScript de la herramienta quedan fuera de `tsconfig.json` (solo incluye `src`); se comprobaron aparte con `tsc --noEmit` y sin errores.
+- **Revisión de limpieza:** `knip` marca como «sin uso» los archivos de la herramienta y `mediabunny`, igual que al resto de `scripts/`: no los conoce como puntos de entrada. No hay código duplicado: la página usa el motor actual real, no una copia.
+- **Sin verificar:** todo lo de la tabla «Lo que no se pudo medir aquí» del documento. Lo más importante es que YouTube acepte estos vídeos (S7): depende del Google real.
