@@ -41,6 +41,19 @@ describe("FloatingNotice", () => {
   });
 });
 
+describe("Toolbar: menú de perfil", () => {
+  const items = () => Array.from(host.querySelectorAll('[role="menu"][aria-label="Profile"] [role="menuitem"]')).map((item) => item.textContent);
+  it("ofrece Upgrade solo cuando hay un plan superior, y Help & feedback siempre", () => {
+    const onProfileAction = vi.fn();
+    act(() => { root.render(<StudioToolbar gallery canUpgrade onProfileAction={onProfileAction} />); });
+    expect(items()).toEqual(["Add beat", "Reload Library", "Upgrade", "Settings", "Help & feedback", "Log out"]);
+    for (const label of ["Upgrade", "Help & feedback"]) act(() => { (Array.from(host.querySelectorAll('[role="menuitem"]')).find((item) => item.textContent === label) as HTMLButtonElement).click(); });
+    expect(onProfileAction.mock.calls).toEqual([["upgrade"], ["help"]]);
+    act(() => { root.render(<StudioToolbar gallery onProfileAction={onProfileAction} />); });
+    expect(items()).toEqual(["Add beat", "Reload Library", "Settings", "Help & feedback", "Log out"]);
+  });
+});
+
 describe("Toolbar: buscador persistente", () => {
   function Harness({ initial = "" }: { initial?: string }) {
     const [q, setQ] = useState(initial);

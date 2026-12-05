@@ -31,7 +31,7 @@ const CONFIG: Partial<PostHogConfig> = {
 export type AnalyticsEvent =
   | "landing_viewed" | "create_gallery_clicked" | "login_clicked"
   | "signup_started" | "signup_completed" | "login_completed"
-  | "beat_added";
+  | "beat_added" | "beat_limit_reached" | "plans_viewed" | "checkout_started";
 export type AnalyticsProps = Record<string, string | number | boolean>;
 
 export interface AnalyticsClient {

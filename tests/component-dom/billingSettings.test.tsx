@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
-  account: vi.fn(), plan: vi.fn(), catalog: vi.fn(), checkout: vi.fn(), portalAvailable: vi.fn(),
+  account: vi.fn(), plan: vi.fn(), catalog: vi.fn(), checkout: vi.fn(), portalAvailable: vi.fn(), embed: vi.fn(),
 }));
+vi.mock("@polar-sh/checkout/embed", () => ({ PolarEmbedCheckout: { create: api.embed } }));
 vi.mock("../../src/features/auth/webSession", () => ({
   beginMfaSetup: vi.fn(), changeBeatGalerEmail: vi.fn(), changeBeatGalerPassword: vi.fn(),
   disableMfa: vi.fn(), disconnectOAuthProvider: vi.fn(), enableMfa: vi.fn(),
@@ -14,12 +15,11 @@ vi.mock("../../src/features/auth/webSession", () => ({
   resolveBeatGalerCloudApi: vi.fn(() => new Promise<string>(() => {})),
   oauthBeatGalerAccount: vi.fn(),
 }));
-vi.mock("../../src/components/billingPortal", () => ({
-  beatGalerPortalAvailable: api.portalAvailable,
-  openBeatGalerPortal: vi.fn(),
+vi.mock("../../src/features/billing/billingPortal", async (original) => ({
+  ...(await original<object>()), beatGalerPortalAvailable: api.portalAvailable, openBeatGalerPortal: vi.fn(),
 }));
 
-import SettingsPanel from "../../src/components/SettingsPanel";
+import { SettingsHost as SettingsPanel } from "./settingsHost";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const catalog = [
@@ -38,10 +38,10 @@ const props = { currentFolder: null, showIncompleteWarnings: true, onIncompleteW
   onCustomCursorChanged: () => {}, telegramConnected: true, networkOnline: true, telegramUsername: null,
   onDisconnectTelegram: async () => {}, onClose: () => {}, onFolderChanged: () => {} };
 
-async function mount() {
+async function mount(extra: Partial<React.ComponentProps<typeof SettingsPanel>> = {}) {
   const host = document.createElement("div"); document.body.appendChild(host);
   const root = createRoot(host);
-  await act(async () => { root.render(<SettingsPanel {...props}/>); await Promise.resolve(); });
+  await act(async () => { root.render(<SettingsPanel {...props} {...extra}/>); await Promise.resolve(); });
   const click = async (label: string) => {
     const button = Array.from(host.querySelectorAll("button")).find(item => item.textContent?.trim() === label);
     expect(button, label).toBeTruthy();
@@ -52,6 +52,7 @@ async function mount() {
 }
 
 describe("Settings commercial truth", () => {
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => {
     vi.clearAllMocks(); localStorage.clear();
     window.history.replaceState(null, "", "/");
@@ -105,11 +106,64 @@ describe("Settings commercial truth", () => {
     }
   });
 
-  it("does not grant Paid from a checkout redirect and keeps retry id stable", async () => {
+  it("opens the plans after a checkout redirect and shows the paid plan only once the server confirms it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     window.history.replaceState(null, "", "/?billing=success");
+    const view = await mount();
+    expect(window.location.search).toBe("");
+    expect(view.host.textContent).toContain("Payment received. Confirming your plan");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Free");
+    expect(Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent === "Choose plan").every(button => button.disabled)).toBe(true);
+    api.plan.mockResolvedValue(plan("paid_entry", false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(view.host.textContent).toContain("Producer is active.");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Producer");
+    await view.close();
+  });
+
+  it("pays over the page and activates the plan without leaving Settings", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const events = new EventTarget();
+    const embed = { close: vi.fn(), addEventListener: (type: string, listener: EventListener) => events.addEventListener(type, listener) };
+    api.embed.mockResolvedValue(embed);
+    api.checkout.mockResolvedValue({ url: "https://sandbox.polar.sh/checkout/polar_c_1", recovered: false });
     const view = await mount(); await view.click("plan");
-    expect(view.host.textContent).toContain("Checkout returned");
-    expect(view.host.textContent).toContain("Free");
+    const [producer] = Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent === "Choose plan");
+    await act(async () => { producer.click(); await vi.waitFor(() => expect(api.embed).toHaveBeenCalled()); });
+    expect(api.checkout.mock.calls[0][0]).toBe("entry");
+    expect(api.embed).toHaveBeenCalledWith("https://sandbox.polar.sh/checkout/polar_c_1", { theme: "dark" });
+    expect(producer.textContent).toBe("Opening…");
+    // Polar cobra: el plan sigue siendo Free hasta que el servidor lo confirma.
+    await act(async () => { events.dispatchEvent(new CustomEvent("success", { cancelable: true })); await vi.advanceTimersByTimeAsync(0); });
+    expect(embed.close).toHaveBeenCalledTimes(1);
+    expect(view.host.textContent).toContain("Payment received. Confirming your plan");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Free");
+    api.plan.mockResolvedValue(plan("paid_entry", false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(view.host.textContent).toContain("Producer is active.");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Producer");
+    await view.close();
+  });
+
+  it("returns to the plans, ready to choose again, when the checkout is closed without paying", async () => {
+    const events = new EventTarget();
+    api.embed.mockResolvedValue({ close: vi.fn(), addEventListener: (type: string, listener: EventListener) => events.addEventListener(type, listener) });
+    api.checkout.mockResolvedValue({ url: "https://sandbox.polar.sh/checkout/polar_c_1", recovered: false });
+    const view = await mount(); await view.click("plan");
+    await view.click("Choose plan");
+    await act(async () => { await vi.waitFor(() => expect(api.embed).toHaveBeenCalled()); });
+    expect(Array.from(view.host.querySelectorAll("button")).some(button => button.textContent === "Opening…")).toBe(true);
+    await act(async () => { events.dispatchEvent(new CustomEvent("close", { cancelable: true })); await new Promise(resolve => setTimeout(resolve, 0)); });
+    const choices = Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent === "Choose plan");
+    expect(choices).toHaveLength(2);
+    expect(choices.every(button => !button.disabled)).toBe(true);
+    expect(view.host.textContent).not.toContain("Confirming your plan");
+    expect(view.host.textContent).not.toContain("Checkout could not be opened");
+    await view.close();
+  });
+
+  it("hides the provider's error and keeps the retry id stable when checkout cannot be opened", async () => {
+    const view = await mount(); await view.click("plan");
     await view.click("Choose plan");
     expect(api.checkout).toHaveBeenCalledTimes(1);
     expect(view.host.textContent).toContain("Checkout could not be opened");
@@ -117,6 +171,31 @@ describe("Settings commercial truth", () => {
     await view.click("Choose plan");
     expect(api.checkout.mock.calls[0][1]).toBe(api.checkout.mock.calls[1][1]);
     await view.close();
+  });
+
+  it("explains why the plans opened at the beat limit and offers to empty the trash only when it holds beats", async () => {
+    const trashed = [{ id: "t1", beat_name: "Old beat" }, { id: "t2", beat_name: "Older beat" }];
+    const trashSource = { listBeats: vi.fn(async () => [...trashed]), restoreBeat: vi.fn(), purgeBeats: vi.fn(async () => trashed.splice(0).length) };
+    const onTrashEmptied = vi.fn();
+    const view = await mount({ plansEntry: { source: "beat_limit" }, trashSource: trashSource as never, onTrashEmptied });
+    const reason = view.host.querySelector('[data-plans-reason="beat_limit"]');
+    expect(reason?.textContent).toContain("You've reached your plan's beat limit");
+    expect(reason?.textContent).toContain("the 2 beats in your Trash still count toward the limit");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')).toBeTruthy();
+    await view.click("Empty trash");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(trashSource.purgeBeats).toHaveBeenCalledTimes(1);
+    expect(onTrashEmptied).toHaveBeenCalledTimes(1);
+    await view.close();
+
+    const empty = await mount({ plansEntry: { source: "beat_limit" }, trashSource: { listBeats: async () => [], restoreBeat: vi.fn(), purgeBeats: vi.fn() } as never });
+    expect(empty.host.querySelector('[data-plans-reason="beat_limit"]')?.textContent).toContain("Upgrade to keep adding beats.");
+    expect(Array.from(empty.host.querySelectorAll("button")).some(button => button.textContent === "Empty trash")).toBe(false);
+    await empty.close();
+
+    const project = await mount({ plansEntry: { source: "project_locked" } });
+    expect(project.host.querySelector('[data-plans-reason="project_locked"]')?.textContent).toContain("PROJECT uploads aren't included in your plan");
+    await project.close();
   });
 
   it("keeps both Free upgrade choices wired to real checkout offers", async () => {

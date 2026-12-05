@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SettingsPanel from "../../src/components/SettingsPanel";
+import { SettingsHost as SettingsPanel } from "./settingsHost";
 
 // The deletion switch is a client constant; the tests turn it on only where they say so.
 const policy = vi.hoisted(() => ({ deletion: false }));

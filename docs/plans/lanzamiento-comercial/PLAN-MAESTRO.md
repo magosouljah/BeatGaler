@@ -123,7 +123,7 @@ Si la revisión encuentra código muerto anterior a la tarea en los mismos archi
 
 | # | Decisión | Motivo |
 |---|---|---|
-| T1 | Una sola «caja de beat pendiente» en IndexedDB, con la utilidad `catalogIdb.ts`. Sirve al invitado, al beat que espera durante la compra y a no perder archivos al recargar. | Se construye una vez; no se añade el paquete `idb`. |
+| T1 | Una sola «caja de beat pendiente» en IndexedDB, con la utilidad `catalogIdb.ts`, para el beat del invitado. **Actualizado 2026-12-05:** se construye en O2-1, no en la ola 1. El pago se abre encima de la página (S3 confirmado), no hay recarga y el archivo que espera durante la compra sigue en memoria. | Se construye una vez; no se añade el paquete `idb`. |
 | T2 | Tras el registro, los beats entran por el importador actual en orden 1.º → 2.º. | Conserva el orden visual y no crea un segundo sistema de subida. |
 | T3 | El modo invitado es una vista local sencilla con las tarjetas y el reproductor reales. No se simula el catálogo completo. | Simular el servidor en el navegador duplicaría la galería. |
 | T4 | Sin máquina de estados nueva: el estado del invitado es «hay o no hay beat en la caja» más el estado de sesión que ya existe. | Menos piezas que mantener. |
@@ -164,9 +164,9 @@ Objetivo: saber qué hacen los visitantes y que comprar sea inmediato.
 | O1-2 | Compra registrada desde el servidor al confirmarla Polar. | O1-1 | Un webhook repetido no duplica la compra. |
 | O1-3 | Errores del navegador enviados a PostHog; la pantalla de error deja de decir «BeatVault crashed». | O1-1 | Un error provocado aparece en PostHog con versión y ruta. |
 | O1-4 | Con sesión recordada, `/` abre la galería directamente. | — | Sin parpadeo de landing. Sesión caducada → inicio de sesión, sin bucle. Servidor caído → pantalla de reintento. `/privacy` y `/terms` nunca redirigen. Atrás no vuelve a la landing. |
-| O1-5 | Al llegar al límite: pantalla de planes en vez de texto, con «Vaciar papelera» si procede. El archivo pendiente se guarda en la caja (T1). | T1 | Tras comprar, el beat termina de importarse sin volver a elegir el archivo. Recargar no lo pierde. |
+| O1-5 | Al llegar al límite: pantalla de planes en vez de texto, con «Vaciar papelera» si procede. La revisión del beat sigue abierta debajo con su archivo. | — | Tras comprar o vaciar la papelera, el beat termina de importarse sin volver a elegir el archivo. |
 | O1-6 | Compra en un paso: pago encima de la página si S3 se confirma; si no, redirección mejorada. El plan se activa solo al volver. La cancelación devuelve a los planes. | S3 | De la galería al pago en 2 clics como máximo. El plan nuevo aparece sin pulsar nada. |
-| O1-7 | Botón Upgrade visible junto al perfil para Free y Producer. La misma pantalla de planes se abre desde el botón, el límite de beats y el bloqueo de PROJECT. | O1-5 | Una sola pantalla de planes y un solo flujo de compra en todo el código. |
+| O1-7 | «Upgrade» en el menú de perfil para Free y Producer. La misma pantalla de planes se abre desde ahí, el límite de beats y el bloqueo de PROJECT. El botón visible en la barra superior (una lente nueva del lienzo WebGL) se diseña en Studio con O2-6. | O1-5 | Una sola pantalla de planes y un solo flujo de compra en todo el código. |
 | O1-8 | Nombres Free, Producer y Studio (D12) y topes internos del plan superior (D11). | — | Los nombres antiguos no aparecen en ninguna pantalla. Los topes se aplican en el servidor. |
 | O1-9 | Revisión de la aplicación en un teléfono real: lista de fallos con capturas, ordenada por gravedad. | — | Lista entregada al propietario; alimenta O2-5. |
 | O1-10 | Un solo texto legal (el de `LegalPage.tsx`), actualizado: PostHog, Polar, uso razonable, canal recordado. Se borra la copia de Settings y la frase de Google de la landing. | — | No queda ninguna copia antigua ni marcador sin rellenar. |
@@ -182,7 +182,7 @@ Objetivo: que el visitante pruebe BeatGaler antes de crear cuenta, también desd
 
 | Tarea | Qué se entrega | Depende de | Criterio de aceptación |
 |---|---|---|---|
-| O2-1 | Galería de invitado: «Create Gallery» abre una galería vacía; el primer beat se guarda en la caja local y se puede reproducir y editar. | T1 (O1-5) | Antes del registro no sale ninguna petición con el beat ni sus metadatos. El beat sigue ahí tras recargar. |
+| O2-1 | Galería de invitado: «Create Gallery» abre una galería vacía; el primer beat se guarda en la caja local (T1, se construye aquí) y se puede reproducir y editar. | — | Antes del registro no sale ninguna petición con el beat ni sus metadatos. El beat sigue ahí tras recargar. |
 | O2-2 | Al intentar el segundo beat se pide registro o inicio de sesión, sin perder ninguno de los dos archivos. | O2-1 | Cancelar el registro devuelve a la galería de invitado intacta. |
 | O2-3 | Migración: tras entrar, los dos beats se importan por el flujo normal (T2) con la regla límite + 1 (T5). El beat local se borra solo tras confirmarse en Telegram y en PostgreSQL. | O2-2 | Ver casos de la sección 8.1. |
 | O2-4 | Onboarding: estado vacío con zona grande para soltar, mensajes de la primera subida e indicaciones que aparecen cuando son relevantes. Sin recorridos obligatorios. | O2-1 | Alguien que no conoce BeatGaler añade su primer beat sin ayuda. Navegable con teclado. |
@@ -260,8 +260,8 @@ Cada vídeo generado se identifica por lo que afecta a la imagen y al sonido: ar
 
 ```
 O1-1 ──► O1-2, O1-3, O2-7
-O1-5 (caja local) ──► O1-6, O1-7 ──► O2-6
-O1-5 (caja local) ──► O2-1 ──► O2-2 ──► O2-3
+O1-5 ──► O1-6, O1-7 ──► O2-6
+O2-1 (caja local) ──► O2-2 ──► O2-3
 O1-9 ──► O2-5
 C-1 ──► O2-6, P-4
 P-1 ──► P-2 ──► P-3 ──► P-5 ──► P-6 ──► P-9
@@ -275,7 +275,7 @@ Tres carriles que avanzan a la vez sin tocarse:
 2. **Entrada:** O1-4, O1-9 a O1-12, después O2-1 a O2-5.
 3. **Publisher:** P-1 a P-7.
 
-La pieza compartida es la caja de beat pendiente (O1-5): se hace primero. C-1 debe estar antes de O2-6 y P-4. Los trámites de Google (P-G) y la cuenta de PostHog empiezan el primer día porque dependen de terceros.
+La caja de beat pendiente se hace con O2-1. C-1 debe estar antes de O2-6 y P-4. Los trámites de Google (P-G) y la cuenta de PostHog empiezan el primer día porque dependen de terceros.
 
 ## 12. Estrategia de pruebas
 

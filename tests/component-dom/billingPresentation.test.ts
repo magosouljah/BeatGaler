@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planFeatures, planPrice, planStatus } from "../../src/components/billingPresentation";
+import { canUpgrade, planFeatures, planPrice, planStatus } from "../../src/features/billing/billingPresentation";
 import type { BeatGalerAccount, BeatGalerPlanDefinition } from "../../src/features/auth/webSession";
 
 const catalog: BeatGalerPlanDefinition[] = [
@@ -26,6 +26,10 @@ function current(id: Plan["effective_plan_id"], overrides: Record<string, unknow
 }
 
 describe("server-backed billing presentation", () => {
+  it("offers an upgrade below the top plan and never before the plan is known", () => {
+    expect([current("free"), current("paid_entry"), current("highest_paid"), null].map(canUpgrade)).toEqual([true, true, false, false]);
+  });
+
   it("renders Free, Entry and Highest limits, prices and Early Access from the catalog", () => {
     expect(catalog.map(planPrice)).toEqual(["$0", "USD 6.99 / month", "USD 11.99 / month"]);
     expect(planFeatures(catalog[0])).toEqual(["Up to 20 beats", "New PROJECT uploads unavailable"]);

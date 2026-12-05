@@ -29,6 +29,7 @@ import { useCatalogFileDrop } from "./useCatalogFileDrop";
 import { routeDrop } from "./catalogDropRouting";
 import { createCatalogTrashSource } from "./catalogTrashSource";
 import CloudFilesModal from "../../downloads/components/CloudFilesModal";
+import { canUpgrade } from "../../billing/billingPresentation";
 
 export interface CatalogAppShellProps {
   services: CatalogServices;
@@ -78,6 +79,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
     finishSelection: scope.selection.finishSelection, toggleSelection: (b: Beat | null) => scope.selection.toggleSelection(b, false),
     rejectOfflineMutation: scope.rejectOfflineMutation, setShowAdd: scope.imports.setShowAdd, reloadLibrary: scope.reloadLibrary, loading: scope.loading, libraryRefreshing: false,
     setShowSettings: scope.settings.setShowSettings, handleDisconnectTelegramAccount: scope.settings.handleDisconnectTelegramAccount,
+    openUpgrade: canUpgrade(scope.settings.plans.current) ? () => scope.settings.openPlans("upgrade_button") : undefined,
   };
   const renderCard = (item: CatalogBeatDto, ordinal: number) => {
     scope.noteOrdinal(item.id, ordinal);
@@ -166,8 +168,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           onClose={scope.imports.cancelReview} onSkipCurrent={scope.imports.cancelReview} onSkipAll={scope.imports.cancelImport} isReviewNameTaken={() => false}
           mutationAllowed={scope.connectionState === "online"} maxNameChars={BEAT_NAME_MAX} onWebSave={scope.editor.saveWebDrawer} onReleaseAudio={() => {}} />
       )}
-      {scope.settings.showSettings && (
-        <SettingsPanel currentFolder={null} showIncompleteWarnings={incompleteWarnings} onIncompleteWarningsChanged={setIncompleteWarnings} customCursorEnabled onCustomCursorChanged={() => {}}
+      {scope.settings.entry && (
+        <SettingsPanel key={scope.settings.entry.plans?.source ?? "settings"} plans={scope.settings.plans} plansEntry={scope.settings.entry.plans} onTrashEmptied={scope.settings.onCapacityChanged} currentFolder={null} showIncompleteWarnings={incompleteWarnings} onIncompleteWarningsChanged={setIncompleteWarnings} customCursorEnabled onCustomCursorChanged={() => {}}
           telegramConnected={false} networkOnline={scope.connectionState === "online"} telegramUsername={null} onDisconnectTelegram={scope.settings.handleDisconnectTelegramAccount}
           onClose={() => scope.settings.setShowSettings(false)} onFolderChanged={() => {}} hideCustomCursor trashSource={trashSource} localCaches={services.localCaches} onBeatRestored={() => { void scope.reloadLibrary(); }} />
       )}
@@ -192,4 +194,3 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
     </div>
   );
 }
-export default CatalogAppShell;

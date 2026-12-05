@@ -39,7 +39,7 @@ const IMPORT_NO_FILE_NOTICE = "No se encontró el archivo del beat a importar.";
 export function importFailureMessage(error: unknown): string {
   const e = error as { code?: unknown; detail?: { max?: unknown; used?: unknown; max_bytes?: unknown; name?: unknown }; message?: unknown } | null;
   if (e?.code === "NAME_TAKEN") return `Ya existe un beat llamado «${String(e.detail?.name ?? "")}». Cambia el nombre para continuar.`;
-  if (e?.code === "QUOTA_EXCEEDED") return `Tu plan alcanzó el límite de beats${e.detail?.max != null ? ` (${String(e.detail.used ?? "?")} de ${String(e.detail.max)})` : ""}. Revisa Settings → Plan para ampliarlo.`;
+  if (e?.code === "QUOTA_EXCEEDED") return `You've reached your plan's beat limit${e.detail?.max != null ? ` (${String(e.detail.used ?? "?")} of ${String(e.detail.max)})` : ""}.`;
   if (e?.code === "TRANSFER_UNAVAILABLE") return "El servicio de almacenamiento de archivos no está disponible en este entorno. El beat no se guardó.";
   if (e?.code === "PROJECT_TOO_LARGE") return "El PROJECT supera el tamaño máximo de tu plan.";
   return String(e?.message ?? error);
@@ -58,6 +58,8 @@ interface ImportSessionPorts {
   refreshLibrary(): void;
   /** Un beat quedó guardado en la biblioteca (no se llama mientras la subida solo está pendiente de confirmar). */
   onImported(): void;
+  /** El servidor rechazó un beat porque el plan está lleno. */
+  onBeatLimit(): void;
   alert: typeof appAlert;
 }
 
@@ -98,6 +100,8 @@ export interface ImportSession {
   cancelImport(): void;
   advanceReview(): void;
   save(updated: Beat, onProgress?: (progress: MutationProgress) => void): Promise<void>;
+  /** Vuelve a haber sitio (plan nuevo o papelera vacía): guarda el beat que el límite rechazó, si su revisión sigue abierta. */
+  retryBlocked(): void;
   noteResident(ids: ReadonlySet<string>): void;
   getSeededArtwork(id: string): string | undefined;
   resumePending(): Promise<void>;
@@ -113,6 +117,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
   const handedOff = new Set<string>();
   let queue: ReviewEntry[] = [];
   let pendingChecked = false;
+  let blocked: { reviewId: string; updated: Beat } | null = null;
   let snapshot: ImportSnapshot = {
     review: null, uploads: [], pendingCards: [], notice: null, uploadNotice: null, batchOpen: false,
   };
@@ -156,6 +161,14 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
     if (!review) return;
     const { mutations, refreshLibrary } = ports;
     const reviewId = review.beat.id;
+    blocked = null;
+    const refusal = (error: unknown) => {
+      if ((error as { code?: unknown } | null)?.code === "QUOTA_EXCEEDED") {
+        blocked = { reviewId, updated };
+        ports.onBeatLimit();
+      }
+      return importFailureMessage(error);
+    };
     const plan = await resolveImportPlan({
       beat: updated, hydrated: review.hydrated ? review.hydrated.then(() => updated) : null,
       slotFiles: () => importer.slotFilesForBeat(reviewId), originalFile: importer.fileForBeat(reviewId),
@@ -187,10 +200,10 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
     const first = await Promise.race([begunP, job.then(() => "settled" as const)]);
     if (first === "settled") {
       const { outcome, error } = await job;
-      if (error) throw new Error(importFailureMessage(error));
+      if (error) throw new Error(refusal(error));
       const reading = readOutcome(outcome!);
       if (reading.reading === "rejected") {
-        throw new Error(reading.error ? importFailureMessage(reading.error) : `La importación de «${updated.name}» quedó en estado ${reading.status}; no se guardó el beat.`);
+        throw new Error(reading.error ? refusal(reading.error) : `La importación de «${updated.name}» quedó en estado ${reading.status}; no se guardó el beat.`);
       }
       importer.releaseBeat(reviewId);
       update({ review: null, notice: reading.reading === "pending" ? pendingNotice(updated.name, reading.why) : `«${updated.name}» importado.` });
@@ -236,7 +249,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
         return;
       }
       const failure = error || (reading?.reading === "rejected" && reading.error);
-      const reason = failure ? importFailureMessage(failure) : `quedó en estado ${outcome ? outcome.status : "desconocido"}`;
+      const reason = failure ? refusal(failure) : `quedó en estado ${outcome ? outcome.status : "desconocido"}`;
       const patch = { uploads, pendingCards, notice: `No se pudo importar «${updated.name}»: ${reason.replace(/[.\s]+$/, "")}. Tus cambios siguen en la revisión.` };
       if (importer.fileForBeat(reviewId)) showReview({ beat: updated, hydrated: null }, patch);
       else update(patch);
@@ -271,6 +284,11 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
       if (result.next) update({ review: result.next });
     },
     save,
+    retryBlocked() {
+      const pending = blocked;
+      if (!pending || snapshot.review?.beat.id !== pending.reviewId) return;
+      void save(pending.updated).catch((error: unknown) => update({ notice: error instanceof Error ? error.message : String(error) }));
+    },
     noteResident(ids) {
       for (const card of snapshot.pendingCards) {
         if (card.realId && ids.has(card.realId)) completeHandoff(card.id, card.realId);

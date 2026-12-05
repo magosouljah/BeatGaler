@@ -13,11 +13,11 @@ vi.mock("../../src/features/auth/webSession", () => ({
   getBeatGalerPlanCatalog: api.catalog, startBeatGalerCheckout: vi.fn(),
   oauthBeatGalerAccount: vi.fn(),
 }));
-vi.mock("../../src/components/billingPortal", () => ({
-  beatGalerPortalAvailable: api.available, openBeatGalerPortal: api.open,
+vi.mock("../../src/features/billing/billingPortal", async (original) => ({
+  ...(await original<object>()), beatGalerPortalAvailable: api.available, openBeatGalerPortal: api.open,
 }));
 
-import SettingsPanel from "../../src/components/SettingsPanel";
+import { SettingsHost as SettingsPanel } from "./settingsHost";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const plan = {

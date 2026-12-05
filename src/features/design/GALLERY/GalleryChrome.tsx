@@ -31,7 +31,11 @@ export interface GalleryChromeScope {
   libraryRefreshing?: boolean;
   setShowSettings: (show: boolean) => void;
   handleDisconnectTelegramAccount: () => void;
+  /** Abre la pantalla de planes. Ausente cuando no hay un plan superior al actual. */
+  openUpgrade?: () => void;
 }
+
+const SUPPORT_MAIL = "mailto:support@beatgaler.com?subject=BeatGaler%20help%20%26%20feedback";
 
 export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
   const [open, setOpen] = useState(() => window.matchMedia("(hover: none), (pointer: coarse)").matches);
@@ -73,7 +77,13 @@ export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
         onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)}
         onAddBeat={() => { if (!scope.rejectOfflineMutation("Adding a beat")) scope.setShowAdd(true); }}
         onReload={() => { clearUploadPreviewCache(); void scope.reloadLibrary(); }} reloading={scope.loading || scope.libraryRefreshing}
-        onProfileAction={action => action === "settings" ? scope.setShowSettings(true) : void scope.handleDisconnectTelegramAccount()} />
+        canUpgrade={Boolean(scope.openUpgrade)}
+        onProfileAction={action => {
+          if (action === "upgrade") scope.openUpgrade?.();
+          else if (action === "help") window.open(SUPPORT_MAIL, "_self");
+          else if (action === "settings") scope.setShowSettings(true);
+          else void scope.handleDisconnectTelegramAccount();
+        }} />
     </div>
     {!hintSeen && <div className="lab-gallery-tag-cue" aria-hidden="true">Tags ↑</div>}
   </div>;

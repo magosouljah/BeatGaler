@@ -57,9 +57,10 @@ function setup(result: "committed" | "uncertain" | "blocked" | "timeout" | "reje
   const refreshLibrary = vi.fn();
   const importBeat = vi.fn(mutations.importBeat);
   const onImported = vi.fn();
+  const onBeatLimit = vi.fn();
   const session = createImportSession({
     mutations: { ...mutations, importBeat }, importer: importer.port, landsProbe: () => true,
-    clock: { setTimeout }, setBusy, refreshLibrary, onImported, alert: async () => {},
+    clock: { setTimeout }, setBusy, refreshLibrary, onImported, onBeatLimit, alert: async () => {},
   });
   const trace: unknown[] = [];
   session.subscribe(() => {
@@ -70,10 +71,10 @@ function setup(result: "committed" | "uncertain" | "blocked" | "timeout" | "reje
   importer.retain(beat.id, new File([new Uint8Array(16)], "beat.mp3", { type: "audio/mpeg" }));
   session.open([beat]);
   return {
-    beat, importer, importBeat, session, trace, setBusy, refreshLibrary, onImported, server, persistedAtSend, requests, sendEntered,
-    async settle() {
+    beat, importer, importBeat, session, trace, setBusy, refreshLibrary, onImported, onBeatLimit, server, persistedAtSend, requests, sendEntered,
+    async settle(attempt = 0) {
       sendGate.release();
-      const outcome = await importBeat.mock.results[0].value;
+      const outcome = await importBeat.mock.results[attempt].value;
       // Deja correr la continuación que publica el resultado de la subida.
       await Promise.resolve();
       await Promise.resolve();
@@ -147,6 +148,41 @@ it("mantiene la revisión abierta si el rechazo llega tras preparar y antes del 
   expect(h.importer.released).toEqual([]);
   expect(h.persistedAtSend).toEqual([]);
   expect(h.refreshLibrary).not.toHaveBeenCalled();
+});
+
+it("con el plan lleno avisa, conserva la revisión con su archivo y guarda el beat cuando vuelve a haber sitio", async () => {
+  const h = setup();
+  h.server.setFailure({ route: /\/operations$/, status: 409, code: "QUOTA_EXCEEDED" });
+  const edited = { ...h.beat, name: "Editado" };
+  await expect(h.session.save(edited)).rejects.toThrow("You've reached your plan's beat limit");
+  expect(h.onBeatLimit).toHaveBeenCalledTimes(1);
+  expect(h.session.getSnapshot().review?.beat.id).toBe(h.beat.id);
+  expect(h.importer.released).toEqual([]);
+  expect(h.onImported).not.toHaveBeenCalled();
+
+  h.server.setFailure(null);
+  h.session.retryBlocked();
+  await h.sendEntered.wait;
+  const outcome = await h.settle(1);
+  expect(outcome.status).toBe("committed");
+  expect(h.server.beats.get(outcome.beatId)?.name).toBe("Editado");
+  expect(h.session.getSnapshot().review).toBeNull();
+  expect(h.importer.released).toEqual([h.beat.id]);
+  expect(h.onImported).toHaveBeenCalledTimes(1);
+  expect(h.onBeatLimit).toHaveBeenCalledTimes(1);
+});
+
+it("no reintenta nada si la revisión rechazada por el límite ya se cerró, ni si el plan no estaba lleno", async () => {
+  const h = setup();
+  h.session.retryBlocked();
+  expect(h.importBeat).not.toHaveBeenCalled();
+  h.server.setFailure({ route: /\/operations$/, status: 409, code: "QUOTA_EXCEEDED" });
+  await expect(h.session.save(h.beat)).rejects.toThrow("beat limit");
+  h.session.cancelReview();
+  h.server.setFailure(null);
+  h.session.retryBlocked();
+  expect(h.importBeat).toHaveBeenCalledTimes(1);
+  expect(h.importer.released).toEqual([h.beat.id]);
 });
 
 it("reabre la revisión con lo editado al fallar en segundo plano", async () => {

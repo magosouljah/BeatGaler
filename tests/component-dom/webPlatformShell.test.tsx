@@ -22,7 +22,7 @@ vi.mock("../../src/features/auth/webSession", () => ({
   oauthBeatGalerAccount: vi.fn(),
 }));
 
-import SettingsPanel from "../../src/components/SettingsPanel";
+import { SettingsHost as SettingsPanel } from "./settingsHost";
 import { webAdapter } from "../../src/platform/webAdapter";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

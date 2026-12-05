@@ -1,0 +1,94 @@
+// Plan de la cuenta, catálogo de planes, compra y portal del suscriptor. Una sola copia por galería: la crea el shell y Settings la recibe.
+// La compra vive aquí y no en la pantalla de planes para que cerrarla no interrumpa la confirmación de un pago.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getBeatGalerCurrentPlan, getBeatGalerPlanCatalog, type BeatGalerPlanDefinition, type BeatGalerPlanId } from "../auth/webSession";
+import { track } from "../analytics/analytics";
+import { beatGalerPortalAvailable, openBeatGalerPortal } from "./billingPortal";
+import type { CurrentPlan } from "./billingPresentation";
+import { awaitPaidPlan, openCheckout, plansEntryOnReturn } from "./checkout";
+
+export function usePlans(accountId: string) {
+  const [current, setCurrent] = useState<CurrentPlan | null>(null);
+  const [currentLoading, setCurrentLoading] = useState(true);
+  const [currentError, setCurrentError] = useState(false);
+  const [catalog, setCatalog] = useState<BeatGalerPlanDefinition[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState(false);
+  const [portalAvailable, setPortalAvailable] = useState<boolean | null>(null);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [buying, setBuying] = useState<BeatGalerPlanId | null>(null);
+  // «confirming»: Polar cobró y se espera al servidor. «active»: el servidor confirmó el plan. «delayed»: sigue sin confirmarlo tras la espera.
+  const [payment, setPayment] = useState<"confirming" | "active" | "delayed" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Vuelta de Polar por redirección: se resuelve una vez, al crear la galería.
+  const [returnEntry] = useState(plansEntryOnReturn);
+  const paid = useRef<(plan: CurrentPlan) => boolean>((plan) => plan.effective_plan_id !== "free");
+  const mounted = useRef(true);
+
+  /** `quiet`: consulta repetida mientras se confirma un pago; no devuelve la pantalla al estado de carga. */
+  const refreshCurrent = useCallback(async ({ quiet = false } = {}): Promise<CurrentPlan | null> => {
+    if (!quiet) setCurrentLoading(true);
+    try {
+      const plan = await getBeatGalerCurrentPlan();
+      setCurrent(plan); setCurrentError(false);
+      return plan;
+    } catch {
+      if (!quiet) { setCurrent(null); setCurrentError(true); }
+      return null;
+    } finally { setCurrentLoading(false); }
+  }, []);
+
+  const refreshCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    try { setCatalog(await getBeatGalerPlanCatalog()); setCatalogError(false); }
+    catch { setCatalog([]); setCatalogError(true); }
+    finally { setCatalogLoading(false); }
+  }, []);
+
+  const refreshPortal = useCallback(async () => {
+    try { setPortalAvailable(await beatGalerPortalAvailable()); }
+    catch { setPortalAvailable(false); }
+  }, []);
+
+  const confirmPayment = useCallback(async () => {
+    setPayment("confirming");
+    const plan = await awaitPaidPlan(() => refreshCurrent({ quiet: true }), paid.current, () => !mounted.current);
+    if (!mounted.current) return;
+    setPayment(plan ? "active" : "delayed");
+    if (plan) void refreshPortal();
+  }, [refreshCurrent, refreshPortal]);
+
+  const buy = useCallback(async (plan: BeatGalerPlanDefinition) => {
+    if (!plan.price?.offer_id) return;
+    setBuying(plan.id); setError(null);
+    track("checkout_started", { plan: plan.id });
+    try {
+      if (await openCheckout(accountId, plan.price.offer_id) !== "paid") return;
+      paid.current = (next) => next.effective_plan_id === plan.id;
+      await confirmPayment();
+    } catch (e) {
+      setError((e as { code?: unknown } | null)?.code === "BILLING_CHECKOUT_SUBSCRIBER_PORTAL_REQUIRED"
+        ? "Use Subscriber management to change your plan."
+        : "Checkout could not be opened. Please try again later.");
+    } finally { setBuying(null); }
+  }, [accountId, confirmPayment]);
+
+  const openPortal = useCallback(async () => {
+    setPortalBusy(true); setError(null);
+    try { window.location.assign(await openBeatGalerPortal()); }
+    catch { setError("Subscriber management could not be opened. Please try again later."); setPortalBusy(false); }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    void (returnEntry?.billingReturn === "checkout" ? confirmPayment() : refreshCurrent());
+    return () => { mounted.current = false; };
+  }, []);
+
+  return {
+    current, currentLoading, currentError, catalog, catalogLoading, catalogError, portalAvailable, portalBusy, buying, payment, error, returnEntry,
+    refreshCurrent, refreshCatalog, refreshPortal, confirmPayment, buy, openPortal,
+  };
+}
+
+export type Plans = ReturnType<typeof usePlans>;

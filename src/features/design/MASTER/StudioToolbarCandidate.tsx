@@ -102,13 +102,13 @@ function Glyph({kind}:{kind:Kind}){
 export default function StudioToolbarCandidate({
   gallery=false, galleryTagsOpen=false, search:controlledSearch, onSearchChange,
   sort:controlledSort, onSortChange, selecting:controlledSelecting,
-  onToggleSelect, onProfileAction, onAddBeat, onReload, reloading=false
+  onToggleSelect, onProfileAction, canUpgrade=false, onAddBeat, onReload, reloading=false
 }:{
   onAddBeat?:()=>void; onReload?:()=>void; reloading?:boolean;
   gallery?:boolean;galleryTagsOpen?:boolean;search?:string;onSearchChange?:(value:string)=>void;
   sort?:LabSort;onSortChange?:(value:LabSort)=>void;
   selecting?:boolean;onToggleSelect?:()=>void;
-  onProfileAction?:(action:"settings"|"logout")=>void;
+  onProfileAction?:(action:"settings"|"logout"|"upgrade"|"help")=>void;canUpgrade?:boolean;
 }={}){
   const stage=useRef<HTMLDivElement>(null);
   const display=useRef<HTMLCanvasElement>(null);
@@ -526,9 +526,15 @@ export default function StudioToolbarCandidate({
           <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1} className="lab-toolbar-v2-menu-item" onClick={()=>{onAddBeat?.();closeMenu("profile");}}>Add beat</button>
           <button type="button" role="menuitem" disabled={reloading} tabIndex={menu==="profile"?0:-1} className="lab-toolbar-v2-menu-item" onClick={()=>{onReload?.();closeMenu("profile");}}>Reload Library</button>
           <div className="lab-toolbar-v2-menu-divider"/>
+          {canUpgrade&&<button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
+            className="lab-toolbar-v2-menu-item is-current"
+            onClick={()=>{onProfileAction?.("upgrade");closeMenu("profile");}}>Upgrade</button>}
           <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
             className="lab-toolbar-v2-menu-item"
             onClick={()=>{onProfileAction?.("settings");if(!gallery)setMessage("Settings · demo");closeMenu("profile");}}>Settings</button>
+          <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
+            className="lab-toolbar-v2-menu-item"
+            onClick={()=>{onProfileAction?.("help");closeMenu("profile");}}>Help &amp; feedback</button>
           <div className="lab-toolbar-v2-menu-divider"/>
           <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
             className="lab-toolbar-v2-menu-item"

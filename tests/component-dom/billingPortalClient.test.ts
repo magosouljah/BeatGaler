@@ -10,7 +10,7 @@ vi.mock("../../src/features/auth/webCsrfFetchCoordinator", () => ({
   syncWebCsrfSessionFromCookie: cookieSync,
 }));
 
-import { openBeatGalerPortal } from "../../src/components/billingPortal";
+import { openBeatGalerPortal } from "../../src/features/billing/billingPortal";
 
 afterEach(() => {
   sessionStorage.clear();

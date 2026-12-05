@@ -48,6 +48,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@mtcute/web": "^0.31.0",
+    "@polar-sh/checkout": "^0.6.0",
     "jszip": "3.10.1",
     "posthog-js": "^1.457.11",
     "react": "^18.3.1",

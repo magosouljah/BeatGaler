@@ -1,9 +1,14 @@
-import type { BeatGalerAccount, BeatGalerPlanDefinition, BeatGalerPlanId } from "../features/auth/webSession";
+import type { BeatGalerAccount, BeatGalerPlanDefinition, BeatGalerPlanId } from "../auth/webSession";
 
 export type CurrentPlan = NonNullable<BeatGalerAccount["plan"]>;
 
-export function planName(id: BeatGalerPlanId, catalog: BeatGalerPlanDefinition[]): string {
+function planName(id: BeatGalerPlanId, catalog: BeatGalerPlanDefinition[]): string {
   return catalog.find(plan => plan.id === id)?.label || id.replace(/_/g, " ");
+}
+
+/** Hay un plan por encima del actual (el menú de perfil ofrece «Upgrade»). Sin plan conocido no se ofrece. */
+export function canUpgrade(plan: CurrentPlan | null): boolean {
+  return plan !== null && plan.effective_plan_id !== "highest_paid";
 }
 
 export function planStatus(plan: CurrentPlan, catalog: BeatGalerPlanDefinition[]): string[] {
@@ -39,7 +44,7 @@ export function planFeatures(plan: BeatGalerPlanDefinition): string[] {
   return features;
 }
 
-export function formatProjectBytes(bytes: number): string {
+function formatProjectBytes(bytes: number): string {
   return `${(bytes / 1_000_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`;
 }
 

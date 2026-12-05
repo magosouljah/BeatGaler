@@ -105,6 +105,7 @@ test('checkout resolves Polar product server-side and never grants access from r
   assert.equal(calls.checkout.products, undefined);
   assert.equal(calls.checkout.external_customer_id, 'user_123');
   assert.equal(calls.checkout.allow_trial, false);
+  assert.equal(calls.checkout.embed_origin, 'https://app.example.com');
   assert.equal(calls.checkout.metadata.beatgaler_provider_price_id, 'price_paid');
   assert.equal(result.entitlementGranted, false);
   assert.equal(result.providerProductId, 'prod_paid');

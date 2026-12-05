@@ -170,12 +170,14 @@ describe("I3 · resultado incierto / bloqueado / agotado: NUNCA se reenvía a ci
 // ============================================================================================================
 describe("I4 · rechazo / error del Cloud", () => {
   it("rechazos al CREAR la operación (cuota, nombre repetido, transporte): el error se muestra en la revisión abierta, sin subir nada, sin liberar, sin refresco", async () => {
-    const cases: Array<[string, string]> = [["QUOTA_EXCEEDED", "Tu plan alcanzó el límite de beats. Revisa Settings → Plan para ampliarlo."], ["NAME_TAKEN", "Ya existe un beat llamado «». Cambia el nombre para continuar."], ["TRANSFER_UNAVAILABLE", "El servicio de almacenamiento de archivos no está disponible en este entorno. El beat no se guardó."]];
+    const cases: Array<[string, string]> = [["QUOTA_EXCEEDED", "You've reached your plan's beat limit."], ["NAME_TAKEN", "Ya existe un beat llamado «». Cambia el nombre para continuar."], ["TRANSFER_UNAVAILABLE", "El servicio de almacenamiento de archivos no está disponible en este entorno. El beat no se guardó."]];
     for (const [code, text] of cases) {
       h = await mountEditHarness(); const b = await addForReview("Rechazado"); const m = h.mark(); const r0 = h.refreshes();
       h.server.setFailure({ route: /\/operations$/, status: 409, code });
       const err = await save(b);
-      expect(err?.message).toBe(text); expect(sig(h.writes(m))).toEqual(["POST /catalog/v1/operations"]); expect(h.server.directSent).toEqual([]); // NAME_TAKEN: el doble no rellena el nombre (detail vacío)
+      expect(err?.message).toBe(text); expect(sig(h.writes(m))).toEqual(["POST /catalog/v1/operations"]);
+      // Solo el plan lleno abre la pantalla de planes; la revisión sigue debajo con su archivo.
+      expect(sc().settings.entry).toEqual(code === "QUOTA_EXCEEDED" ? { plans: { source: "beat_limit" } } : null); expect(h.server.directSent).toEqual([]); // NAME_TAKEN: el doble no rellena el nombre (detail vacío)
       expect(sc().imports.review?.beat.id).toBe(b.id); expect(sc().imports.uploads).toEqual([]); expect(sc().imports.pendingCards).toEqual([]); expect(fakeImporter.released).toEqual([]); expect(h.refreshes() - r0).toBe(0);
       expect(h.busy).toEqual([]); await h.teardown(); fakeImporter.reset();
     }

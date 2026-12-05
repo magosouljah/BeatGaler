@@ -61,7 +61,7 @@ describe("resolveImportPlan con PROJECT y mensajes", () => {
     expect(plan.beat.tags).toEqual(["lofi"]);
   });
   it("importFailureMessage: cuota del plan, transporte, PROJECT grande; el resto conserva su texto", () => {
-    expect(importFailureMessage({ code: "QUOTA_EXCEEDED", detail: { used: 20, max: 20 } })).toMatch(/límite de beats \(20 de 20\).*Settings → Plan/);
+    expect(importFailureMessage({ code: "QUOTA_EXCEEDED", detail: { used: 20, max: 20 } })).toBe("You've reached your plan's beat limit (20 of 20).");
     expect(importFailureMessage({ code: "TRANSFER_UNAVAILABLE" })).toMatch(/no se guardó/); expect(importFailureMessage({ code: "PROJECT_TOO_LARGE" })).toMatch(/tamaño máximo/);
     expect(importFailureMessage(new Error("otra cosa"))).toBe("otra cosa");
   });

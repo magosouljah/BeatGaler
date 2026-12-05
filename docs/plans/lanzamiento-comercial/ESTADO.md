@@ -114,3 +114,48 @@ Registro breve exigido por la regla de código limpio (§1.1 del [plan maestro](
   - Navegador real.
 - **Observación:** esta versión de `posthog-js` no ofrece una variante ligera. Si el peso en móvil resulta un problema, la alternativa es enviar los eventos directamente a su API sin la biblioteca.
 - **Falta de O1-1 a O1-3:** eventos de límite, planes y pago (con O1-5 a O1-7), y la compra desde el servidor (O1-2).
+
+## O1-5, O1-6, O1-7 y O1-11 — Una pantalla de planes, pago encima de la página y menú de perfil
+
+**Rama:** `local/ola1-20261205` · **Base:** `2b0570d`
+
+### Diseño (antes de implementar)
+
+- **Módulo único de compra:** `src/features/billing/`.
+  - `usePlans.ts`: plan actual, catálogo de planes y disponibilidad del portal. Lo crea la galería una sola vez y se lo pasa a Settings; deja de haber dos copias del plan.
+  - `checkout.ts`: abre el pago de Polar encima de la página con la pieza oficial `@polar-sh/checkout/embed` (4 kB, carga diferida). Si no carga en 15 s o la dirección no es de Polar, redirige como hasta ahora. También resuelve la vuelta del pago por redirección (`?billing=`), que antes solo se atendía con Settings abierto (T8).
+  - `PlansView.tsx`: la pantalla de planes, extraída de `SettingsPanel`. Es la sección «Plan» de Settings; no existe una segunda pantalla.
+  - `billingPresentation.ts` y `billingPortal.ts` se mueven aquí desde `src/components/`.
+- **Entradas a la pantalla (O1-7):** menú de perfil («Upgrade», solo si el plan no es el superior), límite de beats, bloqueo de PROJECT, vuelta del pago y la sección de Settings. Todas abren Settings en la sección «Plan».
+- **Límite de beats (O1-5, D1):** al rechazar el servidor la importación por cupo se abre la pantalla de planes con el motivo y, si la papelera tiene beats, el botón «Empty trash» (reutiliza el vaciado existente de Settings). La revisión del beat sigue abierta debajo con el archivo en memoria. Al activarse un plan o vaciarse la papelera, la importación se reintenta sola.
+- **Bloqueo de PROJECT:** se comprueba antes de subir nada, con el plan que la galería ya conoce. Si el plan no incluye PROJECT se abren los planes. Si el plan aún no se conoce, decide el servidor como hasta ahora.
+- **Pago (O1-6):** el servidor añade `embed_origin` (el origen de la Web ya validado) al crear la sesión. Tras el pago, la Web consulta el plan hasta que el servidor lo confirma (el acceso lo sigue concediendo el webhook) y lo muestra sin pulsar nada. Cerrar el pago devuelve a los planes.
+- **Eventos (O1-1):** `beat_limit_reached`, `plans_viewed` (con el origen) y `checkout_started` (con el plan).
+- **Menú de perfil (O1-11):** «Help & feedback» abre un correo a `support@beatgaler.com`.
+- **La caja de beat pendiente (T1) pasa a O2-1:** con el pago encima de la página no hay recarga y el archivo no se pierde. La caja solo hace falta para el invitado.
+- **Desviación consciente:** el botón Upgrade «visible junto al perfil» no se añade a la barra superior. Esa barra es un lienzo WebGL con lentes calculadas; una lente nueva es un trabajo de diseño que corresponde a Studio (O2-6). En esta ola Upgrade va en el menú de perfil.
+- **Sustituye y borra:** todo el estado y el pintado de planes de `SettingsPanel`, su lectura de `?billing=` y su redirección de pago.
+
+### Cierre
+
+- **Archivos nuevos:** `src/features/billing/checkout.ts`, `usePlans.ts`, `PlansView.tsx`; pruebas `billingCheckout.test.ts`, `galleryPlansEntry.behavior.test.tsx` y el montaje compartido `settingsHost.tsx`.
+- **Movidos:** `billingPresentation.ts` y `billingPortal.ts` a `src/features/billing/`.
+- **Cambio respecto al diseño:** la compra y la confirmación del pago viven en `usePlans` (estado de la galería), no en la pantalla. Cerrar Settings con el pago abierto ya no corta la confirmación.
+- **Corrección incluida:** si el servidor ya había cerrado una petición de compra recordada (caducada o completada), la Web quedaba sin poder abrir el pago hasta borrar los datos del navegador. Ahora olvida ese identificador y pide una sesión nueva.
+- **Servidor:** `billing-polar-sandbox.js` envía `embed_origin` al crear la sesión.
+- **Dependencia:** `@polar-sh/checkout` 0.6.0. Solo se empaqueta su entrada `embed` (4,3 kB, archivo aparte que se pide al pulsar «Choose plan»). El instalador añade al archivo de bloqueo sus dependencias de Stripe y `date-fns`, que no llegan al paquete del navegador.
+- **Pruebas (worktree limpio, sin servicios reales):**
+  - `tsc --noEmit`: PASS.
+  - `vitest run tests/component-dom tests/integration`: 144 suites, 999 PASS, 1 omitida (ya lo estaba). 24 pruebas nuevas de comportamiento.
+  - `node scripts/run-cloud-tests.mjs`: 163/163 PASS.
+  - `npm run test:node`, `test:regressions:v1` y `test:unit:ts`: PASS.
+  - Compilación de producción: PASS.
+- **Revisión de limpieza:**
+  - `SettingsPanel.tsx` baja de 651 a 559 líneas: sin estado de planes, sin lectura de `?billing=` y sin redirección de pago propia.
+  - Retiradas cinco exportaciones sin uso: `planName`, `formatProjectBytes`, `BillingReturn`, el `export default` duplicado de `CatalogAppShell` y el `export type { React }` de `useCatalogGalleryScope` (este último venía de antes).
+  - `npx knip` no señala nada en los archivos nuevos ni en los tocados.
+  - No queda ninguna referencia a `src/components/billing*`.
+- **Sin verificar:**
+  - El pago real encima de la página (sandbox de Polar): 3DS, móvil y que Polar acepte el dominio. Todo lo anterior está probado con dobles.
+  - Navegador real y producción.
+- **Pendiente:** la compra registrada desde el servidor (O1-2) y el aspecto final de la pantalla (O2-6).

@@ -1,5 +1,5 @@
 // Composición del AppShell PostgreSQL. La sesión del catálogo decide qué suena y useAudio reproduce la URL arrendada.
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Beat } from "../../../types";
 import type { WebDrawerSave } from "../../../components/Drawer";
 import { useGalleryAudio } from "./useGalleryAudio";
@@ -18,6 +18,8 @@ import { setBeatCloudUpdateBusy } from "../../cloud/beatCloudUpdateBusy";
 import { createGalleryQuerySession } from "./catalogQuerySession";
 import { useAppShortcuts } from "../../../app/useAppShortcuts";
 import { track } from "../../analytics/analytics";
+import type { PlansEntry, PlansSource } from "../../billing/checkout";
+import { usePlans } from "../../billing/usePlans";
 
 import { createImportSession, importFailureMessage, importLandsAtTop, projectPendingCards } from "./catalogImportSession";
 
@@ -45,6 +47,12 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [artworkUrls, setArtworkUrls] = useState<Record<string, string>>({});
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const { refreshAfterMutation, reloadLibrary } = querySession;
+  // ---- ajustes y planes: la pantalla de planes es la sección «Plan» de Settings; también la abren el límite de beats, el bloqueo de PROJECT y la vuelta del pago ----
+  const plans = usePlans(accountId);
+  const [settingsEntry, setSettingsEntry] = useState<{ plans?: PlansEntry } | null>(plans.returnEntry && { plans: plans.returnEntry });
+  const setShowSettings = useCallback((show: boolean) => setSettingsEntry(show ? {} : null), []);
+  const openPlans = useCallback((source: PlansSource) => setSettingsEntry({ plans: { source } }), []);
+
   const importPorts = useRef({ mutations, refreshLibrary: refreshAfterMutation });
   importPorts.current = { mutations, refreshLibrary: refreshAfterMutation };
   const [importSession] = useState(() => createImportSession({
@@ -56,6 +64,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
       typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-library-scroll="true"]')?.scrollTop),
     setBusy: setBeatCloudUpdateBusy,
     onImported: () => track("beat_added"),
+    onBeatLimit: () => { track("beat_limit_reached"); openPlans("beat_limit"); },
     alert: appAlert,
   }));
   const { setNotice } = importSession;
@@ -145,8 +154,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   useEffect(() => { services.mainPack?.setBatchOpen(batchOpen); }, [services.mainPack, batchOpen, review, uploads.length]);
   useEffect(() => { if (!snapshot.provisional) void importSession.resumePending(); }, [importSession, snapshot.provisional]);
 
-  // ---- sesión / ajustes ----
-  const [showSettings, setShowSettings] = useState(false);
+  // ---- sesión ----
   // Atajos aprobados (Escape cierra Drawer/menús/selección, Space pausa): el mismo hook que el AppShell legacy.
   const togglePauseRef = useRef(togglePause);
   useEffect(() => { togglePauseRef.current = togglePause; }, [togglePause]);
@@ -167,7 +175,21 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
 
   // ---- X4: grupos por responsabilidad. Son literales (sin hooks): ningún consumidor memoiza sobre el grupo, solo sobre sus miembros, que conservan su identidad. ----
   const selectedCount = interaction.selection.count;
-  const saveWebDrawer = ((request) => dispatchWebDrawerSave(request, { review: saveReview, edit: saveDrawerToCatalog, bulk: applyBulkUpdate })) as WebDrawerSave;
+  // Vuelve a haber sitio (plan de pago confirmado o papelera vacía): la pantalla de planes que se abrió sola se cierra y el beat rechazado se guarda.
+  const onCapacityChanged = useCallback(() => {
+    setSettingsEntry((entry) => entry?.plans && ["beat_limit", "project_locked"].includes(entry.plans.source) ? null : entry);
+    importSession.retryBlocked();
+  }, [importSession]);
+  useEffect(() => { if (plans.payment === "active") onCapacityChanged(); }, [plans.payment, onCapacityChanged]);
+  const saveWebDrawer = ((request) => {
+    // El plan se comprueba antes de subir nada. Si aún no se conoce, decide el servidor.
+    const project = request.kind === "edit" ? request.files.PROJECT : request.kind === "review" && review ? platform.importer.slotFilesForBeat(review.beat.id).PROJECT : undefined;
+    if (project && plans.current && !plans.current.entitlements.upload_project) {
+      openPlans("project_locked");
+      throw new Error("PROJECT uploads aren't included in your plan.");
+    }
+    return dispatchWebDrawerSave(request, { review: saveReview, edit: saveDrawerToCatalog, bulk: applyBulkUpdate });
+  }) as WebDrawerSave;
   return {
     snapshot, interaction, playback, audio, toBeat, noteOrdinal, onMountCard, onUnmountCard, isSelected, currentBeat,
     filters: { query, search, setSearch, sortBy, setSortBy: querySession.setSort, includedTags, excludedTags, handleTagClick, clearTagFilters, allTags: facets.tags, tagFrequency: facets.freq as ReadonlyMap<string, number>, tagSuggestions: facets.tags, tagColors, },
@@ -178,9 +200,8 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
     downloads: { cloudFiles, busyId: downloadBusy, downloaded, open: openDownloads, close: closeDownloads, download: downloadKind },
     imports: { showAdd, setShowAdd, addBeatsAndReview, review, cancelReview, cancelImport, saveReview, uploads, pendingCards },
     editor: { drawer, setDrawer, saveWebDrawer, saveDrawerToCatalog, commitDrawerCloudMutation, deleteBeat, replaceAudioByDrop, replaceArtworkByDrop },
-    settings: { showSettings, setShowSettings, handleDisconnectTelegramAccount },
+    settings: { entry: settingsEntry, setShowSettings, openPlans, plans, onCapacityChanged, handleDisconnectTelegramAccount },
     connectionState, cloudSessionVerified, loading, rejectOfflineMutation, reloadLibrary, notice: notice ?? uploadNotice ?? interaction.selection.notice ?? null, dismissNotice,
   };
 }
 export type CatalogGalleryScope = ReturnType<typeof useCatalogGalleryScope>;
-export type { React };

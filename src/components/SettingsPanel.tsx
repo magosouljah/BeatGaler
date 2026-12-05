@@ -10,12 +10,14 @@ import { sanitizeUserVisibleText } from "../lib/userVisibleError";
 import type { CatalogLocalCacheKind, CatalogLocalCacheUsage, CatalogLocalCaches } from "../features/library/catalog/catalogLocalCaches";
 import {
   beginMfaSetup, changeBeatGalerPassword, confirmBeatGalerEmailChange, disableMfa, disconnectOAuthProvider,
-  enableMfa, getBeatGalerAccountInfo, getBeatGalerCurrentPlan, getBeatGalerPlanCatalog, startBeatGalerCheckout, oauthBeatGalerAccount,
+  enableMfa, getBeatGalerAccountInfo, oauthBeatGalerAccount,
   reauthenticateBeatGalerPassword, reauthenticateBeatGalerProvider, resendBeatGalerEmailChange, startBeatGalerEmailChange,
-  type BeatGalerAccount, type BeatGalerPlanDefinition, type BeatGalerPlanId, type OAuthProvider,
+  type BeatGalerAccount, type OAuthProvider,
 } from "../features/auth/webSession";
-import { planFeatures, planPrice, planStatus } from "./billingPresentation";
-import { beatGalerPortalAvailable, openBeatGalerPortal } from "./billingPortal";
+import { planStatus } from "../features/billing/billingPresentation";
+import type { PlansEntry } from "../features/billing/checkout";
+import PlansView from "../features/billing/PlansView";
+import type { Plans } from "../features/billing/usePlans";
 import MfaRecoveryCodes from "./MfaRecoveryCodes";
 import AccountSecurityActions from "./AccountSecurityActions";
 
@@ -38,6 +40,12 @@ interface Props {
   trashSource?: { listBeats(): Promise<import("../platform/contracts").PlatformTrashItem[]>; restoreBeat(id: string): Promise<Beat>; purgeBeats(): Promise<number> };
   /** Catálogo PostgreSQL (E80): copias locales de este dispositivo (metadatos de arranque, inicios de audio, portadas) con su uso y limpieza. */
   localCaches?: CatalogLocalCaches;
+  /** Plan de la cuenta y catálogo de planes: una sola copia, la de quien abre Settings. */
+  plans: Plans;
+  /** Abre directamente la pantalla de planes y dice desde dónde (límite de beats, bloqueo de PROJECT, vuelta del pago…). */
+  plansEntry?: PlansEntry;
+  /** La papelera se vació: puede caber el beat que el límite rechazó. */
+  onTrashEmptied?: () => void;
 }
 
 type Section = "account" | "plan" | "preferences" | "trash";
@@ -48,10 +56,17 @@ const VALID_EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
 const fieldStyle: React.CSSProperties = { width: "100%", boxSizing: "border-box", padding: "10px 11px", border: "1px solid #292929", borderRadius: 8, outline: 0, background: "#151515", color: "#eee", fontSize: 12 };
 const buttonStyle: React.CSSProperties = { padding: "9px 13px", border: "1px solid #2b2b2b", borderRadius: 8, background: "#181818", color: "#bbb", cursor: "pointer", fontSize: 12 };
+const SETTINGS_PLANS_ENTRY: PlansEntry = { source: "settings" };
+// Motivo por el que se abrieron los planes sin pedirlos.
+const PLANS_REASON: Partial<Record<PlansEntry["source"], { heading: string; body: string }>> = {
+  beat_limit: { heading: "You've reached your plan's beat limit", body: "Upgrade to keep adding beats." },
+  project_locked: { heading: "PROJECT uploads aren't included in your plan", body: "Upgrade to store project files with your beats." },
+};
 
 export default function SettingsPanel(props: Props) {
-  const { showIncompleteWarnings, onIncompleteWarningsChanged, customCursorEnabled, onCustomCursorChanged, onDisconnectTelegram, onClose, onBeatRestored } = props;
-  const [active, setActive] = useState<Section>("account");
+  const { showIncompleteWarnings, onIncompleteWarningsChanged, customCursorEnabled, onCustomCursorChanged, onDisconnectTelegram, onClose, onBeatRestored, plans } = props;
+  const plansEntry = props.plansEntry ?? SETTINGS_PLANS_ENTRY;
+  const [active, setActive] = useState<Section>(props.plansEntry ? "plan" : "account");
   const [preferenceBusy, setPreferenceBusy] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [loadingTrash, setLoadingTrash] = useState(true);
@@ -71,16 +86,6 @@ export default function SettingsPanel(props: Props) {
   const [accountLoadError, setAccountLoadError] = useState<string | null>(null);
   // The account form whose result is shown next to it (null: the general status at the bottom of the page).
   const [accountStatusForm, setAccountStatusForm] = useState<AccountForm | null>(null);
-  const [planCatalog, setPlanCatalog] = useState<BeatGalerPlanDefinition[]>([]);
-  const [currentPlan, setCurrentPlan] = useState<BeatGalerAccount["plan"] | null>(null);
-  const [planLoading, setPlanLoading] = useState(true);
-  const [planError, setPlanError] = useState<string | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(true);
-  const [catalogError, setCatalogError] = useState(false);
-  const [billingReturn, setBillingReturn] = useState<"checkout" | "portal" | null>(null);
-  const [portalAvailable, setPortalAvailable] = useState<boolean | null>(null);
-  const [portalBusy, setPortalBusy] = useState(false);
-  const [planSwitching, setPlanSwitching] = useState<BeatGalerPlanId | null>(null);
   const [email, setEmail] = useState("");
   const [confirmEmail, setConfirmEmail] = useState("");
   const [emailChangePending, setEmailChangePending] = useState(false);
@@ -113,38 +118,12 @@ export default function SettingsPanel(props: Props) {
     catch (e: any) { setAccountLoadError(String(e?.message || e)); }
   };
 
-  const refreshPlan = async () => {
-    setPlanLoading(true);
-    try { setCurrentPlan(await getBeatGalerCurrentPlan()); setPlanError(null); }
-    catch { setCurrentPlan(null); setPlanError("Current plan is unavailable. Retry to check your access."); }
-    finally { setPlanLoading(false); }
-  };
-
-  const refreshCatalog = async () => {
-    setCatalogLoading(true);
-    try { setPlanCatalog(await getBeatGalerPlanCatalog()); setCatalogError(false); }
-    catch { setPlanCatalog([]); setCatalogError(true); }
-    finally { setCatalogLoading(false); }
-  };
-
-  const refreshPortal = async () => {
-    try { setPortalAvailable(await beatGalerPortalAvailable()); }
-    catch { setPortalAvailable(false); }
-  };
-
   useEffect(() => {
     let active = true;
     void refreshAccount();
-    void refreshPlan();
-    void refreshCatalog();
-    void refreshPortal();
-    const billingQuery = new URLSearchParams(window.location.search).get("billing");
-    if (billingQuery === "success" || billingQuery === "portal-return") {
-      setBillingReturn(billingQuery === "success" ? "checkout" : "portal");
-      const url = new URL(window.location.href);
-      url.searchParams.delete("billing");
-      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-    }
+    void plans.refreshCurrent();
+    void plans.refreshCatalog();
+    void plans.refreshPortal();
     if (platform.capabilities.trashLifecycle) {
       (props.trashSource ?? platform.trash).listBeats().then(items => { if (active) setTrashItems(items); })
         .catch(console.error).finally(() => { if (active) setLoadingTrash(false); });
@@ -263,6 +242,7 @@ export default function SettingsPanel(props: Props) {
         } else {
           setTrashMessage(`${purged || requested} beat${(purged || requested) === 1 ? "" : "s"} ${cloudPurge ? "permanently deleted" : "queued for permanent deletion"}.`);
           window.setTimeout(() => setTrashMessage(null), 3500);
+          props.onTrashEmptied?.();
         }
       } catch (e: any) {
         // If the request never reached/committed at the backend, restore the real
@@ -292,32 +272,6 @@ export default function SettingsPanel(props: Props) {
       if ([400, 401, 403].includes(Number(e?.status))) throw new Error(account?.mfa_enabled ? "Your current password or authenticator code is incorrect." : "Your current password is incorrect.");
       throw e;
     }
-  };
-  const startCheckout = async (plan: BeatGalerPlanDefinition) => {
-    if (!account || !currentPlan?.initial_checkout_allowed || !plan.price?.offer_id) return;
-    setPlanSwitching(plan.id); setAccountStatus(null);
-    const key = `beatgaler:checkout:${account.id}:${plan.price.offer_id}`;
-    let requestId = localStorage.getItem(key);
-    if (!requestId) {
-      requestId = crypto.randomUUID();
-      localStorage.setItem(key, requestId);
-    }
-    try {
-      const checkout = await startBeatGalerCheckout(plan.price.offer_id, requestId);
-      window.location.assign(checkout.url);
-    } catch (e: any) {
-      if (e?.state === "FAILED" || e?.code === "BILLING_CHECKOUT_FAILED") localStorage.removeItem(key);
-      setAccountStatus(null, e?.code === "BILLING_CHECKOUT_SUBSCRIBER_PORTAL_REQUIRED"
-        ? "Use Subscriber management to change your plan."
-        : "Checkout could not be opened. Please try again later.");
-      setPlanSwitching(null);
-    }
-  };
-  const openPortal = async () => {
-    if (!portalAvailable || portalBusy) return;
-    setPortalBusy(true); setAccountStatus(null);
-    try { window.location.assign(await openBeatGalerPortal()); }
-    catch { setAccountStatus(null, "Subscriber management could not be opened. Please try again later."); setPortalBusy(false); }
   };
   const changeEmail = async () => {
     const fail = (error: string) => setAccountStatus(null, error, "email");
@@ -540,7 +494,7 @@ export default function SettingsPanel(props: Props) {
           {account && <AccountSecurityActions account={account} reauth={reauthIdentity} card={card} buttonStyle={buttonStyle} fieldStyle={fieldStyle}/>}
 
           {card(<><div style={{ fontSize: 14, fontWeight: 600 }}>Current access</div>
-            {account?.plan ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{account.plan.label}</div>{planStatus(account.plan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}{accountLoadError && <div style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>Could not refresh account access. Showing the last known state.</div>}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>Account access unavailable.</div>}
+            {plans.current ? <><div data-testid="account-current-plan" style={{ marginTop: 8, fontSize: 13 }}>{plans.current.label}</div>{planStatus(plans.current, plans.catalog).map(line => <div key={line} style={{ marginTop: 5, color: "#888", fontSize: 11 }}>{line}</div>)}</> : <div style={{ marginTop: 8, color: "#777", fontSize: 11 }}>{plans.currentLoading ? "Checking access…" : "Account access unavailable."}</div>}
             <button onClick={() => setActive("plan")} style={{ ...buttonStyle, marginTop: 12 }}>View plans</button>
           </>)}
 
@@ -551,63 +505,17 @@ export default function SettingsPanel(props: Props) {
         {active === "plan" && <>
           {title("Plan", "Manage your BeatGaler access.")}
 
-          {billingReturn && <div role="status" style={{ marginBottom: 14, padding: 12, border: "1px solid #30302a", borderRadius: 9, color: "#bcbcae", fontSize: 11 }}>{billingReturn === "portal" ? "Subscriber management returned. Checking your access with the server; changes may still be processing." : "Checkout returned. Checking your access with the server; payment processing may still be underway."} <button onClick={() => { void refreshPlan(); void refreshAccount(); void refreshPortal(); }} style={{ ...buttonStyle, marginLeft: 8 }}>Refresh status</button></div>}
-
-          <div style={{ marginBottom: 22, padding: "18px 20px", border: "1px solid #252525", borderRadius: 13, background: "#151515", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 18 }}>
-            <div>
-              <div style={{ fontSize: 10, color: "#606060", letterSpacing: .7 }}>CURRENT PLAN</div>
-              <div data-testid="settings-current-plan" style={{ marginTop: 6, fontSize: 22, color: "#f0f0f0", fontWeight: 700 }}>{currentPlan?.label || (planLoading ? "Checking access…" : "Plan unavailable")}</div>
-              {currentPlan && planStatus(currentPlan, planCatalog).map(line => <div key={line} style={{ marginTop: 5, color: "#999", fontSize: 11 }}>{line}</div>)}
-              {planError && <div role="alert" style={{ marginTop: 8, color: "#d69a9a", fontSize: 11 }}>{planError} <button onClick={() => void refreshPlan()} style={buttonStyle}>Retry</button></div>}
-            </div>
-            <div style={{ textAlign: "right", color: "#555", fontSize: 10, lineHeight: 1.55 }}>
-              {currentPlan && !planError && <>{currentPlan.quotas.max_beats === null ? "Unlimited beats" : `Up to ${currentPlan.quotas.max_beats} beats`}<br/>
-              {currentPlan.entitlements.upload_project ? "PROJECT uploads available" : "New PROJECT uploads unavailable"}</>}
-            </div>
-          </div>
-
-          {currentPlan?.initial_checkout_allowed === false && portalAvailable && !planError && <div style={{ marginBottom: 18, padding: "14px 16px", border: "1px solid #30302a", borderRadius: 10, color: "#aaa", fontSize: 11 }}>
-            Manage your existing subscription in Polar. Any plan or cancellation change appears here after the server confirms it.
-            <button disabled={portalBusy} onClick={() => void openPortal()} style={{ ...buttonStyle, marginLeft: 12 }}>{portalBusy ? "Opening…" : "Manage subscription"}</button>
+          {PLANS_REASON[plansEntry.source] && <div data-plans-reason={plansEntry.source} style={{ marginBottom: 18, padding: "16px 18px", border: "1px solid #5a5a5a", borderRadius: 12, background: "#181818" }}>
+            <div style={{ fontSize: 15, color: "#f0f0f0", fontWeight: 700 }}>{PLANS_REASON[plansEntry.source]!.heading}</div>
+            <div style={{ marginTop: 5, color: "#999", fontSize: 11 }}>{PLANS_REASON[plansEntry.source]!.body}</div>
+            {plansEntry.source === "beat_limit" && trashItems.length > 0 && <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid #262626", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+              <div style={{ color: "#999", fontSize: 11 }}>Or free up space: the {trashItems.length} beat{trashItems.length === 1 ? "" : "s"} in your Trash still count{trashItems.length === 1 ? "s" : ""} toward the limit.</div>
+              <button disabled={purging || !props.networkOnline} onClick={() => void emptyTrash()} style={{ ...buttonStyle, flexShrink: 0, color: "#c77777" }}>{purging ? "Emptying…" : "Empty trash"}</button>
+            </div>}
+            {plansEntry.source === "beat_limit" && trashError && <div role="alert" style={{ marginTop: 8, color: "#c77777", fontSize: 10 }}>{sanitizeUserVisibleText(trashError)}</div>}
           </div>}
 
-          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 16, margin: "0 0 12px" }}>
-            <div>
-              <div style={{ fontSize: 16, fontWeight: 700, color: "#e8e8e8" }}>All plans</div>
-              <div style={{ marginTop: 3, fontSize: 10, color: "#777" }}>Paid plans use secure checkout. Access changes after payment confirmation.</div>
-            </div>
-          </div>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10, alignItems: "stretch" }}>
-            {(planCatalog.length ? planCatalog : []).map(plan => {
-              const current = currentPlan?.effective_plan_id === plan.id;
-              const featured = plan.id === "paid_entry";
-              const features = planFeatures(plan);
-              const canCheckout = !planLoading && !planError && currentPlan?.initial_checkout_allowed === true && account?.id && plan.id !== "free" && plan.checkout_available === true && !!plan.price?.offer_id;
-              return <div key={plan.id} style={{ position: "relative", minHeight: 310, padding: "17px 16px 15px", borderRadius: 13, border: featured ? "1px solid #5a5a5a" : "1px solid #262626", background: featured ? "#181818" : "#141414", boxShadow: featured ? "0 0 0 1px #1e1e1e inset" : "none", display: "flex", flexDirection: "column" }}>
-                {featured && <div style={{ position: "absolute", top: 13, right: 13, fontSize: 8, fontWeight: 700, letterSpacing: .55, color: "#cfcfcf", background: "#292929", borderRadius: 999, padding: "4px 7px" }}>POPULAR</div>}
-                <div style={{ paddingRight: featured ? 58 : 0, fontSize: 15, color: "#eee", fontWeight: 700 }}>{plan.label}</div>
-                {planPrice(plan) && <div style={{ marginTop: 5, color: "#cfcfcf", fontSize: 12, fontWeight: 600 }}>{planPrice(plan)}</div>}
-                <div style={{ marginTop: 5, minHeight: 27, fontSize: 9.5, color: "#5c5c5c", lineHeight: 1.45 }}>{current ? "Your current access" : ""}</div>
-                <button disabled={current || planSwitching !== null || !canCheckout} onClick={() => void startCheckout(plan)} style={{ marginTop: 13, width: "100%", height: 34, borderRadius: 8, border: current ? "1px solid #282828" : featured ? "1px solid #e6e6e6" : "1px solid #353535", background: current ? "#171717" : featured ? "#ececec" : "#1d1d1d", color: current ? "#595959" : featured ? "#111" : "#d0d0d0", cursor: current || planSwitching !== null || !canCheckout ? "default" : "pointer", fontSize: 10.5, fontWeight: 700 }}>
-                  {current ? "Current plan" : planSwitching === plan.id ? "Opening…" : plan.id === "free" ? "Free plan" : currentPlan?.initial_checkout_allowed === false ? "Subscription changes unavailable in Web" : !canCheckout ? "Checkout unavailable" : "Choose plan"}
-                </button>
-                <div style={{ height: 1, background: "#222", margin: "15px 0 11px" }}/>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {features.map(feature => <div key={feature} style={{ display: "flex", alignItems: "flex-start", gap: 7, color: "#929292", fontSize: 9.5, lineHeight: 1.35 }}><span style={{ color: "#6f6f6f", lineHeight: 1 }}>•</span><span>{feature}</span></div>)}
-                </div>
-              </div>;
-            })}
-          </div>
-
-          {planCatalog.length === 0 && <div role={catalogError ? "alert" : undefined} style={{ padding: 18, border: "1px solid #232323", borderRadius: 12, color: "#aaa", fontSize: 11 }}>{catalogLoading ? "Loading plans…" : "Plan catalog unavailable. Prices and checkout cannot be shown."}{catalogError && <button onClick={() => void refreshCatalog()} style={{ ...buttonStyle, marginLeft: 10 }}>Retry</button>}</div>}
-
-          {currentPlan?.initial_checkout_allowed === false && portalAvailable === false && <div style={{ marginTop: 14, color: "#999", fontSize: 11 }}>Subscriber management is currently unavailable. Your current and scheduled access is shown above.</div>}
-
-          <div style={{ marginTop: 14, color: "#888", fontSize: 11, lineHeight: 1.6 }}>Changing to a lower plan does not delete existing beats or PROJECT files. Existing PROJECT files remain available to read and download. If your library exceeds the new beat limit, new beat creation pauses until you are below that limit.</div>
-
-          {accountStatusForm === null && accountMessage && <div style={{ marginTop: 12, color: "#83a783", fontSize: 10 }}>{accountMessage}</div>}
-          {accountStatusForm === null && accountError && <div style={{ marginTop: 12, padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 10 }}>{sanitizeUserVisibleText(accountError)}</div>}
+          <PlansView plans={plans} entry={plansEntry} buttonStyle={buttonStyle}/>
         </>}
 
         {active === "preferences" && <>{title("Preferences", "Control how BeatGaler behaves on this device.")}{card(<><div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0" }}><div><div style={{ fontSize: 13, color: "#bbb" }}>Incomplete file warnings</div><div style={{ fontSize: 10, color: "#555", marginTop: 3 }}>Warn when Samples or a project file is missing.</div></div>{switchButton(showIncompleteWarnings, toggleIncomplete)}</div>{!props.hideCustomCursor && <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 0 8px", borderTop: "1px solid #1c1c1c", marginTop: 8 }}><div><div style={{ fontSize: 13, color: "#bbb" }}>Custom cursor</div><div style={{ fontSize: 10, color: "#555", marginTop: 3 }}>Use the BeatGaler custom pointer.</div></div>{switchButton(customCursorEnabled, toggleCursor)}</div>}{platform.capabilities.playbackCache && <div style={{ padding: "14px 0 4px", borderTop: "1px solid #1c1c1c", marginTop: 8 }}><div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}><div><div style={{ fontSize: 13, color: "#bbb" }}>Playback cache</div><div style={{ fontSize: 10, color: "#555", marginTop: 3, maxWidth: 380 }}>Keeps recently played MASTER MP3s on this device so repeat playback starts instantly. BeatGaler removes older cached audio automatically when the limit is reached.</div></div><select disabled={cacheBusy || !cacheStatus} value={[0,500,1024,2048,5120,10240].includes(cacheStatus?.limit_mb ?? -1) ? String(cacheStatus?.limit_mb ?? 2048) : "custom"} onChange={(e) => { if (e.target.value !== "custom") void updateCacheLimit(Number(e.target.value)); }} style={{ background: "#151515", color: "#bbb", border: "1px solid #2a2a2a", borderRadius: 7, padding: "7px 9px", minWidth: 110 }}><option value="0">Off</option><option value="500">500 MB</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="5120">5 GB</option><option value="10240">10 GB</option><option value="custom">Custom…</option></select></div><div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12, flexWrap: "wrap" }}><span style={{ fontSize: 10, color: "#666" }}>Used: {cacheStatus ? formatBytes(cacheStatus.used_bytes) : "…"}{cacheStatus && cacheStatus.limit_mb > 0 ? ` of ${cacheStatus.limit_mb >= 1024 ? `${(cacheStatus.limit_mb / 1024).toFixed(cacheStatus.limit_mb % 1024 === 0 ? 0 : 1)} GB` : `${cacheStatus.limit_mb} MB`}` : ""}</span><input type="number" min={0} max={51200} step={100} value={customCacheMb} onChange={(e) => setCustomCacheMb(e.target.value)} style={{ width: 90, background: "#111", color: "#aaa", border: "1px solid #272727", borderRadius: 6, padding: "6px 7px", fontSize: 10 }} /><span style={{ fontSize: 10, color: "#555" }}>MB</span><button disabled={cacheBusy || !customCacheMb} onClick={() => void updateCacheLimit(Number(customCacheMb))} style={{ ...buttonStyle, padding: "6px 9px", fontSize: 10 }}>Set</button><button disabled={cacheBusy || !cacheStatus || cacheStatus.used_bytes === 0} onClick={() => void clearCache()} style={{ ...buttonStyle, padding: "6px 9px", fontSize: 10 }}>Clear cache</button></div></div>}{props.localCaches && localStorageBlock}</>)}</>}

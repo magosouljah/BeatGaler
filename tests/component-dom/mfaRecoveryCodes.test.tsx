@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import SettingsPanel from "../../src/components/SettingsPanel";
+import { SettingsHost as SettingsPanel } from "./settingsHost";
 
 const apiBase = window.location.origin + "/beatgaler-api";
 const markerKey = "beatgaler:web-session-present:v1";
