@@ -40,6 +40,32 @@ node scripts/prueba-manual/sonda-movil.mjs --clave <contraseña de la cuenta de 
 
 Recorre las pantallas con Chrome imitando un teléfono táctil y guarda una captura y unas medidas por pantalla (`resultado.json`). Opciones: `--ancho 390 --alto 664` y `--solo landing,galeria`. No sustituye a un teléfono real: no reproduce el teclado, la barra del navegador ni el tacto. La lista de fallos vigente está en [O1-9-MOVIL.md](../plans/lanzamiento-comercial/O1-9-MOVIL.md).
 
+## Publicar en YouTube (solo en desarrollo)
+
+El Publisher no está en producción. Para verlo en la prueba, arranca con `--publisher`:
+
+```powershell
+node scripts/prueba-manual.cjs --publisher
+```
+
+En el menú de cada tarjeta aparece **Upload to YouTube**. El panel genera el vídeo del beat (tarda lo que dura el beat) y lo enseña. No sube nada hasta pulsar **Publish**, y para eso hay que conectar un canal.
+
+Sin más opciones, **Connect YouTube** responde que no está disponible: la prueba no habla con Google. Para conectar un canal de verdad hace falta el identificador de cliente de Google del proyecto (es público, no es un secreto) y que ese cliente admita la dirección de la prueba como origen:
+
+```powershell
+node scripts/prueba-manual.cjs --cliente-google <identificador>.apps.googleusercontent.com
+```
+
+Con esa opción, **Publish** sube el vídeo al canal real que elijas. Déjalo en *Private* mientras pruebas.
+
+Comprobación automática de la generación, con la prueba arrancada con `--publisher`:
+
+```powershell
+node scripts/prueba-manual/sonda-publisher.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repositorio>
+```
+
+Abre el panel en un Chrome real, genera el vídeo y apunta tamaño, tiempo y medidas en `resultado.json`. Con `--beat "Beat de ejemplo 10"` usa un beat con portada propia.
+
 ## Parar
 
 Pulsa **Ctrl+C**, escribe `stop` y pulsa Intro, o cierra la ventana. El script para los procesos y borra la base y el directorio de la prueba. Termina con «Parado. Base, directorio y procesos de la prueba borrados.». Todo lo que creaste en la prueba desaparece.

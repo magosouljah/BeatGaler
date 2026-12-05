@@ -2,7 +2,7 @@
 // `lab-gallery-main` como único scroller, BeatCard, botón «Add beat», Drawer, Player, menús de tags y TagPeek) con las filas
 // virtualizadas de V05 en lugar del grid plano. Ningún nodo nuevo visible: las clases y el orden de los bloques son los del AppShell;
 // el track virtual sustituye a `.lab-gallery-grid` usando las mismas variables de columnas/gaps de gallery.css.
-import { useEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import GalleryChrome, { type GalleryChromeScope } from "../../design/GALLERY/GalleryChrome";
 import { dismissBeatGalerStartupLoader } from "../../startup/startupLoader";
 import { BeatTagPeekLayer, useBeatTagPeek } from "../../design/shared/BeatTagPeek";
@@ -30,6 +30,10 @@ import { routeDrop } from "./catalogDropRouting";
 import { createCatalogTrashSource } from "./catalogTrashSource";
 import CloudFilesModal from "../../downloads/components/CloudFilesModal";
 import { canUpgrade } from "../../billing/billingPresentation";
+import { publisherDevEnabled } from "../../publishing/publisherSwitch";
+
+// P-1: the Publisher is loaded only in a development build with its switch on; production never includes it.
+const PublisherDevPanel = publisherDevEnabled ? lazy(() => import("../../publishing/PublisherDevPanel")) : null;
 
 export interface CatalogAppShellProps {
   services: CatalogServices;
@@ -47,6 +51,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   useEffect(() => { void platform.preferences.load().then((p) => setIncompleteWarnings(p.incomplete_warnings_enabled ?? true)).catch(() => {}); }, []);
   const trashSource = useMemo(() => createCatalogTrashSource({ api: services.api, mutations: services.mutations }), [services]);
   const [tagColorMenu, setTagColorMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
+  const [publishing, setPublishing] = useState<Beat | null>(null);
   const { snapshot, interaction, playback, audio, currentBeat, notice } = scope;
   const { selectMode, selectedCount } = scope.selection;
   const { drawer, setDrawer } = scope.editor;
@@ -92,6 +97,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         onPlay={scope.transport.handlePlay} onWarm={scope.transport.handleWarm}
         onDetail={(b) => setDrawer({ beat: b, mode: "detail" })} onEdit={(b) => { if (!scope.rejectOfflineMutation("Editing metadata")) setDrawer({ beat: b, mode: "edit" }); }}
         onDelete={scope.editor.deleteBeat} onAddToQueue={scope.transport.addToQueue} onCloudFiles={scope.downloads.open}
+        onUpload={PublisherDevPanel ? setPublishing : undefined}
         onToggleSelect={(b, e) => scope.selection.toggleSelection(b, e.shiftKey)}
       />
     );
@@ -161,6 +167,9 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         <CloudFilesModal beat={scope.downloads.cloudFiles.beat}
           files={scope.downloads.cloudFiles.files.map((f) => ({ file_type: f.role }))}
           busyId={scope.downloads.busyId} downloadedIds={scope.downloads.downloaded} onDownload={scope.downloads.download} onClose={scope.downloads.close} />
+      )}
+      {PublisherDevPanel && publishing && (
+        <Suspense fallback={null}><PublisherDevPanel beat={publishing} catalog={services} onClose={() => setPublishing(null)} /></Suspense>
       )}
       {scope.imports.showAdd && <AddBeatModal key={droppedFile ? "drop" : "pick"} initialFile={droppedFile ?? undefined} onClose={closeAdd} onAdd={scope.imports.addBeatsAndReview} existingBeats={[]} />}
       {scope.imports.review && !drawer && (

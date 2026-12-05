@@ -191,6 +191,9 @@ async function start(values) {
   if (!Number.isInteger(base) || base < 1024 || base > 65000) throw new Refusal('--puerto debe estar entre 1024 y 65000.');
   const beats = Number(values.beats);
   if (!Number.isInteger(beats) || beats < 0 || beats > 200) throw new Refusal('--beats debe estar entre 0 y 200.');
+  // El identificador de cliente de Google es público (viaja en la página); con él, «Connect YouTube» habla con el Google real.
+  const googleClient = values['cliente-google'];
+  if (googleClient && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(googleClient)) throw new Refusal('--cliente-google debe ser un identificador de cliente de Google (termina en .apps.googleusercontent.com).');
   // Limpiar restos de una ejecución cortada necesita pg (borra su base) y libera sus puertos antes de comprobarlos.
   if (readRegistry()) requirements();
   await cleanLeftovers({ explicit: false });
@@ -247,6 +250,8 @@ async function start(values) {
   const webEnv = {
     ...common, STAGE1_CLOUD_URL: `http://127.0.0.1:${ports.cloud}`, VITE_CATALOG_API_ENABLED: 'true',
     VITE_CATALOG_LAB_DIRECT: `http://127.0.0.1:${ports.telegram}`, CATALOG_NET_POLICY: 'loopback',
+    ...(values.publisher || googleClient ? { VITE_PUBLISHER_DEV: 'true' } : {}),
+    ...(googleClient ? { VITE_YOUTUBE_OAUTH_CLIENT_ID: googleClient } : {}),
   };
 
   say('Arrancando Cloud (con su worker del catálogo) y Web. La primera vez puede tardar un par de minutos...');
@@ -266,8 +271,9 @@ async function main(argv) {
   let parsed;
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
-      puerto: { type: 'string', default: '5170' }, beats: { type: 'string', default: '12' } } });
-  } catch { throw new Refusal('uso: node scripts/prueba-manual.cjs [limpiar] [--puerto 5170] [--beats 12]'); }
+      puerto: { type: 'string', default: '5170' }, beats: { type: 'string', default: '12' },
+      publisher: { type: 'boolean', default: false }, 'cliente-google': { type: 'string' } } });
+  } catch { throw new Refusal('uso: node scripts/prueba-manual.cjs [limpiar] [--puerto 5170] [--beats 12] [--publisher] [--cliente-google <id>]'); }
   const command = parsed.positionals[0] || 'iniciar';
   if (command === 'limpiar') return cleanLeftovers({ explicit: true });
   if (command !== 'iniciar') throw new Refusal('órdenes válidas: iniciar (por defecto) y limpiar.');

@@ -273,3 +273,44 @@ Rama `local/ola1-20261205`.
 - **Otro hallazgo, sin corregir:** `scripts/catalog-lab/lab.cjs` ya no arranca con el código actual (el Cloud exige `BEATGALER_SIGNUP_PEPPER`). Queda para la limpieza continua (C-4): repararlo o retirarlo junto con las sondas que dependen de él.
 - **Revisión de limpieza:** la sonda no duplica nada (reutiliza `localChromeOptions` y `sleep` de `catalog-lab/browser-common.mjs`); `waitListening` solo lo usan el script y su prueba. Sin cambios en `src/`.
 - **Sin verificar:** teléfono real. La lista lo marca punto por punto.
+
+## P-1 — El Publisher vuelve al código actual, solo en desarrollo
+
+Rama `local/ola1-20261205` · Origen: `local/youtube-publisher@3d7cce9` (rama archivada).
+
+### Diseño (antes de implementar)
+
+- **Desvío respecto al plan, a propósito:** no se recupera `UploadModal.tsx`. Son 2172 líneas más cuatro módulos que `main` borró con la aplicación de escritorio, y P-4 lo sustituye entero por PublisherV3. Recuperarlo sería traer unas 3000 líneas para borrarlas. Se recupera la **lógica** y se añade un panel mínimo de desarrollo para un beat. El criterio de aceptación no cambia: el flujo actual (lento) funciona en desarrollo con la galería PostgreSQL.
+- **Módulos nuevos en `src/features/publishing/`**, uno por responsabilidad (lo que pide P-4):
+  - `publisherSwitch.ts`: el interruptor. Encendido solo en un build de desarrollo y con `VITE_PUBLISHER_DEV=true`.
+  - `youtubeAccess.ts`: conectar, leer el canal y revocar (de `webYouTubeOAuth.ts`). El permiso vive solo en la memoria del navegador.
+  - `realtimeVideoEngine.ts`: el motor actual, que graba en tiempo real (de `renderWebBeatVideo`). Es la referencia del benchmark P-2.
+  - `youtubeUpload.ts`: la subida directa a Google (de `uploadWebBeatVideo`).
+  - `publisherSources.ts`: saca del catálogo el audio y la portada del beat.
+  - `publishSession.ts`: el estado de una publicación, sin interfaz: generar, conectar, publicar, cancelar. Si la subida falla, el vídeo generado se conserva.
+  - `PublisherDevPanel.tsx`: la presentación mínima. Se carga solo con el interruptor encendido.
+- **Entrada:** «Upload to YouTube» en el menú de la tarjeta, visible solo con el interruptor. `BeatCard` recibe un permiso opcional; sin él no cambia nada.
+- **Reglas que se respetan:** nada se sube antes de pulsar publicar; el permiso de Google no llega a los servidores de BeatGaler; las peticiones a Google no llevan la sesión ni el CSRF de BeatGaler (comprobado en `webFetchBoundary` y `webCsrfFetchCoordinator`).
+- **Borra:** los tipos antiguos de subida de `src/types/index.ts`, que ya no usa nadie (`UploadMode`, `VisualType`, `Visibility`, `UploadTemplate`, `BeatUploadJob`, `YouTubeChannel`, `YouTubeUploadPayload`, `YouTubeUploadResult`). Cada módulo nuevo declara lo suyo.
+- **No cambia:** la capacidad `youtubePublishing` sigue apagada y producción no incluye el Publisher.
+- **Pruebas:** comportamiento con dobles para acceso, subida, origen de archivos y estado de la publicación. La generación del vídeo necesita un navegador real: se comprueba con una sonda sobre la prueba manual.
+- **No se puede probar aquí:** Google real (hace falta el identificador de cliente y permiso del propietario).
+
+### Cierre (2026-12-05)
+
+- **Hecho:** el Publisher funciona en desarrollo sobre la galería PostgreSQL. Desde el menú de la tarjeta se abre un panel que genera el vídeo del beat con su portada (o con una imagen elegida), lo enseña, conecta el canal y publica.
+- **Ajustes al diseño durante la implementación:**
+  - El motor recibe la imagen como archivo y crea él mismo lo que necesita para grabar. Así el estado de la publicación lo llama sin adaptadores.
+  - Conectar carga por sí mismo el servicio de Google. El panel lo precarga al abrirse para que el navegador no bloquee la ventana de Google.
+  - `BeatCard` no recibe un permiso aparte: la entrada «Upload to YouTube» aparece cuando se le da la acción (`onUpload` pasa a ser opcional). Antes dependía de un permiso de la aplicación de escritorio.
+- **Herramienta de prueba:** `scripts/prueba-manual.cjs` acepta `--publisher` (enciende el Publisher) y `--cliente-google <id>` (lo conecta al Google real). Sonda nueva `scripts/prueba-manual/sonda-publisher.mjs`, que servirá de base al benchmark P-2. Documentado en `docs/operations/PRUEBA-MANUAL.md`.
+- **Comprobado en un Chrome real** (sin ventana) sobre la prueba manual con servicios falsos:
+  - Beat con portada propia: vídeo de 1280×720 generado en 8 s para un audio de 8 s.
+  - Beat sin portada: el panel pide una imagen; con ella genera igual.
+  - Sin canal conectado, «Publish» está apagado. Sin cliente de Google, conectar se niega y no carga nada de Google.
+- **Producción:** un build de producción con `VITE_PUBLISHER_DEV=true` no contiene el Publisher (ni la dirección de subida de Google, ni su servicio de acceso, ni los textos del panel).
+- **Pruebas:** 26 nuevas de comportamiento (`publishSession.test.ts`, `publisherGoogle.test.tsx`) y una más en `catalogBeatCardsProps.test.tsx`. Resultado: tipos sin errores; Web 146 archivos, 1024 pruebas PASS; Cloud 164/164 PASS; `test:node` 88/88; `test:regressions:v1` PASS; `test:unit:ts` PASS; `prueba-manual.test.cjs` 7/7.
+- **Revisión de limpieza:** búsqueda de usos y `knip` sobre lo tocado. Retirados tres `export` que nadie más usaba. Borrados los ocho tipos antiguos de subida. Lo demás que `knip` señala en `src/types/index.ts` ya estaba antes y queda para C-1.
+- **Archivos:** `src/features/publishing/` (7 nuevos), `BeatCard.tsx`, `CatalogBeatCards.tsx`, `CatalogAppShell.tsx`, `src/types/index.ts`, `scripts/prueba-manual.cjs`, `scripts/prueba-manual/sonda-publisher.mjs`, `docs/operations/PRUEBA-MANUAL.md` y las pruebas.
+- **Sin verificar:** Google real. Ni la ventana de permisos, ni la lectura del canal, ni la subida se han probado contra Google: hace falta el identificador de cliente y el visto bueno del propietario. Las pruebas de esa parte usan un Google de mentira.
+- **Límites conocidos del flujo actual** (los resuelven P-3 y P-5): generar tarda lo que dura el beat y exige la pestaña visible; solo Chrome o Edge; la subida va en un único envío, sin reanudar.

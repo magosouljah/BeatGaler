@@ -85,7 +85,7 @@ test('espera a que el PostgreSQL recién arrancado escuche y se niega si no lleg
 });
 
 test('rechaza argumentos no válidos', async t => {
-  for (const args of [['--beats', '-1'], ['--puerto', '80'], ['otra-orden']]) {
+  for (const args of [['--beats', '-1'], ['--puerto', '80'], ['--cliente-google', 'no-es-un-cliente'], ['otra-orden']]) {
     const r = await run(t, {}, args);
     assert.equal(r.code, 2, r.output);
     assert.match(r.output, /NEGADO:/);

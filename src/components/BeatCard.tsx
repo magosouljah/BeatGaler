@@ -34,7 +34,8 @@ interface Props {
   onEdit: (beat: Beat) => void;
   onDelete: (beat: Beat) => void;
   onAddToQueue: (beat: Beat) => void;
-  onUpload: (beat: Beat) => void;
+  /** Present only where publishing to YouTube is available: it adds the card menu entry. */
+  onUpload?: (beat: Beat) => void;
   onUploadTelegram: (beat: Beat) => void;
   onDownloadTelegram: (beat: Beat) => void;
   onUploadProjectTelegram: (beat: Beat) => void;
@@ -61,7 +62,7 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload,
   onEdit: () => void; onDetail: () => void;
   onAddToQueue: () => void;
   onDelete: () => void;
-  onUpload: () => void;
+  onUpload?: () => void;
   onUploadTelegram: () => void;
   onDownloadTelegram: () => void;
   onUploadProjectTelegram: () => void;
@@ -107,7 +108,7 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload,
     <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 180, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
       {([
         ...(canUseLocalHelper && uploadFailed && networkOnline ? [["Retry upload", onRetryUpload] as [string, () => void]] : []),
-        ...(canUseLocalHelper ? [["Upload to YouTube", onUpload] as [string, () => void]] : []),
+        ...(onUpload ? [["Upload to YouTube", onUpload] as [string, () => void]] : []),
         ...(canOpenProject ? [["Open project", onOpenProject] as [string, () => void]] : []),
         ["Download", onCloudFiles],
         ...(canUseOfflinePackage && (offlineAvailable || networkOnline) && !offlineBusy
@@ -683,7 +684,7 @@ export default function BeatCard({
       ) : menu ? (
         <ContextMenu x={menu.x} y={menu.y}
           onEdit={() => onEdit(beat)} onDetail={() => onDetail(beat)} onAddToQueue={() => onAddToQueue(beat)} onDelete={() => onDelete(beat)}
-          onUpload={() => onUpload(beat)}
+          onUpload={onUpload && (() => onUpload(beat))}
           onUploadTelegram={() => onUploadTelegram(beat)}
           onDownloadTelegram={() => onDownloadTelegram(beat)}
           onUploadProjectTelegram={() => onUploadProjectTelegram(beat)}
