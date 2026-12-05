@@ -35,7 +35,7 @@ import { publisherDevEnabled } from "../../publishing/publisherSwitch";
 // P-1: the Publisher is loaded only in a development build with its switch on; production never includes it. The
 // development check is repeated here on purpose: written in this file, the production build does not even read the
 // Publisher's files (otherwise its video worker would be left in the output, unused).
-const PublisherDevPanel = import.meta.env.DEV && publisherDevEnabled ? lazy(() => import("../../publishing/PublisherDevPanel")) : null;
+const PublisherPanel = import.meta.env.DEV && publisherDevEnabled ? lazy(() => import("../../publishing/PublisherPanel")) : null;
 
 export interface CatalogAppShellProps {
   services: CatalogServices;
@@ -53,7 +53,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   useEffect(() => { void platform.preferences.load().then((p) => setIncompleteWarnings(p.incomplete_warnings_enabled ?? true)).catch(() => {}); }, []);
   const trashSource = useMemo(() => createCatalogTrashSource({ api: services.api, mutations: services.mutations }), [services]);
   const [tagColorMenu, setTagColorMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
-  const [publishing, setPublishing] = useState<Beat | null>(null);
+  const [publishing, setPublishing] = useState<Beat[] | null>(null);
   const { snapshot, interaction, playback, audio, currentBeat, notice } = scope;
   const { selectMode, selectedCount } = scope.selection;
   const { drawer, setDrawer } = scope.editor;
@@ -99,7 +99,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         onPlay={scope.transport.handlePlay} onWarm={scope.transport.handleWarm}
         onDetail={(b) => setDrawer({ beat: b, mode: "detail" })} onEdit={(b) => { if (!scope.rejectOfflineMutation("Editing metadata")) setDrawer({ beat: b, mode: "edit" }); }}
         onDelete={scope.editor.deleteBeat} onAddToQueue={scope.transport.addToQueue} onCloudFiles={scope.downloads.open}
-        onUpload={PublisherDevPanel ? setPublishing : undefined}
+        onUpload={PublisherPanel ? (b) => setPublishing([b]) : undefined}
+        onBulkUpload={PublisherPanel ? () => { if (scope.selection.selectedBeats.length) setPublishing(scope.selection.selectedBeats); } : undefined}
         onToggleSelect={(b, e) => scope.selection.toggleSelection(b, e.shiftKey)}
       />
     );
@@ -170,8 +171,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           files={scope.downloads.cloudFiles.files.map((f) => ({ file_type: f.role }))}
           busyId={scope.downloads.busyId} downloadedIds={scope.downloads.downloaded} onDownload={scope.downloads.download} onClose={scope.downloads.close} />
       )}
-      {PublisherDevPanel && publishing && (
-        <Suspense fallback={null}><PublisherDevPanel beat={publishing} catalog={services} onClose={() => setPublishing(null)} /></Suspense>
+      {PublisherPanel && publishing && (
+        <Suspense fallback={null}><PublisherPanel beats={publishing} accountId={accountId} catalog={services} onClose={() => setPublishing(null)} /></Suspense>
       )}
       {scope.imports.showAdd && <AddBeatModal key={droppedFile ? "drop" : "pick"} initialFile={droppedFile ?? undefined} onClose={closeAdd} onAdd={scope.imports.addBeatsAndReview} existingBeats={[]} />}
       {scope.imports.review && !drawer && (

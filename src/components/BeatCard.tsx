@@ -43,7 +43,7 @@ interface Props {
   onUpdateProject: (beat: Beat) => void;
   onCloudFiles: (beat: Beat) => void;
   onBulkEdit: () => void;
-  onBulkUpload: () => void;
+  onBulkUpload?: () => void;
   onBulkDelete: () => void;
   onToggleSelect: (beat: Beat, e: React.MouseEvent) => void;
   animDelay?: number;
@@ -131,13 +131,12 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload,
   );
 }
 
-function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, canUseLocalHelper, onClose }: {
+function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, onClose }: {
   x: number;
   y: number;
   onEditAll: () => void;
-  onUploadBulk: () => void;
+  onUploadBulk?: () => void;
   onRemoveAll: () => void;
-  canUseLocalHelper: boolean;
   onClose: () => void;
 }) {
   React.useEffect(() => {
@@ -157,7 +156,7 @@ function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, canUseLoc
 
   const items: [string, () => void, boolean?][] = [
     ["Edit all", onEditAll],
-    ...(canUseLocalHelper ? [["Upload to YouTube (bulk)", onUploadBulk] as [string, () => void]] : []),
+    ...(onUploadBulk ? [["Upload to YouTube", onUploadBulk] as [string, () => void]] : []),
     ["Remove all", onRemoveAll, true],
   ];
 
@@ -678,7 +677,6 @@ export default function BeatCard({
           onEditAll={onBulkEdit}
           onUploadBulk={onBulkUpload}
           onRemoveAll={onBulkDelete}
-          canUseLocalHelper={canUseLocalHelper}
           onClose={() => setMenu(null)}
         />
       ) : menu ? (

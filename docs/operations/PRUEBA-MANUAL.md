@@ -48,23 +48,24 @@ El Publisher no está en producción. Para verlo en la prueba, arranca con `--pu
 node scripts/prueba-manual.cjs --publisher
 ```
 
-En el menú de cada tarjeta aparece **Upload to YouTube**. El panel genera el vídeo del beat en unos segundos y lo enseña. No sube nada hasta pulsar **Publish**, y para eso hay que conectar un canal.
+En el menú de cada tarjeta aparece **Upload to YouTube**. Con varios beats seleccionados (botón **Select**), la misma entrada del menú lleva la selección entera. El Publisher tiene cuatro pasos: **Beats**, **Visual** (la portada del beat u otra imagen del equipo; un beat sin portada necesita una), **Metadata** (título, descripción y etiquetas, con variables y presets) y **Publish** (canal, visibilidad, fecha y hora). No genera ni sube nada hasta pulsar **Generate & Upload**, y para eso hay que conectar un canal.
 
-Sin más opciones, **Connect YouTube** responde que no está disponible: la prueba no habla con Google. Para conectar un canal de verdad hace falta el identificador de cliente de Google del proyecto (es público, no es un secreto) y que ese cliente admita la dirección de la prueba como origen:
+Sin más opciones, **Add channel** responde que no está disponible: la prueba no habla con Google. Para conectar un canal de verdad hace falta el identificador de cliente de Google del proyecto (es público, no es un secreto) y que ese cliente admita la dirección de la prueba como origen:
 
 ```powershell
 node scripts/prueba-manual.cjs --cliente-google <identificador>.apps.googleusercontent.com
 ```
 
-Con esa opción, **Publish** sube el vídeo al canal real que elijas y muestra el avance. Déjalo en *Private* mientras pruebas. Si la subida se corta o la cancelas, pulsa **Publish** otra vez: continúa donde se quedó.
+Con esa opción, **Generate & Upload** sube los vídeos al canal real que elijas y muestra el avance de cada beat. Déjalo en *Private* mientras pruebas. Si una subida se corta o la cancelas, pulsa **Try again**: continúa donde se quedó y no repite lo ya publicado.
 
-Comprobación automática de la generación, con la prueba arrancada con `--publisher`:
+Comprobación automática, sin Google real. Arranca la prueba con un cliente cualquiera y lanza la sonda:
 
 ```powershell
+node scripts/prueba-manual.cjs --publisher --cliente-google prueba.apps.googleusercontent.com
 node scripts/prueba-manual/sonda-publisher.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repositorio>
 ```
 
-Abre el panel en un Chrome real, genera el vídeo y apunta tamaño, tiempo y medidas en `resultado.json`. Con `--beat "Beat de ejemplo 10"` usa un beat con portada propia.
+La sonda abre un Chrome real cuyas peticiones a Google se desvían a un Google de mentira en el propio equipo (`google-falso.mjs`): nada sale de él y no se publica nada. Publica un beat sin portada y después tres seleccionados, corta una subida a medias para comprobar que continúa, y deja una captura por pantalla y `resultado.json`. Necesita `openssl` (viene con Git para Windows).
 
 ## Parar
 

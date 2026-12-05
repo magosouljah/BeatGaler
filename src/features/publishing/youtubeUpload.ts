@@ -1,7 +1,7 @@
 // Upload of a finished video, from the browser straight to Google, with Google's resumable protocol: one request opens
 // the upload with the video's details and the bytes follow in pieces. After a network cut the upload asks Google how
 // much it already holds and continues from there, so nothing is sent twice and no video is duplicated.
-export type YouTubeVisibility = "public" | "unlisted" | "private";
+type YouTubeVisibility = "public" | "unlisted" | "private";
 export interface YouTubeVideoDetails {
   readonly title: string;
   readonly description: string;
@@ -23,6 +23,10 @@ const PIECE_BYTES = 8 * 256 * 1024;
 /** Waits before each new try after a network cut or a temporary YouTube failure. Any progress starts the count again. */
 const RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 16000];
 
+/** Google no longer accepts the permission in use. The upload is kept: with a new permission it continues. */
+export class YouTubeAccessExpired extends Error {
+  constructor() { super("Your Google session expired. Connect again and publish: the upload continues where it stopped."); }
+}
 /** A network cut or a temporary failure: worth waiting and trying again. */
 class Interrupted extends Error {}
 type Answer = { readonly link: string } | { readonly received: number };
@@ -91,7 +95,7 @@ export function createYouTubeUpload(details: YouTubeVideoDetails, video: Blob): 
       const held = /-(\d+)$/.exec(response.headers.get("Range") ?? "");
       return { received: held ? Number(held[1]) + 1 : 0 };
     }
-    if (response.status === 401) throw new Error("Your Google session expired. Connect again and publish: the upload continues where it stopped.");
+    if (response.status === 401) throw new YouTubeAccessExpired();
     // Any other refusal ends this upload at Google; the next try opens a new one.
     session = null;
     if (response.status === 404 || response.status === 410) throw new Error("YouTube no longer has this upload. Publish again to start it over.");

@@ -15,7 +15,7 @@ const INERT_VALUES = {
   visible: true, openableProject: false, dragEnabled: false, offlineBusy: false,
   canUseOfflinePackage: false, canUseLocalHelper: false, canInspectNativeProject: false, animDelay: 0,
 };
-const INERT_FNS = ["onToggleOffline", "onRetryUpload", "onBulkUpload", "onUploadTelegram", "onDownloadTelegram", "onUploadProjectTelegram", "onOpenProject", "onUpdateProject"];
+const INERT_FNS = ["onToggleOffline", "onRetryUpload", "onUploadTelegram", "onDownloadTelegram", "onUploadProjectTelegram", "onOpenProject", "onUpdateProject"];
 
 describe("props exactas de los envoltorios de BeatCard", () => {
   it("CatalogBeatCard: inertes fijas, vivas tal cual, interactive true", () => {
@@ -30,13 +30,15 @@ describe("props exactas de los envoltorios de BeatCard", () => {
     expect(p.onEdit).toBe(live.onEdit);
     expect(p.beat).toBe(beat);
     expect(p.onUpload).toBeUndefined();
+    expect(p.onBulkUpload).toBeUndefined();
   });
   it("CatalogBeatCard: publicar en YouTube solo llega a la tarjeta cuando se le da", () => {
     seen.length = 0;
     const onUpload = vi.fn();
     renderToStaticMarkup(<CatalogBeatCard beat={beat} playbackInteractive tagFrequency={tf} showIncompleteWarnings playing selected selectedCount={3} selectMode networkOnline
-      onBulkEdit={fn} onBulkDelete={fn} onPlay={fn} onWarm={fn} onDetail={fn} onEdit={fn} onDelete={fn} onAddToQueue={fn} onCloudFiles={fn} onToggleSelect={fn} onUpload={onUpload} />);
+      onBulkEdit={fn} onBulkDelete={fn} onPlay={fn} onWarm={fn} onDetail={fn} onEdit={fn} onDelete={fn} onAddToQueue={fn} onCloudFiles={fn} onToggleSelect={fn} onUpload={onUpload} onBulkUpload={fn} />);
     expect(seen[0].onUpload).toBe(onUpload);
+    expect(seen[0].onBulkUpload).toBe(fn);
   });
   it("ProvisionalBeatCard: sin interaccion ni reproduccion", () => {
     seen.length = 0;

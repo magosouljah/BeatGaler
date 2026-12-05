@@ -1,21 +1,23 @@
-// P-1 / P-2: abre el Publisher de desarrollo sobre la prueba manual (todo falso y local), genera el vídeo de un beat en
-// un Chrome de verdad y apunta cuánto tarda y qué sale. No toca Google: sin cliente configurado, conectar debe negarse.
+// Recorre el Publisher en un Chrome de verdad sobre la prueba manual: elige beats en la galería, pasa por Beats, Visual,
+// Metadata y Publish, conecta el canal, genera los vídeos y los sube. Google es de mentira y local (google-falso.mjs):
+// nada sale del equipo y no se publica nada. Deja una captura por pantalla para la revisión visual.
 //
-// Uso (con `node scripts/prueba-manual.cjs --publisher` ya arrancado):
+// Uso (con `node scripts/prueba-manual.cjs --publisher --cliente-google prueba.apps.googleusercontent.com` ya arrancado):
 //   node scripts/prueba-manual/sonda-publisher.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repo>
-//   Opcionales: --app http://127.0.0.1:5170  --correo demo@prueba.local  --beat "Beat de ejemplo 10" (por defecto, la primera tarjeta)
+//   Opcionales: --app http://127.0.0.1:5170  --correo demo@prueba.local
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
+import { startFakeGoogle } from './google-falso.mjs';
 import png from './png.cjs';
 
 const { solidPng } = png;
 
 const { values } = parseArgs({ options: {
   app: { type: 'string', default: 'http://127.0.0.1:5170' }, correo: { type: 'string', default: 'demo@prueba.local' },
-  clave: { type: 'string' }, salida: { type: 'string' }, beat: { type: 'string' },
+  clave: { type: 'string' }, salida: { type: 'string' },
 } });
 if (!values.clave || !values.salida) { console.error('Faltan --clave y --salida.'); process.exit(2); }
 if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(values.app)) { console.error('NEGADO: --app debe ser la prueba local.'); process.exit(2); }
@@ -28,13 +30,18 @@ fs.rmSync(profile, { recursive: true, force: true });
 const image = path.join(OUT, 'imagen.png');
 fs.writeFileSync(image, solidPng(640, 360, [120, 40, 160]));
 
+// La primera subida se corta una vez a medias: tiene que continuar sola.
+const google = await startFakeGoogle({ dir: path.join(OUT, 'google'), cutAfterBytes: 20_000 });
 const { chromedriver, chromeBinary } = localChromeOptions();
 const browser = await remote({ logLevel: 'error', capabilities: {
   browserName: 'chrome',
   'wdio:chromedriverOptions': { binary: chromedriver },
-  'goog:chromeOptions': { binary: chromeBinary, args: ['--headless=new', '--mute-audio', '--window-size=1280,900', `--user-data-dir=${profile}`] },
+  'goog:chromeOptions': { binary: chromeBinary, args: ['--headless=new', '--mute-audio', '--window-size=1280,900', `--user-data-dir=${profile}`, ...google.chromeArgs] },
 } });
 
+/** El beat de ejemplo que la prueba manual siembra con portada. */
+const WITH_COVER = 'Beat de ejemplo 10';
+const PUBLISHER = '[role="dialog"][aria-label="Upload to YouTube"]';
 const ex = (fn, ...args) => browser.execute(fn, ...args);
 const exists = (selector) => browser.$(selector).isExisting();
 async function waitFor(fn, what, timeout = 30_000) {
@@ -46,24 +53,42 @@ async function waitFor(fn, what, timeout = 30_000) {
     await sleep(150);
   }
 }
-const shot = async (id) => fs.writeFileSync(path.join(OUT, `${id}.png`), Buffer.from(await browser.takeScreenshot(), 'base64'));
-const clickText = (text) => ex((wanted) => {
-  const el = [...document.querySelectorAll('button, div, span')].find((node) => (node.tagName === 'BUTTON' || node.children.length === 0) && (node.textContent || '').trim() === wanted);
+const shot = async (id) => { await sleep(450); fs.writeFileSync(path.join(OUT, `${id}.png`), Buffer.from(await browser.takeScreenshot(), 'base64')); };
+/** Pulsa el botón (o la entrada de menú) con ese texto exacto; dentro del Publisher si está abierto. */
+const press = (text) => waitFor(() => ex((wanted, scope) => {
+  const root = document.querySelector('dialog[open]') ?? document.querySelector(scope) ?? document;
+  const el = [...root.querySelectorAll('button, div, span')]
+    .find((node) => (node.tagName === 'BUTTON' || node.children.length === 0) && (node.textContent || '').trim() === wanted && !node.disabled);
   if (!el) return false;
   el.click();
   return true;
-}, text);
-const dialog = () => ex(() => {
-  const root = document.querySelector('[role="dialog"]');
-  if (!root) return null;
-  const button = (text) => [...root.querySelectorAll('button')].find((node) => node.textContent.trim() === text);
-  return {
-    stage: root.querySelector('[data-publisher-stage]')?.getAttribute('data-publisher-stage'),
-    bytes: Number(root.querySelector('[data-publisher-video-bytes]')?.getAttribute('data-publisher-video-bytes') || 0),
-    error: root.querySelector('[role="alert"]')?.textContent || null,
-    publishDisabled: button('Publish')?.disabled ?? null,
-  };
-});
+}, text, PUBLISHER), `el botón «${text}»`, 10_000);
+const status = () => ex((scope) => document.querySelector(`${scope} .pv3-footer-message`)?.textContent ?? '', PUBLISHER);
+const rows = () => ex(() => [...document.querySelectorAll('.pv3-run-row')].map((row) => ({
+  stage: row.getAttribute('data-stage'), text: row.querySelector('small')?.textContent ?? '', link: row.querySelector('a')?.href ?? null,
+})));
+const openFromMenu = async (title) => {
+  await browser.$(`button[aria-label=${JSON.stringify(`More options for ${title}`)}]`).click();
+  await press('Upload to YouTube');
+  await waitFor(() => exists(PUBLISHER), 'el Publisher');
+};
+/** De Publish hasta el final: conecta si hace falta, publica y espera a que todo esté subido. */
+const publishAll = async (count) => {
+  await press('Generate & Upload');
+  const startedAt = Date.now();
+  const done = await waitFor(async () => {
+    const now = await rows();
+    return now.length === count && now.every((row) => row.stage === 'published' || row.stage === 'failed') ? now : null;
+  }, 'el final de la publicación', 240_000);
+  return { rows: done, wallMs: Date.now() - startedAt };
+};
+/** Abre en el navegador un vídeo recibido por el Google de mentira y lo mide. */
+const measure = (id) => ex((address) => new Promise((resolve) => {
+  const video = document.createElement('video');
+  video.onloadedmetadata = () => resolve({ width: video.videoWidth, height: video.videoHeight, seconds: Math.round(video.duration * 10) / 10 });
+  video.onerror = () => resolve({ error: 'no se pudo abrir' });
+  video.src = address;
+}), `https://www.googleapis.com/subido/${id}`);
 
 const result = { ok: false };
 try {
@@ -75,49 +100,76 @@ try {
     await browser.$('.bg-auth-form button[type="submit"]').click();
   }
   await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería con beats', 90_000);
+  const titles = await ex(() => [...document.querySelectorAll('button[aria-label^="More options for "]')].map((node) => node.getAttribute('aria-label').slice('More options for '.length)));
 
-  await browser.$(values.beat ? `button[aria-label=${JSON.stringify(`More options for ${values.beat}`)}]` : 'button[aria-label^="More options for"]').click();
-  if (!(await waitFor(() => clickText('Upload to YouTube'), 'la entrada «Upload to YouTube» del menú', 10_000))) throw new Error('sin entrada en el menú');
-  await waitFor(() => exists('[role="dialog"] [data-publisher-stage]'), 'el panel del Publisher');
-  await shot('publisher-1-abierto');
+  // 1. Un beat sin portada: pide una imagen, se conecta el canal y se publica. La subida se corta una vez.
+  const single = {};
+  result.single = single;
+  await openFromMenu(titles[0]);
+  await shot('publisher-1-beats');
+  await press('Continue');
+  await shot('publisher-2-visual');
+  await press('Continue');
+  await shot('publisher-3-metadata');
+  await press('Continue');
+  single.withoutImage = await status();
+  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(2)`).click();
+  await browser.$(`${PUBLISHER} input[type="file"]`).addValue(image);
+  await waitFor(() => exists(`${PUBLISHER} .pv3-source-icon[data-custom]`), 'la imagen elegida');
+  await shot('publisher-4-imagen-propia');
+  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
+  single.withoutChannel = await status();
+  single.publishDisabledWithoutChannel = await ex((scope) => document.querySelector(`${scope} .pv3-footer .pv3-primary`).disabled, PUBLISHER);
+  await shot('publisher-5-publish-sin-canal');
+  await press('Add channel');
+  await waitFor(async () => (await ex((scope) => document.querySelector(`${scope} .pv3-channel > span:last-child`)?.textContent, PUBLISHER)) === 'Canal de prueba', 'el canal conectado');
+  single.ready = await status();
+  await shot('publisher-6-publish-con-canal');
+  Object.assign(single, await publishAll(1));
+  await shot('publisher-7-publicado');
+  single.video = await measure(1);
+  await press('Done');
+  await waitFor(async () => !(await exists(PUBLISHER)), 'el cierre del Publisher');
 
-  // Generar con la portada del beat; si no tiene, el panel lo dice y se elige una imagen.
-  const generate = async () => {
-    const startedAt = Date.now();
-    await clickText(result.video ? 'Generate again' : 'Generate video');
-    const state = await waitFor(async () => { const now = await dialog(); return now && (now.bytes > 0 || now.error) ? now : null; }, 'el vídeo o un aviso', 180_000);
-    return { ...state, wallMs: Date.now() - startedAt };
-  };
-  let outcome = await generate();
-  result.usedBeatCover = !outcome.error;
-  if (outcome.error) {
-    result.withoutCover = outcome.error;
-    await browser.$('#publisher-image').addValue(image);
-    outcome = await generate();
+  // 2. Varios beats elegidos en la galería, uno de ellos con portada: van juntos y cada uno se publica una vez.
+  const several = {};
+  result.several = several;
+  await browser.$('button[aria-label="Select beats"]').click();
+  for (const title of [titles[0], titles[1], WITH_COVER]) {
+    await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);
+    await waitFor(() => exists(`[role="checkbox"][aria-checked="true"][aria-label=${JSON.stringify(`Select ${title}`)}]`), `${title} seleccionado`, 15_000);
   }
-  if (!outcome.bytes) throw new Error(`no se generó el vídeo: ${outcome.error}`);
+  several.selected = await ex(() => document.querySelectorAll('[data-card][data-selected="true"]').length);
+  several.checked = await ex(() => document.querySelectorAll('[role="checkbox"][aria-checked="true"]').length);
+  await shot('publisher-8-seleccion');
+  await openFromMenu(titles[0]);
+  several.brought = await ex((scope) => document.querySelector(`${scope} h1`)?.textContent, PUBLISHER);
+  await shot('publisher-8-varios-beats');
+  await press('Continue');
+  // Los beats sin portada reciben la imagen uno a uno; el que tiene portada se publica con ella.
+  for (let index = 0; index < 3; index++) {
+    await browser.$(`${PUBLISHER} .pv3-beat-row:nth-of-type(${index + 1})`).click();
+    const title = await ex((scope) => document.querySelector(`${scope} .pv3-beat-row[aria-current="true"] strong`).textContent, PUBLISHER);
+    if (title !== WITH_COVER) await browser.$(`${PUBLISHER} input[type="file"]`).addValue(image);
+    await sleep(200);
+  }
+  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
+  await press('Add channel');
+  await waitFor(async () => /beats ready/.test(await status()), 'los beats listos');
+  await shot('publisher-9-varios-publish');
+  Object.assign(several, await publishAll(3));
+  await shot('publisher-10-varios-publicados');
 
-  // El vídeo generado tiene que poder reproducirse y medir 1920×1080.
-  const video = await waitFor(() => ex(() => {
-    const el = document.querySelector('[role="dialog"] video');
-    return el && el.readyState >= 1 ? { width: el.videoWidth, height: el.videoHeight } : null;
-  }), 'la vista previa del vídeo');
-  const summary = await ex(() => document.querySelector('[data-publisher-video-bytes]')?.textContent);
-  result.video = { bytes: outcome.bytes, wallMs: outcome.wallMs, summary, ...video };
-  await shot('publisher-2-video-listo');
-
-  // Sin canal conectado no se puede publicar, y sin cliente de Google conectar se niega sin abrir nada.
-  result.publishDisabledWithoutChannel = outcome.publishDisabled;
-  await clickText('Connect YouTube');
-  result.connectWithoutGoogleClient = (await waitFor(async () => (await dialog())?.error, 'el aviso de conexión', 20_000));
-  result.googleScriptLoaded = await ex(() => Boolean(document.querySelector('script[src*="accounts.google.com"]')));
-  await shot('publisher-3-sin-google');
-  result.ok = video.width === 1920 && video.height === 1080 && result.publishDisabledWithoutChannel === true && !result.googleScriptLoaded;
+  result.google = { ...google.seen, uploads: google.uploads.map((upload) => ({ bytes: upload.total, received: upload.held.length, pieces: upload.pieces.length, type: upload.type, title: upload.details.snippet?.title, privacy: upload.details.status?.privacyStatus, publishAt: upload.details.status?.publishAt ?? null })) };
+  const published = (run) => run.rows.every((row) => row.stage === 'published' && row.link);
+  result.ok = published(single) && published(several) && single.video.width === 1920 && single.video.height === 1080
+    && single.publishDisabledWithoutChannel === true && google.uploads.length === 4 && google.uploads.every((upload) => upload.held.length === upload.total);
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('publisher-error'); } catch { /* sin captura */ }
 } finally {
   await browser.deleteSession().catch(() => {});
+  await google.close();
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 }
 fs.writeFileSync(path.join(OUT, 'resultado.json'), JSON.stringify(result, null, 2));

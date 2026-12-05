@@ -411,3 +411,40 @@ Rama `local/ola1-20261205`.
 - **Revisión de limpieza:** `knip` sin avisos en `src/features/publishing/`. Sin referencias a la función borrada.
 - **Sin verificar:** el Google real. En concreto, que Google permita al navegador leer ese dato de avance (su ejemplo oficial para navegador lo usa), y el comportamiento con una subida real cortada.
 - **Pendiente para P-4:** los mensajes de error de la subida son provisionales; la interfaz definitiva decidirá cómo se muestran.
+
+## P-4 — Interfaz PublisherV3 conectada a la lógica real
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Qué se entrega:** el Publisher con el diseño aprobado (D5): Beats → Visual → Metadata → Publish, para uno o varios beats elegidos en la galería, generando y subiendo de verdad. Sigue solo en desarrollo hasta la aprobación visual del propietario.
+- **Piezas, en `src/features/publishing/`** (presentación, estado, renderizado y subida separados):
+  - `ui/PublisherV3.tsx`, `ui/PublisherV3Controls.tsx`, `ui/publisher-v3.css`: la presentación, traída de Studio. Recibe los beats, el canal y el avance desde fuera; no sabe nada de Google ni del catálogo.
+  - `publishPlan.ts`: el estado de lo que se va a publicar, sin interfaz: título, descripción y etiquetas por beat, variables (`Beat title`, `BPM`, `Key`, `@Username`), fechas e intervalo, y su conversión a los datos que pide YouTube.
+  - `publishQueue.ts`: genera y sube los beats uno tras otro. Cada beat es independiente: si uno falla, los demás siguen, y el fallido se reintenta sin repetir lo ya hecho (ni se genera otra vez un vídeo que ya existe, ni se sube dos veces uno publicado). Sustituye a `publishSession.ts` (un solo beat), que se borra.
+  - `PublisherPanel.tsx`: une la galería con lo anterior. Sustituye a `PublisherDevPanel.tsx`, que se borra.
+  - Sin cambios: `stillVideoEngine`, `youtubeUpload`, `youtubeAccess`, `publisherSources`.
+- **Diferencias con el diseño de Studio, a confirmar por el propietario en la aprobación visual.** El diseño enseña cosas que la aplicación aún no tiene:
+  1. **Variable «Beat link».** BeatGaler no tiene hoy una página pública por beat. Se retira la variable y la línea «Purchase / Download» de la descripción por defecto.
+  2. **Fuente «Video file».** Los fondos de vídeo son la segunda fase (P-9). Se oculta la opción.
+  3. **«Custom image».** Abre el selector de archivos del equipo, en vez de una lista de imágenes de ejemplo.
+  4. **Presets de metadatos.** Se guardan en este navegador, por cuenta. No viajan a los servidores.
+  5. **«Edit selection».** Permite quitar y volver a poner beats de los que se trajeron de la galería; no busca en toda la biblioteca.
+  6. **Fecha y hora.** Se interpretan en la hora local del equipo. Un vídeo público con fecha futura se programa; con fecha pasada se publica al momento. Unlisted y Private se suben al momento.
+  7. **Pantalla de avance.** El diseño termina en un aviso de maqueta. Hace falta una pantalla nueva con el avance y el resultado por beat (generando, subiendo, publicado con su enlace, fallido con reintento), con las mismas piezas visuales.
+- **Varios beats:** se publican los beats seleccionados que la galería tiene cargados en pantalla, más el del clic.
+- **C-1, lo mínimo para esta tarea:** Studio importa el Publisher desde el checkout vecino de BeatGaler (T10) y borra su copia. El resto de piezas de C-1 (tokens, BeatCard, reproductor, barra) queda como trabajo aparte. Se hace cuando esta rama esté en `main`: hasta entonces el checkout vecino no tiene estos archivos.
+- **Pruebas:** `publishPlan` y `publishQueue` con dobles (fallos parciales, reintento, cancelación, permiso caducado, sin duplicados). La interfaz, en Chrome real con la prueba manual y su sonda, más capturas para el propietario.
+- **No cambia:** nada se sube antes de pulsar publicar; el permiso de Google solo vive en memoria; producción no incluye el Publisher.
+
+### Cierre (2026-12-05)
+
+- **Hecho:** el Publisher con el diseño aprobado funciona dentro de la aplicación, solo en desarrollo: uno o varios beats, imagen propia, metadatos con variables y presets, canal, visibilidad, fechas e intervalo, generación y subida con avance por beat, cancelar y reintentar.
+- **Añadido al diseño inicial:** con varios beats seleccionados, el menú de la tarjeta es el de lote; ahí se añadió «Upload to YouTube» (antes era una entrada de la app de escritorio retirada, «Upload to YouTube (bulk)», que no aparecía nunca). Un beat sin portada se muestra en listas y calendario con la imagen elegida. El fondo tras el Publisher se oscureció (de 22 % a 50 %) porque sobre la galería real el del diseño dejaba ver demasiado.
+- **Borrado:** `PublisherDevPanel.tsx`, `publishSession.ts` y su prueba; la entrada de lote antigua de `BeatCard` y su dependencia de `canUseLocalHelper`; `onBulkUpload` deja de ser un relleno inerte.
+- **Comprobaciones:** tipos sin errores; componentes e integración 149 archivos, 1049 pruebas (1 omitida de antes); guardas V1, unitarias y `test:node` en verde; build de producción sin rastro del Publisher.
+- **En Chrome real** (`sonda-publisher.mjs` con `google-falso.mjs`, un Google de mentira local): un beat sin portada pide imagen, se conecta el canal y se publica; tres beats seleccionados (uno con portada) se publican una vez cada uno con fechas correlativas; el vídeo recibido mide 1920×1080; una subida cortada a medias continúa sola. 4 subidas, todas completas.
+- **Revisión de limpieza:** `knip` sin avisos nuevos en `src/features/publishing/` (se retiraron dos exportaciones de tipos sin uso). Sin referencias a lo borrado.
+- **Sin verificar:** Google real (permiso, canal, subida, programación con `publishAt`); otros navegadores; teléfono. La imagen del avatar del canal bajo la política de contenido de producción.
+- **Pendiente del propietario:** aprobación visual con las capturas y las 7 diferencias del diseño. C-1 mínimo, cuando la rama esté en `main`.

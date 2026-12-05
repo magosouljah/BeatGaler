@@ -112,14 +112,14 @@ describe("entrada «Upload to YouTube» de la tarjeta", () => {
   const beat = { id: "beat-1", name: "Mi Beat", bpm: "120", key: "Cm", tags: ["trap"], rating: 3, cloud_status: "SYNCED", path: "", added_at: 1 } as unknown as Beat;
   const fn = () => undefined;
 
-  async function menuLabels(onUpload?: (beat: Beat) => void) {
+  async function menuLabels(onUpload?: (beat: Beat) => void, bulk?: () => void) {
     vi.stubGlobal("IntersectionObserver", FakeIO);
     const { CatalogBeatCard } = await import("../../src/features/library/catalog/CatalogBeatCards");
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
-    await act(async () => { root.render(<CatalogBeatCard beat={beat} playbackInteractive tagFrequency={new Map()} showIncompleteWarnings playing={false} selected={false} selectedCount={0} selectMode={false} networkOnline
-      onBulkEdit={fn} onBulkDelete={fn} onPlay={fn} onWarm={fn} onDetail={fn} onEdit={fn} onDelete={fn} onAddToQueue={fn} onCloudFiles={fn} onToggleSelect={fn} onUpload={onUpload} />); });
+    await act(async () => { root.render(<CatalogBeatCard beat={beat} playbackInteractive tagFrequency={new Map()} showIncompleteWarnings playing={false} selected={Boolean(bulk)} selectedCount={bulk ? 3 : 0} selectMode={Boolean(bulk)} networkOnline
+      onBulkEdit={fn} onBulkDelete={fn} onPlay={fn} onWarm={fn} onDetail={fn} onEdit={fn} onDelete={fn} onAddToQueue={fn} onCloudFiles={fn} onToggleSelect={fn} onUpload={onUpload} onBulkUpload={bulk} />); });
     await act(async () => { host.querySelector('[data-beat-card-id="beat-1"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
     const items = [...document.body.querySelectorAll("div")].filter((node) => !node.children.length && node.style.cursor === "pointer");
     const labels = items.map((node) => node.textContent);
@@ -139,6 +139,15 @@ describe("entrada «Upload to YouTube» de la tarjeta", () => {
     expect(menu.labels).toContain("Upload to YouTube");
     await menu.click("Upload to YouTube");
     expect(onUpload).toHaveBeenCalledExactlyOnceWith(beat);
+    await menu.done();
+  });
+  it("con varios beats seleccionados, el menú publica la selección entera", async () => {
+    const onUpload = vi.fn(), bulk = vi.fn();
+    const menu = await menuLabels(onUpload, bulk);
+    expect(menu.labels).toEqual(["Edit all", "Upload to YouTube", "Remove all"]);
+    await menu.click("Upload to YouTube");
+    expect(bulk).toHaveBeenCalledOnce();
+    expect(onUpload).not.toHaveBeenCalled();
     await menu.done();
   });
 });
