@@ -136,14 +136,17 @@ Si la revisión encuentra código muerto anterior a la tarea en los mismos archi
 | T11 | Toda la interfaz en inglés. | Hoy hay mensajes en español mezclados. |
 | T12 | Los límites de vídeos se aplican con un contador en el servidor que concede «permisos de publicación». No guarda ningún dato de Google. | Respeta D4. Un cliente manipulado podría saltárselo; riesgo aceptado. |
 | T13 | El motor de vídeo nuevo se elige por benchmark, no por preferencia. | Regla del propietario: medir antes de optimizar. |
+| T14 | PostHog se integra a mano, no con su asistente `@posthog/wizard`. | El asistente envía el código a un modelo externo, escribe en `.env` y activa por defecto captura automática y cookies, contra D9. |
+| T15 | PostHog con `persistence: 'memory'` y todas las capturas automáticas desactivadas de forma explícita. Los botones de la landing navegan sin recargar la página. | Es el único modo sin almacenamiento en el dispositivo en el que está documentado enlazar al visitante anónimo con su cuenta. El enlace dura mientras no se recargue la página. |
+| T16 | La compra del servidor se envía a PostHog con un identificador fijo derivado del pedido y su fecha. La bandeja duradera de webhooks sigue siendo la garantía real contra duplicados. | La deduplicación de PostHog es eventual, no estricta. |
 
 ## 6. Suposiciones por comprobar
 
 | # | Suposición | Cómo se comprueba | Bloquea |
 |---|---|---|---|
-| S1 | PostHog mide el embudo sin cookies, enlaza al visitante anónimo con su cuenta en la misma visita y deduplica eventos del servidor. | Documentación oficial y prueba en un proyecto de PostHog. | O1-1 |
-| S2 | El plan gratuito de PostHog cubre el volumen inicial e incluye registro de errores. | Página de precios vigente. | O1-1 |
-| S3 | El pago de Polar puede abrirse encima de la página con la integración actual. | Documentación de Polar y prueba en sandbox. | O1-6 |
+| S1 | PostHog mide el embudo sin cookies, enlaza al visitante anónimo con su cuenta en la misma visita y deduplica eventos del servidor. | **Comprobado en documentación (2026-12-05):** sí, con T15 y T16. Recargar la página crea un visitante nuevo. Falta la prueba en un proyecto real. | O1-1 |
+| S2 | El plan gratuito de PostHog cubre el volumen inicial e incluye registro de errores. | **Comprobado (2026-12-05):** 1.000.000 de eventos y 100.000 errores al mes, con la misma biblioteca. Los errores con `persistence: 'memory'` se prueban en O1-3. | O1-1 |
+| S3 | El pago de Polar puede abrirse encima de la página con la integración actual. | **Comprobado en documentación (2026-12-05):** sí, con sesiones creadas por API añadiendo `embed_origin`, y con el dominio dado de alta en Polar (Settings > Embedding). El acceso se sigue concediendo por webhook. Sin confirmar: autenticación 3DS y móvil; se prueban en sandbox. | O1-6 |
 | S4 | Google permite reconectar un canal ya autorizado con un clic, sin repetir permisos. | Prueba con el cliente de Google real. | P-6 |
 | S5 | Cupo real de subidas por día del proyecto de Google y si los vídeos de un proyecto sin auditar quedan privados. La documentación oficial es contradictoria. | Consola de Google y una subida de prueba. | P-7 |
 | S6 | WebCodecs está disponible en los navegadores objetivo (Chrome, Edge, Safari, Firefox de escritorio). | Benchmark P-2. | P-3 |
@@ -160,7 +163,7 @@ Objetivo: saber qué hacen los visitantes y que comprar sea inmediato.
 | O1-1 | PostHog integrado sin cookies: visita, clic en Create Gallery, registro iniciado y completado, beat añadido, límite alcanzado, planes vistos, pago iniciado. Procedencia y UTM en la primera visita. | S1, S2, cuenta de PostHog | Los eventos aparecen una sola vez. Ningún evento lleva nombres de beats, archivos, correos ni tokens. |
 | O1-2 | Compra registrada desde el servidor al confirmarla Polar. | O1-1 | Un webhook repetido no duplica la compra. |
 | O1-3 | Errores del navegador enviados a PostHog; la pantalla de error deja de decir «BeatVault crashed». | O1-1 | Un error provocado aparece en PostHog con versión y ruta. |
-| O1-4 | Con sesión recordada, `/` abre la galería directamente. | — | Sin parpadeo de landing. Sesión caducada → landing, sin bucle. Servidor caído → pantalla de reintento. `/privacy` y `/terms` nunca redirigen. Atrás no vuelve a la landing. |
+| O1-4 | Con sesión recordada, `/` abre la galería directamente. | — | Sin parpadeo de landing. Sesión caducada → inicio de sesión, sin bucle. Servidor caído → pantalla de reintento. `/privacy` y `/terms` nunca redirigen. Atrás no vuelve a la landing. |
 | O1-5 | Al llegar al límite: pantalla de planes en vez de texto, con «Vaciar papelera» si procede. El archivo pendiente se guarda en la caja (T1). | T1 | Tras comprar, el beat termina de importarse sin volver a elegir el archivo. Recargar no lo pierde. |
 | O1-6 | Compra en un paso: pago encima de la página si S3 se confirma; si no, redirección mejorada. El plan se activa solo al volver. La cancelación devuelve a los planes. | S3 | De la galería al pago en 2 clics como máximo. El plan nuevo aparece sin pulsar nada. |
 | O1-7 | Botón Upgrade visible junto al perfil para Free y Producer. La misma pantalla de planes se abre desde el botón, el límite de beats y el bloqueo de PROJECT. | O1-5 | Una sola pantalla de planes y un solo flujo de compra en todo el código. |
@@ -360,7 +363,8 @@ Pendientes ya conocidos que siguen abiertos y no cambian con este plan: G2 y G3,
 
 | Cuándo | Tarea |
 |---|---|
-| Inicio de ola 1 | Crear la cuenta de PostHog en la región UE. |
+| Inicio de ola 1 | Crear la cuenta de PostHog en la región UE y pasar la clave del proyecto (empieza por `phc_`; es pública). No ejecutar el asistente `@posthog/wizard` (T14). |
+| Ola 1 | Dar de alta `beatgaler.com` en Polar (Settings > Embedding) para el pago sobre la página. |
 | Inicio de ola 1 | Revisar y enviar los formularios de Google preparados en P-G. |
 | Ola 1 | Renombrar los productos en Polar a Producer y Studio (o autorizarlo). |
 | Ola 1 | Autorizar el aviso de caídas (O1-13), que toca producción. |
