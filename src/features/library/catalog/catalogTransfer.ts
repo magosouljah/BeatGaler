@@ -12,7 +12,7 @@ import { catalogHttpError, createCatalogHttp, readCatalogJson } from "./catalogH
 import { DirectSendError, type DirectFailure } from "./catalogDirectCore";
 import { DIRECT_UNAVAILABLE_MESSAGE, DIRECT_WAIT, DirectUnavailableError, type DirectPort } from "./catalogDirectTypes";
 
-export type TransferKind = "IMPORT" | "REPLACE";
+type TransferKind = "IMPORT" | "REPLACE";
 export type TransferRole = "MASTER" | "WAV" | "ARTWORK" | "PROJECT" | "SAMPLES" | "STEMS" | "LOOP";
 export interface TransferPartSpec {
   partKey: string;
@@ -31,8 +31,8 @@ export interface TransferIntent {
   beatId?: string;
   expectedVersion?: string;
 }
-export type TransferOperationStatus = "PREPARED" | "TRANSFERRING" | "VERIFYING" | "READY" | "COMMITTED" | "RECONCILE" | "CONFLICT" | "CANCELED" | "FAILED" | "BLOCKED";
-export interface TransferPartDto { partKey: string; slotKey: string; role: string; partIndex: number; dispatchState: "PENDING" | "DISPATCHED" | "RECEIPT" | "VERIFIED" | "FAILED"; verified: boolean; attempts: number }
+type TransferOperationStatus = "PREPARED" | "TRANSFERRING" | "VERIFYING" | "READY" | "COMMITTED" | "RECONCILE" | "CONFLICT" | "CANCELED" | "FAILED" | "BLOCKED";
+interface TransferPartDto { partKey: string; slotKey: string; role: string; partIndex: number; dispatchState: "PENDING" | "DISPATCHED" | "RECEIPT" | "VERIFIED" | "FAILED"; verified: boolean; attempts: number }
 export interface TransferOperationDto {
   operationId: string;
   kind: TransferKind;
@@ -48,7 +48,7 @@ export interface TransferOperationDto {
   upload?: UploadOutcome;
 }
 // El navegador envió a Telegram; el recibo es un candidato (nivel CLIENT) que el worker verifica con el proveedor.
-export type UploadOutcome = { state: "RECEIPT"; partKey: string; attempt: number; level: "CLIENT"; verification: "PENDING_PROVIDER" };
+type UploadOutcome = { state: "RECEIPT"; partKey: string; attempt: number; level: "CLIENT"; verification: "PENDING_PROVIDER" };
 /** Ticket de envío directo (E70): identidad persistida por el servidor ANTES del efecto. */
 export interface SendTicket { operationId: string; partKey: string; attempt: number; randomId: string; caption: string; chatId: string; botId: string; filename: string | null; mime: string; size: number; declaredSha256: string | null; level: "CLIENT" }
 export type UploadPartResult = { state: "RECEIPT"; attempt: number; operation: TransferOperationDto } | { state: "UNCERTAIN"; attempt: number; operation: TransferOperationDto | null };
@@ -73,7 +73,7 @@ export interface CatalogTransferOptions {
 }
 
 const INFLIGHT: ReadonlySet<string> = new Set(["PREPARED", "TRANSFERRING", "VERIFYING", "READY"]);
-export const TRANSFER_DEFAULTS = Object.freeze({ timeoutMs: 20_000, maxSendAttempts: 5, pollIntervalMs: 1500, maxPollMs: 10 * 60_000, hashChunkBytes: 4 * 1024 * 1024 });
+const TRANSFER_DEFAULTS = Object.freeze({ timeoutMs: 20_000, maxSendAttempts: 5, pollIntervalMs: 1500, maxPollMs: 10 * 60_000, hashChunkBytes: 4 * 1024 * 1024 });
 
 // ---------- SHA-256 incremental (FIPS 180-4) ----------
 const K = new Uint32Array([
@@ -234,7 +234,7 @@ export function createCatalogTransfer(options: CatalogTransferOptions) {
       };
       if (Number(ticket.size) !== blob.size) {
         await report("UPLOAD_FAILED", "BYTES_MISMATCH", 0);
-        throw new CatalogApiError(409, "PART_BYTES_MISMATCH", "El archivo seleccionado no coincide con el tamaño declarado; vuelve a seleccionar el mismo archivo.", { declared: ticket.size, received: blob.size });
+        throw new CatalogApiError(409, "PART_BYTES_MISMATCH", "The selected file doesn't match the declared size; select the same file again.", { declared: ticket.size, received: blob.size });
       }
       let sent;
       try {
@@ -249,9 +249,9 @@ export function createCatalogTransfer(options: CatalogTransferOptions) {
         const reported = await report(failure.kind, failure.code, failure.retryAfterMs);
         if (!reported || failure.kind === "UNCERTAIN") return uncertain(ticket.attempt);
         if (signal?.aborted) throw error;
-        if (failure.kind === "PERMANENT") throw new CatalogApiError(403, "SEND_REJECTED_PERMANENT", "Telegram rechazó el envío de forma permanente.", { rpc: failure.code, partKey });
-        if (failure.kind === "REVOKED") throw new CatalogApiError(503, "CREDENTIAL_REVOKED", "La sesión directa fue revocada; vuelve a intentarlo.", { rpc: failure.code, partKey });
-        lastError = new CatalogApiError(503, failure.kind === "UPLOAD_FAILED" ? "UPLOAD_FAILED" : "SEND_REJECTED", `Envío rechazado sin efecto (${failure.code}).`, { retry_after_ms: failure.retryAfterMs, same_identity: true, rpc: failure.code });
+        if (failure.kind === "PERMANENT") throw new CatalogApiError(403, "SEND_REJECTED_PERMANENT", "Telegram rejected the upload permanently.", { rpc: failure.code, partKey });
+        if (failure.kind === "REVOKED") throw new CatalogApiError(503, "CREDENTIAL_REVOKED", "The direct session was revoked; try again.", { rpc: failure.code, partKey });
+        lastError = new CatalogApiError(503, failure.kind === "UPLOAD_FAILED" ? "UPLOAD_FAILED" : "SEND_REJECTED", `Upload rejected with no effect (${failure.code}).`, { retry_after_ms: failure.retryAfterMs, same_identity: true, rpc: failure.code });
         if (attempt < maxSendAttempts) await sleep(failure.retryAfterMs || 5_000);
         continue;
       }
@@ -268,7 +268,7 @@ export function createCatalogTransfer(options: CatalogTransferOptions) {
         }
       }
     }
-    throw lastError ?? new CatalogApiError(503, "SEND_REJECTED", "La transferencia no pudo completarse tras varios intentos.", {});
+    throw lastError ?? new CatalogApiError(503, "SEND_REJECTED", "The transfer could not finish after several attempts.", {});
   }
 
   /**

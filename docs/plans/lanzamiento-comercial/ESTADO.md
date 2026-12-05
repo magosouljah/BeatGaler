@@ -159,3 +159,43 @@ Registro breve exigido por la regla de código limpio (§1.1 del [plan maestro](
   - El pago real encima de la página (sandbox de Polar): 3DS, móvil y que Polar acepte el dominio. Todo lo anterior está probado con dobles.
   - Navegador real y producción.
 - **Pendiente:** la compra registrada desde el servidor (O1-2) y el aspecto final de la pantalla (O2-6).
+
+## O1-12 — Interfaz solo en inglés
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Alcance:** todo texto que el usuario puede ver o que lee un lector de pantalla en `src/` (avisos, errores, etiquetas y títulos). El servidor ya responde en inglés. Los comentarios y los nombres de las pruebas siguen en español.
+- **Sin sistema de traducciones:** hay un solo idioma (T11). Cada mensaje sigue junto al comportamiento que describe.
+- **Problema encontrado:** el tono de un aviso (éxito, error, progreso o información) se deduce hoy del texto con tres expresiones regulares en español (`FloatingNotice.tsx`). Traducir un mensaje cambiaría en silencio cuánto dura en pantalla y cómo se anuncia, y la importación decide con ese tono si un aviso tapa a otro.
+- **Solución:** el aviso lleva su tono. Tipo `Notice { tone, text }` y cuatro constructores en `src/lib/notice.ts`. Quien publica el aviso dice el tono. `FloatingNotice` deja de deducirlo.
+- **Orden de trabajo:**
+  1. Tono explícito con los textos aún en español y un guardia temporal que compara cada tono con el que deducían las expresiones regulares. Toda diferencia se revisa una a una.
+  2. Traducción de los textos y de las pruebas que los comprueban. Se retira el guardia.
+- **Sustituye y borra:** `noticeTone` y sus tres expresiones regulares; los textos repetidos del estado de la biblioteca (`catalogComposition.ts` y `CatalogVirtualGallery.tsx`), que quedan en un solo sitio.
+
+### Cierre
+
+- **Archivo nuevo:** `src/lib/notice.ts` (tipo `Notice` y constructores `successNotice`, `errorNotice`, `progressNotice`, `infoNotice`).
+- **Avisos con tono propio:** importación, edición, selección y lotes, descargas, reproducción y navegación publican `Notice`. `FloatingNotice` ya no deduce nada del texto y pinta directamente el aviso recibido (sin copia interna).
+- **Comprobación del paso 1:** con los textos aún en español, el guardia temporal recorrió toda la batería. Solo hubo diferencias en un sentido: errores reales que antes se mostraban como información y desaparecían a los 6 s (por ejemplo «Could not reach BeatGaler Cloud», operación bloqueada, archivo de importación no encontrado) y descargas terminadas que no contaban como éxito. Ahora son error y éxito. Ningún aviso pasó de error a otro tono. El guardia se retiró.
+- **Otros cambios de tono decididos:** un lote a medias (parcial o cancelado) es un error; antes contaba como éxito por contener «confirmados». Al reanudar subidas tras recargar: todo completado es éxito, algo sin terminar es error, solo pendientes es información.
+- **Traducción:** unos 110 textos en 30 archivos de `src/`. Las comillas «…» pasan a "…".
+- **Etiqueta de las operaciones recordadas:** guardaba «Importar «X»» y luego se le quitaba el verbo con una expresión regular. Ahora guarda solo el nombre del beat.
+- **Retirado:**
+  - `noticeTone` y sus tres expresiones regulares.
+  - La rama «modo de tags no soportado» de la edición en lote (los tipos ya la hacían imposible) y su prueba.
+  - La propiedad `statusCopy` de `CatalogVirtualGallery`, que nadie pasaba.
+  - Los textos repetidos del estado de la biblioteca: quedan en `LIBRARY_BLOCKED_COPY` (`catalogComposition.ts`).
+  - 21 exportaciones que solo se usaban dentro de su archivo y dos `export default` duplicados (`FloatingNotice`, `CatalogVirtualGallery`).
+- **Pruebas (worktree limpio, sin servicios reales):**
+  - `tsc --noEmit`: PASS.
+  - `vitest run tests/component-dom tests/integration`: 144 suites, 997 PASS, 1 omitida (ya lo estaba). Dos pruebas menos: la de `noticeTone` y la de la rama retirada. Las pruebas de avisos comprueban ahora el tono además del texto.
+  - `npm run test:node` (88/88), `test:regressions:v1` y `test:unit:ts`: PASS.
+  - Compilación de producción: PASS.
+- **Revisión de limpieza:** búsqueda de texto en español en literales y JSX de `src/`: 0 resultados. Sin referencias a lo retirado.
+- **Queda fuera:**
+  - El andamiaje de demostración de `StudioToolbarCandidate` (controles de fondo y texto de ayuda, ocultos en la galería) se tradujo pero sigue ahí. Retirarlo toca la barra WebGL y va con O2-6.
+  - `knip` sigue señalando exportaciones sobrantes en otros archivos del catálogo que esta tarea no modificó en su comportamiento (por ejemplo las constantes `BG_*` de `catalogNavigation.ts`). Pasan a la limpieza continua.
+- **Sin verificar:** navegador real.

@@ -27,11 +27,11 @@ export function createCatalogTrashSource({ api, mutations, sleep = (ms: number) 
       return items.map((d) => ({ id: d.id, beat_name: d.name, trashed_at: Date.parse((d as { trash?: { trashedAt?: string } }).trash?.trashedAt ?? "") || Date.now(), is_cloud: true }));
     },
     async restoreBeat(id) {
-      const dto = known.get(id); if (!dto) throw new Error("Este beat ya no está en la papelera; recarga la lista.");
+      const dto = known.get(id); if (!dto) throw new Error("This beat is no longer in the trash; reload the list.");
       const r = await mutations.restoreBeats([{ beatId: id, expectedVersion: dto.version }]);
       if (r.status !== "COMPLETED") {
         const code = (r.conflict?.error as { code?: string } | undefined)?.code;
-        throw new Error(code === "NAME_TAKEN" ? `No se puede restaurar «${dto.name}»: ya existe un beat activo con ese nombre. Renombra uno de los dos primero.` : r.status === "CONFLICT" ? "El beat cambió en otro dispositivo; recarga la papelera." : "No se pudo restaurar el beat.");
+        throw new Error(code === "NAME_TAKEN" ? `Can't restore "${dto.name}": an active beat already has that name. Rename one of them first.` : r.status === "CONFLICT" ? "The beat changed on another device; reload the trash." : "Couldn't restore the beat.");
       }
       known.delete(id); return beatFromCatalogDetail(dto, null);
     },
@@ -42,10 +42,10 @@ export function createCatalogTrashSource({ api, mutations, sleep = (ms: number) 
       const started = await mutations.purgeTrash();
       let status = started.status; let operation: { progress?: { purged?: number; blocked?: number } } | null = started.operation;
       for (let i = 0; i < pollMax && status === "pending"; i++) { await sleep(pollMs); const st = await mutations.purgeState(started.operationId); status = st.status; operation = st.operation; }
-      if (status === "pending") throw new Error("La eliminación definitiva sigue en curso en el servidor; todavía no se ha confirmado el borrado de ningún beat.");
-      if (status === "partial") throw new Error(`Se eliminaron ${operation?.progress?.purged ?? "algunos"} beat(s); ${operation?.progress?.blocked ?? "otros"} siguen en la papelera sin cambios (una subida en curso o archivos no identificables) y no se borró nada de ellos.`);
-      if (status === "blocked") throw new Error("No se pudo eliminar definitivamente ningún beat: siguen en la papelera sin cambios y no se borró nada.");
-      if (status === "cancelled") throw new Error("La eliminación definitiva se canceló; no se eliminó ningún beat más.");
+      if (status === "pending") throw new Error("Permanent deletion is still running; no beat has been confirmed as deleted yet.");
+      if (status === "partial") throw new Error(`${operation?.progress?.purged ?? "Some"} beat(s) were deleted; ${operation?.progress?.blocked ?? "others"} are still in the trash, unchanged (an upload in progress or files that can't be identified), and nothing of theirs was deleted.`);
+      if (status === "blocked") throw new Error("No beat could be permanently deleted: they are still in the trash, unchanged, and nothing was deleted.");
+      if (status === "cancelled") throw new Error("Permanent deletion was cancelled; no more beats were deleted.");
       return before;
     },
   };

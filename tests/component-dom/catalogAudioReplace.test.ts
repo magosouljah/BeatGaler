@@ -57,9 +57,9 @@ describe("replaceBeatAudio", () => {
   });
   it("conflicto, estado no confirmado o error: failed con aviso, sin éxito falso", async () => {
     const conflict = harness(detail(), { status: "conflict", operationId: "op", beatId: "b-1", operation: null, retained: false, error: null });
-    expect(await replaceBeatAudio({ mutations: conflict.mutations, confirm: async () => true, beatId: "b-1", file: file("n.mp3") })).toMatchObject({ reading: "rejected", why: "conflict", message: expect.stringContaining("cambió en otro dispositivo") });
+    expect(await replaceBeatAudio({ mutations: conflict.mutations, confirm: async () => true, beatId: "b-1", file: file("n.mp3") })).toMatchObject({ reading: "rejected", why: "conflict", message: expect.stringContaining("changed on another device") });
     const failed = harness(detail(), { status: "failed", operationId: "op", beatId: "b-1", operation: null, retained: true, error: null });
-    expect(await replaceBeatAudio({ mutations: failed.mutations, confirm: async () => true, beatId: "b-1", file: file("n.mp3") })).toMatchObject({ reading: "rejected", why: "failed", message: expect.stringContaining("conserva su archivo actual") });
+    expect(await replaceBeatAudio({ mutations: failed.mutations, confirm: async () => true, beatId: "b-1", file: file("n.mp3") })).toMatchObject({ reading: "rejected", why: "failed", message: expect.stringContaining("keeps its current file") });
     const boom = harness(); boom.replaceBeat.mockRejectedValueOnce(new Error("TRANSFER_UNAVAILABLE"));
     expect(await replaceBeatAudio({ mutations: boom.mutations, confirm: async () => true, beatId: "b-1", file: file("n.mp3") })).toMatchObject({ reading: "rejected", why: "error", message: "TRANSFER_UNAVAILABLE" });
     const gone = harness(); gone.getBeat.mockRejectedValueOnce(new Error("404")); const confirm = vi.fn();

@@ -11,6 +11,7 @@ import { beatFromCatalogDetail } from "../../src/features/library/catalog/catalo
 import { createGalleryPlaybackCommands } from "../../src/features/library/catalog/catalogPlaybackLink";
 import { createCatalogPlaybackSession } from "../../src/features/library/catalog/catalogPlaybackSession";
 import type { CatalogStoreSnapshot } from "../../src/features/library/catalog/catalogQueryStore";
+import { errorNotice, successNotice } from "../../src/lib/notice";
 
 const artwork = { fileId: "cover", revision: "1" };
 const dto: CatalogBeatDto = {
@@ -81,7 +82,7 @@ describe("comandos de edición de Gallery", () => {
     const { editor, setBusy, setNotice, refreshAfterMutation } = setup();
     await editor.replaceArtworkByDrop(dto.id, [{ kind: "file", file: new File(["png"], "cover.png", { type: "image/png" }) }]);
     expect(setBusy.mock.calls).toEqual([[dto.id, true], [dto.id, false, false]]);
-    expect(setNotice).toHaveBeenCalledWith(expect.stringMatching(/^No se pudo cambiar la portada/));
+    expect(setNotice).toHaveBeenCalledWith({ tone: "error", text: expect.stringMatching(/^Couldn't change the artwork/) });
     expect(refreshAfterMutation).not.toHaveBeenCalled();
   });
 
@@ -89,7 +90,7 @@ describe("comandos de edición de Gallery", () => {
     const { editor, mutations, onTrashConfirmed, setNotice, refreshAfterMutation } = setup();
     editor.deleteBeat(beat);
     expect(mutations.trashBeats).toHaveBeenCalledExactlyOnceWith([{ beatId: dto.id, expectedVersion: dto.version }]);
-    await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith("papelera no disponible"));
+    await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith(errorNotice("papelera no disponible")));
     expect(onTrashConfirmed).not.toHaveBeenCalled();
     expect(refreshAfterMutation).not.toHaveBeenCalled();
   });
@@ -116,7 +117,7 @@ it("bloquea la apertura de descargas offline y aplica ID3 con la portada actual 
   await vi.waitFor(() => expect(busy).toEqual([null, "MP3", null]));
   expect(downloadFile.mock.calls).toEqual([["master"], ["cover"]]);
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), "Beat.mp3");
-  expect(setNotice).toHaveBeenCalledExactlyOnceWith("«Beat.mp3» descargado.");
+  expect(setNotice).toHaveBeenCalledExactlyOnceWith(successNotice("\"Beat.mp3\" downloaded."));
   expect([...download.getSnapshot().downloaded]).toEqual(["MP3"]);
 });
 
@@ -141,7 +142,7 @@ it("envía ordinal y query global, mantiene tagsOp del lote y refresca un renomb
   expect(store.startBulk).toHaveBeenLastCalledWith("BULK_TRASH");
   selection.confirmTagRename();
   await vi.waitFor(() => expect(refreshAfterMutation).toHaveBeenCalledTimes(3));
-  expect(setNotice.mock.calls).toEqual([["Edición en lote: 2/2 confirmados."], ["Papelera en lote: 2/2 confirmados."], ["Tag renombrado: 2 beats."]]);
+  expect(setNotice.mock.calls).toEqual([[successNotice("Bulk edit: 2/2 confirmed.")], [successNotice("Moved to trash: 2/2 confirmed.")], [successNotice("Tag renamed: 2 beats.")]]);
   expect(store.closeRename).toHaveBeenCalledOnce();
 });
 
@@ -164,7 +165,7 @@ it("pausa el beat activo, usa versión y archivo de la tarjeta y consume el índ
   playback.playQueueIndex(0);
   expect(session.getSnapshot().queue).toEqual([]);
   expect(play).toHaveBeenCalledExactlyOnceWith({ beatId: dto.id, version: "7", fileId: "master" });
-  await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith("No se pudo reproducir el beat: OFFLINE — falló"));
+  await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith(errorNotice("Couldn't play the beat: OFFLINE — falló")));
 });
 
 it("retira la provisional al aparecer su beat y respeta el límite de scroll de la importación", () => {

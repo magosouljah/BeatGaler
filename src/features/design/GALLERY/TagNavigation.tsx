@@ -383,7 +383,7 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
           setTagColor(editingTag, null);
           // Remove only custom paint; existing inclusion/exclusion stays intact.
           setEditingTag(null);
-        }}>Sin color</button>
+        }}>No color</button>
         <button type="button" className="lab-tag-color-none" onClick={() => { onRename(editingTag); setEditingTag(null); }}>Rename tag</button>
       </div>, document.body)}
     </>

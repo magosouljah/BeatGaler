@@ -137,7 +137,7 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
     }
     const requestedName = data.name.trim();
     if (maxNameChars !== undefined && Array.from(requestedName).length > maxNameChars) {
-      setError(`Máximo ${maxNameChars} caracteres en el nombre (tiene ${Array.from(requestedName).length}).`);
+      setError(`Maximum ${maxNameChars} characters in the name (this one has ${Array.from(requestedName).length}).`);
       return;
     }
     if (reviewInfo && isReviewNameTaken?.(requestedName, beat.id)) {

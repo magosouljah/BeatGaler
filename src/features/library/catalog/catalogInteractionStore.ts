@@ -8,6 +8,7 @@ import type { Beat } from "../../../types";
 // COMPLETED solo si todo confirmado. Facetas: cache acotada por scope/q/revisión. Rename: preview (ACTIVE/TRASH) →
 // confirmación → operación durable → progreso; un resultado parcial nunca se presenta como éxito total. Sin reorden manual Web.
 import { useSyncExternalStore } from "react";
+import { errorNotice, infoNotice, successNotice, type Notice } from "../../../lib/notice";
 import { CatalogApiError, type CatalogApi, type CatalogFacetsPage, type CatalogQueryFilters, type CatalogSort, type CatalogState } from "./catalogApi";
 import { type CatalogBulkKind, type CatalogBulkOperation, type CatalogBulkStatus, type CatalogBulkTagsOp, type CatalogCommandsApi, type CatalogMetadataPatch, type CatalogRenamePreview, type CatalogSelection, normalizeTagKey } from "./catalogCommandsApi";
 
@@ -24,13 +25,13 @@ export interface SelectionState {
   baseRevision: string | null;
   flags: Record<string, boolean>;
   anchor: { beatId: string; ordinal: number | null } | null;
-  notice: string | null;
+  notice: Notice | null;
   error: string | null;
 }
-export interface BulkReport { total: number; confirmed: number; notExecuted: number; cancelled: number; conflictBatchSeq: string | number | null; completed: boolean }
+interface BulkReport { total: number; confirmed: number; notExecuted: number; cancelled: number; conflictBatchSeq: string | number | null; completed: boolean }
 export interface BulkState { operationId: string; kind: CatalogBulkKind; status: CatalogBulkStatus; report: BulkReport; expectedRevision: string | null; error: string | null }
-export type RenameStage = "name" | "preview" | "running" | "done" | "partial" | "error";
-export interface RenameState { from: string; to: string; stage: RenameStage; preview: CatalogRenamePreview | null; operation: BulkState | null; error: string | null }
+type RenameStage = "name" | "preview" | "running" | "done" | "partial" | "error";
+interface RenameState { from: string; to: string; stage: RenameStage; preview: CatalogRenamePreview | null; operation: BulkState | null; error: string | null }
 export interface InteractionSnapshot { selection: SelectionState; bulk: BulkState | null; rename: RenameState | null; facetsCacheSize: number; accountId: string }
 
 export interface InteractionStoreOptions {
@@ -47,9 +48,9 @@ export interface InteractionStoreOptions {
   facetsCacheMax?: number;
 }
 
-export const SELECTION_CLEARED_NOTICE = "Selección borrada al cambiar los filtros";
+export const SELECTION_CLEARED_NOTICE = infoNotice("Selection cleared because the filters changed");
 const TERMINAL: ReadonlySet<CatalogBulkStatus> = new Set(["COMPLETED", "PARTIAL", "CONFLICT", "CANCELLED", "FAILED", "BLOCKED"]);
-const BLOCKED_NOTICE = "La operación quedó bloqueada y no se completó. Revisa tu conexión o inténtalo de nuevo.";
+const BLOCKED_NOTICE = "The operation was blocked and did not finish. Check your connection or try again.";
 const defaultKey = (): string => (globalThis.crypto && "randomUUID" in globalThis.crypto ? globalThis.crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const emptySelection = (): SelectionState => ({ status: "none", selectionId: null, selectionVersion: null, setId: null, sort: null, defaultSelected: false, count: 0, baseRevision: null, flags: {}, anchor: null, notice: null, error: null });
 const reportOf = (op: CatalogBulkOperation): BulkReport => ({ total: op.progress.total, confirmed: op.progress.confirmed, notExecuted: op.progress.notExecuted, cancelled: op.progress.cancelled, conflictBatchSeq: op.progress.conflictBatchSeq, completed: op.status === "COMPLETED" && op.progress.confirmed === op.progress.total });
@@ -79,8 +80,8 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
   const assertAccount = (gen: number) => { if (gen !== generation || snapshot.accountId !== options.accountId()) throw Object.assign(new Error("interaction store was torn down"), { code: "STORE_TORN_DOWN" }); };
   const requireCommandsEnabled = () => {
     const s = snapshot.selection;
-    if (s.status === "conflict") throw new CatalogApiError(409, "SELECTION_CONFLICT", "La biblioteca cambió: revisa la selección antes de ejecutar un comando.", { base_revision: s.baseRevision });
-    if (s.status !== "active" || !s.selectionId || !s.selectionVersion) throw new CatalogApiError(409, "SELECTION_INVALID", "No hay una selección confirmada.", { status: s.status });
+    if (s.status === "conflict") throw new CatalogApiError(409, "SELECTION_CONFLICT", "Your library changed: review the selection before running a command.", { base_revision: s.baseRevision });
+    if (s.status !== "active" || !s.selectionId || !s.selectionVersion) throw new CatalogApiError(409, "SELECTION_INVALID", "There is no confirmed selection.", { status: s.status });
     return { selectionId: s.selectionId, selectionVersion: s.selectionVersion };
   };
 
@@ -90,11 +91,11 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
     assertAccount(gen);
     let setState = created; const started = now();
     while (setState.status === "BUILDING") {
-      if (now() - started > setReadyTimeoutMs) throw new CatalogApiError(503, "QUERY_SET_BUILDING_BUSY", "La preparación de la selección tarda demasiado; inténtalo de nuevo.", { setId: setState.setId });
+      if (now() - started > setReadyTimeoutMs) throw new CatalogApiError(503, "QUERY_SET_BUILDING_BUSY", "Preparing the selection is taking too long; try again.", { setId: setState.setId });
       await sleep(pollIntervalMs); assertAccount(gen);
       setState = await commands.getQuerySet(setState.setId); assertAccount(gen);
     }
-    if (setState.status !== "READY") throw new CatalogApiError(409, "CURSOR_STALE", `El conjunto de la selección quedó ${setState.status}; repite la selección.`, { status: setState.status, setId: setState.setId });
+    if (setState.status !== "READY") throw new CatalogApiError(409, "CURSOR_STALE", `The selection set ended as ${setState.status}; select again.`, { status: setState.status, setId: setState.setId });
     return { setId: setState.setId, memberCount: setState.memberCount };
   }
   function adoptSelection(sel: CatalogSelection, extra: Partial<SelectionState> = {}) {
@@ -168,7 +169,7 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
   function onRevisionChanged(revision: string): void {
     if (currentQuery) currentQuery = { ...currentQuery, revision };
     const s = snapshot.selection;
-    if (s.status === "active" && s.baseRevision !== null && s.baseRevision !== revision) setSelection({ status: "conflict", error: "La biblioteca cambió en otro dispositivo; revisa la selección." });
+    if (s.status === "active" && s.baseRevision !== null && s.baseRevision !== revision) setSelection({ status: "conflict", error: "Your library changed on another device; review the selection." });
   }
   function dismissNotice(): void { setSelection({ notice: null }); }
   /** Flags para los DTO residentes (RV4): el store de ventana solo transporta `selected` de solo lectura; aquí viven token/count. */
@@ -190,14 +191,14 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
       const state = bulkOf(op);
       set({ bulk: state, rename: snapshot.rename && snapshot.rename.operation?.operationId === operationId ? { ...snapshot.rename, operation: state } : snapshot.rename });
       if (TERMINAL.has(op.status)) return state;
-      if (now() - started > maxPollMs) return { ...state, error: "La operación sigue en curso en el servidor; vuelve a consultar más tarde." };
+      if (now() - started > maxPollMs) return { ...state, error: "The operation is still running; check again later." };
       await sleep(pollIntervalMs); assertAccount(gen);
     }
   }
   async function startBulk(kind: Exclude<CatalogBulkKind, "TAG_RENAME">, patch?: CatalogMetadataPatch, tagsOp?: CatalogBulkTagsOp): Promise<BulkState> {
     const gen = generation;
     const { selectionId, selectionVersion } = requireCommandsEnabled();
-    if (kind === "BULK_PATCH" && !tagsOp && (!patch || Object.keys(patch).length === 0)) throw new CatalogApiError(400, "INPUT_INVALID", "No hay cambios que aplicar.", { reason: "EMPTY_PATCH" });
+    if (kind === "BULK_PATCH" && !tagsOp && (!patch || Object.keys(patch).length === 0)) throw new CatalogApiError(400, "INPUT_INVALID", "There are no changes to apply.", { reason: "EMPTY_PATCH" });
     const op = await commands.createBulkOperation({ kind, selectionId, selectionVersion, patch, tagsOp, idempotencyKey: newKey() }); assertAccount(gen);
     setSelection({ status: "frozen" });
     set({ bulk: bulkOf(op) });
@@ -227,7 +228,7 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
   async function previewRename(): Promise<CatalogRenamePreview | null> {
     const r = snapshot.rename; if (!r) return null; const gen = generation;
     const to = normalizeTagKey(r.to);
-    if (!to || to === r.from) { set({ rename: { ...r, error: "Escribe un nombre distinto." } }); return null; }
+    if (!to || to === r.from) { set({ rename: { ...r, error: "Enter a different name." } }); return null; }
     try { const preview = await commands.renamePreview(r.from, to); assertAccount(gen); set({ rename: { ...snapshot.rename!, to, stage: "preview", preview, error: null } }); return preview; } catch (error) { if ((error as { code?: string }).code === "STORE_TORN_DOWN") return null; set({ rename: { ...snapshot.rename!, error: messageOf(error) } }); return null; }
   }
   async function confirmRename(): Promise<BulkState | null> {
@@ -236,7 +237,7 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
       const op = await commands.renameTag(r.from, r.to, newKey()); assertAccount(gen);
       set({ rename: { ...snapshot.rename!, stage: "running", operation: bulkOf(op) } });
       const final = await pollBulk(op.operationId, gen);
-      set({ rename: { ...snapshot.rename!, operation: final, stage: final.report.completed ? "done" : final.status === "FAILED" ? "error" : "partial", error: final.status === "BLOCKED" ? final.error : final.report.completed ? null : `Renombrado ${final.status === "CONFLICT" ? "detenido por un cambio externo" : final.status.toLowerCase()}: ${final.report.confirmed}/${final.report.total} confirmados.` } });
+      set({ rename: { ...snapshot.rename!, operation: final, stage: final.report.completed ? "done" : final.status === "FAILED" ? "error" : "partial", error: final.status === "BLOCKED" ? final.error : final.report.completed ? null : `Rename ${final.status === "CONFLICT" ? "stopped by an outside change" : final.status.toLowerCase()}: ${final.report.confirmed}/${final.report.total} confirmed.` } });
       invalidateFacets();
       return final;
     } catch (error) { if ((error as { code?: string }).code === "STORE_TORN_DOWN") return null; set({ rename: { ...snapshot.rename!, stage: "error", error: messageOf(error) } }); return null; }
@@ -267,14 +268,19 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
 export type CatalogInteractionStore = ReturnType<typeof createCatalogInteractionStore>;
 export function useCatalogInteraction(store: CatalogInteractionStore): InteractionSnapshot { return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot); }
 
-const BULK_TAGS_MODE_NOTICE = "En el catálogo, «añadir» o «quitar» tags en lote aún no está disponible: usa «reemplazar».";
+/** Resultado de una operación en lote: bloqueada o a medias es un error; completa, un éxito. */
+function bulkNotice(action: string, { status, error, report }: BulkState): Notice | null {
+  if (status === "BLOCKED") return error ? errorNotice(error) : null;
+  const text = `${action}: ${report.confirmed}/${report.total} confirmed${report.completed ? "" : ` (${status.toLowerCase()})`}.`;
+  return report.completed ? successNotice(text) : errorNotice(text);
+}
 
 export function createGallerySelection({ store: interactionStore, query, ordinalOf, setSelectMode, setNotice, refreshAfterMutation }: {
   store: Pick<CatalogInteractionStore, "toggle" | "getSnapshot" | "clearSelection" | "selectAll" | "startBulk" | "confirmRename" | "closeRename">;
   query: InteractionQuery;
   ordinalOf(beatId: string): number | undefined;
   setSelectMode(value: boolean): void;
-  setNotice(value: string | null): void;
+  setNotice(value: Notice | null): void;
   refreshAfterMutation(): void;
 }) {
   function toggleSelection(beat: Beat | null, shiftKey: boolean) {
@@ -292,7 +298,6 @@ export function createGallerySelection({ store: interactionStore, query, ordinal
     // r4 T16/V09: "añadir"/"quitar" tags en lote es BULK_PATCH con tagsOp (add/remove), nunca un reemplazo del set; "reemplazar"
     // sigue siendo un patch.tags normal (ya validado por el servidor, un solo lote con reporte).
     const tagsMode = updates.tags && options?.tagsMode ? options.tagsMode : null;
-    if (tagsMode && tagsMode !== "add" && tagsMode !== "remove" && tagsMode !== "replace") { setNotice(BULK_TAGS_MODE_NOTICE); return; }
     const patch: CatalogMetadataPatch = {};
     if (updates.bpm !== undefined) patch.bpm = updates.bpm;
     if (updates.key !== undefined) patch.key = updates.key;
@@ -302,24 +307,27 @@ export function createGallerySelection({ store: interactionStore, query, ordinal
     if (updates.tags && tagsMode === "replace") patch.tags = [...updates.tags];
     const tagsOp = updates.tags && (tagsMode === "add" || tagsMode === "remove") ? { op: tagsMode, tags: [...updates.tags] } : undefined;
     void interactionStore.startBulk("BULK_PATCH", patch, tagsOp).then((r) => {
-      setNotice(r.status === "BLOCKED" ? r.error : `Edición en lote: ${r.report.confirmed}/${r.report.total} confirmados${r.report.completed ? "" : ` (${r.status.toLowerCase()})`}.`);
+      setNotice(bulkNotice("Bulk edit", r));
       setSelectMode(false);
       refreshAfterMutation();
-    }).catch((e) => setNotice(String(e?.message ?? e)));
+    }).catch((e) => setNotice(errorNotice(String(e?.message ?? e))));
   }
   function handleRemoveBulk() {
     void interactionStore.startBulk("BULK_TRASH").then((r) => {
-      setNotice(r.status === "BLOCKED" ? r.error : `Papelera en lote: ${r.report.confirmed}/${r.report.total} confirmados${r.report.completed ? "" : ` (${r.status.toLowerCase()})`}.`);
+      setNotice(bulkNotice("Moved to trash", r));
       setSelectMode(false);
       refreshAfterMutation();
-    }).catch((e) => setNotice(String(e?.message ?? e)));
+    }).catch((e) => setNotice(errorNotice(String(e?.message ?? e))));
   }
 
   function confirmTagRename() {
     void interactionStore.confirmRename().then((final) => {
-      if (final) {
-        setNotice(final.report.completed ? `Tag renombrado: ${final.report.confirmed} beats.` : interactionStore.getSnapshot().rename?.error ?? null);
-        if (final.report.completed) interactionStore.closeRename();
+      if (final?.report.completed) {
+        setNotice(successNotice(`Tag renamed: ${final.report.confirmed} beats.`));
+        interactionStore.closeRename();
+      } else if (final) {
+        const failure = interactionStore.getSnapshot().rename?.error;
+        setNotice(failure ? errorNotice(failure) : null);
       }
       refreshAfterMutation();
     });

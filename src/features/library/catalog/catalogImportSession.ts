@@ -2,7 +2,7 @@ import type { CatalogStoreSnapshot } from "./catalogQueryStore";
 import type { Beat } from "../../../types";
 import type { appAlert } from "../../../lib/dialog";
 import { cleanTags } from "../../../lib/metadataValidation";
-import { noticeTone } from "../../../components/FloatingNotice";
+import { errorNotice, infoNotice, progressNotice, sameNotice, successNotice, type Notice } from "../../../lib/notice";
 import type { CatalogMutations, MutationProgress } from "./catalogMutations";
 import { pendingTransferNotice, readOutcome } from "./catalogBeatEditor";
 import { resolveImportPlan } from "./catalogImportPlan";
@@ -10,16 +10,17 @@ import { aggregateUploadPercent, uploadPercent } from "./catalogUploadProgress";
 
 type Resolved = Awaited<ReturnType<CatalogMutations["resolvePendingTransfers"]>>;
 /** Resumen veraz de las subidas que quedaron a medias. `forget` = referencias terminadas sin efecto ya informadas. */
-export function summarizePendingTransfers(list: Resolved): { notice: string | null; refresh: boolean; forget: string[] } {
-  const names = (xs: Resolved) => xs.map((x) => x.ref.label.replace(/^(Importar|Reemplazar archivos de) /, "")).join(", ");
+export function summarizePendingTransfers(list: Resolved): { notice: Notice | null; refresh: boolean; forget: string[] } {
+  const names = (xs: Resolved) => xs.map((x) => `"${x.ref.label}"`).join(", ");
   const done = list.filter((x) => x.operation?.status === "COMMITTED");
   const ended = list.filter((x) => x.terminal && x.operation && x.operation.status !== "COMMITTED");
   const open = list.filter((x) => !x.terminal && x.operation); // sin respuesta del servidor (operation null) → no se afirma nada
   const parts: string[] = [];
-  if (done.length) parts.push(`Subida completada: ${names(done)}.`);
-  if (ended.length) parts.push(`Subida no completada (no se guardó nada; vuelve a añadirlo): ${names(ended)}.`);
-  if (open.length) parts.push(`Subida aún confirmándose en el servidor (no la repitas): ${names(open)}.`);
-  return { notice: parts.length ? parts.join(" ") : null, refresh: done.length > 0, forget: ended.map((x) => x.ref.operationId) };
+  if (done.length) parts.push(`Upload finished: ${names(done)}.`);
+  if (ended.length) parts.push(`Upload not finished (nothing was saved; add it again): ${names(ended)}.`);
+  if (open.length) parts.push(`Upload still being confirmed (don't repeat it): ${names(open)}.`);
+  const notice = parts.length ? (ended.length ? errorNotice : open.length ? infoNotice : successNotice)(parts.join(" ")) : null;
+  return { notice, refresh: done.length > 0, forget: ended.map((x) => x.ref.operationId) };
 }
 
 /** Cola de revisiones: una visible; las demás esperan (nunca se sustituye una revisión abierta). */
@@ -34,14 +35,14 @@ export function nextReview(queue: readonly ReviewEntry[], hasFile: (beatId: stri
   return { next: null, queue: [] };
 }
 
-const IMPORT_NO_FILE_NOTICE = "No se encontró el archivo del beat a importar.";
+const IMPORT_NO_FILE_NOTICE = errorNotice("The file for this beat could not be found.");
 
 export function importFailureMessage(error: unknown): string {
   const e = error as { code?: unknown; detail?: { max?: unknown; used?: unknown; max_bytes?: unknown; name?: unknown }; message?: unknown } | null;
-  if (e?.code === "NAME_TAKEN") return `Ya existe un beat llamado «${String(e.detail?.name ?? "")}». Cambia el nombre para continuar.`;
+  if (e?.code === "NAME_TAKEN") return `A beat named "${String(e.detail?.name ?? "")}" already exists. Change the name to continue.`;
   if (e?.code === "QUOTA_EXCEEDED") return `You've reached your plan's beat limit${e.detail?.max != null ? ` (${String(e.detail.used ?? "?")} of ${String(e.detail.max)})` : ""}.`;
-  if (e?.code === "TRANSFER_UNAVAILABLE") return "El servicio de almacenamiento de archivos no está disponible en este entorno. El beat no se guardó.";
-  if (e?.code === "PROJECT_TOO_LARGE") return "El PROJECT supera el tamaño máximo de tu plan.";
+  if (e?.code === "TRANSFER_UNAVAILABLE") return "File storage isn't available right now. The beat was not saved.";
+  if (e?.code === "PROJECT_TOO_LARGE") return "The PROJECT file is larger than your plan allows.";
   return String(e?.message ?? error);
 }
 
@@ -75,23 +76,25 @@ interface ImportState {
   review: ReviewEntry | null;
   uploads: UploadView[];
   pendingCards: PendingCard[];
-  notice: string | null;
+  notice: Notice | null;
 }
 interface ImportSnapshot extends ImportState {
-  uploadNotice: string | null;
+  uploadNotice: Notice | null;
   batchOpen: boolean;
 }
 
-function uploadNotice(uploads: UploadView[]): string | null {
+function uploadNotice(uploads: UploadView[]): Notice | null {
   if (uploads.length === 0) return null;
-  if (uploads.length === 1) return `Subiendo «${uploads[0].name}»… ${uploads[0].percent} %`;
-  return `Subiendo ${uploads.length} beats… ${aggregateUploadPercent(uploads)} %`;
+  if (uploads.length === 1) return progressNotice(`Uploading "${uploads[0].name}"… ${uploads[0].percent}%`);
+  return progressNotice(`Uploading ${uploads.length} beats… ${aggregateUploadPercent(uploads)}%`);
 }
 
-function pendingNotice(name: string, why: string): string {
+const importedNotice = (name: string) => successNotice(`"${name}" imported.`);
+
+function pendingNotice(name: string, why: string): Notice {
   return why === "uncertain"
-    ? `La subida de «${name}» no se pudo confirmar. No se reenvía ni se borra nada: el servidor lo revisará y el beat aparecerá si Telegram lo recibió.`
-    : pendingTransferNotice(name);
+    ? errorNotice(`The upload of "${name}" could not be confirmed. Nothing is resent or deleted: the beat will appear if it was received.`)
+    : infoNotice(pendingTransferNotice(name));
 }
 
 export interface ImportSession {
@@ -105,7 +108,7 @@ export interface ImportSession {
   noteResident(ids: ReadonlySet<string>): void;
   getSeededArtwork(id: string): string | undefined;
   resumePending(): Promise<void>;
-  setNotice(value: string | null): void;
+  setNotice(value: Notice | null): void;
   getSnapshot(): ImportSnapshot;
   subscribe(listener: () => void): () => void;
 }
@@ -125,7 +128,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
   function update(patch: Partial<ImportState>) {
     const next = { ...snapshot, ...patch };
     if (next.review === snapshot.review && next.uploads === snapshot.uploads
-      && next.pendingCards === snapshot.pendingCards && next.notice === snapshot.notice) return;
+      && next.pendingCards === snapshot.pendingCards && sameNotice(next.notice, snapshot.notice)) return;
     snapshot = {
       ...next, batchOpen: Boolean(next.review) || next.uploads.length > 0,
       uploadNotice: next.uploads === snapshot.uploads ? snapshot.uploadNotice : uploadNotice(next.uploads),
@@ -203,10 +206,10 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
       if (error) throw new Error(refusal(error));
       const reading = readOutcome(outcome!);
       if (reading.reading === "rejected") {
-        throw new Error(reading.error ? refusal(reading.error) : `La importación de «${updated.name}» quedó en estado ${reading.status}; no se guardó el beat.`);
+        throw new Error(reading.error ? refusal(reading.error) : `The import of "${updated.name}" ended as ${reading.status}; the beat was not saved.`);
       }
       importer.releaseBeat(reviewId);
-      update({ review: null, notice: reading.reading === "pending" ? pendingNotice(updated.name, reading.why) : `«${updated.name}» importado.` });
+      update({ review: null, notice: reading.reading === "pending" ? pendingNotice(updated.name, reading.why) : importedNotice(updated.name) });
       if (reading.reading !== "pending") ports.onImported();
       refreshLibrary();
       return;
@@ -217,7 +220,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
     update({
       uploads: [...snapshot.uploads.filter((upload) => upload.id !== uploadId), { id: uploadId, name: updated.name, percent, ...bytes }],
       pendingCards: lands ? [{ id: uploadId, beat: updated, realId: null }, ...snapshot.pendingCards.filter((card) => card.id !== uploadId)] : snapshot.pendingCards,
-      notice: snapshot.notice && noticeTone(snapshot.notice) === "success" ? null : snapshot.notice,
+      notice: snapshot.notice?.tone === "success" ? null : snapshot.notice,
       review: null,
     });
 
@@ -236,7 +239,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
         }
         ports.onImported();
         refreshLibrary();
-        update({ uploads, pendingCards, notice: snapshot.notice && noticeTone(snapshot.notice) === "error" ? snapshot.notice : `«${updated.name}» importado.` });
+        update({ uploads, pendingCards, notice: snapshot.notice?.tone === "error" ? snapshot.notice : importedNotice(updated.name) });
         return;
       }
 
@@ -249,8 +252,8 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
         return;
       }
       const failure = error || (reading?.reading === "rejected" && reading.error);
-      const reason = failure ? refusal(failure) : `quedó en estado ${outcome ? outcome.status : "desconocido"}`;
-      const patch = { uploads, pendingCards, notice: `No se pudo importar «${updated.name}»: ${reason.replace(/[.\s]+$/, "")}. Tus cambios siguen en la revisión.` };
+      const reason = failure ? refusal(failure) : `it ended as ${outcome ? outcome.status : "unknown"}`;
+      const patch = { uploads, pendingCards, notice: errorNotice(`Couldn't import "${updated.name}": ${reason.replace(/[.\s]+$/, "")}. Your changes are still in the review.`) };
       if (importer.fileForBeat(reviewId)) showReview({ beat: updated, hydrated: null }, patch);
       else update(patch);
     });
@@ -287,7 +290,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
     retryBlocked() {
       const pending = blocked;
       if (!pending || snapshot.review?.beat.id !== pending.reviewId) return;
-      void save(pending.updated).catch((error: unknown) => update({ notice: error instanceof Error ? error.message : String(error) }));
+      void save(pending.updated).catch((error: unknown) => update({ notice: errorNotice(error instanceof Error ? error.message : String(error)) }));
     },
     noteResident(ids) {
       for (const card of snapshot.pendingCards) {

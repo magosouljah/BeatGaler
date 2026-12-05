@@ -5,6 +5,7 @@ import { createCatalogMutations, type OperationRef } from "../../src/features/li
 import { createCatalogTransfer } from "../../src/features/library/catalog/catalogTransfer";
 import { createCatalogFakeCommands } from "../helpers/catalogFakeCommands";
 import { createFakeImportPort, reviewBeat } from "../helpers/catalogImportHarness";
+import { errorNotice, successNotice } from "../../src/lib/notice";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -106,8 +107,8 @@ it("publica revisión, tarjeta provisional y real, y confirma el traspaso una so
     ["Beat", [], [], null, true],
     [null, [0], [h.beat.id], null, true],
     ...[23, 47, 70, 94, 100].map((percent) => [null, [percent], [h.beat.id], null, true]),
-    [null, [], [realId], "«Beat» importado.", false],
-    [null, [], [], "«Beat» importado.", false],
+    [null, [], [realId], successNotice("\"Beat\" imported."), false],
+    [null, [], [], successNotice("\"Beat\" imported."), false],
   ]);
   expect(h.setBusy.mock.calls).toEqual([[h.beat.id, true], [realId, true], [realId, false, true], [h.beat.id, false]]);
   vi.advanceTimersByTime(3999);
@@ -126,10 +127,12 @@ it.each(["uncertain", "blocked", "timeout"] as const)("publica el resultado %s, 
   expect(h.session.getSnapshot().pendingCards.map((card) => card.id)).toEqual([h.beat.id]);
   const outcome = await h.settle();
   expect(outcome.status).toBe(status);
-  const notice = status === "uncertain" ? /no se pudo confirmar.*No se reenvía/ : /sigue confirmándose.*No se reenvía/;
+  const notice = status === "uncertain"
+    ? { tone: "error", text: expect.stringMatching(/could not be confirmed.*Nothing is resent/) }
+    : { tone: "info", text: expect.stringMatching(/still being confirmed.*Nothing is resent/) };
   expect(h.trace[0]).toEqual(["Beat", [], [], null, true]);
   expect(h.trace[1]).toEqual([null, [0], [h.beat.id], null, true]);
-  expect(h.trace.at(-1)).toEqual([null, [], [], expect.stringMatching(notice), false]);
+  expect(h.trace.at(-1)).toEqual([null, [], [], notice, false]);
   expect(h.importer.released).toEqual([h.beat.id]);
   expect(h.refreshLibrary).toHaveBeenCalledTimes(1);
   // Una subida sin confirmar no cuenta como beat guardado.
@@ -192,7 +195,7 @@ it("reabre la revisión con lo editado al fallar en segundo plano", async () => 
   expect(h.trace[1]).toEqual([null, [0], [h.beat.id], null, true]);
   await expect(h.settle()).rejects.toThrow("fake BOOM");
   expect(h.session.getSnapshot().review?.beat).toEqual(updated);
-  expect(h.trace.at(-1)).toEqual(["Editado", [], [], "No se pudo importar «Editado»: fake BOOM. Tus cambios siguen en la revisión.", true]);
+  expect(h.trace.at(-1)).toEqual(["Editado", [], [], errorNotice("Couldn't import \"Editado\": fake BOOM. Your changes are still in the review."), true]);
   expect(h.importer.released).toEqual([]);
   expect(h.refreshLibrary).not.toHaveBeenCalled();
 });
@@ -201,7 +204,7 @@ it.each(["varios intentos", "varios intentos.", "varios intentos. \t"])("conserv
   const h = setup("failed", reason);
   await h.session.save(h.beat);
   await expect(h.settle()).rejects.toThrow("fake varios intentos");
-  expect(h.session.getSnapshot().notice).toBe("No se pudo importar «Beat»: fake varios intentos. Tus cambios siguen en la revisión.");
+  expect(h.session.getSnapshot().notice).toEqual(errorNotice("Couldn't import \"Beat\": fake varios intentos. Your changes are still in the review."));
 });
 
 it("retira la provisional a los 5000 ms si la real todavía no reside", async () => {

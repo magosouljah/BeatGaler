@@ -107,7 +107,7 @@ export function beatNameLength(value: string): number {
 export function validateBeatName(value: string): ValidationResult {
   const length = beatNameLength(value);
   if (length > BEAT_NAME_MAX) {
-    return { valid: false, normalized: value, reason: `El nombre de un beat admite como máximo ${BEAT_NAME_MAX} caracteres (este tiene ${length}). Acórtalo y vuelve a intentarlo.` };
+    return { valid: false, normalized: value, reason: `A beat name can have at most ${BEAT_NAME_MAX} characters (this one has ${length}). Shorten it and try again.` };
   }
   return { valid: true, normalized: value };
 }

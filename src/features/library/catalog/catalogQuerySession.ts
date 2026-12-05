@@ -2,6 +2,7 @@ import type { CatalogQueryFilters, CatalogSort } from "./catalogApi";
 import type { CatalogInteractionStore, InteractionQuery, SelectionStatus } from "./catalogInteractionStore";
 import { LEGACY_UNRESOLVABLE_COPY, createHistoryWriter, parseLegacyBgPage, readNavigationState } from "./catalogNavigation";
 import { playbackFiltersKey } from "./catalogQueryIdentity";
+import { infoNotice, type Notice } from "../../../lib/notice";
 import type { CatalogPlaybackSession } from "./catalogPlaybackSession";
 import type { CatalogQueryStore, CatalogStoreSnapshot } from "./catalogQueryStore";
 
@@ -37,14 +38,14 @@ export function createCatalogQuerySession({ store, interaction, playback, histor
     readSearch: () => string;
     readHistoryState: () => unknown;
     setDraft: (filters: CatalogQueryFilters) => void;
-    setNotice: (notice: string) => void;
+    setNotice: (notice: Notice) => void;
   }): void {
     // El bloque sembrado se revalida sin vaciar la Gallery.
     if (store.startedFromSeed()) { void store.revalidate(); return; }
     const search = readSearch();
     const legacy = parseLegacyBgPage(search);
     if (legacy.kind === "offset") { void store.loadLegacy(legacy.offset); return; }
-    if (legacy.kind === "invalid") { setNotice(LEGACY_UNRESOLVABLE_COPY); void store.loadFirst(); return; }
+    if (legacy.kind === "invalid") { setNotice(infoNotice(LEGACY_UNRESOLVABLE_COPY)); void store.loadFirst(); return; }
     const nav = readNavigationState(search, readHistoryState());
     if (nav.filters.q || nav.filters.includeTags.length || nav.filters.excludeTags.length || nav.sort !== snapshot.sort || nav.filters.state !== snapshot.filters.state) {
       setDraft(nav.filters);
@@ -208,7 +209,7 @@ export function createGalleryQuerySession(initialFilters: CatalogQueryFilters) {
 
     // El store puede publicar varias veces antes de que React confirme un render.
     // Las reacciones usan esa vista confirmada y conservan el orden de los efectos originales.
-    function commit({ catalog, draft }: GalleryQueryView, publishedQuery: InteractionQuery, fallbackRevision: string, setNotice: (notice: string) => void): void {
+    function commit({ catalog, draft }: GalleryQueryView, publishedQuery: InteractionQuery, fallbackRevision: string, setNotice: (notice: Notice) => void): void {
       const { revision } = publishedQuery;
       const filtersKey = playbackFiltersKey(catalog.filters);
       const residentKey = `${catalog.firstOrdinal}:${catalog.endOrdinal}:${catalog.queryGeneration}`;

@@ -142,7 +142,7 @@ describe("CatalogVirtualGallery", () => {
     expect(f.host.querySelector('[data-catalog-legacy="last"]')).not.toBeNull();
     expect(store.getSnapshot().legacy?.resolvedOffset).toBe(20_400);
     await act(async () => { await store.loadLegacy(10_001); }); await flush();
-    expect(f.host.textContent).toContain("Este enlace antiguo no se puede abrir en esta posición.");
+    expect(f.host.textContent).toContain("This old link can't be opened at that position.");
     const btn = [...f.host.querySelectorAll("button")].find((b) => b.textContent === "Ir al inicio")!;
     await act(async () => { btn.click(); });
     expect(goToStart).toBe(1);

@@ -31,7 +31,7 @@ export interface LibraryCompositionGateProps {
 
 export function LibraryCompositionGate({ state, catalog }: LibraryCompositionGateProps) {
   if (state.status === "resolving") {
-    return <main className="bg-product-gallery" data-catalog-mode="resolving" aria-busy="true" aria-label="Verificando la biblioteca" data-library-composition="resolving" />;
+    return <main className="bg-product-gallery" data-catalog-mode="resolving" aria-busy="true" aria-label="Checking your library" data-library-composition="resolving" />;
   }
   const c = state.composition;
   if (c.mode === "legacy") return <div data-library-composition="legacy" key={state.key}><LegacyRetired /></div>;

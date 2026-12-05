@@ -55,7 +55,7 @@ function harness({ releaseSetWhilePolling = false, blockWhilePolling = false } =
 }
 
 const releasedError = { status: 409, code: "CURSOR_STALE", detail: { status: "RELEASED" } };
-const blockedNotice = "La operación quedó bloqueada y no se completó. Revisa tu conexión o inténtalo de nuevo.";
+const blockedNotice = "The operation was blocked and did not finish. Check your connection or try again.";
 const blockedResult = { status: "BLOCKED", report: { total: 2, confirmed: 1, completed: false }, error: blockedNotice };
 
 describe("contrato de estados del catálogo", () => {
@@ -89,7 +89,7 @@ describe("contrato de estados del catálogo", () => {
     if (kind === "BULK_PATCH") gallery.applyBulkUpdate({ rating: 5 });
     else gallery.handleRemoveBulk();
 
-    await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith(blockedNotice));
+    await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith({ tone: "error", text: blockedNotice }));
     expect(server.counters["GET /catalog/v1/operations/:id"]).toBe(2);
     expect(server.counters["POST /catalog/v1/operations"]).toBe(1);
     expect(server.selection(selectionId)?.status).toBe("FROZEN");
@@ -124,7 +124,7 @@ describe("contrato de estados del catálogo", () => {
 
     gallery.confirmTagRename();
 
-    await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith(blockedNotice));
+    await vi.waitFor(() => expect(setNotice).toHaveBeenCalledExactlyOnceWith({ tone: "error", text: blockedNotice }));
     expect(server.counters["GET /catalog/v1/operations/:id"]).toBe(2);
     expect(store.getSnapshot().rename).toMatchObject({
       stage: "partial", error: blockedNotice, operation: blockedResult,

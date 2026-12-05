@@ -4,7 +4,7 @@
 // metadata ni cae a LEGACY ante error (fail-closed: estado visible).
 import type { CatalogApi, CatalogContextResolution } from "./catalogApi";
 
-export const CATALOG_CLIENT_FLAG = "VITE_CATALOG_API_ENABLED";
+const CATALOG_CLIENT_FLAG = "VITE_CATALOG_API_ENABLED";
 
 export type LibraryComposition =
   | { mode: "legacy"; reason: "flag-off" }
@@ -23,14 +23,16 @@ export async function chooseLibraryComposition(input: { enabled: boolean; api: C
   return { mode: "blocked", resolution };
 }
 
-// Copys de estado para la Gallery (plan B §7 y C12-r4 §2), sin pager ni fallback.
+/** Texto de cada estado en que la biblioteca no se puede abrir (plan B §7 y C12-r4 §2), sin pager ni fallback. */
+export const LIBRARY_BLOCKED_COPY: Record<string, string> = {
+  reset_required: "This library needs a reset before it can be used.",
+  quarantined: "This library is temporarily on hold. Try again later.",
+  unauthenticated: "Session expired. Sign in again.",
+  offline: "Reconnect to verify your Galer Cloud library.",
+  unavailable: "Your library isn't available right now.",
+};
+
 export function compositionMessage(c: LibraryComposition): string | null {
   if (c.mode !== "blocked") return null;
-  switch (c.resolution.status) {
-    case "reset_required": return "Esta biblioteca requiere un reinicio nativo antes de usarse.";
-    case "quarantined": return "Esta biblioteca está en cuarentena temporal. Inténtalo más tarde.";
-    case "unauthenticated": return "Session expired. Sign in again.";
-    case "offline": return "Reconnect to verify your Galer Cloud library.";
-    default: return "El catálogo no está disponible en este momento.";
-  }
+  return LIBRARY_BLOCKED_COPY[c.resolution.status] ?? LIBRARY_BLOCKED_COPY.unavailable;
 }

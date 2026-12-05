@@ -2,6 +2,7 @@ import type { Beat } from "../../../types";
 import type { CatalogBeatDto } from "./catalogApi";
 import type { AudioState } from "../../../hooks/useAudio";
 import type { CatalogPlaybackSession } from "./catalogPlaybackSession";
+import { errorNotice, type Notice } from "../../../lib/notice";
 
 interface EngineFacade {
   state: Pick<AudioState, "endedSeq" | "progress">;
@@ -61,9 +62,9 @@ export function linkPlayback(
 }
 
 
-export function reportPlaybackFailure(setNotice: (text: string) => void, action: string, error: unknown): void {
+export function reportPlaybackFailure(setNotice: (notice: Notice) => void, action: string, error: unknown): void {
   const { code, message } = (error as { code?: unknown; message?: unknown }) ?? {};
-  setNotice(`${action}: ${code ? `${String(code)} — ` : ""}${String(message ?? error)}`);
+  setNotice(errorNotice(`${action}: ${code ? `${String(code)} — ` : ""}${String(message ?? error)}`));
 }
 
 export function createGalleryPlaybackCommands({ session, knownDto, playingId, togglePause, setNotice }: {
@@ -71,14 +72,14 @@ export function createGalleryPlaybackCommands({ session, knownDto, playingId, to
   knownDto(id: string): CatalogBeatDto | undefined;
   playingId: string | null;
   togglePause(): void;
-  setNotice(text: string): void;
+  setNotice(notice: Notice): void;
 }) {
   function targetOf({ id }: Beat) {
     const dto = knownDto(id);
     return { beatId: id, version: dto?.version ?? null, fileId: dto?.playback?.fileId ?? null };
   }
   const onFailure = (action: string) => (error: unknown) => reportPlaybackFailure(setNotice, action, error);
-  const onPlayFailure = onFailure("No se pudo reproducir el beat");
+  const onPlayFailure = onFailure("Couldn't play the beat");
 
   return {
     handlePlay(beat: Beat) {
@@ -86,8 +87,8 @@ export function createGalleryPlaybackCommands({ session, knownDto, playingId, to
       void session.play(targetOf(beat)).catch(onPlayFailure);
     },
     addToQueue(beat: Beat) { session.enqueue(targetOf(beat)); },
-    handleNext() { void session.next().catch(onFailure("No se pudo pasar al siguiente beat")); },
-    handlePrev() { void session.previous().catch(onFailure("No se pudo volver al beat anterior")); },
+    handleNext() { void session.next().catch(onFailure("Couldn't skip to the next beat")); },
+    handlePrev() { void session.previous().catch(onFailure("Couldn't go back to the previous beat")); },
     toggleShuffle() { void session.setShuffle(!session.getSnapshot().shuffle); },
     cycleRepeat() {
       const { repeat } = session.getSnapshot();

@@ -48,7 +48,7 @@ describe("Importación: plan con ID3 y WAV", () => {
     const ok = await resolveImportPlan({ beat: b, hydrated: Promise.reject(new Error("id3")), slotFiles: () => ({ MASTER: mp3 }), originalFile: mp3 });
     expect(ok.files.master).toBe(mp3); expect(ok.files.wav).toBeNull(); expect(ok.beat.name).toBe("Editado");
     await expect(resolveImportPlan({ beat, hydrated: Promise.reject(new Error("wav-convert")), slotFiles: () => ({ WAV: file("x.wav") }), originalFile: file("x.wav") })).rejects.toThrow("wav-convert");
-    await expect(resolveImportPlan({ beat, hydrated: Promise.resolve(beat), slotFiles: () => ({ WAV: file("x.wav") }), originalFile: file("x.wav") })).rejects.toThrow(/convertirse/);
+    await expect(resolveImportPlan({ beat, hydrated: Promise.resolve(beat), slotFiles: () => ({ WAV: file("x.wav") }), originalFile: file("x.wav") })).rejects.toThrow(/could not be converted/);
   });
 });
 
@@ -95,7 +95,7 @@ describe("Papelera nativa (Settings → Trash)", () => {
   });
   it("restaurar con conflicto o un beat desconocido falla con aviso; purga bloqueada falla", async () => {
     const src = createCatalogTrashSource({ api: { listBeats: async () => ({ items: [dto("b1", "Uno")] }) } as never, mutations: { restoreBeats: async () => ({ status: "CONFLICT" }), purgeTrash: async () => ({ status: "blocked", operationId: "o" }), purgeState: vi.fn() } as never, sleep: async () => {} });
-    await expect(src.restoreBeat("zz")).rejects.toThrow(/ya no está/); await src.listBeats();
-    await expect(src.restoreBeat("b1")).rejects.toThrow(/cambió en otro dispositivo/); await expect(src.purgeBeats()).rejects.toThrow(/No se pudo eliminar definitivamente ningún beat/);
+    await expect(src.restoreBeat("zz")).rejects.toThrow(/no longer in the trash/); await src.listBeats();
+    await expect(src.restoreBeat("b1")).rejects.toThrow(/changed on another device/); await expect(src.purgeBeats()).rejects.toThrow(/No beat could be permanently deleted/);
   });
 });

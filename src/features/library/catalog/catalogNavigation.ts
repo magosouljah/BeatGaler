@@ -17,7 +17,7 @@ export const BG_STATE = "bgState";
 export const BG_PAGE_LEGACY = "bgPage";
 export const HISTORY_LIMIT = 16;
 export const REPLACE_DEBOUNCE_MS = 300;
-export const LEGACY_UNRESOLVABLE_COPY = "Este enlace antiguo no se puede abrir en esta posición.";
+export const LEGACY_UNRESOLVABLE_COPY = "This old link can't be opened at that position.";
 export const LEGACY_GO_TO_START_ACTION = "Ir al inicio";
 
 const SORTS: readonly CatalogSort[] = ["manual", "rating", "name", "bpm"];

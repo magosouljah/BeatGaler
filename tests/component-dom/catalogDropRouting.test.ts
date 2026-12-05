@@ -57,8 +57,8 @@ describe("portada: archivos y fuentes", () => {
   });
   it("resolveArtworkFile toma la primera fuente utilizable y falla con detalle si ninguna lo es", async () => {
     expect((await resolveArtworkFile([{ kind: "file", file: f("a.txt") }, { kind: "file", file: f("b.webp") }])).name).toBe("b.webp");
-    await expect(resolveArtworkFile([{ kind: "file", file: f("a.txt") }])).rejects.toThrow(/no compatible/);
-    await expect(resolveArtworkFile([])).rejects.toThrow(/imagen utilizable/);
+    await expect(resolveArtworkFile([{ kind: "file", file: f("a.txt") }])).rejects.toThrow(/unsupported image format/);
+    await expect(resolveArtworkFile([])).rejects.toThrow(/No usable image/);
   });
   const replaceBeatArtwork = ({ mutations, beatId, file }: { mutations: never; beatId: string; file: File }) =>
     createBeatEditor({ mutations, knownDto: () => undefined, loadProject: async () => null, errorMessage: String }).replaceArtwork(beatId, [{ kind: "file", file }]);
@@ -73,7 +73,7 @@ describe("portada: archivos y fuentes", () => {
   });
   it("conflicto / error / lectura fallida → failed, sin éxito falso", async () => {
     const mk = (outcome: unknown) => ({ getBeat: vi.fn(async () => detail), replaceBeat: vi.fn(async () => outcome) }) as never;
-    expect(await replaceBeatArtwork({ mutations: mk({ status: "conflict", operationId: "o", beatId: "b-1", operation: null, retained: false, error: null }), beatId: "b-1", file: f("p.png", "image/png") })).toMatchObject({ reading: "rejected", why: "conflict", message: expect.stringContaining("otro dispositivo") });
+    expect(await replaceBeatArtwork({ mutations: mk({ status: "conflict", operationId: "o", beatId: "b-1", operation: null, retained: false, error: null }), beatId: "b-1", file: f("p.png", "image/png") })).toMatchObject({ reading: "rejected", why: "conflict", message: expect.stringContaining("another device") });
     expect(await replaceBeatArtwork({ mutations: mk({ status: "failed", operationId: "o", beatId: "b-1", operation: null, retained: true, error: null }), beatId: "b-1", file: f("p.png", "image/png") })).toMatchObject({ reading: "rejected", why: "failed" });
     expect(await replaceBeatArtwork({ mutations: { getBeat: vi.fn(async () => { throw new Error("404"); }), replaceBeat: vi.fn() } as never, beatId: "b-1", file: f("p.png", "image/png") })).toMatchObject({ reading: "rejected", why: "error" });
   });

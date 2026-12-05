@@ -3,7 +3,8 @@
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FloatingNotice, NOTICE_DURATION_MS, noticeTone } from "../../src/components/FloatingNotice";
+import { FloatingNotice, NOTICE_DURATION_MS } from "../../src/components/FloatingNotice";
+import { errorNotice, infoNotice, progressNotice, successNotice, type Notice } from "../../src/lib/notice";
 import StudioToolbar from "../../src/features/design/MASTER/StudioToolbarCandidate";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -11,33 +12,25 @@ let root: Root; let host: HTMLDivElement;
 beforeEach(() => { if (!window.matchMedia) (window as unknown as { matchMedia: unknown }).matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }); vi.useFakeTimers(); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); });
 
-describe("noticeTone", () => {
-  it("éxitos, errores, progreso e información", () => {
-    for (const t of ["Portada actualizada.", "«Mi beat» importado.", "MP3 reemplazado.", "WAV añadido.", "WAV reemplazado."]) expect(noticeTone(t)).toBe("success");
-    for (const t of ["No se pudo cambiar la portada: boom", "No se pudo importar «x»: El nombre admite como máximo 50 caracteres", "La operación quedó en estado failed; el beat conserva su portada actual.", "Este beat cambió en otro dispositivo; no se reemplazó nada.", "Reconnect to verify your Galer Cloud library."]) expect(noticeTone(t)).toBe("error");
-    for (const t of ["Importando «x»: upload 40%", "Importando «x»…", "Reemplazando audio: master 10%"]) expect(noticeTone(t)).toBe("progress");
-    expect(noticeTone("Selección borrada al cambiar los filtros")).toBe("info");
-  });
-});
-
 describe("FloatingNotice", () => {
-  const mount = (notice: string | null, onDismiss = vi.fn(), lifted = false) => { act(() => { root.render(<FloatingNotice notice={notice} onDismiss={onDismiss} lifted={lifted} />); }); return onDismiss; };
+  const mount = (notice: Notice | null, onDismiss = vi.fn(), lifted = false) => { act(() => { root.render(<FloatingNotice notice={notice} onDismiss={onDismiss} lifted={lifted} />); }); return onDismiss; };
   it("es un overlay fijo, fuera del flujo: el contenedor no captura clics y usa position fixed (no altera el layout)", () => {
-    mount("Portada actualizada.");
+    mount(successNotice("Artwork updated."));
     const box = host.querySelector(".bg-floating-notices") as HTMLElement; expect(box).toBeTruthy();
     expect(host.querySelector(".bg-floating-notice")?.getAttribute("data-notice-tone")).toBe("success"); expect(host.querySelector(".bg-floating-notice")?.getAttribute("role")).toBe("status");
-    expect(host.querySelector(".bg-catalog-notice")?.textContent).toContain("Portada actualizada.");
+    expect(host.querySelector(".bg-catalog-notice")?.textContent).toContain("Artwork updated.");
   });
-  it("éxito: se cierra solo a los 4 s; error: permanece y es role=alert; progreso: sin temporizador", () => {
-    const ok = mount("Portada actualizada."); act(() => { vi.advanceTimersByTime(NOTICE_DURATION_MS.success! - 1); }); expect(ok).not.toHaveBeenCalled(); act(() => { vi.advanceTimersByTime(2); }); expect(ok).toHaveBeenCalledTimes(1);
-    const err = mount("No se pudo cambiar la portada: boom"); expect(host.querySelector(".bg-floating-notice")?.getAttribute("role")).toBe("alert");
+  it("éxito: se cierra solo a los 4 s; error: permanece y es role=alert; progreso: sin temporizador; el tono no sale del texto", () => {
+    const ok = mount(successNotice("Artwork updated.")); act(() => { vi.advanceTimersByTime(NOTICE_DURATION_MS.success! - 1); }); expect(ok).not.toHaveBeenCalled(); act(() => { vi.advanceTimersByTime(2); }); expect(ok).toHaveBeenCalledTimes(1);
+    const err = mount(errorNotice("Artwork updated.")); expect(host.querySelector(".bg-floating-notice")?.getAttribute("data-notice-tone")).toBe("error"); expect(host.querySelector(".bg-floating-notice")?.getAttribute("role")).toBe("alert");
     act(() => { vi.advanceTimersByTime(NOTICE_DURATION_MS.success! * 3); }); expect(err).not.toHaveBeenCalled();
-    const prog = mount("Importando «x»: upload 40%"); act(() => { vi.advanceTimersByTime(60000); }); expect(prog).not.toHaveBeenCalled();
+    const prog = mount(progressNotice("Replacing audio: master 40%")); act(() => { vi.advanceTimersByTime(60000); }); expect(prog).not.toHaveBeenCalled();
+    const info = mount(infoNotice("Selection cleared")); act(() => { vi.advanceTimersByTime(NOTICE_DURATION_MS.info! - 1); }); expect(info).not.toHaveBeenCalled(); act(() => { vi.advanceTimersByTime(2); }); expect(info).toHaveBeenCalledTimes(1);
   });
   it("cerrar con la X, sin aviso no renderiza nada, y «lifted» sube sobre la Playbar", () => {
-    const d = mount("Portada actualizada."); act(() => { (host.querySelector(".bg-floating-notice-close") as HTMLButtonElement).click(); }); expect(d).toHaveBeenCalledTimes(1);
+    const d = mount(successNotice("Artwork updated.")); act(() => { (host.querySelector(".bg-floating-notice-close") as HTMLButtonElement).click(); }); expect(d).toHaveBeenCalledTimes(1);
     mount(null); expect(host.querySelector(".bg-floating-notices")).toBeNull();
-    mount("Hola", vi.fn(), true); expect(host.querySelector(".bg-floating-notices")?.className).toContain("is-lifted");
+    mount(infoNotice("Hello"), vi.fn(), true); expect(host.querySelector(".bg-floating-notices")?.className).toContain("is-lifted");
   });
 });
 

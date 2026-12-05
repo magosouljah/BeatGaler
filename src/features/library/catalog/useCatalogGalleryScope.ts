@@ -18,6 +18,7 @@ import { setBeatCloudUpdateBusy } from "../../cloud/beatCloudUpdateBusy";
 import { createGalleryQuerySession } from "./catalogQuerySession";
 import { useAppShortcuts } from "../../../app/useAppShortcuts";
 import { track } from "../../analytics/analytics";
+import { errorNotice } from "../../../lib/notice";
 import type { PlansEntry, PlansSource } from "../../billing/checkout";
 import { usePlans } from "../../billing/usePlans";
 
@@ -110,7 +111,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
       audioPaused: isAudioPaused,
     });
     link.setSession(session);
-    link.onEngineState(audio, (error) => reportPlaybackFailure(setNotice, "No se pudo continuar con el siguiente beat", error));
+    link.onEngineState(audio, (error) => reportPlaybackFailure(setNotice, "Couldn't continue to the next beat", error));
   });
   const { handlePlay, addToQueue, handleNext, handlePrev, toggleShuffle, cycleRepeat, playQueueIndex } = useMemo(() => createGalleryPlaybackCommands({
     session, knownDto, playingId: audio.playingId, togglePause, setNotice,
@@ -163,7 +164,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const connectionState: "online" | "offline" | "poor" = snapshot.status === "offline" ? "offline" : "online";
   const cloudSessionVerified = !["idle", "resolving", "loading", "unauthenticated", "unavailable"].includes(snapshot.status);
   const loading = snapshot.status === "loading" || snapshot.status === "resolving";
-  const rejectOfflineMutation = useCallback((_action: string) => { if (connectionState !== "online") { setNotice("Reconnect to verify your Galer Cloud library."); return true; } return false; }, [connectionState, setNotice]);
+  const rejectOfflineMutation = useCallback((_action: string) => { if (connectionState !== "online") { setNotice(errorNotice("Reconnect to verify your Galer Cloud library.")); return true; } return false; }, [connectionState, setNotice]);
   // ---- «Download» de una BeatCard: MP3 / WAV / PROJECT / todo, por el cliente de medios del catálogo (verifica tamaño y hash) ----
   const downloadPorts = useRef<GalleryDownloadsPorts>({ mutations, media, rejectOfflineMutation, setNotice, save: saveBlobWithBrowser });
   downloadPorts.current = { mutations, media, rejectOfflineMutation, setNotice, save: saveBlobWithBrowser };

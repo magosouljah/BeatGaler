@@ -54,7 +54,7 @@ export interface CatalogMutationsOptions {
 }
 
 const REF_KEY = (accountId: string) => `beatgaler:catalog-ops:v1:${accountId}`;
-export const MAX_OPERATION_REFS = 64;
+const MAX_OPERATION_REFS = 64;
 export function createLocalOperationRefStore(storage: Pick<Storage, "getItem" | "setItem"> | null = typeof localStorage === "undefined" ? null : localStorage): OperationRefStore {
   return {
     load(accountId) {
@@ -95,7 +95,7 @@ const INFLIGHT = new Set(["PREPARED", "TRANSFERRING", "VERIFYING", "READY"]);
 /** Estados en los que una transferencia AÚN puede confirmarse en el servidor (RECONCILE vuelve a READY al reconciliar): no se reenvía. */
 const UNRESOLVED = new Set([...INFLIGHT, "RECONCILE"]);
 const importNameKey = (name: string) => name.trim().toLowerCase() || "untitled";
-export const OPERATION_PENDING_MESSAGE = "Una subida anterior de este beat todavía se está confirmando en el servidor. No se vuelve a enviar para no duplicarla: espera a que termine (el beat aparecerá si se recibió).";
+const OPERATION_PENDING_MESSAGE = "An earlier upload of this beat is still being confirmed. It is not sent again to avoid a duplicate: wait for it to finish (the beat will appear if it was received).";
 
 export function createCatalogMutations(options: CatalogMutationsOptions) {
   const { commands, transfer } = options;
@@ -163,7 +163,7 @@ export function createCatalogMutations(options: CatalogMutationsOptions) {
   /** Purge (T15, C9): intención durable en el servidor; la UI muestra «pendiente» hasta que el estado sea PURGED/PARTIAL/BLOCKED. Nunca éxito inmediato ni delete desde el cliente. */
   async function purgeTrash({ beatIds = null, idempotencyKey = newKey() }: { beatIds?: string[] | null; idempotencyKey?: string } = {}): Promise<{ status: "pending" | "purged" | "partial" | "blocked" | "cancelled"; operationId: string; durable: true; operation: CatalogPurgeOperation }> {
     const op = await commands.requestPurge({ beatIds, idempotencyKey }, options.signal);
-    rememberOperation({ operationId: op.operationId, kind: "PURGE", beatId: null, label: beatIds ? `Eliminar definitivamente ${beatIds.length} beat(s)` : "Vaciar la papelera" });
+    rememberOperation({ operationId: op.operationId, kind: "PURGE", beatId: null, label: beatIds ? `Delete ${beatIds.length} beat(s) permanently` : "Empty trash" });
     return { status: purgeStatus(op.status), operationId: op.operationId, durable: true, operation: op };
   }
   const purgeStatus = (s: CatalogPurgeOperation["status"]) => (s === "PURGED" ? "purged" : s === "PARTIAL" ? "partial" : s === "BLOCKED" ? "blocked" : s === "CANCELLED" ? "cancelled" : "pending") as "pending" | "purged" | "partial" | "blocked" | "cancelled";
@@ -245,7 +245,7 @@ export function createCatalogMutations(options: CatalogMutationsOptions) {
     const specs = partSpecs(prepared); const resolved = await Promise.all(specs.map(async (s) => ({ ...s, spec: await s.spec })));
     const metadata: Record<string, unknown> = { name: beat.name.trim(), bpm: beat.bpm, key: beat.key, tags: [...beat.tags], rating: beat.rating };
     if (beat.color) metadata.color = beat.color; if (beat.color2) metadata.color2 = beat.color2;
-    return runTransfer({ kind: "IMPORT", parts: resolved.map((r) => r.spec), metadata }, prepared, resolved, { onProgress, kind: "IMPORT", beatId: null, label: `Importar «${beat.name}»` });
+    return runTransfer({ kind: "IMPORT", parts: resolved.map((r) => r.spec), metadata }, prepared, resolved, { onProgress, kind: "IMPORT", beatId: null, label: beat.name });
   }
   async function replaceBeat({ beatId, expectedVersion, original, updated, files, onProgress }: { beatId: string; expectedVersion: string; original: Pick<Beat, "name" | "bpm" | "key" | "tags" | "rating" | "color" | "color2">; updated: Pick<Beat, "name" | "bpm" | "key" | "tags" | "rating" | "color" | "color2">; files: TransferFiles; onProgress?: (p: MutationProgress) => void }): Promise<TransferOutcome | (PatchOutcome & { idempotencyKey: string })> {
     const patch = metadataPatch(original, updated);
@@ -256,7 +256,7 @@ export function createCatalogMutations(options: CatalogMutationsOptions) {
     if (specs.length === 0) return patchBeat({ beatId, expectedVersion, patch });
     await assertNoUnresolvedTransfer((r) => r.kind === "REPLACE" && r.beatId === beatId);
     const resolved = await Promise.all(specs.map(async (s) => ({ ...s, spec: await s.spec })));
-    return runTransfer({ kind: "REPLACE", beatId, expectedVersion, parts: resolved.map((r) => r.spec), metadata: Object.keys(patch).length ? patch : null }, prepared, resolved, { onProgress, kind: "REPLACE", beatId, label: `Reemplazar archivos de «${updated.name || original.name}»` });
+    return runTransfer({ kind: "REPLACE", beatId, expectedVersion, parts: resolved.map((r) => r.spec), metadata: Object.keys(patch).length ? patch : null }, prepared, resolved, { onProgress, kind: "REPLACE", beatId, label: updated.name || original.name });
   }
 
   return Object.freeze({ patchBeat, trashBeats, restoreBeats, purgeTrash, purgeState, importBeat, replaceBeat, pendingOperations, resolvePendingTransfers, rememberOperation, forgetOperation, getBeat: (beatId: string) => commands.getBeat(beatId, options.signal), listBeatFiles: (beatId: string) => commands.listBeatFiles(beatId, options.signal) });

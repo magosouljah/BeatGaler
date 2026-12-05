@@ -54,7 +54,7 @@ export interface PlaybackSessionOptions {
   consumerId?: string;
   idempotencyKey?: () => string;
 }
-export const PREVIOUS_SEEK_THRESHOLD = 0.05;
+const PREVIOUS_SEEK_THRESHOLD = 0.05;
 const defaultKey = (): string => (globalThis.crypto && "randomUUID" in globalThis.crypto ? globalThis.crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 export function createCatalogPlaybackSession(options: PlaybackSessionOptions) {
@@ -86,7 +86,7 @@ export function createCatalogPlaybackSession(options: PlaybackSessionOptions) {
     try {
       file = target.fileId ? { fileId: target.fileId, version: target.version ?? "" } : await options.resolveFile(target.beatId);
       assertGen(g);
-      if (!file) throw new Error("Este beat no tiene audio disponible.");
+      if (!file) throw new Error("This beat has no audio available.");
       next = await options.acquireSource(file.fileId);
     } catch (error) {
       if (g !== generation) return;

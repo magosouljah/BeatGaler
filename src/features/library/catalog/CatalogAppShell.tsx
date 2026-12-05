@@ -24,7 +24,7 @@ import type { CatalogServices } from "./catalogLibraryProvider";
 import { useCatalogGalleryScope } from "./useCatalogGalleryScope";
 import { useState } from "react";
 import { appAlert } from "../../../lib/dialog";
-import FloatingNotice from "../../../components/FloatingNotice";
+import { FloatingNotice } from "../../../components/FloatingNotice";
 import { useCatalogFileDrop } from "./useCatalogFileDrop";
 import { routeDrop } from "./catalogDropRouting";
 import { createCatalogTrashSource } from "./catalogTrashSource";
@@ -152,8 +152,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
       {dropActive && !dropTargetId && (
         <div data-testid="catalog-drop-overlay" aria-hidden style={{ position: "fixed", left: "50%", bottom: currentBeat ? 86 : 24, transform: "translateX(-50%)", zIndex: 10000, pointerEvents: "none", width: "min(620px, calc(100vw - 48px))" }}>
           <div style={{ padding: "13px 18px", borderRadius: 12, border: "2px dashed #f5a623", background: "rgba(17,17,17,0.94)", textAlign: "center", boxShadow: "0 10px 32px rgba(0,0,0,0.42)" }}>
-            <div style={{ fontSize: 13, color: "#eee", fontWeight: 600 }}>Suelta aquí para agregar como beat aparte</div>
-            <div style={{ fontSize: 10, color: "#777", marginTop: 4, lineHeight: 1.45 }}>O arrástralo encima de un beat para agregarlo a ese beat.</div>
+            <div style={{ fontSize: 13, color: "#eee", fontWeight: 600 }}>Drop here to add it as a new beat</div>
+            <div style={{ fontSize: 10, color: "#777", marginTop: 4, lineHeight: 1.45 }}>Or drop it on a beat to add it to that beat.</div>
           </div>
         </div>
       )}

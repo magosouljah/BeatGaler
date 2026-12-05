@@ -31,9 +31,9 @@ let h: EditHarness;
 beforeEach(() => { vi.useFakeTimers(); fakeImporter.reset(); try { localStorage.clear(); } catch { /* opcional */ } });
 afterEach(async () => { vi.restoreAllMocks(); await h?.teardown(); vi.useRealTimers(); });
 
-const PENDING = (n: string) => `La subida de «${n}» sigue confirmándose en el servidor. No se reenvía ni se borra nada: el beat aparecerá si se recibió; si no, se te avisará.`;
-const UNCERTAIN = (n: string) => `La subida de «${n}» no se pudo confirmar. No se reenvía ni se borra nada: el servidor lo revisará y el beat aparecerá si Telegram lo recibió.`;
-const DUP_PENDING = "Una subida anterior de este beat todavía se está confirmando en el servidor. No se vuelve a enviar para no duplicarla: espera a que termine (el beat aparecerá si se recibió).";
+const PENDING = (n: string) => `The upload of "${n}" is still being confirmed. Nothing is resent or deleted: the beat will appear if it was received; otherwise you'll be told.`;
+const UNCERTAIN = (n: string) => `The upload of "${n}" could not be confirmed. Nothing is resent or deleted: the beat will appear if it was received.`;
+const DUP_PENDING = "An earlier upload of this beat is still being confirmed. It is not sent again to avoid a duplicate: wait for it to finish (the beat will appear if it was received).";
 const settle = async (steps = 6, stepMs = 1500) => { for (let i = 0; i < steps; i++) await act(async () => { await vi.advanceTimersByTimeAsync(stepMs); }); };
 const norm = (p: string) => p.replace(/top-\d+/, "top-N").replace(/%3A/g, ":");
 const sig = (reqs: Array<{ method: string; path: string }>) => reqs.map((r) => `${r.method} ${norm(r.path)}`);
@@ -52,7 +52,7 @@ async function save(b: ReturnType<typeof reviewBeat>) {
   let error: unknown = null; await h.drive(sc().imports.saveReview(b).catch((e) => { error = e; })); return error as Error | null;
 }
 /** Línea visible de la tarjeta/avisos para fijar la SECUENCIA de estados (no milisegundos). */
-const view = () => { const s = sc(); return `revisión=${s.imports.review?.beat.name ?? "-"} subiendo=${s.imports.uploads.map((u) => u.name).join("+") || "-"} tarjetas=${s.imports.pendingCards.map((c) => c.beat.name).join("+") || "-"} aviso=${s.notice ?? "-"}`; };
+const view = () => { const s = sc(); return `revisión=${s.imports.review?.beat.name ?? "-"} subiendo=${s.imports.uploads.map((u) => u.name).join("+") || "-"} tarjetas=${s.imports.pendingCards.map((c) => c.beat.name).join("+") || "-"} aviso=${s.notice?.text ?? "-"}`; };
 /** Retiene el primer envío al Puerto Direct hasta `release()` (latencia controlada: permite ver la tarjeta mientras «sube»). */
 function gateSend() { const port = h.server.directPort; const orig = port.send.bind(port); let release!: () => void; const gate = new Promise<void>((r) => { release = r; }); port.send = (async (...a: Parameters<typeof orig>) => { await gate; return orig(...a); }) as typeof port.send; return release; }
 /** Guarda sin avanzar más que lo justo (la subida sigue en segundo plano). */
@@ -79,7 +79,7 @@ describe("I1 · añadir un beat (solo audio) con éxito", () => {
     await save(b); await settle();
     expect([...h.server.beats.values()].filter((x) => x.name === "Mi beat")).toHaveLength(1);
     expect(fakeImporter.released).toEqual([b.id]); expect(sc().imports.review).toBeNull(); expect(sc().imports.uploads).toEqual([]);
-    expect(sc().notice).toBe("«Mi beat» importado."); expect(h.refreshes() - r0).toBe(1);
+    expect(sc().notice?.text ?? null).toBe("\"Mi beat\" imported."); expect(h.refreshes() - r0).toBe(1);
     expect(h.services.mutations.pendingOperations()).toEqual([]);
     expect(h.writes(m).filter((r) => /\/commit$/.test(r.path))).toHaveLength(2); // COMPORTAMIENTO ACTUAL: primer commit 202 (recibo sin verificar) + segundo tras el sondeo
   });
@@ -100,7 +100,7 @@ describe("I2 · con portada, PROJECT y WAV", () => {
     expect(creates[0].body.parts.find((p: { role: string }) => p.role === "PROJECT")).toMatchObject({ filename: "proj.zip", mime: "application/zip", size: 900 });
     expect(direct().map((d) => d.caption)).toEqual(["catalog:v1 op=top-N part=MASTER:0", "catalog:v1 op=top-N part=ARTWORK:0", "catalog:v1 op=top-N part=PROJECT:0"]);
     expect(new Set(tickets(m).map((t) => t.path.split("/")[4])).size).toBe(1); // todas las partes bajo la misma operación
-    expect(sc().notice).toBe("«Con extras» importado."); expect(fakeImporter.released).toEqual([b.id]);
+    expect(sc().notice?.text ?? null).toBe("\"Con extras\" imported."); expect(fakeImporter.released).toEqual([b.id]);
   });
   it("WAV: el MP3 convertido es el MASTER y el WAV original viaja como WAV HQ (dos partes, ambas por Direct)", async () => {
     h = await mountEditHarness(); const w = wav("beat.wav"); const conv = mp3("beat.mp3");
@@ -112,7 +112,7 @@ describe("I2 · con portada, PROJECT y WAV", () => {
   it("WAV sin MP3 convertido: la importación falla ANTES de tocar el Cloud, la revisión sigue abierta y el archivo retenido", async () => {
     h = await mountEditHarness(); const b = await addForReview("Sin conv", { file: wav("x.wav"), beat: { has_wav: true } as never }); const m = h.mark();
     const err = await save(b);
-    expect(err?.message).toBe("El WAV no pudo convertirse a MP3 para la reproducción."); expect(h.writes(m)).toEqual([]);
+    expect(err?.message).toBe("The WAV could not be converted to MP3 for playback."); expect(h.writes(m)).toEqual([]);
     expect(sc().imports.review?.beat.id).toBe(b.id); expect(fakeImporter.released).toEqual([]);
   });
   it("PROJECT demasiado grande para el plan (413 del ticket): COMPORTAMIENTO ACTUAL — el error llega tras haber enviado MASTER; la revisión se reabre con el aviso y el archivo intacto", async () => {
@@ -120,7 +120,7 @@ describe("I2 · con portada, PROJECT y WAV", () => {
     const b = await addForReview("Grande", { slots: { PROJECT: zip } }); h.server.setFailure({ route: /parts\/PROJECT%3A0\/send-ticket$/, status: 413, code: "PROJECT_TOO_LARGE" });
     await save(b); await settle();
     expect(h.server.directSent.map((d) => d.filename)).toEqual(["Grande.mp3"]); // el MASTER ya salió antes de rechazar el PROJECT
-    expect(sc().notice).toBe("No se pudo importar «Grande»: El PROJECT supera el tamaño máximo de tu plan. Tus cambios siguen en la revisión."); expect(sc().imports.review?.beat.id).toBe(b.id); expect(fakeImporter.released).toEqual([]);
+    expect(sc().notice?.text ?? null).toBe("Couldn't import \"Grande\": The PROJECT file is larger than your plan allows. Your changes are still in the review."); expect(sc().imports.review?.beat.id).toBe(b.id); expect(fakeImporter.released).toEqual([]);
   });
 });
 
@@ -135,11 +135,11 @@ describe("I3 · resultado incierto / bloqueado / agotado: NUNCA se reenvía a ci
     h = await mountK(k); const b = await addForReview("Dudoso"); arm(k); const m = h.mark(); const r0 = h.refreshes();
     expect(await save(b)).toBeNull(); await settle(steps(k));
     expect(opCreates(m)).toHaveLength(1); expect(h.server.directSent).toHaveLength(1);
-    expect(sc().notice).toBe(notice(k, "Dudoso")); expect(sc().imports.uploads).toEqual([]); expect(sc().imports.pendingCards).toEqual([]); // COMPORTAMIENTO ACTUAL: ninguna tarjeta falsa permanente (la ficha suponía «pendiente»)
+    expect(sc().notice?.text ?? null).toBe(notice(k, "Dudoso")); expect(sc().imports.uploads).toEqual([]); expect(sc().imports.pendingCards).toEqual([]); // COMPORTAMIENTO ACTUAL: ninguna tarjeta falsa permanente (la ficha suponía «pendiente»)
     expect(fakeImporter.released).toEqual([b.id]); expect(sc().imports.review).toBeNull(); expect(h.refreshes() - r0).toBe(1);
     expect(h.busy.filter((e) => e.beatId === b.id).map((e) => e.active)).toEqual([true, false]); // el overlay se enciende y se apaga sin «completado»
     expect(h.busy.some((e) => e.success)).toBe(false);
-    expect(h.services.mutations.pendingOperations().map((r) => [r.kind, r.label, r.nameKey])).toEqual([["IMPORT", "Importar «Dudoso»", "dudoso"]]); // la referencia sigue persistida
+    expect(h.services.mutations.pendingOperations().map((r) => [r.kind, r.label, r.nameKey])).toEqual([["IMPORT", "Dudoso", "dudoso"]]); // la referencia sigue persistida
     if (k === "uncertain") expect(h.writes(m).some((r) => /\/commit$/.test(r.path))).toBe(false); // ante incierto no se llega a confirmar
   });
   it.each<[K]>([["uncertain"], ["blocked"], ["timeout"]])("%s: volver a guardar el mismo nombre NO reenvía: cero operaciones y cero bytes nuevos; el error se muestra en la revisión abierta", async (k) => {
@@ -161,7 +161,7 @@ describe("I3 · resultado incierto / bloqueado / agotado: NUNCA se reenvía a ci
       h = await mountEditHarness(); const b = await addForReview("Reintento"); h.server.directState.faults.push(f); const m = h.mark();
       expect(await save(b)).toBeNull(); await settle(8);
       expect(opCreates(m)).toHaveLength(1); expect(tickets(m)).toHaveLength(2); expect(h.writes(m).filter((r) => /send-report$/.test(r.path))).toHaveLength(1);
-      expect(h.server.directSent).toHaveLength(1); expect(sc().notice).toBe("«Reintento» importado."); expect(fakeImporter.released).toEqual([b.id]);
+      expect(h.server.directSent).toHaveLength(1); expect(sc().notice?.text ?? null).toBe("\"Reintento\" imported."); expect(fakeImporter.released).toEqual([b.id]);
       await h.teardown(); fakeImporter.reset();
     }
   });
@@ -170,7 +170,7 @@ describe("I3 · resultado incierto / bloqueado / agotado: NUNCA se reenvía a ci
 // ============================================================================================================
 describe("I4 · rechazo / error del Cloud", () => {
   it("rechazos al CREAR la operación (cuota, nombre repetido, transporte): el error se muestra en la revisión abierta, sin subir nada, sin liberar, sin refresco", async () => {
-    const cases: Array<[string, string]> = [["QUOTA_EXCEEDED", "You've reached your plan's beat limit."], ["NAME_TAKEN", "Ya existe un beat llamado «». Cambia el nombre para continuar."], ["TRANSFER_UNAVAILABLE", "El servicio de almacenamiento de archivos no está disponible en este entorno. El beat no se guardó."]];
+    const cases: Array<[string, string]> = [["QUOTA_EXCEEDED", "You've reached your plan's beat limit."], ["NAME_TAKEN", "A beat named \"\" already exists. Change the name to continue."], ["TRANSFER_UNAVAILABLE", "File storage isn't available right now. The beat was not saved."]];
     for (const [code, text] of cases) {
       h = await mountEditHarness(); const b = await addForReview("Rechazado"); const m = h.mark(); const r0 = h.refreshes();
       h.server.setFailure({ route: /\/operations$/, status: 409, code });
@@ -186,7 +186,7 @@ describe("I4 · rechazo / error del Cloud", () => {
     h = await mountEditHarness(); const b = await addForReview("Falla commit"); const m = h.mark(); const r0 = h.refreshes();
     h.server.setFailure({ route: /\/commit$/, status: 500, code: "BOOM" });
     const edited = { ...b, bpm: "99", tags: ["a"] }; expect(await save(edited)).toBeNull(); await settle(8);
-    expect(sc().notice).toBe("No se pudo importar «Falla commit»: fake BOOM. Tus cambios siguen en la revisión.");
+    expect(sc().notice?.text ?? null).toBe("Couldn't import \"Falla commit\": fake BOOM. Your changes are still in the review.");
     expect(sc().imports.review?.beat).toMatchObject({ id: b.id, bpm: "99", tags: ["a"] }); expect(fakeImporter.released).toEqual([]); expect(fakeImporter.port.fileForBeat(b.id)).not.toBeNull();
     expect(sc().imports.uploads).toEqual([]); expect(sc().imports.pendingCards).toEqual([]); expect(h.refreshes() - r0).toBe(0); expect(h.server.directSent).toHaveLength(1);
     expect(h.busy.filter((e) => e.beatId === b.id).map((e) => e.active)).toEqual([true, false]);
@@ -206,7 +206,7 @@ describe("I5 · cancelación por el usuario", () => {
   it("cancelar la revisión: libera el archivo, no emite NINGUNA petición y no importa nada", async () => {
     h = await mountEditHarness(); const b = await addForReview("Cancelado"); const m = h.mark(); const r0 = h.refreshes();
     await act(async () => { sc().imports.cancelReview(); });
-    expect(sc().imports.review).toBeNull(); expect(fakeImporter.released).toEqual([b.id]); expect(h.since(m)).toEqual([]); expect(h.refreshes() - r0).toBe(0); expect(sc().notice).toBeNull();
+    expect(sc().imports.review).toBeNull(); expect(fakeImporter.released).toEqual([b.id]); expect(h.since(m)).toEqual([]); expect(h.refreshes() - r0).toBe(0); expect(sc().notice?.text ?? null).toBeNull();
   });
   it("una sola revisión visible: la segunda espera en cola y se abre al cancelar la primera (sin perder su archivo)", async () => {
     h = await mountEditHarness(); const a = await addForReview("A"); const b = await addForReview("B");
@@ -216,7 +216,7 @@ describe("I5 · cancelación por el usuario", () => {
   it("sin archivo retenido: no se abre revisión, aviso «No se encontró el archivo…» y nada llega al Cloud", async () => {
     h = await mountEditHarness(); const m = h.mark();
     await act(async () => { sc().imports.addBeatsAndReview([reviewBeat("Huérfano")]); });
-    expect(sc().imports.review).toBeNull(); expect(sc().notice).toBe("No se encontró el archivo del beat a importar."); expect(h.since(m)).toEqual([]);
+    expect(sc().imports.review).toBeNull(); expect(sc().notice?.text ?? null).toBe("The file for this beat could not be found."); expect(h.since(m)).toEqual([]);
   });
   // COMPORTAMIENTO ACTUAL: no existe cancelación de una subida EN CURSO desde la interfaz del hook (no hay `cancelUpload`; la revisión ya está cerrada y el
   // archivo retenido hasta que termine la subida). Lo único cancelable es la revisión antes de «Save and finish».
@@ -224,7 +224,7 @@ describe("I5 · cancelación por el usuario", () => {
     h = await mountEditHarness(); const b = await addForReview("En curso"); await save(b);
     expect(Object.keys(sc()).filter((k) => /cancel.*(upload|import)|abort/i.test(k))).toEqual([]);
     await act(async () => { sc().imports.cancelReview(); }); expect(fakeImporter.released).toEqual([]); await settle();
-    expect(sc().notice).toBe("«En curso» importado."); expect(fakeImporter.released).toEqual([b.id]);
+    expect(sc().notice?.text ?? null).toBe("\"En curso\" imported."); expect(fakeImporter.released).toEqual([b.id]);
   });
 });
 
@@ -313,9 +313,9 @@ describe("I6 · dos importaciones seguidas: no se mezclan identidades", () => {
     h = await mountEditHarness(); const a = await addForReview("Alfa", { file: mp3("alfa.mp3") }); const bb = await addForReview("Beta", { file: mp3("beta.mp3") }); const m = h.mark();
     expect(sc().imports.review?.beat.id).toBe(a.id);
     await saveQuick({ ...a, bpm: "100" });
-    expect(sc().imports.review?.beat.id).toBe(bb.id); expect(sc().notice).toBe("Subiendo «Alfa»… 100 %");
+    expect(sc().imports.review?.beat.id).toBe(bb.id); expect(sc().notice?.text ?? null).toBe("Uploading \"Alfa\"… 100%");
     await saveQuick({ ...bb, bpm: "200" });
-    expect(sc().imports.uploads.map((u) => u.name)).toEqual(expect.arrayContaining(["Alfa", "Beta"])); expect(sc().notice).toMatch(/^Subiendo 2 beats… \d+ %$/);
+    expect(sc().imports.uploads.map((u) => u.name)).toEqual(expect.arrayContaining(["Alfa", "Beta"])); expect(sc().notice?.text ?? null).toMatch(/^Uploading 2 beats… \d+%$/);
     await settle();
     const creates = opCreates(m); expect(creates.map((r) => r.body.metadata.name)).toEqual(["Alfa", "Beta"]); expect(creates.map((r) => r.body.metadata.bpm)).toEqual(["100", "200"]);
     expect(new Set(creates.map((r) => r.headers["Idempotency-Key"])).size).toBe(2);
@@ -332,7 +332,7 @@ describe("I6 · dos importaciones seguidas: no se mezclan identidades", () => {
     h = await mountEditHarness(); const a = await addForReview("Alfa"); h.server.directState.faults.push("uncertain"); await save(a); await settle();
     const bb = await addForReview("Beta"); const m = h.mark(); expect(await save(bb)).toBeNull(); await settle();
     expect(opCreates(m)).toHaveLength(1); expect([...h.server.beats.values()].some((x) => x.name === "Beta")).toBe(true); expect(h.services.mutations.pendingOperations().map((r) => r.nameKey)).toEqual(["alfa"]);
-    expect(sc().notice).toBe(UNCERTAIN("Alfa")); // COMPORTAMIENTO ACTUAL: el aviso de incierto anterior permanece y no lo pisa el «importado» de la siguiente
+    expect(sc().notice?.text ?? null).toBe(UNCERTAIN("Alfa")); // COMPORTAMIENTO ACTUAL: el aviso de incierto anterior permanece y no lo pisa el «importado» de la siguiente
   });
   it("COMPORTAMIENTO ACTUAL: el mismo nombre dos veces con la primera aún en vuelo se rechaza por la regla de pendiente (con otra mayúscula también)", async () => {
     h = await mountEditHarness({ transferVerifyAfterPolls: 99 }); const a = await addForReview("Alfa"); await save(a); // la primera sigue verificándose
@@ -353,9 +353,9 @@ describe("I7 · la tarjeta de subida aparece y desaparece en la secuencia actual
     h = await mountEditHarness(); const { tl, b } = await timeline();
     expect(tl).toEqual([
       "revisión=Tarjeta subiendo=- tarjetas=- aviso=-",
-      "revisión=- subiendo=Tarjeta tarjetas=Tarjeta aviso=Subiendo «Tarjeta»… 100 %",
-      "revisión=- subiendo=- tarjetas=Tarjeta aviso=«Tarjeta» importado.",
-      "revisión=- subiendo=- tarjetas=- aviso=«Tarjeta» importado.",
+      "revisión=- subiendo=Tarjeta tarjetas=Tarjeta aviso=Uploading \"Tarjeta\"… 100%",
+      "revisión=- subiendo=- tarjetas=Tarjeta aviso=\"Tarjeta\" imported.",
+      "revisión=- subiendo=- tarjetas=- aviso=\"Tarjeta\" imported.",
     ]);
     // el overlay: ocupado (provisional) → ocupado (real) → completo (real, success) → libre (provisional)
     expect(h.busy.map((e) => `${e.beatId === b.id ? "prov" : "real"}:${e.active ? "on" : "off"}:${e.success ? "ok" : "-"}`)).toEqual(["prov:on:-", "real:on:-", "real:off:ok", "prov:off:-"]);
@@ -370,7 +370,7 @@ describe("I7 · la tarjeta de subida aparece y desaparece en la secuencia actual
     h = await mountEditHarness(); const { tl } = await timeline(() => { h.server.directState.faults.push("uncertain"); return gateSend(); });
     expect(tl).toEqual([
       "revisión=Tarjeta subiendo=- tarjetas=- aviso=-",
-      "revisión=- subiendo=Tarjeta tarjetas=Tarjeta aviso=Subiendo «Tarjeta»… 0 %",
+      "revisión=- subiendo=Tarjeta tarjetas=Tarjeta aviso=Uploading \"Tarjeta\"… 0%",
       `revisión=- subiendo=- tarjetas=- aviso=${UNCERTAIN("Tarjeta")}`,
     ]);
     expect(h.busy.map((e) => `${e.active}:${e.success}`)).toEqual(["true:false", "false:false"]);
@@ -379,21 +379,21 @@ describe("I7 · la tarjeta de subida aparece y desaparece en la secuencia actual
     h = await mountEditHarness(); const { tl } = await timeline(() => { h.server.setFailure({ route: /\/commit$/, status: 500, code: "BOOM" }); return gateSend(); });
     expect(tl).toEqual([
       "revisión=Tarjeta subiendo=- tarjetas=- aviso=-",
-      "revisión=- subiendo=Tarjeta tarjetas=Tarjeta aviso=Subiendo «Tarjeta»… 0 %",
-      "revisión=Tarjeta subiendo=- tarjetas=- aviso=No se pudo importar «Tarjeta»: fake BOOM. Tus cambios siguen en la revisión.",
+      "revisión=- subiendo=Tarjeta tarjetas=Tarjeta aviso=Uploading \"Tarjeta\"… 0%",
+      "revisión=Tarjeta subiendo=- tarjetas=- aviso=Couldn't import \"Tarjeta\": fake BOOM. Your changes are still in the review.",
     ]);
   });
   it("con una búsqueda activa la tarjeta NO se dibuja (no encajaría en la vista): solo queda el aviso de progreso, y el beat se importa igual", async () => {
     h = await mountEditHarness(); const b = await addForReview("Tarjeta");
     await act(async () => { sc().filters.setSearch("beat"); await vi.advanceTimersByTimeAsync(600); }); await settle(1, 300);
     expect(await save(b)).toBeNull();
-    expect(sc().imports.pendingCards).toEqual([]); expect(sc().imports.uploads.map((u) => u.name)).toEqual(["Tarjeta"]); expect(sc().notice).toBe("Subiendo «Tarjeta»… 100 %");
-    await settle(); expect(sc().notice).toBe("«Tarjeta» importado."); expect(h.busy.some((e) => e.beatId === b.id)).toBe(false);
+    expect(sc().imports.pendingCards).toEqual([]); expect(sc().imports.uploads.map((u) => u.name)).toEqual(["Tarjeta"]); expect(sc().notice?.text ?? null).toBe("Uploading \"Tarjeta\"… 100%");
+    await settle(); expect(sc().notice?.text ?? null).toBe("\"Tarjeta\" imported."); expect(h.busy.some((e) => e.beatId === b.id)).toBe(false);
   });
   it("un aviso «importado» anterior no tapa el avance de la siguiente subida; un error o incierto anterior SÍ permanece", async () => {
-    h = await mountEditHarness(); const a = await addForReview("Alfa"); await save(a); await settle(); expect(sc().notice).toBe("«Alfa» importado.");
-    const b = await addForReview("Beta"); await save(b); expect(sc().notice).toBe("Subiendo «Beta»… 100 %"); await settle();
-    h.server.directState.faults.push("uncertain"); const c = await addForReview("Gamma"); await save(c); await settle(); expect(sc().notice).toBe(UNCERTAIN("Gamma"));
-    const d = await addForReview("Delta"); await save(d); expect(sc().notice).toBe(UNCERTAIN("Gamma")); // COMPORTAMIENTO ACTUAL: el aviso de error/incierto previo se conserva y tapa el progreso
+    h = await mountEditHarness(); const a = await addForReview("Alfa"); await save(a); await settle(); expect(sc().notice?.text ?? null).toBe("\"Alfa\" imported.");
+    const b = await addForReview("Beta"); await save(b); expect(sc().notice?.text ?? null).toBe("Uploading \"Beta\"… 100%"); await settle();
+    h.server.directState.faults.push("uncertain"); const c = await addForReview("Gamma"); await save(c); await settle(); expect(sc().notice?.text ?? null).toBe(UNCERTAIN("Gamma"));
+    const d = await addForReview("Delta"); await save(d); expect(sc().notice?.text ?? null).toBe(UNCERTAIN("Gamma")); // COMPORTAMIENTO ACTUAL: el aviso de error/incierto previo se conserva y tapa el progreso
   });
 });
