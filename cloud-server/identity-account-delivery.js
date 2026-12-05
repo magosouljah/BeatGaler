@@ -154,7 +154,7 @@ function createDeliveryProcessor({ store, decrypt, signupPepper, createClaimId, 
     try {
       const sending = Promise.resolve().then(() => {
         if (signal.aborted) return timeout;
-        return send({ kind: claimed.kind, secret: claimed.secret }, { signal, sesTimeoutMs: 10_000 });
+        return send({ id: claimed.id, kind: claimed.kind, secret: claimed.secret },{ signal, sesTimeoutMs: 10_000 });
       });
       await Promise.race([timeout, sending]);
       ok = true;
