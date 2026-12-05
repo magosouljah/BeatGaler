@@ -199,3 +199,31 @@ Rama `local/ola1-20261205`.
   - El andamiaje de demostración de `StudioToolbarCandidate` (controles de fondo y texto de ayuda, ocultos en la galería) se tradujo pero sigue ahí. Retirarlo toca la barra WebGL y va con O2-6.
   - `knip` sigue señalando exportaciones sobrantes en otros archivos del catálogo que esta tarea no modificó en su comportamiento (por ejemplo las constantes `BG_*` de `catalogNavigation.ts`). Pasan a la limpieza continua.
 - **Sin verificar:** navegador real.
+
+## O1-2 — La compra se cuenta desde el servidor
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Dónde:** el trabajador que procesa la bandeja duradera de webhooks (`billing-lifecycle-runtime.js`) ya recibe cada evento una sola vez, cuando queda `PROCESSED`. Ahí se añade un aviso opcional `onProcessed`. Un webhook repetido no vuelve a procesarse, así que no vuelve a avisar.
+- **Pieza nueva:** `cloud-server/billing-purchase-analytics.js`. Convierte un `order.paid` procesado en el evento `purchase_completed` y lo envía a PostHog (UE) por HTTPS, sin biblioteca.
+- **Qué viaja:** identificador de la cuenta (el mismo que usa la Web, para unir el embudo), plan, motivo del cobro (alta o renovación) y entorno de Polar. Nada más: ni correo, ni importe, ni datos del cliente de Polar.
+- **Identificador fijo (T16):** derivado del pedido y de su fecha. PostHog no documenta la deduplicación entre envíos para este punto de entrada; la garantía real sigue siendo la bandeja.
+- **Nunca estorba al cobro:** el envío ocurre después de confirmar la transacción, fuera de ella, con límite de 5 s, sin reintentos y sin propagar errores. Si falla, se pierde ese evento de medición y el acceso del usuario no cambia.
+- **Solo en producción:** se enciende con `BEATGALER_DEPLOYMENT_ENV=production`. En pruebas, CI y laboratorio no hay red.
+- **Clave pública:** la misma `phc_` de la Web, como constante (la Web y el Cloud no comparten módulos).
+- **Borra:** nada.
+
+### Cierre
+
+- **Archivos nuevos:** `cloud-server/billing-purchase-analytics.js` y su prueba `cloud-server/tests/billing-purchase-analytics.test.cjs`.
+- **Tocados:** `billing-lifecycle-runtime.js` (aviso `onProcessed`), `server.js` (conexión) y `docs/operations/DEPLOY-AWS.md` (una línea sobre la salida a `eu.i.posthog.com`).
+- **Punto de entrada de PostHog:** `POST https://eu.i.posthog.com/i/v0/e/` con `api_key`, `event`, `distinct_id`, `timestamp`, `properties` y `uuid`. Los cinco primeros están documentados; `uuid` no aparece en la documentación de este punto de entrada, así que no se cuenta con que PostHog deduplique. La garantía contra duplicados es la bandeja.
+- **Pruebas (worktree limpio, sin red):**
+  - 6 pruebas nuevas de comportamiento: un pedido pagado y procesado produce un solo evento sin datos personales; el identificador es fijo por pedido y fecha; lo que no es una compra confirmada no envía nada; fuera de producción no sale nada; un fallo del servicio se anota y no se propaga; el trabajador avisa una vez por evento y un webhook repetido no vuelve a avisar.
+  - `node scripts/run-cloud-tests.mjs`: 164/164 PASS.
+  - `npm run test:regressions:v1` y `npm run test:node` (88/88): PASS.
+- **Revisión de limpieza:** nada sustituido ni duplicado; el módulo nuevo exporta solo lo que usan `server.js` y su prueba.
+- **Sin verificar:** que el evento llegue a PostHog. Se comprueba en la publicación de la ola 1 con una compra de prueba (junto con el pago encima de la página).
+- **Límite conocido:** si el servidor se detiene entre confirmar el pago y enviar el evento, ese evento de medición se pierde. El acceso del usuario no depende de él.

@@ -7,7 +7,7 @@ const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_BATCH_SIZE = 25;
 
 function createLifecycleWorker({ pool, adapter, inbox, pollMs = DEFAULT_POLL_MS, batchSize = DEFAULT_BATCH_SIZE,
-  onError = () => {}, lifecycleFactory = createBillingLifecycle,
+  onError = () => {}, onProcessed = () => {}, lifecycleFactory = createBillingLifecycle,
   actionWorkerFactory = createBillingProviderActionWorker } = {}) {
   if (!pool || !inbox || inbox.provider !== 'polar' || adapter?.provider !== 'polar' ||
       !['sandbox', 'production'].includes(adapter.environment) || inbox.environment !== adapter.environment ||
@@ -34,6 +34,8 @@ function createLifecycleWorker({ pool, adapter, inbox, pollMs = DEFAULT_POLL_MS,
       try { result = await inbox.processNext({ workerId, handlers: lifecycle.handlers }); }
       catch (error) { report('inbox', error?.code || 'BILLING_LIFECYCLE_PROCESS_FAILED'); break; }
       if (!result) break;
+      // The inbox hands each event over once, after its transaction committed. An observer never stops the pump.
+      try { onProcessed(result); } catch (_) {}
     }
     for (; providerActions < batchSize && running; providerActions += 1) {
       let result;

@@ -6,6 +6,7 @@
 
 - EC2 `i-0053e156e4646e799` (`galer-cloud-prod`, us-east-2), nginx + `beatgaler-cloud.service` + `beatgaler-catalog-worker.service`.
 - RDS PostgreSQL 18 `galer-cloud-prod`; credenciales en Secrets Manager (`beatgaler/prod/postgres`).
+- Salida a Internet del Cloud para medición: con `BEATGALER_DEPLOYMENT_ENV=production`, cada compra confirmada envía un evento a `eu.i.posthog.com` (`billing-purchase-analytics.js`). Si no llega, el cobro y el acceso no cambian.
 - Cloud: `/home/ec2-user/BeatGaler-releases/<sha12>/` (inmutable, `RELEASE_SHA`), activa = symlink `current`.
 - Web: `/var/www/beatgaler-web/releases/<sha12>/` (con `.well-known/source-sha.txt`), activa = symlink `current`.
 - **Estado persistente** (sesiones, vínculos de instalación, snapshots JSON, ciclo de vida, diagnóstico Direct): `/var/lib/beatgaler/state` (`BEATGALER_STATE_DIR`). Transporte (pool, MASTER, vaults): `/var/lib/beatgaler/runtime`. Ninguno vive dentro de una release.
