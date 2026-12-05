@@ -57,6 +57,19 @@ interface Props {
   onRetryUpload: (beat: Beat) => void;
 }
 
+// Where nothing can hover (a phone), a tap would leave the card looking hovered until the next tap elsewhere.
+const cannotHover = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches;
+
+/** One entry of the card menus: a real button, so it takes focus and is announced as one; it looks as it always did. */
+function MenuEntry({ label, danger, onPick }: { label: string; danger?: boolean; onPick: () => void }) {
+  return <button type="button" role="menuitem" onClick={onPick}
+    style={{ display: "block", width: "100%", padding: "9px 16px", border: "none", background: "transparent", font: "inherit", fontSize: 13, lineHeight: "inherit", textAlign: "left", color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
+    onMouseEnter={e => { if (!cannotHover) e.currentTarget.style.background = "#242424"; }}
+    onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+    {label}
+  </button>;
+}
+
 function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, telegramSynced, canOpenProject, onOpenProject, onUpdateProject, onCloudFiles, offlineAvailable, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, uploadFailed, onRetryUpload, onToggleOffline, onClose }: {
   x: number; y: number;
   onEdit: () => void; onDetail: () => void;
@@ -119,12 +132,7 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload,
         ["Add to queue", onAddToQueue],
         ["Remove from library", onDelete, true],
       ] as [string, () => void, boolean?][]).map(([label, fn, danger]) => (
-        <div key={label} onClick={() => { fn(); onClose(); }}
-          style={{ padding: "9px 16px", fontSize: 13, color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
-          onMouseEnter={e => (e.currentTarget.style.background = "#242424")}
-          onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-          {label}
-        </div>
+        <MenuEntry key={label} label={label} danger={danger} onPick={() => { fn(); onClose(); }} />
       ))}
     </div>,
     document.body
@@ -163,12 +171,7 @@ function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, onClose }
   return ReactDOM.createPortal(
     <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 205, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
       {items.map(([label, fn, danger]) => (
-        <div key={label} onClick={() => { fn(); onClose(); }}
-          style={{ padding: "9px 16px", fontSize: 13, color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
-          onMouseEnter={e => (e.currentTarget.style.background = "#242424")}
-          onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-          {label}
-        </div>
+        <MenuEntry key={label} label={label} danger={danger} onPick={() => { fn(); onClose(); }} />
       ))}
     </div>,
     document.body
@@ -337,7 +340,7 @@ export default function BeatCard({
       className="lab-beat-tile lab-beat-tile--v2"
       data-beat-slot-id={beat.id}
       data-beat-card-id={visible ? beat.id : undefined}
-      onMouseEnter={() => setHovered(true)}
+      onMouseEnter={() => { if (!cannotHover) setHovered(true); }}
       onMouseLeave={() => setHovered(false)}
       onClick={e => { if (interactive && selectMode) onToggleSelect(beat, e); }}
       onContextMenu={handleContextMenu}

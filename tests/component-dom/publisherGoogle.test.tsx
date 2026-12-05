@@ -121,7 +121,7 @@ describe("entrada «Upload to YouTube» de la tarjeta", () => {
     await act(async () => { root.render(<CatalogBeatCard beat={beat} playbackInteractive tagFrequency={new Map()} showIncompleteWarnings playing={false} selected={Boolean(bulk)} selectedCount={bulk ? 3 : 0} selectMode={Boolean(bulk)} networkOnline
       onBulkEdit={fn} onBulkDelete={fn} onPlay={fn} onWarm={fn} onDetail={fn} onEdit={fn} onDelete={fn} onAddToQueue={fn} onCloudFiles={fn} onToggleSelect={fn} onUpload={onUpload} onBulkUpload={bulk} />); });
     await act(async () => { host.querySelector('[data-beat-card-id="beat-1"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
-    const items = [...document.body.querySelectorAll("div")].filter((node) => !node.children.length && node.style.cursor === "pointer");
+    const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     const labels = items.map((node) => node.textContent);
     const click = async (label: string) => { await act(async () => { items.find((node) => node.textContent === label)!.click(); }); };
     return { labels, click, done: async () => { await act(async () => { root.unmount(); }); host.remove(); } };
