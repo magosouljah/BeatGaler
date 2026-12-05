@@ -56,11 +56,13 @@ describe("public and authenticated entry routes", () => {
     await act(async () => { window.history.replaceState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
     expect(host.querySelector("[data-landing]")).not.toBeNull();
   });
-  it.each([["/privacy", "Privacy Policy"], ["/terms", "Terms of Service"]])("renders %s without authentication", async (path, title) => {
+  it.each([["/privacy", "Privacy Policy", ["Polar", "PostHog"]], ["/terms", "Terms of Service", ["Polar"]]] as const)("renders %s without authentication and names the providers it relies on", async (path, title, providers) => {
     // LegalPage is the real lazy module (not mocked): its import resolves after more than one tick.
     await open(path);
     for (let i = 0; i < 200 && !host.querySelector("h1"); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     expect(host.querySelector("h1")?.textContent).toBe(title);
+    for (const provider of providers) expect(host.textContent).toContain(provider);
+    expect(host.textContent).not.toMatch(/third-party (payment )?providers/i);
     expect(host.querySelector('a[href="mailto:support@beatgaler.com"]')).not.toBeNull();
     expect(renders.auth).not.toHaveBeenCalled();
   });

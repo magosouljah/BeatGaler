@@ -227,3 +227,25 @@ Rama `local/ola1-20261205`.
 - **Revisión de limpieza:** nada sustituido ni duplicado; el módulo nuevo exporta solo lo que usan `server.js` y su prueba.
 - **Sin verificar:** que el evento llegue a PostHog. Se comprueba en la publicación de la ola 1 con una compra de prueba (junto con el pago encima de la página).
 - **Límite conocido:** si el servidor se detiene entre confirmar el pago y enviar el evento, ese evento de medición se pierde. El acceso del usuario no depende de él.
+
+## O1-10 (segunda parte) — Los textos legales nombran a PostHog y a Polar
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Toca:** solo `src/features/design/LANDING/LegalPage.tsx` (texto) y la prueba de la página legal.
+- **Privacidad:** apartado nuevo de medición (PostHog en la UE, sin cookies, qué eventos y qué no viaja nunca; la IP llega con cada petición y PostHog puede deducir país y ciudad). El apartado de pagos nombra a Polar como vendedor oficial: los datos de tarjeta van a Polar y BeatGaler solo recibe el estado del pedido. Fecha: 5 de diciembre de 2026.
+- **Términos:** los pagos nombran a Polar.
+- **Comprobado en la documentación (2026-12-05):** Polar se declara vendedor oficial («Merchant of Record») y recauda impuestos. PostHog recibe la IP con cada evento y enriquece la ubicación aunque la IP se descarte al guardar.
+- **No se añade todavía:** el canal de YouTube recordado. Se publica con la función (P-6).
+- **Borra:** las dos frases genéricas sobre «proveedores de pago» que sustituye.
+
+### Cierre
+
+- **Tocados:** `LegalPage.tsx` (texto y fecha única, 5 de diciembre de 2026) y `tests/component-dom/webExperience.test.tsx`.
+- **Pruebas (worktree limpio):** `tsc --noEmit` PASS; las 3 suites que cubren la página legal, Settings y la barra: 31/31 PASS. La prueba comprueba ahora que cada página nombra a sus proveedores y que no quedan las frases genéricas. `test:regressions:v1`: PASS.
+- **Revisión de limpieza:** solo texto; nada sin uso.
+- **Recomendación para el propietario (no hecha):** la política no nombra dónde se guardan los archivos (Telegram) ni el alojamiento (AWS). Conviene nombrarlos igual que a Polar y a PostHog.
+- **Pendiente de O1-10:** el canal de YouTube recordado, con P-6.
+- **Sin verificar:** navegador real.
