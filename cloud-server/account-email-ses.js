@@ -108,8 +108,8 @@ function renderAccountEmail(kind, token, expiresAt) {
   }
   const rawToken = String(token || '');
   const expiry = String(expiresAt || '');
-  if (template.requiresToken && (!rawToken || !expiry)) {
-    const error = new Error('Account email token and expiry are required.');
+  if (template.requiresToken && !rawToken) {
+    const error = new Error('Account email token is required.');
     error.code = 'SES_TEMPLATE_INPUT_INVALID';
     throw error;
   }
@@ -127,8 +127,8 @@ function renderAccountEmail(kind, token, expiresAt) {
   return {
     template_name: template.name,
     subject: template.subject,
-    text: `${template.intro}\n\n${rawToken}\n\nExpires: ${expiry}\n\nIf you did not request this, you can ignore this email.`,
-    html: `<p>${escapeHtml(template.intro)}</p><p><code>${safeToken}</code></p><p>Expires: ${safeExpiry}</p><p>If you did not request this, you can ignore this email.</p>`,
+    text: `${template.intro}\n\n${rawToken}\n\n${expiry ? `Expires: ${expiry}\n\n` : ''}If you did not request this, you can ignore this email.`,
+    html: `<p>${escapeHtml(template.intro)}</p><p><code>${safeToken}</code></p>${expiry ? `<p>Expires: ${safeExpiry}</p>` : ''}<p>If you did not request this, you can ignore this email.</p>`,
   };
 }
 

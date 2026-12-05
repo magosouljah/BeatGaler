@@ -157,10 +157,11 @@ function createProviderExchange(configs, fetchImpl = fetch) {
 // as its six digits and reaches the mail as in main, `NNN-NNN` (verify accepts both).
 function sesSender(notifier) {
   if (typeof notifier !== 'function') return null;
-  return async ({ kind, secret }, { signal }) => {
+  return async ({ id, kind, secret }, { signal }) => {
     const signup = kind === 'signup_verification';
+    // `id` (fila de la bandeja) es estable entre reintentos: el proveedor lo usa como clave de idempotencia.
     const sending = notifier({ kind: signup ? 'email_verification' : kind, to: secret?.email,
-      token: signup ? formatManualCode(secret?.manual_code) : secret?.token });
+      token: signup ? formatManualCode(secret?.manual_code) : secret?.token, idempotency_key: id }, { signal });
     await new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(failure('SES_TIMEOUT'));
       signal?.addEventListener('abort', () => reject(failure('SES_TIMEOUT')), { once: true });

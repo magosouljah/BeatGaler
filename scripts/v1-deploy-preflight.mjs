@@ -21,7 +21,7 @@ const alertConditions = [
 const requiredSecrets = [
   'DATABASE_URL', 'BEATGALER_AWS_SECRET_ENVELOPE_ID', 'GOOGLE_CLIENT_ID',
   'GOOGLE_CLIENT_SECRET', 'X_CLIENT_ID', 'X_CLIENT_SECRET',
-  'AWS_REGION', 'BEATGALER_SES_REGION', 'BEATGALER_SES_FROM_EMAIL',
+  'AWS_REGION',
   'TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'MANAGER_BOT_TOKEN_1',
 ];
 
@@ -37,6 +37,13 @@ function isPublicHttps(value) {
 export function assessProductionEnv(env = process.env, expectedSourceSha = null) {
   const missing = requiredSecrets.filter(name => !String(env[name] || '').trim());
   const invalid = [];
+  // Correo de cuentas: Resend (principal) o SES (alternativo); solo se exige lo del proveedor elegido.
+  const mailProvider = String(env.BEATGALER_MAIL_PROVIDER || 'resend').trim().toLowerCase();
+  if (mailProvider === 'ses') {
+    for (const name of ['BEATGALER_SES_REGION', 'BEATGALER_SES_FROM_EMAIL']) if (!String(env[name] || '').trim()) missing.push(name);
+  } else if (mailProvider === 'resend') {
+    if (!String(env.RESEND_API_KEY || '').trim()) missing.push('RESEND_API_KEY');
+  } else invalid.push('BEATGALER_MAIL_PROVIDER');
   const equal = (name, expected) => {
     if (String(env[name] || '').trim() !== expected) invalid.push(name);
   };

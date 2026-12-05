@@ -57,6 +57,14 @@ process.stdout.write(u.href);
 ')"
 unset SECRET_JSON
 
+# Correo transaccional: Resend es el proveedor principal; la API Key vive solo en Secrets Manager (texto plano, sin JSON).
+# Falla cerrado: sin la clave el Cloud no arranca. SES queda como alternativa con BEATGALER_MAIL_PROVIDER=ses en production.env.
+if [ "${BEATGALER_MAIL_PROVIDER:-resend}" = resend ]; then
+  RESEND_API_KEY="$(aws secretsmanager get-secret-value --secret-id 'beatgaler/prod/resend' --region us-east-2 --query SecretString --output text)"
+  [ -n "$RESEND_API_KEY" ] && [ "$RESEND_API_KEY" != None ] || { echo "STOP: beatgaler/prod/resend is empty" >&2; exit 2; }
+  export RESEND_API_KEY BEATGALER_MAIL_PROVIDER=resend
+fi
+
 export AWS_REGION="us-east-2"
 export BEATGALER_AWS_SECRET_ENVELOPE_ID="beatgaler/prod/control-plane-envelope"
 export BEATGALER_SECRET_ENVELOPE_PROVIDER="aws-secrets-manager"
