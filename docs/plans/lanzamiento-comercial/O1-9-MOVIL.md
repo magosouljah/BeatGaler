@@ -138,3 +138,12 @@ Arreglo mínimo, sin pulir pantallas que se rediseñan. Comprobado con la sonda 
 | B4 | El botón de cerrar del panel existía pero estaba vacío; ahora muestra «×». La revisión al importar ya tenía «Skip beat» y «Cancel import». | Captura `detalle-1`. |
 
 Los 19 siguen como criterios de aceptación: estos cinco quedan a falta de confirmarlos en un teléfono real (lista D).
+
+## Grupo 2 — hecho hasta ahora (2026-12-05)
+
+| Fallo | Qué se hizo | Comprobación |
+|---|---|---|
+| B6 | La aplicación mide la altura visible del navegador (`100dvh`); en un ordenador es la misma de antes. | Sonda sin cambios en las capturas; el efecto real solo se ve en un teléfono. |
+| C2 | En pantallas táctiles todo campo de texto usa letra de 16 px (`library-ux.css`). | La sonda ya no encuentra ningún campo que provoque zoom (antes 7 pantallas). |
+
+Quedan del grupo 2 sin cambio visible en la galería: B5, C9 y B7. Tocan BeatCard y la barra de tags, que están protegidas: van con pruebas propias, en una tanda aparte.
