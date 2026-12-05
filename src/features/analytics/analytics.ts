@@ -69,7 +69,7 @@ export function campaignProps(search: string, referrer: string): AnalyticsProps 
   return props;
 }
 
-const inProduction = import.meta.env.PROD && typeof window !== "undefined" && PRODUCTION_HOSTS.includes(window.location.hostname);
+const inProduction = !import.meta.env.DEV && typeof window !== "undefined" && PRODUCTION_HOSTS.includes(window.location.hostname);
 
 export const { track, identifyAccount, forgetAccount, reportError } = createAnalytics(inProduction ? async () => {
   const { default: posthog } = await import("posthog-js");

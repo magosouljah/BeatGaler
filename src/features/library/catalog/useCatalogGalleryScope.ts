@@ -17,10 +17,8 @@ import { createGalleryDownloadsStore, saveBlobWithBrowser, type GalleryDownloads
 import { setBeatCloudUpdateBusy } from "../../cloud/beatCloudUpdateBusy";
 import { createGalleryQuerySession } from "./catalogQuerySession";
 import { useAppShortcuts } from "../../../app/useAppShortcuts";
-import { track } from "../../analytics/analytics";
 import { errorNotice } from "../../../lib/notice";
-import type { PlansEntry, PlansSource } from "../../billing/checkout";
-import { usePlans } from "../../billing/usePlans";
+import { useGalleryPlans } from "./useGalleryPlans";
 
 import { createImportSession, importFailureMessage, importLandsAtTop, projectPendingCards } from "./catalogImportSession";
 
@@ -48,12 +46,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [artworkUrls, setArtworkUrls] = useState<Record<string, string>>({});
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const { refreshAfterMutation, reloadLibrary } = querySession;
-  // ---- ajustes y planes: la pantalla de planes es la sección «Plan» de Settings; también la abren el límite de beats, el bloqueo de PROJECT y la vuelta del pago ----
-  const plans = usePlans(accountId);
-  const [settingsEntry, setSettingsEntry] = useState<{ plans?: PlansEntry } | null>(plans.returnEntry && { plans: plans.returnEntry });
-  const setShowSettings = useCallback((show: boolean) => setSettingsEntry(show ? {} : null), []);
-  const openPlans = useCallback((source: PlansSource) => setSettingsEntry({ plans: { source } }), []);
-
+  const { plans, entry: settingsEntry, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, importEvents } = useGalleryPlans(accountId);
   const importPorts = useRef({ mutations, refreshLibrary: refreshAfterMutation });
   importPorts.current = { mutations, refreshLibrary: refreshAfterMutation };
   const [importSession] = useState(() => createImportSession({
@@ -64,8 +57,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
     landsProbe: () => importLandsAtTop(snapshotRef.current,
       typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-library-scroll="true"]')?.scrollTop),
     setBusy: setBeatCloudUpdateBusy,
-    onImported: () => track("beat_added"),
-    onBeatLimit: () => { track("beat_limit_reached"); openPlans("beat_limit"); },
+    ...importEvents,
     alert: appAlert,
   }));
   const { setNotice } = importSession;
@@ -176,19 +168,9 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
 
   // ---- X4: grupos por responsabilidad. Son literales (sin hooks): ningún consumidor memoiza sobre el grupo, solo sobre sus miembros, que conservan su identidad. ----
   const selectedCount = interaction.selection.count;
-  // Vuelve a haber sitio (plan de pago confirmado o papelera vacía): la pantalla de planes que se abrió sola se cierra y el beat rechazado se guarda.
-  const onCapacityChanged = useCallback(() => {
-    setSettingsEntry((entry) => entry?.plans && ["beat_limit", "project_locked"].includes(entry.plans.source) ? null : entry);
-    importSession.retryBlocked();
-  }, [importSession]);
-  useEffect(() => { if (plans.payment === "active") onCapacityChanged(); }, [plans.payment, onCapacityChanged]);
+  retryBlocked.current = importSession.retryBlocked;
   const saveWebDrawer = ((request) => {
-    // El plan se comprueba antes de subir nada. Si aún no se conoce, decide el servidor.
-    const project = request.kind === "edit" ? request.files.PROJECT : request.kind === "review" && review ? platform.importer.slotFilesForBeat(review.beat.id).PROJECT : undefined;
-    if (project && plans.current && !plans.current.entitlements.upload_project) {
-      openPlans("project_locked");
-      throw new Error("PROJECT uploads aren't included in your plan.");
-    }
+    requireProjectUpload(request.kind === "edit" ? request.files.PROJECT : request.kind === "review" && review ? platform.importer.slotFilesForBeat(review.beat.id).PROJECT : undefined);
     return dispatchWebDrawerSave(request, { review: saveReview, edit: saveDrawerToCatalog, bulk: applyBulkUpdate });
   }) as WebDrawerSave;
   return {

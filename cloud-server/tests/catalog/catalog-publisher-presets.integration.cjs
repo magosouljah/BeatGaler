@@ -18,6 +18,7 @@ async function withDb(fn) {
   try {
     await mig.applyMigrations(pool);
     await pool.query("INSERT INTO transport_bots(id) VALUES ('Bot20') ON CONFLICT DO NOTHING");
+    await pool.query(`INSERT INTO catalog_native_activation(environment_id, run_id, transport_bot_ids, direct_token_exposure, manifest_sha256, instance_inventory) VALUES ('lab', 'run-1', '["Bot20"]', 'FRESH_BOTS', $1, '[]')`, [H]);
     return await fn(pool);
   } finally { await pool.end(); await h.cleanup(); }
 }
@@ -27,7 +28,7 @@ async function nativeLibrary(pool) {
   await pool.query('INSERT INTO users(id, email) VALUES ($1, $2)', [id, `${id}@fake.invalid`]);
   await pool.query("INSERT INTO vaults(id, user_id, telegram_chat_id, transport_bot_id) VALUES ($1, $2, $3, 'Bot20')", [`v-${id}`, id, `-100${seq}`]);
   await pool.query('UPDATE vaults SET index_bootstrap_pending = true WHERE id = $1', [`v-${id}`]);
-  const ctx = (await authorityOf(pool).provisionLibrary({ userId: id })).context;
+  const ctx = (await authorityOf(pool).provisionLibrary({ userId: id })).context;
   return { userId: id, era: ctx.authority_era, epoch: ctx.authority_epoch };
 }
 const preset = (title) => ({ title, description: 'Produced by {{username}}', tags: 'trap, dark' });

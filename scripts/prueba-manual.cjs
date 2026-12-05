@@ -250,8 +250,8 @@ async function start(values) {
   const webEnv = {
     ...common, STAGE1_CLOUD_URL: `http://127.0.0.1:${ports.cloud}`, VITE_CATALOG_API_ENABLED: 'true',
     VITE_CATALOG_LAB_DIRECT: `http://127.0.0.1:${ports.telegram}`, CATALOG_NET_POLICY: 'loopback',
-    ...(values.publisher || googleClient ? { VITE_PUBLISHER_DEV: 'true' } : {}),
-    ...(googleClient ? { VITE_YOUTUBE_OAUTH_CLIENT_ID: googleClient } : {}),
+    // El Publisher se enciende al nombrar un cliente de Google; con --publisher a secas vale uno inventado (la conexión real fallará).
+    ...(values.publisher || googleClient ? { VITE_YOUTUBE_OAUTH_CLIENT_ID: googleClient || 'prueba.apps.googleusercontent.com' } : {}),
   };
 
   say('Arrancando Cloud (con su worker del catálogo) y Web. La primera vez puede tardar un par de minutos...');

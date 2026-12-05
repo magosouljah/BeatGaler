@@ -1,6 +1,6 @@
 // Google access for the Publisher: a short-lived token that lives only in this tab's memory. It is never stored and
 // never sent to BeatGaler's servers (see the privacy policy, "Google and YouTube user data").
-import { publisherDevEnabled } from "./publisherSwitch";
+import { publisherDevEnabled, youtubeClientId } from "./publisherSwitch";
 
 type TokenResponse = { access_token?: string; expires_in?: number | string; error?: string; scope?: string };
 type OAuth = {
@@ -17,13 +17,12 @@ export interface YouTubeSession { readonly channel: YouTubeChannel; readonly tok
 
 const CHANNEL_URL = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true&fields=items(id,snippet(title,thumbnails(default(url)))),pageInfo(totalResults),nextPageToken";
 const REQUIRED_SCOPES = ["https://www.googleapis.com/auth/youtube.readonly", "https://www.googleapis.com/auth/youtube.upload"];
-const clientId = String(import.meta.env.VITE_YOUTUBE_OAUTH_CLIENT_ID ?? "").trim();
 const oauth = () => (window as Window & { google?: { accounts?: { oauth2?: OAuth } } }).google?.accounts?.oauth2;
 let loading: Promise<OAuth> | undefined;
 
-/** Google Identity Services, loaded once. Rejects where the Publisher is off or no Google client is configured. */
+/** Google Identity Services, loaded once. Rejects where the Publisher is off. */
 function load(): Promise<OAuth> {
-  if (!publisherDevEnabled || !clientId) return Promise.reject(new Error("YouTube publishing is not available in this environment."));
+  if (!publisherDevEnabled) return Promise.reject(new Error("YouTube publishing is not available in this environment."));
   const ready = oauth();
   if (ready) return Promise.resolve(ready);
   loading ??= new Promise<OAuth>((resolve, reject) => {
@@ -55,7 +54,7 @@ export async function connectYouTube(signal: AbortSignal): Promise<YouTubeSessio
     signal.addEventListener("abort", abort, { once: true });
     try {
       api.initTokenClient({
-        client_id: clientId,
+        client_id: youtubeClientId,
         scope: REQUIRED_SCOPES.join(" "),
         include_granted_scopes: false,
         error_callback: (error) => fail(error.type === "popup_closed" ? "Google sign-in was cancelled." : "Could not open Google sign-in."),

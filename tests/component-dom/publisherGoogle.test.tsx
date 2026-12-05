@@ -16,10 +16,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function access({ enabled = "true", clientId = "test-client" } = {}) {
+async function access({ dev = true, clientId = "test-client" } = {}) {
   vi.resetModules();
   vi.stubEnv("VITE_YOUTUBE_OAUTH_CLIENT_ID", clientId);
-  vi.stubEnv("VITE_PUBLISHER_DEV", enabled);
+  vi.stubEnv("DEV", dev);
   let config: { scope: string; callback(response: unknown): Promise<void> | void } | undefined;
   const requestAccessToken = vi.fn();
   const revoke = vi.fn((_token: string, done: (r: { successful: boolean }) => void) => done({ successful: true }));
@@ -86,8 +86,8 @@ describe("permiso de Google para YouTube", () => {
     await s.callback({ access_token: "temporary", expires_in: 3600, scope: both });
     expect(s.fetcher).not.toHaveBeenCalled();
   });
-  it("con el interruptor apagado o sin cliente de Google no abre nada", async () => {
-    for (const options of [{ enabled: "false" }, { clientId: "" }]) {
+  it("fuera de desarrollo o sin cliente de Google no abre nada", async () => {
+    for (const options of [{ dev: false }, { clientId: "" }]) {
       const s = await access(options);
       await expect(s.api.connectYouTube(new AbortController().signal)).rejects.toThrow("not available in this environment");
       await expect(s.api.prepareYouTubeAccess()).rejects.toThrow("not available in this environment");
@@ -97,7 +97,7 @@ describe("permiso de Google para YouTube", () => {
   });
   it("fuera de una compilación de desarrollo el interruptor no enciende el Publisher", async () => {
     vi.resetModules();
-    vi.stubEnv("VITE_PUBLISHER_DEV", "true");
+    vi.stubEnv("VITE_YOUTUBE_OAUTH_CLIENT_ID", "test-client");
     vi.stubEnv("DEV", false);
     expect((await import("../../src/features/publishing/publisherSwitch")).publisherDevEnabled).toBe(false);
     vi.resetModules();
