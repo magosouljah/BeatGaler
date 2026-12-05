@@ -106,7 +106,7 @@ describe("Add beat: nombre ≤ 50 caracteres", () => {
   });
 });
 
-import { importFailureMessage } from "../../src/features/library/catalog/useCatalogGalleryScope";
+import { importFailureMessage } from "../../src/features/library/catalog/catalogImportSession";
 describe("Add beat: aviso de fallo de importación", () => {
   it("sin transporte configurado (TRANSFER_UNAVAILABLE) lo dice claro y confirma que no se guardó; otros errores conservan su mensaje", () => {
     expect(importFailureMessage({ code: "TRANSFER_UNAVAILABLE", message: "no transfer gateway is configured" })).toMatch(/no está disponible.*no se guardó/s);

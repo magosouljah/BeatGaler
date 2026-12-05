@@ -4,7 +4,7 @@ import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
 import { PROJECT_LOAD_FAILED, prepareProjectForBeat } from "../../src/features/library/catalog/catalogProjectMerge";
 import { resolveImportPlan } from "../../src/features/library/catalog/catalogImportPlan";
-import { importFailureMessage } from "../../src/features/library/catalog/useCatalogGalleryScope";
+import { importFailureMessage } from "../../src/features/library/catalog/catalogImportSession";
 import { createBeatEditor } from "../../src/features/library/catalog/catalogBeatEditor";
 import type { Beat } from "../../src/types";
 

@@ -56,9 +56,10 @@ function setup(result: "committed" | "uncertain" | "blocked" | "timeout" | "reje
   const setBusy = vi.fn();
   const refreshLibrary = vi.fn();
   const importBeat = vi.fn(mutations.importBeat);
+  const onImported = vi.fn();
   const session = createImportSession({
     mutations: { ...mutations, importBeat }, importer: importer.port, landsProbe: () => true,
-    clock: { setTimeout }, setBusy, refreshLibrary, alert: async () => {},
+    clock: { setTimeout }, setBusy, refreshLibrary, onImported, alert: async () => {},
   });
   const trace: unknown[] = [];
   session.subscribe(() => {
@@ -69,7 +70,7 @@ function setup(result: "committed" | "uncertain" | "blocked" | "timeout" | "reje
   importer.retain(beat.id, new File([new Uint8Array(16)], "beat.mp3", { type: "audio/mpeg" }));
   session.open([beat]);
   return {
-    beat, importer, importBeat, session, trace, setBusy, refreshLibrary, server, persistedAtSend, requests, sendEntered,
+    beat, importer, importBeat, session, trace, setBusy, refreshLibrary, onImported, server, persistedAtSend, requests, sendEntered,
     async settle() {
       sendGate.release();
       const outcome = await importBeat.mock.results[0].value;
@@ -114,6 +115,7 @@ it("publica revisión, tarjeta provisional y real, y confirma el traspaso una so
   expect(h.session.getSeededArtwork(realId)).toBeUndefined();
   expect(h.setBusy.mock.calls.filter(([, , completed]) => completed)).toEqual([[realId, false, true]]);
   expect(h.refreshLibrary).toHaveBeenCalledTimes(1);
+  expect(h.onImported).toHaveBeenCalledTimes(1);
   expect(h.importer.released).toEqual([h.beat.id]);
 });
 
@@ -129,6 +131,8 @@ it.each(["uncertain", "blocked", "timeout"] as const)("publica el resultado %s, 
   expect(h.trace.at(-1)).toEqual([null, [], [], expect.stringMatching(notice), false]);
   expect(h.importer.released).toEqual([h.beat.id]);
   expect(h.refreshLibrary).toHaveBeenCalledTimes(1);
+  // Una subida sin confirmar no cuenta como beat guardado.
+  expect(h.onImported).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(6000);
   expect(h.importBeat).toHaveBeenCalledTimes(1);
   expect(h.requests.filter((request) => request === "POST /api/catalog/v1/operations")).toHaveLength(1);

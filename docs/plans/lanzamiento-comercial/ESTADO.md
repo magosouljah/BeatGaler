@@ -79,3 +79,38 @@ Registro breve exigido por la regla de código limpio (§1.1 del [plan maestro](
   - No hay más menciones a entrar con Google en `src/`.
   - `npx knip` no señala nada en los archivos tocados.
 - **Sin verificar:** navegador real y producción.
+
+## O1-1 y O1-3 (primera parte) — PostHog: embudo de entrada y errores
+
+**Rama:** `local/ola1-20261205` · **Base:** `d7cb77a`
+
+### Diseño (antes de implementar)
+
+- **Pieza nueva única:** `src/features/analytics/analytics.ts`. Expone `track`, `identifyAccount`, `forgetAccount` y `reportError`. Carga `posthog-js` de forma diferida y solo en producción (`beatgaler.com`); en desarrollo y en pruebas no carga nada ni envía nada.
+- **Configuración (T15):** `persistence: 'memory'` y todas las capturas automáticas desactivadas de forma explícita. Sin carga de scripts externos.
+- **Eventos de esta parte:** `landing_viewed` (con UTM y dominio de procedencia), `create_gallery_clicked`, `login_clicked`, `signup_started`, `signup_completed`, `login_completed`, `beat_added`.
+- **Identidad:** al confirmarse la cuenta se llama a `identifyAccount(id)`. Solo viaja el identificador de la cuenta; nunca correo, nombre de usuario ni nombres de beats.
+- **Errores (O1-3):** la pantalla de error y los errores no capturados llaman a `reportError`. La pantalla deja de decir «BeatVault crashed».
+- **Navegación sin recarga:** los botones «Create Galer» y «Log in» de la landing pasan por `src/app/inAppNavigation.ts`. Sin esto, el visitante anónimo y la cuenta nueva no quedan enlazados (T15).
+- **Toca:** `LandingPage.tsx` (solo comportamiento, sin cambio visual), `AuthExperienceGate.tsx` (solo llamadas de medición), `catalogImportSession.ts` y `useCatalogGalleryScope.ts` (puerto `onImported`), `main.tsx`, `package.json`.
+- **No toca todavía:** `beat_limit_reached`, `plans_viewed` y `checkout_started`. Se añaden con O1-5 a O1-7, que reescriben esos caminos; así no se toca Settings dos veces.
+- **Borra:** nada.
+- **Abierto:** la clave recibida pertenece a la región de Estados Unidos, no a la UE (comprobado contra el servicio). El servidor de destino es una constante; falta la decisión del propietario.
+
+### Cierre
+
+- **Archivos nuevos:** `src/features/analytics/analytics.ts`, `src/app/inAppNavigation.ts`, `tests/component-dom/analytics.test.ts`.
+- **Archivos tocados:** `LandingPage.tsx`, `AuthExperienceGate.tsx`, `catalogImportSession.ts`, `useCatalogGalleryScope.ts`, `main.tsx`, `package.json` (dependencia `posthog-js` 1.457.11) y la prueba de importación.
+- **Pruebas (worktree limpio, sin servicios reales):**
+  - `tsc --noEmit`: PASS.
+  - `vitest run tests/component-dom tests/integration`: 142 suites, 975 PASS, 1 omitida (ya lo estaba). 9 pruebas nuevas de medición y navegación, y 2 comprobaciones nuevas en la importación.
+  - `node scripts/run-unit-tests.mjs`: PASS.
+  - Compilación de producción: PASS. La biblioteca queda en un archivo aparte que se pide después de pintar la página (404 kB, 137 kB comprimido); la entrada no crece por ella.
+- **Revisión de limpieza:**
+  - Retiradas cuatro reexportaciones sin uso de `useCatalogGalleryScope.ts` y tres `export` innecesarios (`IMPORT_NO_FILE_NOTICE`, `BULK_TAGS_MODE_NOTICE`, `SEARCH_DEBOUNCE_MS`) y el de `CatalogTagRename`. Dos pruebas importan ahora `importFailureMessage` de su módulo real.
+  - `npx knip` no señala nada en los archivos nuevos ni en los tocados, salvo un aviso sobre el tipo `React` en `useCatalogGalleryScope.ts` anterior a esta tarea y sin relación con ella.
+- **Sin verificar:**
+  - Que los eventos lleguen a PostHog: la medición solo se enciende en `beatgaler.com`, así que se comprueba tras publicar.
+  - Navegador real.
+- **Observación:** esta versión de `posthog-js` no ofrece una variante ligera. Si el peso en móvil resulta un problema, la alternativa es enviar los eventos directamente a su API sin la biblioteca.
+- **Falta de O1-1 a O1-3:** eventos de límite, planes y pago (con O1-5 a O1-7), y la compra desde el servidor (O1-2).

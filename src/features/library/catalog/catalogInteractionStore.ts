@@ -267,7 +267,7 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
 export type CatalogInteractionStore = ReturnType<typeof createCatalogInteractionStore>;
 export function useCatalogInteraction(store: CatalogInteractionStore): InteractionSnapshot { return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot); }
 
-export const BULK_TAGS_MODE_NOTICE = "En el catálogo, «añadir» o «quitar» tags en lote aún no está disponible: usa «reemplazar».";
+const BULK_TAGS_MODE_NOTICE = "En el catálogo, «añadir» o «quitar» tags en lote aún no está disponible: usa «reemplazar».";
 
 export function createGallerySelection({ store: interactionStore, query, ordinalOf, setSelectMode, setNotice, refreshAfterMutation }: {
   store: Pick<CatalogInteractionStore, "toggle" | "getSnapshot" | "clearSelection" | "selectAll" | "startBulk" | "confirmRename" | "closeRename">;

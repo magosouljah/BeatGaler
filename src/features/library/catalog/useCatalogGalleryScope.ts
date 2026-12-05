@@ -17,20 +17,16 @@ import { createGalleryDownloadsStore, saveBlobWithBrowser, type GalleryDownloads
 import { setBeatCloudUpdateBusy } from "../../cloud/beatCloudUpdateBusy";
 import { createGalleryQuerySession } from "./catalogQuerySession";
 import { useAppShortcuts } from "../../../app/useAppShortcuts";
+import { track } from "../../analytics/analytics";
 
 import { createImportSession, importFailureMessage, importLandsAtTop, projectPendingCards } from "./catalogImportSession";
 
-export { IMPORT_NO_FILE_NOTICE, importFailureMessage } from "./catalogImportSession";
-
-export { BULK_TAGS_MODE_NOTICE } from "./catalogInteractionStore";
-export { SEARCH_DEBOUNCE_MS } from "./catalogQuerySession";
-export { KNOWN_BEATS_MAX } from "./catalogGalleryCards";
 export interface CatalogGalleryScopeOptions {
   services: CatalogServices;
   accountId: string;
   context: { authority_era: string; authority_epoch: string; revision: string };
 }
-export interface CatalogTagRename { oldTag: string; newTag: string; stage: "name" | "confirm" }
+interface CatalogTagRename { oldTag: string; newTag: string; stage: "name" | "confirm" }
 
 const handleWarm = () => {};
 
@@ -59,6 +55,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
     landsProbe: () => importLandsAtTop(snapshotRef.current,
       typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-library-scroll="true"]')?.scrollTop),
     setBusy: setBeatCloudUpdateBusy,
+    onImported: () => track("beat_added"),
     alert: appAlert,
   }));
   const { setNotice } = importSession;

@@ -34,7 +34,7 @@ export function nextReview(queue: readonly ReviewEntry[], hasFile: (beatId: stri
   return { next: null, queue: [] };
 }
 
-export const IMPORT_NO_FILE_NOTICE = "No se encontró el archivo del beat a importar.";
+const IMPORT_NO_FILE_NOTICE = "No se encontró el archivo del beat a importar.";
 
 export function importFailureMessage(error: unknown): string {
   const e = error as { code?: unknown; detail?: { max?: unknown; used?: unknown; max_bytes?: unknown; name?: unknown }; message?: unknown } | null;
@@ -56,6 +56,8 @@ interface ImportSessionPorts {
   landsProbe(): boolean;
   setBusy(id: string, active: boolean, success?: boolean): void;
   refreshLibrary(): void;
+  /** Un beat quedó guardado en la biblioteca (no se llama mientras la subida solo está pendiente de confirmar). */
+  onImported(): void;
   alert: typeof appAlert;
 }
 
@@ -192,6 +194,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
       }
       importer.releaseBeat(reviewId);
       update({ review: null, notice: reading.reading === "pending" ? pendingNotice(updated.name, reading.why) : `«${updated.name}» importado.` });
+      if (reading.reading !== "pending") ports.onImported();
       refreshLibrary();
       return;
     }
@@ -218,6 +221,7 @@ export function createImportSession(ports: ImportSessionPorts): ImportSession {
           pendingCards = pendingCards.map((card) => card.id === uploadId ? { ...card, realId } : card);
           clock.setTimeout(() => completeHandoff(uploadId, realId), 5000);
         }
+        ports.onImported();
         refreshLibrary();
         update({ uploads, pendingCards, notice: snapshot.notice && noticeTone(snapshot.notice) === "error" ? snapshot.notice : `«${updated.name}» importado.` });
         return;

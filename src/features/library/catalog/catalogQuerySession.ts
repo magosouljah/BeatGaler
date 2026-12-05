@@ -5,7 +5,7 @@ import { playbackFiltersKey } from "./catalogQueryIdentity";
 import type { CatalogPlaybackSession } from "./catalogPlaybackSession";
 import type { CatalogQueryStore, CatalogStoreSnapshot } from "./catalogQueryStore";
 
-export const SEARCH_DEBOUNCE_MS = 250;
+const SEARCH_DEBOUNCE_MS = 250;
 
 interface FilterDraft {
   search: string;
