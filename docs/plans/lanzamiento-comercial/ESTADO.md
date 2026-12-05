@@ -95,7 +95,7 @@ Registro breve exigido por la regla de código limpio (§1.1 del [plan maestro](
 - **Toca:** `LandingPage.tsx` (solo comportamiento, sin cambio visual), `AuthExperienceGate.tsx` (solo llamadas de medición), `catalogImportSession.ts` y `useCatalogGalleryScope.ts` (puerto `onImported`), `main.tsx`, `package.json`.
 - **No toca todavía:** `beat_limit_reached`, `plans_viewed` y `checkout_started`. Se añaden con O1-5 a O1-7, que reescriben esos caminos; así no se toca Settings dos veces.
 - **Borra:** nada.
-- **Abierto:** la clave recibida pertenece a la región de Estados Unidos, no a la UE (comprobado contra el servicio). El servidor de destino es una constante; falta la decisión del propietario.
+- **Región:** la primera clave recibida era de Estados Unidos. El propietario creó un proyecto en la UE el 2026-12-05 y el código usa su clave y `eu.i.posthog.com` (comprobado contra el servicio: la UE acepta la clave y Estados Unidos la rechaza).
 
 ### Cierre
 

@@ -4,9 +4,9 @@
 // nombres de usuario ni tokens. Fuera de producción no se carga la biblioteca ni se envía nada.
 import type { PostHogConfig } from "posthog-js";
 
-// Clave pública del proyecto (va en el paquete del navegador por diseño). Región del proyecto: Estados Unidos.
-const PROJECT_KEY = "phc_sFJWx55UoxMxNpGi8UvgcJZy7fctzTkFCqj28wtfPHs9";
-const API_HOST = "https://us.i.posthog.com";
+// Clave pública del proyecto (va en el paquete del navegador por diseño). Región del proyecto: Unión Europea (D9).
+const PROJECT_KEY = "phc_oHHnSp8N5itWhuKhjEMK73dfR9b2Carw4ydFVWLghw8N";
+const API_HOST = "https://eu.i.posthog.com";
 const PRODUCTION_HOSTS = ["beatgaler.com", "www.beatgaler.com"];
 
 const CONFIG: Partial<PostHogConfig> = {
