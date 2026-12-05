@@ -505,3 +505,7 @@ Rama `local/ola1-20261205`.
 Diseño: lo mínimo para que se pueda usar, sin tocar el aspecto en escritorio ni Gallery. Tres cambios: `auth-ui.css` (la pantalla de entrada tiene la altura de la pantalla y se desliza), `settings-panel.css` nuevo con una sola regla para menos de 640 px (Ajustes y Planes en una columna) y el «×» del botón de cerrar de `Drawer.tsx`, que estaba vacío.
 
 Cierre: rama `local/ola1-20261205`. tsc, vitest (150 archivos, 1053 pruebas) y guardas V1 en verde. Sonda de teléfono 390×664 completa, incluido `cuenta-nueva`. Sin verificar: apaisado (C6) y teléfono real. Detalle en `O1-9-MOVIL.md`.
+
+### O1-13 — Creado (2026-12-05)
+
+Autorizado por el propietario con coste de unos 2 USD al mes (máximo 5,50). Creados en la cuenta de producción: tema SNS con suscripción de correo, dos comprobaciones de Route 53 (web y `/readyz`) y dos alarmas en `us-east-1`. Las comprobaciones van por nombre de dominio, no por IP. Ambas alarmas en OK. Descripción en `docs/operations/DEPLOY-AWS.md`. Pendiente: que el propietario confirme el correo de suscripción y la prueba de caída y recuperación simuladas.

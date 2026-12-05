@@ -125,3 +125,19 @@ Procedimiento, alcance y pasos pendientes de verificar: [POSTGRES-RESTORE.md](PO
 - La API Key vive solo en Secrets Manager (`beatgaler/prod/resend`, us-east-2, texto plano). `beatgaler-start` la lee al arrancar y **falla cerrado** si falta: crear el secreto **antes** de desplegar este cambio.
 - Alternativo: `BEATGALER_MAIL_PROVIDER=ses` en `/etc/beatgaler-production.env` (usa `BEATGALER_SES_REGION`/`BEATGALER_SES_FROM_EMAIL`). No hay conmutación automática: reenviar por otro proveedor tras un fallo ambiguo duplicaría códigos.
 - Sin duplicados: cada entrega de la bandeja lleva su id como `Idempotency-Key`; un reintento de la misma fila no reenvía. Ni la clave ni el código ni el destinatario aparecen en errores o registros.
+
+## Aviso de caídas (O1-13, creado el 2026-12-05)
+
+Vigila desde fuera de nuestra cuenta que el servicio responde y avisa por correo al propietario cuando cae y cuando vuelve.
+
+| Qué | Recurso |
+|---|---|
+| Web pública | Comprobación de Route 53 `beatgaler-web`: `https://beatgaler.com/` cada 30 s desde varias regiones; caída tras 3 fallos seguidos. |
+| Servidor y base de datos | Comprobación de Route 53 `beatgaler-backend`: `https://api.beatgaler.com/readyz`, mismas condiciones. |
+| Alarmas | CloudWatch en `us-east-1` (las métricas de Route 53 solo existen ahí): `beatgaler-web-caido` y `beatgaler-backend-caido`; saltan con 2 minutos seguidos de caída y avisan también al recuperarse. Sin datos cuenta como caída. |
+| Aviso | Tema SNS `beatgaler-disponibilidad` (`us-east-1`) con una suscripción de correo. |
+
+- Un fallo suelto no avisa: hacen falta unos 3–4 minutos de caída real.
+- No ve el Worker: si solo cae el Worker, las subidas no terminan y esto no avisa. Pendiente.
+- Coste: unos 2 USD al mes.
+- Probar sin parar producción: `aws route53 update-health-check --health-check-id <id> --inverted`, esperar el correo de caída, y `--no-inverted` para el de recuperación.
