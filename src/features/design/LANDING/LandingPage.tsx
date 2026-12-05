@@ -179,7 +179,7 @@ export default function LandingPage() {
         <div className="lab-about-features">
           <section><h3>Keep your beats together.</h3><p>Upload your music, organize it with tags and metadata, and find the right beat in your gallery.</p></section>
           <section><h3>Share your own gallery.</h3><p>Keep a personal gallery of your music, with cover art and playback. Public profiles and sharing are in development.</p></section>
-          <section><h3>Publish to YouTube.</h3><p>We are developing optional YouTube publishing so producers can authorize access to their channel and publish beats as videos. Google sign-in lets you access your BeatGaler account today.</p><p>The YouTube publishing feature is not yet publicly available. It will require your permission. Read our <a href="/privacy">Privacy Policy</a> for how Google and YouTube data is used.</p></section>
+          <section><h3>Publish to YouTube.</h3><p>We are developing optional YouTube publishing so producers can authorize access to their channel and publish beats as videos.</p><p>The YouTube publishing feature is not yet publicly available. It will require your permission. Read our <a href="/privacy">Privacy Policy</a> for how Google and YouTube data is used.</p></section>
         </div>
       </section>
 

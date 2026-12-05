@@ -40,49 +40,12 @@ interface Props {
   localCaches?: CatalogLocalCaches;
 }
 
-type Section = "account" | "plan" | "preferences" | "trash" | "privacy" | "terms";
+type Section = "account" | "plan" | "preferences" | "trash";
 // Account forms that show their own result next to their button.
 type AccountForm = "x" | "providers" | "email" | "password" | "mfa";
 const providerForm = (provider: OAuthProvider): AccountForm => provider === "x" ? "x" : "providers";
 const VALID_EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
-type LegalSection = { heading: string; paragraphs?: string[]; bullets?: string[] };
-
-const LEGAL_UPDATED = "August 11, 2026";
-const PRIVACY_SECTIONS: LegalSection[] = [
-  { heading: "1. Who we are", paragraphs: ["Beat Galer is an application for discovering, organizing, and playing music beats (\"Beat Vault\"), with optional cloud account features and syncing."], bullets: ["Data controller: [Developer or company name]", "Contact email: [your-email@example.com]", "Country of operation: Mexico (this policy is governed by Mexican law, including the Federal Law on Protection of Personal Data Held by Private Parties)"] },
-  { heading: "2. Information we collect", paragraphs: ["The information we may collect depends on the Beat Galer features you choose to use."] },
-  { heading: "2.1 Account information", paragraphs: ["If you create a Beat Galer account, we may collect:"], bullets: ["Public username and a password stored as a salted hash; we never store your password in plain text", "Email address used for password sign-in"] },
-  { heading: "2.2 Third-party sign-in (X)", paragraphs: ["If you choose to sign in with X (formerly Twitter), we receive the following from X:"], bullets: ["A unique identifier for your account", "Your public name and your X username", "We do not receive or store your X password. Authentication is handled through the standard OAuth 2.0 protocol, and we only receive the data the provider authorizes to share."] },
-  { heading: "2.3 Cloud services", paragraphs: ["Beat Galer uses private cloud infrastructure to sync and store supported account data and content. Infrastructure credentials are kept server-side and are never exposed to the app interface."] },
-  { heading: "2.4 Content you upload (beats and audio files)", paragraphs: ["If you use the cloud storage features (\"Beat Vault\"), the audio files and related metadata (name, cover art, beat info) you upload are stored on our servers so you can access them across your devices."] },
-  { heading: "2.5 Technical information", paragraphs: ["We may automatically collect:"], bullets: ["IP address", "Device type and operating system", "Usage and diagnostic logs, which do not include your file contents or sensitive tokens"] },
-  { heading: "2.6 Payment information", paragraphs: ["If you subscribe to a paid plan, payment processing is handled by a third-party payment provider. Beat Galer does not store your full credit or debit card details."] },
-  { heading: "3. How we use your information", paragraphs: ["We use the information we collect to:"], bullets: ["Create and manage your account", "Let you sign in via Google, X, or email/password", "Sync and store your beats in the cloud", "Process payments and manage your subscription (free or paid plan)", "Improve the performance, security, and stability of the Service", "Comply with legal obligations", "We do not sell your personal information to third parties."] },
-  { heading: "4. Who we share information with", paragraphs: ["We may share information only in these cases:"], bullets: ["Service providers: companies that help us operate the Service (e.g., cloud hosting, payment processing), under confidentiality obligations.", "Google and X: solely in the sense that these providers process your authentication under their own privacy policies.", "Legal requirements: if required by law, or to protect our rights, user safety, or prevent fraud.", "Business transfers: in the event of a merger, acquisition, or sale of assets."] },
-  { heading: "5. Storage and security", bullets: ["Passwords are stored using secure hashing (scrypt) with a unique salt per user; never in plain text.", "Login sessions use random, single-use tokens with defined expiration.", "We apply reasonable technical and organizational security measures to protect your information, although no system is completely infallible.", "We retain your information while your account is active, or as long as necessary for legal, accounting, or security purposes."] },
-  { heading: "6. Your rights", paragraphs: ["Depending on your location, you may have rights to:"], bullets: ["Access the personal data we hold about you", "Correct inaccurate or incomplete information", "Delete your data when no longer necessary", "Object to certain uses of your data"], },
-  { heading: "7. Children", paragraphs: ["Beat Galer is not directed at children under 13 (or the applicable minimum age in your country). We do not knowingly collect information from children without parental or guardian consent. If we learn that a minor has provided data without authorization, we will delete it."] },
-  { heading: "8. International data transfers", paragraphs: ["Because we use providers such as Google, X, and cloud hosting services, your information may be processed on servers located outside your country of residence. We take steps to ensure such providers meet appropriate data protection standards."] },
-  { heading: "9. Changes to this policy", paragraphs: ["We may update this Privacy Policy from time to time. We will post the updated version at this same location with a revised \"Last updated\" date. Continued use of the Service after a change constitutes your acceptance of the new version."] },
-  { heading: "10. Contact", paragraphs: ["If you have questions about this Privacy Policy, contact us at:", "earthisagiantplayground@gmail.com"] },
-];
-
-const TERMS_SECTIONS: LegalSection[] = [
-  { heading: "1. Description of the Service", paragraphs: ["Beat Galer is an application that lets you discover, organize, play, and store music beats. It includes:"], bullets: ["A beat library (\"Beat Vault\") that you use in your web browser", "Optional account and cloud storage features", "Sign-in via email/password, Google, or X", "Free and paid (freemium) plans", "We may modify, add, or remove features of the Service at any time, with or without notice, particularly during beta phases."] },
-  { heading: "2. Eligibility and accounts", bullets: ["You must be at least 13 years old (or the applicable minimum age in your country) to use the Service.", "You are responsible for keeping your password confidential and for all activity that occurs under your account.", "If you sign in via Google or X, you must also comply with those providers' terms.", "You must provide accurate information when creating your account.", "We reserve the right to suspend or delete accounts that violate these Terms."] },
-  { heading: "3. Free and paid plans", bullets: ["Beat Galer offers a free plan with basic features and paid (subscription) plans with additional features, more cloud storage, or other benefits.", "Pricing, features, and terms for each plan are shown within the app or on our website before purchase.", "Payments are processed through third-party payment providers; by subscribing, you also agree to that provider's terms.", "Subscriptions may renew automatically unless canceled before the next billing cycle, as indicated at the time of purchase.", "We reserve the right to change prices with reasonable prior notice to affected users."] },
-  { heading: "4. User content (beats and uploaded files)", bullets: ["You retain all rights to the audio files and content you upload to your Beat Vault.", "By uploading content to our cloud servers, you grant us a limited, non-exclusive license to store, process, and transmit that content solely to provide you the Service (for example, syncing it across your devices).", "You are solely responsible for ensuring you have the necessary rights to any beat, track, or file you upload or share through the Service.", "We reserve the right to remove content that infringes intellectual property rights, is unlawful, or violates these Terms."] },
-  { heading: "5. Prohibited conduct", paragraphs: ["When using Beat Galer, you agree NOT to:"], bullets: ["Upload or distribute content that infringes third-party intellectual property rights", "Use the Service for unlawful activities", "Attempt to breach, hack, or interfere with the security of the Service, including cloud infrastructure or the authentication system", "Impersonate another person or provide false information", "Use bots, scrapers, or other unauthorized automated means to access the Service", "Resell or redistribute the Service without express authorization"] },
-  { heading: "6. Third-party integrations", paragraphs: ["Beat Galer may integrate with third-party services for optional features:"], bullets: ["Google / X: used for authentication (sign-in). Your relationship with these providers is governed by their own terms and privacy policies.", "Cloud and infrastructure providers may process data only as needed to operate the Service.", "We are not responsible for the availability, functioning, or policies of third-party services."] },
-  { heading: "7. Intellectual property of the Service", paragraphs: ["The software, design, \"Beat Galer\" brand, and other elements of the Service (excluding user-uploaded content) are the property of [Developer or company name] and are protected by intellectual property laws. No rights are granted to you over these elements other than the limited license to use the Service under these Terms."] },
-  { heading: "8. Beta phase and Service availability", paragraphs: ["Certain features (including cloud storage) may be in beta. This means:"], bullets: ["Bugs, interruptions, or occasional data loss may occur", "Features may change or be discontinued without notice", "We recommend keeping backups of your important files", "The Service is provided \"as is\" and \"as available,\" without warranties of any kind, express or implied."] },
-  { heading: "9. Limitation of liability", paragraphs: ["To the maximum extent permitted by applicable law:"], bullets: ["We are not liable for indirect, incidental, special, or consequential damages arising from your use or inability to use the Service.", "We do not guarantee that the Service will be uninterrupted, error-free, or completely secure.", "Our total liability to you for any claim related to the Service will not exceed the amount you paid for your subscription in the last 12 months (or $0 if you use the free plan)."] },
-  { heading: "10. Termination", paragraphs: ["You may stop using the Service and delete your account at any time.", "We may suspend or terminate your access to the Service if:"], bullets: ["You violate these Terms", "We detect fraudulent or abusive use", "Required by law", "Upon termination, certain provisions of these Terms (intellectual property, limitation of liability, governing law) will remain in effect."] },
-  { heading: "11. Changes to these Terms", paragraphs: ["We may update these Terms from time to time. We will post the updated version with the corresponding date. Continued use of the Service after a change constitutes your acceptance of the new Terms."] },
-  { heading: "12. Governing law and jurisdiction", paragraphs: ["These Terms are governed by the laws of Mexico. Any dispute related to the Service will be submitted to the competent courts of Mexico, unless applicable law provides otherwise."] },
-  { heading: "13. Contact", paragraphs: ["For questions about these Terms of Service, contact us at:", "earthisagiantplayground@gmail.com"] },
-];
 const fieldStyle: React.CSSProperties = { width: "100%", boxSizing: "border-box", padding: "10px 11px", border: "1px solid #292929", borderRadius: 8, outline: 0, background: "#151515", color: "#eee", fontSize: 12 };
 const buttonStyle: React.CSSProperties = { padding: "9px 13px", border: "1px solid #2b2b2b", borderRadius: 8, background: "#181818", color: "#bbb", cursor: "pointer", fontSize: 12 };
 
@@ -496,13 +459,6 @@ export default function SettingsPanel(props: Props) {
   const card = (children: React.ReactNode) => <div style={{ border: "1px solid #202020", background: "#121212", borderRadius: 12, padding: 18, marginBottom: 14 }}>{children}</div>;
   const title = (heading: string, sub: string) => <div style={{ marginBottom: 24 }}><div style={{ fontSize: 23, color: "#e7e7e7", fontWeight: 650, letterSpacing: -.4 }}>{heading}</div><div style={{ marginTop: 5, color: "#666", fontSize: 12 }}>{sub}</div></div>;
 
-  const renderLegalSections = (sections: LegalSection[]) => sections.map(section => <div key={section.heading} style={{ marginBottom: 28 }}>
-    <div style={{ fontSize: 16, fontWeight: 650, color: "#d5d5d5", marginBottom: 10 }}>{section.heading}</div>
-    {section.paragraphs?.map((paragraph, index) => <p key={index} style={{ margin: "0 0 10px", color: "#828282", fontSize: 11, lineHeight: 1.75 }}>{paragraph}</p>)}
-    {section.bullets && <ul style={{ margin: "8px 0 0", paddingLeft: 19, color: "#828282", fontSize: 11, lineHeight: 1.75 }}>{section.bullets.map((bullet, index) => <li key={index} style={{ marginBottom: 6 }}>{bullet}</li>)}</ul>}
-    {section.heading === "6. Your rights" && <p style={{ margin: "10px 0 0", color: "#828282", fontSize: 11, lineHeight: 1.75 }}>To exercise these rights, contact us at <strong>earthisagiantplayground@gmail.com</strong>. We will respond within the timeframes required by applicable law.<br/><br/>You can also delete your account and stored content at any time from the app settings, or by requesting it via email.</p>}
-  </div>);
-
   // Same look as the general account status, shown inside the form that produced it.
   const formStatus = (form: AccountForm) => accountStatusForm === form && (accountMessage || accountError) ? <div data-account-status={form} style={{ marginTop: 10 }}>
     {accountMessage && <div role="status" style={{ color: "#83a783", fontSize: 11 }}>{accountMessage}</div>}
@@ -515,8 +471,8 @@ export default function SettingsPanel(props: Props) {
       {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section}</button>)}
       <div style={{ flex: 1 }}/>
       <div style={{ borderTop: "1px solid #191919", paddingTop: 10 }}>
-        <button onClick={() => setActive("privacy")} style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", color: active === "privacy" ? "#bbb" : "#555", padding: "7px 12px", cursor: "pointer", fontSize: 10 }}>Privacy Policy</button>
-        <button onClick={() => setActive("terms")} style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", color: active === "terms" ? "#bbb" : "#555", padding: "7px 12px", cursor: "pointer", fontSize: 10 }}>Terms of Service</button>
+        {/* Los textos legales viven solo en /privacy y /terms; se abren aparte para no cerrar la Gallery ni cortar la reproducción. */}
+        {([["/privacy", "Privacy Policy"], ["/terms", "Terms of Service"]] as const).map(([href, label]) => <a key={href} href={href} target="_blank" rel="noreferrer" style={{ display: "block", color: "#555", padding: "7px 12px", fontSize: 10, textDecoration: "none" }}>{label}</a>)}
       </div>
       <div style={{ padding: "8px 12px 0", color: "#3f3f3f", fontSize: 10 }}>Galer 0.9.0-beta.1</div>
     </aside>
@@ -686,18 +642,6 @@ export default function SettingsPanel(props: Props) {
                 <button disabled={purgingPresets} onClick={() => void emptyPresetTrash()} style={{ ...buttonStyle, marginTop: 10, color: "#c77777" }}>{purgingPresets ? "Emptying…" : "Empty preset trash"}</button>
               </>}
           </>)}
-        </>}
-
-        {active === "privacy" && <>
-          {title("Beat Galer Privacy Policy", `Last updated: ${LEGAL_UPDATED}`)}
-          <div style={{ color: "#8a8a8a", fontSize: 12, lineHeight: 1.75, marginBottom: 18 }}>This Privacy Policy explains how Beat Galer ("we", "us", or "the App") collects, uses, stores, and protects information from people who use the Beat Galer web application and its associated cloud services (the "Service").<br/><br/>By using Beat Galer, you agree to the practices described in this policy. If you do not agree, please do not use the Service.</div>
-          {renderLegalSections(PRIVACY_SECTIONS)}
-        </>}
-
-        {active === "terms" && <>
-          {title("Beat Galer Terms of Service", `Last updated: ${LEGAL_UPDATED}`)}
-          <div style={{ color: "#8a8a8a", fontSize: 12, lineHeight: 1.75, marginBottom: 18 }}>Welcome to Beat Galer. These Terms of Service ("Terms") govern your use of the Beat Galer web application and its associated cloud services (the "Service"), operated by [Developer or company name] ("we", "us", "our").<br/><br/>By using Beat Galer, you agree to these Terms. If you do not agree, do not use the Service.</div>
-          {renderLegalSections(TERMS_SECTIONS)}
         </>}
 
       </div>

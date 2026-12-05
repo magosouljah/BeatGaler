@@ -77,6 +77,16 @@ describe("Settings commercial truth", () => {
     await view.close();
   });
 
+  it("links to the single legal pages instead of carrying its own copy of them", async () => {
+    const view = await mount();
+    for (const [href, label] of [["/privacy", "Privacy Policy"], ["/terms", "Terms of Service"]]) {
+      const link = view.host.querySelector(`a[href="${href}"]`);
+      expect(link?.textContent).toBe(label); expect(link?.getAttribute("target")).toBe("_blank");
+    }
+    expect(view.host.textContent).not.toMatch(/Last updated|Developer or company name/);
+    await view.close();
+  });
+
   it("uses the effective access and the prices returned by the catalog", async () => {
     api.plan.mockResolvedValue({ ...plan("paid_entry"), base_plan_id: "free" });
     api.catalog.mockResolvedValue(catalog.map(item => ({

@@ -58,3 +58,24 @@ Registro breve exigido por la regla de código limpio (§1.1 del [plan maestro](
   - Comentarios de `plan-definitions.js` y `catalog-assembly.js` actualizados al comportamiento nuevo.
 - **Pendiente fuera del código:** renombrar los productos en Polar (tarea del propietario) y los topes de vídeos (P-7).
 - **Sin verificar:** navegador real y producción.
+
+## O1-10 (primera parte) — Un solo texto legal
+
+**Rama:** `local/ola1-20261205` · **Base:** `95d509e`
+
+### Diseño (antes de implementar)
+
+- **Toca:** `src/components/SettingsPanel.tsx`, `src/features/design/LANDING/LandingPage.tsx`, `src/features/design/LANDING/LegalPage.tsx` y `tests/component-dom/billingSettings.test.tsx`.
+- **Sustituye:** las secciones «Privacy Policy» y «Terms of Service» de Settings por dos enlaces a `/privacy` y `/terms`, que se abren en otra pestaña para no cerrar la galería ni cortar la reproducción.
+- **Borra:** la copia antigua de los textos (agosto de 2026, con «[Developer or company name]» y un correo personal), su tipo, su fecha y su función de pintado. Y la frase de la landing que decía que se puede entrar con Google.
+- **Añade:** la frase de uso razonable en los términos (D11), con su fecha actualizada.
+- **Queda para el final de la ola:** nombrar a PostHog y a Polar y describir el canal recordado. Esos textos deben publicarse junto con las funciones que describen, no antes.
+
+### Cierre
+
+- **Pruebas (worktree limpio):** `tsc --noEmit` PASS; `vitest run` sobre las 11 suites que tocan Settings, la landing o la página legal: 61/61 PASS, con una prueba nueva de los enlaces.
+- **Revisión de limpieza:**
+  - `SettingsPanel.tsx` baja de 706 a 651 líneas; no queda ninguna referencia a los textos borrados.
+  - No hay más menciones a entrar con Google en `src/`.
+  - `npx knip` no señala nada en los archivos tocados.
+- **Sin verificar:** navegador real y producción.

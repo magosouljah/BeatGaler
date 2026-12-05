@@ -30,7 +30,7 @@ function Terms(){
     <p>These Terms govern use of the BeatGaler web application and associated cloud services. By using the Service, you agree to these Terms.</p>
     <h2>1. Description of the Service</h2><p>BeatGaler provides tools for storing, organizing, playing and sharing music beats, account sign-in, free and paid plans and optional third-party integrations.</p>
     <h2>2. Eligibility and accounts</h2><p>You must meet the applicable minimum age (at least 13), provide accurate account information and protect your account credentials. We may suspend accounts for violations of these Terms.</p>
-    <h2>3. Free and paid plans</h2><p>Plan pricing and features are presented before purchase. Payments are processed by third-party providers. Subscriptions may renew automatically as disclosed at checkout unless canceled. Price changes are subject to applicable notice requirements.</p>
+    <h2>3. Free and paid plans</h2><p>Plan pricing and features are presented before purchase. Payments are processed by third-party providers. Subscriptions may renew automatically as disclosed at checkout unless canceled. Price changes are subject to applicable notice requirements. Plans described as unlimited are subject to reasonable-use limits that prevent abuse of the Service.</p>
     <h2>4. User content</h2><p>You retain your rights to the music and other content you upload. You grant us a limited, non-exclusive license to store, process and transmit it solely to provide the Service, including sharing at your direction. You must have the necessary rights to upload and publish your content.</p>
     <h2>5. Prohibited conduct</h2><p>Do not infringe intellectual property rights, use the Service unlawfully, interfere with security, impersonate others, use unauthorized automation or redistribute the Service without permission.</p>
     <h2>6. Third-party integrations</h2><p>X may be used for sign-in. BeatGaler is developing optional video publishing using YouTube API Services. By using BeatGaler's YouTube integration, you agree to be bound by the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>. Third-party services have their own terms and privacy policies.</p>
@@ -49,7 +49,7 @@ export default function LegalPage({kind}:{kind:"privacy"|"terms"}){
     <main className="lab-legal-content">
       <p className="lab-legal-eyebrow">BeatGaler</p>
       <h1>{kind==="privacy"?"Privacy Policy":"Terms of Service"}</h1>
-      <p className="lab-legal-updated">Last updated: {kind==="privacy"?"December 2, 2026":"November 29, 2026"}</p>
+      <p className="lab-legal-updated">Last updated: {kind==="privacy"?"December 2, 2026":"December 5, 2026"}</p>
       {kind==="privacy"?<Privacy/>:<Terms/>}
     </main>
     <SiteFooter/>
