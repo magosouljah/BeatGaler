@@ -23,7 +23,7 @@ const production = {
   BEATGALER_AWS_SECRET_ENVELOPE_ID: 'arn:aws:secretsmanager:region:account:secret:fake', AWS_REGION: 'us-east-1',
   GOOGLE_CLIENT_ID: 'google-id', GOOGLE_CLIENT_SECRET: 'private-google',
   X_CLIENT_ID: 'x-id', X_CLIENT_SECRET: 'private-x',
-  BEATGALER_SES_REGION: 'us-east-1', BEATGALER_SES_FROM_EMAIL: 'support@beatgaler.com',
+  RESEND_API_KEY: 're_private_key',
   TELEGRAM_API_ID: '1234', TELEGRAM_API_HASH: 'private-hash', MANAGER_BOT_TOKEN_1: 'private-manager',
   POLAR_PRODUCTION_ACCESS_TOKEN: 'private-polar', POLAR_PRODUCTION_WEBHOOK_SECRET: 'private-webhook',
   POLAR_PRODUCTION_ORGANIZATION_ID: 'prod-org',

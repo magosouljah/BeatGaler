@@ -10,7 +10,7 @@ const { assertProductionStateDir, STATE_DIR } = require("./state-dir");
 const { installHttpContainment } = require("./http-containment");
 const { createDirectCapabilityStore } = require("./direct-capability-boundary");
 const { resolveSecretEnvelopeKeyring } = require("./secret-envelope-provider");
-const { createSesEmailNotifier } = require("./account-email-ses");
+const { createAccountEmailNotifier } = require("./account-email-provider");
 const { installProductiveTempAuthBoundary } = require("./productive-temp-auth-boundary");
 const { installSecurityHeaders } = require("./security-headers");
 const { postgresConfig } = require("./postgres-runtime-config");
@@ -127,7 +127,7 @@ async function start(boot) {
     identity, express, env, pool, durableStore: booted.durableStore, storage,
     resolveUserPlan: user => accessRuntime.resolveUserPlan(user),
     registrationOpen: () => publicRegistrationOpen(getRuntimeEnv()),
-    sesNotifier: createSesEmailNotifier({ env }),
+    sesNotifier: createAccountEmailNotifier({ env }),
     alert: portAlerts.alert,
   });
   installProductiveTempAuthBoundary(guardContext);

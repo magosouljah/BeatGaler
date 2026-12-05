@@ -66,7 +66,7 @@ test('H10: an unacknowledged claim sends nothing and is retried after its lease'
   const firstClaim = f.row().claimId;
   f.advance(60_000);
   await until(() => f.row().state === 'SENT');
-  assert.deepEqual(sent, [{ kind: 'email_changed_notice', secret: f.secret }]);
+  assert.deepEqual(sent, [{ id: 'out-test', kind: 'email_changed_notice', secret: f.secret }]);
   assert.equal(f.completions.length, 1);
   assert.notEqual(f.completions[0].claim.claimId, firstClaim);
   assert.deepEqual(f.count(), [2, 2]);
@@ -93,7 +93,7 @@ for (const applied of [true, false]) {
     if (!applied) {
       f.advance(60_000);
       await until(() => f.row().state === 'SENT');
-      assert.deepEqual(sent, Array(2).fill({ kind: 'email_changed_notice', secret: f.secret }));
+      assert.deepEqual(sent, Array(2).fill({ id: 'out-test', kind: 'email_changed_notice', secret: f.secret }));
     }
   });
 }
@@ -165,10 +165,10 @@ test('the SES sender mails the signup code as main did (NNN-NNN) and never sends
   const sent = [];
   const send = sesSender(async message => { sent.push(message); });
   const signal = new AbortController().signal;
-  await send({ kind: 'signup_verification', secret: { email: 'new@example.test', manual_code: '244478', link_token: 'l' } }, { signal });
-  await send({ kind: 'password_reset', secret: { email: 'old@example.test', token: 'prt_x' } }, { signal });
-  assert.deepEqual(sent, [{ kind: 'email_verification', to: 'new@example.test', token: '244-478' },
-    { kind: 'password_reset', to: 'old@example.test', token: 'prt_x' }]);
+  await send({ id: 'o1', kind: 'signup_verification', secret: { email: 'new@example.test', manual_code: '244478', link_token: 'l' } }, { signal });
+  await send({ id: 'o2', kind: 'password_reset', secret: { email: 'old@example.test', token: 'prt_x' } }, { signal });
+  assert.deepEqual(sent, [{ kind: 'email_verification', to: 'new@example.test', token: '244-478', idempotency_key: 'o1' },
+    { kind: 'password_reset', to: 'old@example.test', token: 'prt_x', idempotency_key: 'o2' }]);
   await assert.rejects(send({ kind: 'signup_verification', secret: { email: 'new@example.test', manual_code: '24447' } }, { signal }));
   assert.equal(sent.length, 2);
 });

@@ -118,3 +118,10 @@ Procedimiento, alcance y pasos pendientes de verificar: [POSTGRES-RESTORE.md](PO
 - Las cuentas, sesiones y vínculos viven solo en PostgreSQL: `BEATGALER_STATE_DIR` ya no contiene estado de cuentas (los JSON antiguos no se leen; prueba `state-dir-account-writes.test.cjs`). Las líneas anteriores sobre sesiones/vínculos en `STATE_DIR` y la revocación con `session-security-state.json` son de la versión previa.
 - `BEATGALER_POSTGRES_CUTOVER_SNAPSHOT_SHA256` deja de exigirse (`scripts/v1-deploy-preflight.mjs`); la autoridad debe ser `postgres`.
 - Host tras el proxy: el Cloud usa solo la cabecera `Host` (nginx envía `Host $host`) y la compara con el host exacto de `BEATGALER_OAUTH_PUBLIC_BASE`; `X-Forwarded-Host` se ignora.
+
+## Correo transaccional (Resend principal, SES alternativo)
+
+- Proveedor principal: Resend, remitente `BeatGaler <no-reply@beatgaler.com>` (`BEATGALER_MAIL_FROM` lo cambia). Plantillas y lógica de cuentas son las de siempre (`account-email-ses.js` las define).
+- La API Key vive solo en Secrets Manager (`beatgaler/prod/resend`, us-east-2, texto plano). `beatgaler-start` la lee al arrancar y **falla cerrado** si falta: crear el secreto **antes** de desplegar este cambio.
+- Alternativo: `BEATGALER_MAIL_PROVIDER=ses` en `/etc/beatgaler-production.env` (usa `BEATGALER_SES_REGION`/`BEATGALER_SES_FROM_EMAIL`). No hay conmutación automática: reenviar por otro proveedor tras un fallo ambiguo duplicaría códigos.
+- Sin duplicados: cada entrega de la bandeja lleva su id como `Idempotency-Key`; un reintento de la misma fila no reenvía. Ni la clave ni el código ni el destinatario aparecen en errores o registros.

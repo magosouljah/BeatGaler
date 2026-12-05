@@ -40,7 +40,7 @@ function startAccountMailWorker({ accounts, send, clearExpiredSetups, alert = ()
         timedOut,
         Promise.resolve().then(() => {
           signal.throwIfAborted();
-          return send({ kind: claimed.kind, secret: claimed.secret }, { signal, sesTimeoutMs: 10_000 });
+          return send({ id: claimed.id, kind: claimed.kind, secret: claimed.secret },{ signal, sesTimeoutMs: 10_000 });
         }),
       ]);
       ok = true;
