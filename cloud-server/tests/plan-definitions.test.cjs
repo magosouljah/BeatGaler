@@ -16,7 +16,7 @@ const plans = [
   },
   {
     id: 'paid_entry',
-    label: 'Paid Entry',
+    label: 'Producer',
     capabilities: { upload_project: true, bulk_youtube_upload: 'limited', early_access: false },
     quotas: { max_beats: 100, max_project_zip_bytes: 1_000_000_000, youtube_uploads_per_day: 10, youtube_uploads_per_month: 60 },
     legacyQuotas: { max_active_devices: 3, max_simultaneous_sessions: 2 },
@@ -24,7 +24,7 @@ const plans = [
   },
   {
     id: 'highest_paid',
-    label: 'Highest Paid',
+    label: 'Studio',
     capabilities: { upload_project: true, bulk_youtube_upload: 'full', early_access: true },
     quotas: { max_beats: null, max_project_zip_bytes: 1_900_000_000, youtube_uploads_per_day: null, youtube_uploads_per_month: null },
     legacyQuotas: { max_active_devices: null, max_simultaneous_sessions: 2 },

@@ -4,8 +4,8 @@ import type { BeatGalerAccount, BeatGalerPlanDefinition } from "../../src/featur
 
 const catalog: BeatGalerPlanDefinition[] = [
   { id: "free", label: "Free", price: { amount_minor: 0, currency: "usd", interval: null, offer_id: null }, entitlements: { upload_project: false, early_access: false }, quotas: { max_beats: 20, max_project_zip_bytes: 0 } },
-  { id: "paid_entry", label: "Paid Entry", price: { amount_minor: 699, currency: "usd", interval: "month", offer_id: "entry" }, entitlements: { upload_project: true, early_access: false }, quotas: { max_beats: 100, max_project_zip_bytes: 1_000_000_000 } },
-  { id: "highest_paid", label: "Highest Paid", price: { amount_minor: 1199, currency: "usd", interval: "month", offer_id: "highest" }, entitlements: { upload_project: true, early_access: true }, quotas: { max_beats: null, max_project_zip_bytes: 1_900_000_000 } },
+  { id: "paid_entry", label: "Producer", price: { amount_minor: 699, currency: "usd", interval: "month", offer_id: "entry" }, entitlements: { upload_project: true, early_access: false }, quotas: { max_beats: 100, max_project_zip_bytes: 1_000_000_000 } },
+  { id: "highest_paid", label: "Studio", price: { amount_minor: 1199, currency: "usd", interval: "month", offer_id: "highest" }, entitlements: { upload_project: true, early_access: true }, quotas: { max_beats: null, max_project_zip_bytes: 1_900_000_000 } },
 ];
 
 type Plan = NonNullable<BeatGalerAccount["plan"]>;
@@ -42,10 +42,10 @@ describe("server-backed billing presentation", () => {
     expect(canceled.effective_plan_id).toBe("paid_entry");
     expect(planStatus(canceled, catalog)[0]).toContain("Canceled — access remains until");
     const grace = current("paid_entry", { access: { ...entry.access!, commercialAccessState: "grace", billing: { ...entry.access!.billing, graceUntil: until } } });
-    expect(planStatus(grace, catalog)).toEqual(["Payment issue", expect.stringContaining("Paid Entry access remains active during the grace period")]);
+    expect(planStatus(grace, catalog)).toEqual(["Payment issue", expect.stringContaining("Producer access remains active during the grace period")]);
     const pending = current("paid_entry", { access: { ...entry.access!, billing: { ...entry.access!.billing, nextPlanId: "highest_paid", nextPlanEffectiveAt: until } } });
     expect(pending.effective_plan_id).toBe("paid_entry");
-    expect(planStatus(pending, catalog)).toContain("Scheduled: Highest Paid");
+    expect(planStatus(pending, catalog)).toContain("Scheduled: Studio");
     expect(planStatus(current("free"), catalog)).toEqual([]);
   });
 });

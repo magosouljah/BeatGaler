@@ -1,6 +1,7 @@
 'use strict';
 
 const accessRuntime = require('./access-runtime');
+const { FAIR_USE_MAX_BEATS } = require('./plan-definitions');
 const { createCatalogAuthority } = require('./catalog/authority');
 const catalogQueries = require('./catalog/queries');
 const catalogCommands = require('./catalog/commands');
@@ -10,16 +11,16 @@ const { createFileDeletionJournal } = require('./catalog-deletion-journal');
 const catalogGateway = require('./catalog-gateway-runtime');
 const { getCatalogTelegramTransport } = require('./catalog-telegram-transport');
 
+// Una cuota comercial sin límite (null) se admite hasta el tope de uso razonable; el catálogo nunca queda sin techo.
 async function resolveCatalogAccess(userId) {
   const access = await accessRuntime.resolveUserAccess({ id: userId });
-  const max = access && access.quotas ? access.quotas.max_beats : null;
-  return { maxBeats: max === undefined ? null : max };
+  return { maxBeats: access?.quotas?.max_beats ?? FAIR_USE_MAX_BEATS };
 }
 
 function configureCatalogServices(config, catalogConfig) {
   const queries = catalogQueries.buildCatalogQueries(config ? { ...config, catalogConfig } : null);
   const commands = catalogCommands.buildCatalogCommands(config);
-  // T09: la cuota usa Access (quotas.max_beats; null = sin límite).
+  // T09: la cuota usa Access (quotas.max_beats; null = sin límite comercial, con tope de uso razonable).
   const operations = catalogOperations.buildCatalogOperations(config ? { ...config, resolveAccess: resolveCatalogAccess } : null);
   return { queries, commands, operations };
 }

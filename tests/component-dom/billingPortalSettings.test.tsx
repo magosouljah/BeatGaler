@@ -21,7 +21,7 @@ import SettingsPanel from "../../src/components/SettingsPanel";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const plan = {
-  base_plan_id: "paid_entry", effective_plan_id: "paid_entry", label: "Paid Entry",
+  base_plan_id: "paid_entry", effective_plan_id: "paid_entry", label: "Producer",
   initial_checkout_allowed: false, effective_until: null,
   quotas: { max_beats: 100, max_project_zip_bytes: 1_000_000_000 },
   entitlements: { upload_project: true, early_access: false },
@@ -60,7 +60,7 @@ describe("Web subscriber management", () => {
     const view = await mount(); await view.click("plan");
     expect(view.host.textContent).toContain("Manage subscription");
     expect(view.host.textContent).toContain("Subscriber management returned");
-    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Paid Entry");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Producer");
     expect(window.location.search).toBe("");
     await view.click("Manage subscription");
     expect(api.open).toHaveBeenCalledOnce();

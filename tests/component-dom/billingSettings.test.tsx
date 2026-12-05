@@ -24,8 +24,8 @@ import SettingsPanel from "../../src/components/SettingsPanel";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const catalog = [
   { id: "free", label: "Free", price: { amount_minor: 0, currency: "usd", interval: null, offer_id: null }, entitlements: { upload_project: false, early_access: false }, quotas: { max_beats: 20, max_project_zip_bytes: 0 } },
-  { id: "paid_entry", label: "Paid Entry", checkout_available: true, price: { amount_minor: 699, currency: "usd", interval: "month", offer_id: "entry" }, entitlements: { upload_project: true, early_access: false }, quotas: { max_beats: 100, max_project_zip_bytes: 1_000_000_000 } },
-  { id: "highest_paid", label: "Highest Paid", checkout_available: true, price: { amount_minor: 1199, currency: "usd", interval: "month", offer_id: "highest" }, entitlements: { upload_project: true, early_access: true }, quotas: { max_beats: null, max_project_zip_bytes: 1_900_000_000 } },
+  { id: "paid_entry", label: "Producer", checkout_available: true, price: { amount_minor: 699, currency: "usd", interval: "month", offer_id: "entry" }, entitlements: { upload_project: true, early_access: false }, quotas: { max_beats: 100, max_project_zip_bytes: 1_000_000_000 } },
+  { id: "highest_paid", label: "Studio", checkout_available: true, price: { amount_minor: 1199, currency: "usd", interval: "month", offer_id: "highest" }, entitlements: { upload_project: true, early_access: true }, quotas: { max_beats: null, max_project_zip_bytes: 1_900_000_000 } },
 ];
 function plan(id = "free", initialCheckoutAllowed = true) {
   const definition = catalog.find(item => item.id === id)!;
@@ -87,7 +87,7 @@ describe("Settings commercial truth", () => {
     try {
       await view.click("plan");
       const current = Array.from(view.host.querySelectorAll("button")).find(button => button.textContent === "Current plan");
-      expect(current?.parentElement?.textContent).toContain("Paid Entry");
+      expect(current?.parentElement?.textContent).toContain("Producer");
       expect(current?.parentElement?.textContent).toContain("USD 8.35 / month");
       expect(view.host.textContent).not.toContain("USD 6.99 / month");
     } finally {
@@ -159,9 +159,9 @@ describe("Settings commercial truth", () => {
     api.plan.mockResolvedValue(state);
     api.account.mockResolvedValue({ id: "user", username: "user", providers: {}, plan: state });
     const view = await mount(); await view.click("plan");
-    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Paid Entry");
+    expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Producer");
     expect(view.host.textContent).toContain("Payment issue");
-    expect(view.host.textContent).toContain("Scheduled: Highest Paid");
+    expect(view.host.textContent).toContain("Scheduled: Studio");
     await view.close();
   });
 });
