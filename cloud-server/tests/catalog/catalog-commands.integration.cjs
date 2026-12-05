@@ -62,6 +62,8 @@ test('C9: perfiles de transacción, contexto del usuario, locks y cuarentena ant
       ['direct', 'mutate', true, false, '1s'],
       ['prefixPacks', 'mutate', true, false, '5s'],
       ['prefixPacks', 'read', false, false, '5s'],
+      ['publisherPresets', 'mutate', true, false, '1s'],
+      ['publisherPresets', 'read', false, false, '1s'],
       ['media', 'read', false, true, '1s'],
       ['queries', 'read', false, true, '1s'],
       ['queries', 'deriveWrite', false, false, '1s'],

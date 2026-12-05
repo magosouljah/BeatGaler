@@ -41,6 +41,7 @@ function fixture(t, { cutoverAuthority = 'postgres', nativeEnabled = true, activ
     './catalog-deletion-journal': { createFileDeletionJournal: record('journal', {}) },
     './catalog/purge': { buildCatalogPurge: record('purge', purge) },
     './catalog/prefix-packs': { buildPrefixPacks: record('prefixPacks') },
+    './catalog/publisher-presets': { buildPublisherPresets: record('publisherPresets') },
     './catalog/direct': {
       createProjectAccessResolver: record('projectAccess', () => {}),
       buildCatalogDirect: record('direct', null),
@@ -73,7 +74,7 @@ test('Ensamblado HTTP: conserva orden, catálogo sin gateway ni journal y estado
   const services = await f.runServer();
   assert.deepEqual(f.order(), [
     'authority', 'queries', 'commands', 'operations', 'gateway', 'publishGateway',
-    'playback', 'media', 'purge', 'prefixPacks', 'direct', 'transport', 'log',
+    'playback', 'media', 'purge', 'prefixPacks', 'publisherPresets', 'direct', 'transport', 'log',
   ]);
   assert.equal(services.authority, f.authority);
   assert.equal(services.queries, f.queries);

@@ -42,6 +42,7 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
   const catalogDirect = require('./catalog/direct');
   const catalogNativeTransport = require('./catalog/native-transport-provisioning');
   const catalogPrefixPacks = require('./catalog/prefix-packs');
+  const catalogPublisherPresets = require('./catalog/publisher-presets');
 
   // T05-N: la autoridad solo se monta con el plano PostgreSQL.
   const authority = cutover.authority === 'postgres' && pool
@@ -78,6 +79,7 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
   const prefixPacks = catalogPrefixPacks.buildPrefixPacks(catalogConfig.prefixPacksEnabled && authority ? {
     pool, authority, gateway: mediaGateway, directReads: directFlag, log: console.warn,
   } : null);
+  const publisherPresets = catalogPublisherPresets.buildPublisherPresets(authority ? { pool, authority } : null);
   const direct = catalogDirect.buildCatalogDirect(directFlag && authority && operations ? {
     pool, authority, operations,
     resolveProjectAccess: catalogDirect.createProjectAccessResolver({ resolveUserAccess: (u) => accessRuntime.resolveUserAccess(u) }),
@@ -97,7 +99,7 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
     if (typeof timer.unref === 'function') timer.unref();
   }
   console.log(`[catalog] native=${authority ? (authority.config.nativeEnabled ? 'enabled' : 'flag-off') : 'not-mounted'} cursor-keys=${queries ? queries.keySource : 'n/a'} gateway=${mediaGateway ? 'bot-router(lazy)' : 'none'} journal=${journalDir ? 'file' : 'none'}`);
-  return { authority, queries, commands, operations, playback, media, purge, prefixPacks, direct, transportProvisioner };
+  return { authority, queries, commands, operations, playback, media, purge, prefixPacks, publisherPresets, direct, transportProvisioner };
 }
 
 // E5 · P10: the worker never migrates, never reads or decrypts accounts. catalog-worker.js checks the authority, the exact

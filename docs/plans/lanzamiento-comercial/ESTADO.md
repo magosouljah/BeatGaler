@@ -448,3 +448,54 @@ Rama `local/ola1-20261205`.
 - **Revisión de limpieza:** `knip` sin avisos nuevos en `src/features/publishing/` (se retiraron dos exportaciones de tipos sin uso). Sin referencias a lo borrado.
 - **Sin verificar:** Google real (permiso, canal, subida, programación con `publishAt`); otros navegadores; teléfono. La imagen del avatar del canal bajo la política de contenido de producción.
 - **Pendiente del propietario:** aprobación visual con las capturas y las 7 diferencias del diseño. C-1 mínimo, cuando la rama esté en `main`.
+
+## Decisiones del propietario tras la revisión de P-4 (2026-12-05)
+
+1. **Presets en PostgreSQL**, por cuenta y sincronizados entre dispositivos. Sustituye a la diferencia 4 del diseño de P-4.
+2. **Fondo del Publisher al 22 %**, como en Studio. Revertido.
+3. **Programación:** confirmado que no hay programador propio. El vídeo se sube en el momento y YouTube lo publica en la fecha (`publishAt`); no hace falta dejar la aplicación abierta.
+4. **Pruebas reales de YouTube autorizadas** con el canal de prueba del propietario, sin publicar nada en público por accidente. Falta el identificador de cliente de Google.
+5. **Polar:** los productos ya se llaman Producer y Studio.
+6. **O1-13 autorizado**, confirmando antes el coste y sin parar producción. Correo de avisos: el que indicó el propietario.
+7. **Móvil:** no se pulen pantallas que se van a rediseñar. Los 19 fallos se clasifican en tres grupos y siguen como criterios de aceptación ([O1-9-MOVIL.md](O1-9-MOVIL.md)). Todo diseño de Studio contempla escritorio y móvil.
+
+## P-4b — Presets del Publisher en PostgreSQL
+
+### Diseño (antes de implementar)
+
+- **Qué se entrega:** los presets de metadatos se guardan en el servidor, uno por biblioteca, y se ven igual en cualquier dispositivo de la cuenta.
+- **Datos:** tabla nueva `catalog_publisher_presets` (migración `0048`, aditiva): un documento de texto por usuario con sus presets y un número de versión. Texto y no `jsonb`, por la regla D-08 del catálogo. Se borra con la biblioteca.
+- **Límites:** 50 presets; nombre hasta 80 caracteres, título 500, descripción 5000, etiquetas 500.
+- **Servidor:** módulo `cloud-server/catalog/publisher-presets.js` y dos rutas, `GET` y `PUT /catalog/v1/publisher/presets`. El usuario sale de la sesión, nunca del cliente. Guardar exige era y época del catálogo y la versión que el cliente leyó: si otro dispositivo guardó antes, responde conflicto y no pisa nada.
+- **Web:** `publisherPresets.ts` deja de usar el navegador y pasa a hablar con esas rutas. Ante un conflicto relee, aplica encima solo el cambio de este dispositivo y reintenta una vez. Si guardar falla, el Publisher lo dice.
+- **Se borra:** el guardado en el navegador (`localStorage`) y el paso de la cuenta al panel, que ya no hace falta.
+- **Pruebas:** rutas con dobles; reglas de validación; el almacén de la Web con un servidor falso (conflicto incluido); una prueba con PostgreSQL para la CI; y la sonda en Chrome, que guarda un preset y lo vuelve a leer tras recargar.
+- **Riesgo:** añade una migración después de `0047`. Varias pruebas dan por hecho que `0047` es la última: se ajustan sin relajar lo que comprueban. Cloud y worker deben desplegarse juntos (ya es así).
+
+### Cierre (2026-12-05)
+
+- **Hecho:** los presets del Publisher se guardan en PostgreSQL (`catalog_publisher_presets`, migración `0048`) y se leen y guardan por `GET`/`PUT /catalog/v1/publisher/presets`. Fondo del Publisher de vuelta al 22 %.
+- **Borrado:** el guardado en el navegador y el paso de la cuenta al panel.
+- **Comprobaciones locales:** tipos sin errores; Web 150 archivos, 1053 pruebas; catálogo `unit` y `faults` en verde; Cloud 164/164; guardas V1 y `test:node` en verde.
+- **En Chrome real, con PostgreSQL efímero** (la prueba manual aplica la migración y exige el esquema exacto al arrancar): se guarda un preset, se recarga la página y sigue ahí.
+- **Arreglo de paso:** una prueba del catálogo (`catalog-metadata-rules`) seguía esperando el mensaje en español del límite de nombre, traducido en O1-12; fallaba desde entonces sin que se viera porque esa suite no se había vuelto a pasar.
+- **Revisión de limpieza:** `knip` sin avisos nuevos; sin restos de `localStorage` en el Publisher.
+- **Sin verificar hasta que corra la CI (hace falta push):** la prueba nueva con PostgreSQL (`catalog-publisher-presets.integration.cjs`) y las pruebas de integración a las que se les actualizó el número de migraciones, incluida la de la migración `0047`, que ahora se limita a las migraciones hasta la `0047`.
+- **Para el despliegue:** la migración `0048` se aplica sola al arrancar el Cloud; Cloud y worker van juntos, como siempre.
+
+## O1-13 — Aviso de caídas
+
+### Diseño (antes de crear nada)
+
+- **Estado hoy (consultado en solo lectura):** la cuenta no tiene ningún vigilante, alarma ni tema de avisos. `beatgaler.com` y `api.beatgaler.com` apuntan a la misma máquina.
+- **Qué se vigila:**
+  - la Web pública: `https://beatgaler.com/` debe responder bien;
+  - el servidor de verdad: `https://api.beatgaler.com/readyz`, que solo responde bien si el Cloud está en marcha **y** llega a PostgreSQL.
+- **Piezas (Route 53, CloudWatch y SNS; nada dentro de la máquina):** dos vigilantes de Route 53 que preguntan cada 30 segundos desde varias regiones; dos alarmas de CloudWatch; un tema de SNS con el correo del propietario.
+- **Contra falsas alarmas:** el vigilante solo da por caído el sitio tras 3 fallos seguidos vistos desde varias regiones a la vez, y la alarma espera 2 minutos seguidos en ese estado. Un fallo momentáneo no avisa. El aviso llega unos 3 o 4 minutos después de una caída real.
+- **Avisos:** uno al caer y otro al recuperarse, por cada vigilante, diciendo cuál.
+- **Coste:** unos 2 USD al mes (dos vigilantes HTTPS a 1 USD; alarmas y correos dentro de la capa gratuita). Como mucho 5,50 USD si AWS los factura como destinos externos.
+- **Prueba sin parar producción:** se invierte un momento el vigilante del servidor (pasa a dar por caído lo que funciona), se comprueba que llega el correo de caída, se deja como estaba y se comprueba el de recuperación.
+- **Reversible:** se borran las cinco piezas y no queda nada.
+- **Límite conocido:** no detecta que el worker del catálogo esté parado si el Cloud sigue en pie (las subidas no terminarían). Queda apuntado como mejora.
+- **Pendiente del propietario:** confirmar el coste y, después, pulsar el enlace del correo de suscripción de AWS.

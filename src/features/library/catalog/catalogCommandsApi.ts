@@ -31,6 +31,8 @@ export type CatalogMetadataPatch = Partial<{ name: string; bpm: string; key: str
 export type CatalogBulkTagsOp = { op: "add" | "remove"; tags: string[] };
 export interface CatalogPatchResult { noop: boolean; beat: CatalogBeatDto | null; revision: string; eventSeq?: string; operationId: string; replay: boolean }
 export interface CatalogVersionedItem { beatId: string; expectedVersion: string }
+/** Presets de metadatos del Publisher: un documento por biblioteca; `version` es la condición para guardar. */
+export interface CatalogPublisherPresets { presets: Record<string, { title: string; description: string; tags: string }>; version: string }
 export interface CatalogBatchResult { items: Array<{ beatId: string; version: string }>; revision: string; operationId: string; replay: boolean }
 export interface CatalogQuerySet { setId: string; status: "BUILDING" | "READY" | "STALE" | "FAILED" | "CANCELLED" | "RELEASED"; scope: string; baseRevision: string; memberCount: number; checkpointSeq: number; predicateHash: string; errorCode: string | null; created?: boolean }
 export interface CatalogQuerySetQuery { state?: CatalogState; q?: string; includeTags?: string[]; excludeTags?: string[]; includeMode?: "any" | "all"; sort?: CatalogSort }
@@ -61,7 +63,7 @@ export function createCatalogCommandsApi(options: CatalogCommandsOptions) {
   const http = createCatalogHttp(options, 20_000);
 
   // Política: toda escritura lleva CSRF, era/época del contexto y Content-Type; idempotencia e If-Match cuando el comando los aporta.
-  async function request<T>(method: "GET" | "POST" | "PATCH", path: string, { body, signal, idempotencyKey, ifMatch }: { body?: unknown; signal?: AbortSignal; idempotencyKey?: string; ifMatch?: string | null } = {}): Promise<{ status: number; body: T }> {
+  async function request<T>(method: "GET" | "POST" | "PATCH" | "PUT", path: string, { body, signal, idempotencyKey, ifMatch }: { body?: unknown; signal?: AbortSignal; idempotencyKey?: string; ifMatch?: string | null } = {}): Promise<{ status: number; body: T }> {
     const headers: Record<string, string> = {};
     if (method !== "GET") {
       const c = http.csrf();
@@ -82,6 +84,9 @@ export function createCatalogCommandsApi(options: CatalogCommandsOptions) {
   return Object.freeze({
     /** Archivos visibles del beat (MASTER, WAV, PROJECT…): base de «Download». */
     listBeatFiles: async (beatId: string, signal?: AbortSignal) => (await request<{ items: CatalogBeatFile[] }>("GET", `/catalog/v1/beats/${enc(beatId)}/files`, { signal })).body.items,
+    getPublisherPresets: async (signal?: AbortSignal) => (await request<CatalogPublisherPresets>("GET", "/catalog/v1/publisher/presets", { signal })).body,
+    /** Sustituye el documento entero si `expectedVersion` sigue vigente; si otro dispositivo guardó antes, 409 VERSION_CONFLICT. */
+    putPublisherPresets: async (presets: CatalogPublisherPresets["presets"], expectedVersion: string, signal?: AbortSignal) => (await request<CatalogPublisherPresets>("PUT", "/catalog/v1/publisher/presets", { body: { presets, expectedVersion }, signal })).body,
     getBeat: async (beatId: string, signal?: AbortSignal) => (await request<CatalogBeatDetail>("GET", `/catalog/v1/beats/${enc(beatId)}`, { signal })).body,
     patchBeat: async (beatId: string, { expectedVersion, patch, idempotencyKey, ifMatch = null }: { expectedVersion: string; patch: CatalogMetadataPatch; idempotencyKey: string; ifMatch?: string | null }, signal?: AbortSignal) => {
       assertBeatNameWithinLimit(patch?.name);

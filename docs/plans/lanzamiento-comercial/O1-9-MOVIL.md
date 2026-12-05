@@ -72,10 +72,56 @@ Con la altura real (390×664) el paso `cuenta-nueva` de la sonda falla: tampoco 
 
 Landing, inicio de sesión (vertical), página de privacidad, menú de perfil, menú de ordenar, ventana «Add beat», revisión de importación, detalle y edición del beat (salvo B4 y C2) y la galería a 390 px de ancho (salvo B2).
 
-## Orden propuesto para O2-5
+## Clasificación para O2-5 (decisión del propietario, 2026-12-05)
 
-1. A1, A2 y A3: sin ellos no hay registro ni compra desde el teléfono.
-2. B1 a B4 y B6: la galería y sus paneles.
-3. B5 y C1 a C3: tacto.
-4. B7 y el resto de C.
+Todo salvo Gallery y Publisher conserva el diseño inicial y se va a rediseñar con el Design System. No se pulen pantallas que se van a reemplazar. Los 19 fallos siguen abiertos como **criterios de aceptación**: cada uno se cierra cuando deja de reproducirse, sea por un arreglo de ahora o por el rediseño. Todo diseño de Studio contempla escritorio y móvil.
+
+### 1. Funcionales: se corrigen ya, con el arreglo mínimo
+
+Impiden registrarse, comprar o salir de una pantalla. El arreglo es el más pequeño que lo desbloquea, sin retocar el aspecto.
+
+| # | Arreglo mínimo |
+|---|---|
+| A1 | La pantalla de entrada se puede deslizar. |
+| C6 | Misma causa que A1; se cierra con él. |
+| A2 | Ajustes en una sola columna en pantallas estrechas. |
+| A3 | Planes en una sola columna: precio y botón de compra visibles. |
+| B4 | Botón de cerrar en detalle, edición y revisión de importación. |
+
+### 2. Estructurales: su solución sigue sirviendo tras el rediseño
+
+Son de Gallery, que no se rediseña, o reglas generales de tacto.
+
+| # | Qué se hace | ¿Cambia cómo se ve Gallery en el teléfono? |
+|---|---|---|
+| B5 | Los estilos de «ratón encima» solo se aplican donde hay ratón. | No |
+| B6 | La galería usa la altura visible del teléfono. | No |
+| C2 | Los campos usan letra de 16 px en pantallas táctiles (regla general). | No |
+| C9 | El menú de la tarjeta se hace con botones de verdad. | No |
+| B7 | Color y nombre de un tag con pulsación larga. | No |
+| B1 | Columnas de la galería a 360 px. | Sí |
+| B2 | La barra de botones deja de tapar la primera fila. | Sí |
+| B3 | Barra de selección múltiple que cabe. | Sí |
+| C3 | Buscador sin texto cortado ni transparencias. | Sí |
+| C4 | «Add beat» visible con el reproductor; sin volumen en iPhone. | Sí |
+| C1 (galería) | «···», nombre y opciones del menú con tamaño para el dedo. | Sí |
+
+Los marcados «Sí» cambian el aspecto de Gallery en el teléfono: se diseñan antes en Studio (variante móvil) y los aprueba el propietario.
+
+### 3. Visuales: se resuelven en el rediseño
+
+| # | Dónde se resolverá |
+|---|---|
+| A2, A3 (acabado) | Rediseño de Ajustes y Planes; ahora solo el arreglo mínimo del grupo 1. |
+| C1 (importación) | «Skip beat» y «Cancel import», en el rediseño de la importación. |
+| C5 | Galería vacía, con el recorrido de entrada (O2-1). |
+| C7 | Textos de ordenador en importación y edición. |
+| C8 | Texto muy pequeño: nota del registro, en el rediseño de la entrada; BPM y tono de la tarjeta, con la variante móvil de Gallery. |
+
+### Orden
+
+1. Grupo 1.
+2. Grupo 2 sin cambio visible (B5, B6, C2, C9, B7).
+3. Variante móvil de Gallery en Studio, aprobación, y el resto del grupo 2.
+4. Grupo 3, con cada rediseño.
 5. Recorrido del propietario en su teléfono con el apartado D.

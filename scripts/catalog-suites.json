@@ -897,6 +897,18 @@
           "timeout_ms": 1500000
         },
         {
+          "id": "catalog-publisher-presets-integration",
+          "cmd": [
+            "node",
+            "--test",
+            "--test-reporter=tap",
+            "--test-concurrency=1",
+            "cloud-server/tests/catalog/catalog-publisher-presets.integration.cjs"
+          ],
+          "kind": "node-test",
+          "timeout_ms": 300000
+        },
+        {
           "id": "e71-prefix-streaming-client",
           "cmd": [
             "node",

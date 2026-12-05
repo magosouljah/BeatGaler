@@ -192,6 +192,8 @@ export interface PublisherV3Props {
   beats: readonly PublisherViewBeat[];
   username: string;
   presets: Readonly<Record<string, BeatMetadata>>;
+  /** Why the presets could not be loaded or saved, if they could not. */
+  presetError: string | null;
   onPresets: (presets: Record<string, BeatMetadata>) => void;
   /** The channel and the progress of what is being published. */
   queue: PublishQueueSnapshot;
@@ -202,7 +204,7 @@ export interface PublisherV3Props {
   onClose: () => void;
 }
 // A fixed layer over the gallery. It presents and edits the plan; generating and uploading happen outside.
-export default function PublisherV3({beats,username,presets,onPresets,queue,onConnect,onDisconnect,onPublish,onCancel,onClose}: PublisherV3Props) {
+export default function PublisherV3({beats,username,presets,presetError,onPresets,queue,onConnect,onDisconnect,onPublish,onCancel,onClose}: PublisherV3Props) {
   const [step,setStep]=useState(0);
   const [ids,setIds]=useState(()=>beats.map((_,i)=>i));
   const [active,setActive]=useState(0);
@@ -464,7 +466,7 @@ export default function PublisherV3({beats,username,presets,onPresets,queue,onCo
           <div className="pv3-selection-footer"><button type="button" onClick={()=>{setSearch("");setOverlay("selection");}}>Edit selection</button><button type="button" className="pv3-primary" disabled={!ids.length} onClick={()=>go(1)}><span>Continue</span><Icon name="chevron" size={16}/></button></div>
         </div>:<div className="pv3-content">
           {list}<div className="pv3-work"><div className="pv3-work-header">{header}</div><div key={step} className="pv3-step-content">{step===1?<div className="pv3-visual-grid">{sources}{preview}</div>:step===2?metadata:scheduling}</div>
-          <footer className="pv3-footer"><Round label="Back" icon="back" onClick={()=>go(step-1)}/><span className="pv3-footer-message" role="status">{message||(isSchedule?scheduleStatus:"")}{message.startsWith("Applied")&&undo.current&&<button type="button" className="pv3-ghost pv3-undo" onClick={()=>{if(undo.current)setJobs(undo.current);undo.current=null;setMessage("Reverted");}}>Undo</button>}</span><button type="button" className="pv3-primary" disabled={isSchedule&&(!connected||problem!==null)} onClick={()=>isSchedule?publish():go(step+1)}><span>{isSchedule?"Generate & Upload":"Continue"}</span>{!isSchedule&&<Icon name="chevron" size={16}/>}</button></footer></div>
+          <footer className="pv3-footer"><Round label="Back" icon="back" onClick={()=>go(step-1)}/><span className="pv3-footer-message" role="status">{presetError||message||(isSchedule?scheduleStatus:"")}{!presetError&&message.startsWith("Applied")&&undo.current&&<button type="button" className="pv3-ghost pv3-undo" onClick={()=>{if(undo.current)setJobs(undo.current);undo.current=null;setMessage("Reverted");}}>Undo</button>}</span><button type="button" className="pv3-primary" disabled={isSchedule&&(!connected||problem!==null)} onClick={()=>isSchedule?publish():go(step+1)}><span>{isSchedule?"Generate & Upload":"Continue"}</span>{!isSchedule&&<Icon name="chevron" size={16}/>}</button></footer></div>
         </div>}
       </section>
     </div>

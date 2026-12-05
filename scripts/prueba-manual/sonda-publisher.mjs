@@ -41,6 +41,7 @@ const browser = await remote({ logLevel: 'error', capabilities: {
 
 /** El beat de ejemplo que la prueba manual siembra con portada. */
 const WITH_COVER = 'Beat de ejemplo 10';
+const PRESET = 'Prueba';
 const PUBLISHER = '[role="dialog"][aria-label="Upload to YouTube"]';
 const ex = (fn, ...args) => browser.execute(fn, ...args);
 const exists = (selector) => browser.$(selector).isExisting();
@@ -63,6 +64,18 @@ const press = (text) => waitFor(() => ex((wanted, scope) => {
   el.click();
   return true;
 }, text, PUBLISHER), `el botón «${text}»`, 10_000);
+/** Abre el menú de presets y devuelve sus entradas; con `pick`, pulsa esa. */
+const presetMenu = async (pick = null) => {
+  await browser.$(`${PUBLISHER} button[aria-label="Select preset"]`).click();
+  const entries = await waitFor(() => ex((wanted) => {
+    const buttons = [...document.querySelectorAll('.pv3-control-menu button')];
+    if (!buttons.length) return null;
+    buttons.find((button) => button.textContent.trim() === wanted)?.click();
+    return buttons.map((button) => button.textContent.trim());
+  }, pick), 'el menú de presets', 10_000);
+  if (!pick) await browser.keys('Escape');
+  return entries;
+};
 const status = () => ex((scope) => document.querySelector(`${scope} .pv3-footer-message`)?.textContent ?? '', PUBLISHER);
 const rows = () => ex(() => [...document.querySelectorAll('.pv3-run-row')].map((row) => ({
   stage: row.getAttribute('data-stage'), text: row.querySelector('small')?.textContent ?? '', link: row.querySelector('a')?.href ?? null,
@@ -110,6 +123,11 @@ try {
   await press('Continue');
   await shot('publisher-2-visual');
   await press('Continue');
+  // Un preset guardado aquí tiene que seguir ahí tras recargar: vive en el servidor, no en el navegador.
+  await presetMenu('Save as preset…');
+  await browser.$('dialog[open] input').setValue(PRESET);
+  await press('Save');
+  await waitFor(async () => (await status()) === 'Preset saved', 'el aviso de preset guardado');
   await shot('publisher-3-metadata');
   await press('Continue');
   single.withoutImage = await status();
@@ -134,6 +152,8 @@ try {
   // 2. Varios beats elegidos en la galería, uno de ellos con portada: van juntos y cada uno se publica una vez.
   const several = {};
   result.several = several;
+  await browser.refresh();
+  await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
   await browser.$('button[aria-label="Select beats"]').click();
   for (const title of [titles[0], titles[1], WITH_COVER]) {
     await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);
@@ -153,6 +173,8 @@ try {
     if (title !== WITH_COVER) await browser.$(`${PUBLISHER} input[type="file"]`).addValue(image);
     await sleep(200);
   }
+  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(3)`).click();
+  several.presetsAfterReload = await presetMenu();
   await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
   await press('Add channel');
   await waitFor(async () => /beats ready/.test(await status()), 'los beats listos');
@@ -163,7 +185,7 @@ try {
   result.google = { ...google.seen, uploads: google.uploads.map((upload) => ({ bytes: upload.total, received: upload.held.length, pieces: upload.pieces.length, type: upload.type, title: upload.details.snippet?.title, privacy: upload.details.status?.privacyStatus, publishAt: upload.details.status?.publishAt ?? null })) };
   const published = (run) => run.rows.every((row) => row.stage === 'published' && row.link);
   result.ok = published(single) && published(several) && single.video.width === 1920 && single.video.height === 1080
-    && single.publishDisabledWithoutChannel === true && google.uploads.length === 4 && google.uploads.every((upload) => upload.held.length === upload.total);
+    && single.publishDisabledWithoutChannel === true && several.presetsAfterReload.includes(PRESET) && google.uploads.length === 4 && google.uploads.every((upload) => upload.held.length === upload.total);
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('publisher-error'); } catch { /* sin captura */ }

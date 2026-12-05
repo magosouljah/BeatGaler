@@ -65,7 +65,7 @@ node scripts/prueba-manual.cjs --publisher --cliente-google prueba.apps.googleus
 node scripts/prueba-manual/sonda-publisher.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repositorio>
 ```
 
-La sonda abre un Chrome real cuyas peticiones a Google se desvían a un Google de mentira en el propio equipo (`google-falso.mjs`): nada sale de él y no se publica nada. Publica un beat sin portada y después tres seleccionados, corta una subida a medias para comprobar que continúa, y deja una captura por pantalla y `resultado.json`. Necesita `openssl` (viene con Git para Windows).
+La sonda abre un Chrome real cuyas peticiones a Google se desvían a un Google de mentira en el propio equipo (`google-falso.mjs`): nada sale de él y no se publica nada. Publica un beat sin portada y después tres seleccionados, guarda un preset y comprueba que sigue ahí tras recargar, corta una subida a medias para comprobar que continúa, y deja una captura por pantalla y `resultado.json`. Necesita `openssl` (viene con Git para Windows).
 
 ## Parar
 

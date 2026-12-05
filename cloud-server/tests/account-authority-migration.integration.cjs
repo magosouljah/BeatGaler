@@ -67,7 +67,8 @@ test('0047: migración de autoridad de cuenta con el runner del producto', { tim
   const pool = new Pool({ connectionString: url, ssl: false, max: 1, connectionTimeoutMillis: 5000 });
   t.after(() => pool.end());
 
-  const migrations = listMigrations();
+  // Esta prueba trata de 0047 sobre su base. Las migraciones posteriores son aditivas y tienen sus propias pruebas.
+  const migrations = listMigrations().filter(({ version }) => version <= '0047');
   const base = migrations.slice(0, -1);
   const migration = migrations.at(-1);
   const versions = Array.from({ length: 47 }, (_, index) => String(index + 1).padStart(4, '0'));
@@ -160,7 +161,7 @@ test('0047: migración de autoridad de cuenta con el runner del producto', { tim
     assert.deepEqual(names('ledger'), ['0047']);
     assert.deepEqual((await pool.query('SELECT version, checksum_sha256 FROM schema_migrations ORDER BY version')).rows,
       migrations.map(({ version, checksumSha256 }) => ({ version, checksum_sha256: checksumSha256 })));
-    assert.deepEqual(await applyMigrations(pool), { applied: [], skipped: versions });
+    assert.deepEqual(await applyMigrations(pool, migrations), { applied: [], skipped: versions });
     const crlf = { ...migration, sql: migration.sql.replaceAll('\n', '\r\n') };
     assert.deepEqual(await applyMigrations(pool, [...base, crlf]), { applied: [], skipped: versions });
     const changed = { ...migration, sql: migration.sql.replace("'5s'", "'6s'") };
