@@ -2,6 +2,8 @@
 
 **Fecha:** 2026-12-05 · **Rama:** `local/ola1-20261205` · **Estado:** medido en Chrome en un equipo; el resto queda pendiente y se indica abajo.
 
+> **Nota (P-3, 2026-12-05):** este documento queda como registro histórico. El candidato ya es el motor del producto (`src/features/publishing/stillVideoEngine.ts`) y sus cifras vigentes están en [P-3-MOTOR.md](P-3-MOTOR.md). `realtimeVideoEngine.ts` y `candidateEngine.ts` se borraron, y la herramienta de medición mide ahora solo el motor del producto: las tablas de abajo ya no se pueden repetir tal cual.
+
 ## Conclusión
 
 El motor candidato genera el vídeo de un beat de 6 minutos en **3 a 7 segundos**. El motor actual tarda **6 minutos**, porque graba mientras el beat suena. La diferencia es de 50 a 120 veces, y el candidato además sale a 1080p en MP4 (el actual, a 720p en WebM).

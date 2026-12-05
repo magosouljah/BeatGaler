@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { UiButton, UiDialog, UiFeedback, UiField } from "../../components/ui/DesignPrimitives";
 import { createPublishSession, type PublishSession } from "./publishSession";
 import { loadPublisherSources, type PublisherCatalogPorts } from "./publisherSources";
-import { renderRealtimeBeatVideo } from "./realtimeVideoEngine";
+import { renderStillBeatVideo } from "./stillVideoEngine";
 import { connectYouTube, prepareYouTubeAccess, revokeYouTube } from "./youtubeAccess";
 import { uploadYouTubeVideo, type YouTubeVisibility } from "./youtubeUpload";
 
@@ -19,7 +19,7 @@ export default function PublisherDevPanel({ beat, catalog, onClose }: PublisherD
   useEffect(() => {
     const created = createPublishSession({
       loadSources: () => loadPublisherSources(beat.id, catalog),
-      render: renderRealtimeBeatVideo, connect: connectYouTube, upload: uploadYouTubeVideo, revoke: revokeYouTube,
+      render: renderStillBeatVideo, connect: connectYouTube, upload: uploadYouTubeVideo, revoke: revokeYouTube,
     });
     setSession(created);
     // Without a Google client the generation can still be tried; connecting explains what is missing.

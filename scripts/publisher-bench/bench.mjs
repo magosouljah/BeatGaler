@@ -1,10 +1,12 @@
-// P-2: benchmark reproducible del Publisher. Genera archivos de prueba con ffmpeg, abre la página de medición en un
-// Chrome real y mide, etapa por etapa, el motor actual (graba en tiempo real) y el candidato (WebCodecs + MP4).
+// Benchmark reproducible del motor de vídeo del Publisher (src/features/publishing/stillVideoEngine.ts). Genera
+// archivos de prueba con ffmpeg, abre la página de medición en un Chrome real y mide cada caso: tiempo, tamaño,
+// fluidez de la página, parecido de la imagen con la portada y si el vídeo es correcto.
 // Todo es local: la página se sirve en 127.0.0.1 y no sale a Internet. Nada de Google ni de Telegram.
+// Las cifras del motor anterior (grabación en tiempo real) están en docs/plans/lanzamiento-comercial/P-2-BENCHMARK.md.
 //
 // Uso:  node scripts/publisher-bench/bench.mjs --salida <carpeta fuera del repositorio>
-//       Opcionales: --filtro <texto> (solo los casos cuyo nombre lo contiene, p. ej. "actual" o "6 min wav")   --puerto 5180
-//       Completo tarda unos 25 minutos (el motor actual tarda lo que dura cada beat).
+//       Opcionales: --filtro <texto> (solo los casos cuyo nombre lo contiene, p. ej. "6 min wav")   --puerto 5180
+//                   --conservar (deja los vídeos generados en <salida>/videos para verlos)
 // Necesita ffmpeg y ffprobe en el PATH, Chrome y su ChromeDriver local (ver scripts/catalog-lab/browser-common.mjs).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,7 +19,7 @@ import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const { values } = parseArgs({ options: { salida: { type: 'string' }, filtro: { type: 'string' }, puerto: { type: 'string', default: '5180' } } });
+const { values } = parseArgs({ options: { salida: { type: 'string' }, filtro: { type: 'string' }, conservar: { type: 'boolean', default: false }, puerto: { type: 'string', default: '5180' } } });
 const refuse = (message) => { console.error(`NEGADO: ${message}`); process.exit(2); };
 if (!values.salida) refuse('falta --salida <carpeta fuera del repositorio>.');
 const OUT = path.resolve(values.salida);
@@ -32,55 +34,45 @@ for (const dir of [FIXTURES, VIDEOS, EMPTY_ENV]) fs.mkdirSync(dir, { recursive: 
 const tool = (name, args) => {
   const r = spawnSync(name, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   if (r.error) refuse(`no se pudo ejecutar ${name}: instálalo y ponlo en el PATH.`);
-  if (r.status !== 0) throw new Error(`${name} falló: ${(r.stderr || '').trim().split('\n').pop()}`);
+  if (r.status !== 0) throw new Error(`${name} falló: ${(r.stderr || '').trim().split(/\r?\n/).pop()}`);
   return r.stdout;
 };
 
 // ---- Archivos de prueba: se generan una vez y se reutilizan ----
 const MINUTES = [1, 3, 6];
 const SIDES = [1000, 3000, 6000];
+// Portadas del tamaño exacto del vídeo, para comparar punto por punto: una con degradados y detalle fino, otra con texto y bordes duros.
+const EXACT = { fractal: 'mandelbrot=size=1920x1080:rate=1', grafica: 'testsrc2=size=1920x1080:rate=1' };
 function fixtures() {
+  const make = (name, args) => { const file = path.join(FIXTURES, name); if (!fs.existsSync(file)) tool('ffmpeg', ['-v', 'error', '-y', ...args, file]); };
   for (const minutes of MINUTES) {
-    const wav = path.join(FIXTURES, `beat-${minutes}min.wav`);
-    const mp3 = path.join(FIXTURES, `beat-${minutes}min.mp3`);
     const seconds = minutes * 60;
-    if (!fs.existsSync(wav)) {
-      tool('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `sine=frequency=110:duration=${seconds}:sample_rate=44100`,
-        '-f', 'lavfi', '-i', `anoisesrc=color=pink:duration=${seconds}:sample_rate=44100:amplitude=0.3`,
-        '-filter_complex', '[0][1]amix=inputs=2,pan=stereo|c0=c0|c1=c0', '-c:a', 'pcm_s16le', wav]);
-    }
-    if (!fs.existsSync(mp3)) tool('ffmpeg', ['-v', 'error', '-y', '-i', wav, '-c:a', 'libmp3lame', '-b:a', '320k', mp3]);
+    make(`beat-${minutes}min.wav`, ['-f', 'lavfi', '-i', `sine=frequency=110:duration=${seconds}:sample_rate=44100`,
+      '-f', 'lavfi', '-i', `anoisesrc=color=pink:duration=${seconds}:sample_rate=44100:amplitude=0.3`,
+      '-filter_complex', '[0][1]amix=inputs=2,pan=stereo|c0=c0|c1=c0', '-c:a', 'pcm_s16le']);
+    make(`beat-${minutes}min.mp3`, ['-i', path.join(FIXTURES, `beat-${minutes}min.wav`), '-c:a', 'libmp3lame', '-b:a', '320k']);
   }
-  for (const side of SIDES) {
-    const jpg = path.join(FIXTURES, `portada-${side}.jpg`);
-    if (!fs.existsSync(jpg)) tool('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=size=${side}x${side}:rate=1,noise=alls=12:allf=t`, '-frames:v', '1', '-q:v', '3', jpg]);
-  }
+  for (const side of SIDES) make(`portada-${side}.jpg`, ['-f', 'lavfi', '-i', `testsrc2=size=${side}x${side}:rate=1,noise=alls=12:allf=t`, '-frames:v', '1', '-q:v', '3']);
+  for (const [name, source] of Object.entries(EXACT)) make(`portada-${name}.png`, ['-f', 'lavfi', '-i', source, '-frames:v', '1']);
 }
 
 // ---- Casos ----
-const audioUrl = (minutes, format) => `/bench-fixtures/beat-${minutes}min.${format}`;
-const imageUrl = (side) => `/bench-fixtures/portada-${side}.jpg`;
 function cases() {
   const list = [];
-  const add = (group, engine, minutes, format, side, extra = {}) => list.push({ group, engine, minutes, format, side, ...extra,
-    label: engine === 'reposo' ? 'reposo' : `${engine} · ${minutes} min ${format} · imagen ${side}${extra.note ? ` · ${extra.note}` : ''}` });
-  add('Referencia: la página sin generar nada (5 s)', 'reposo', 1, 'mp3', 1000);
-  for (const minutes of MINUTES) for (const side of SIDES) add('Candidato: MP3 copiado tal cual', 'candidato', minutes, 'mp3', side);
-  for (const minutes of MINUTES) add('Candidato: MP3 recodificado a AAC', 'candidato', minutes, 'mp3', 3000, { audio: 'aac' });
-  for (const minutes of MINUTES) add('Candidato: WAV codificado a AAC', 'candidato', minutes, 'wav', 3000);
-  add('Candidato: variantes (6 min, imagen 3000)', 'candidato', 6, 'mp3', 3000, { fps: 25, note: '25 fotogramas por segundo' });
-  add('Candidato: variantes (6 min, imagen 3000)', 'candidato', 6, 'mp3', 3000, { hardwareAcceleration: 'prefer-software', note: 'codificador por software' });
-  add('Candidato: variantes (6 min, imagen 3000)', 'candidato', 6, 'mp3', 3000, { hardwareAcceleration: 'prefer-hardware', note: 'codificador de la tarjeta gráfica' });
-  add('Candidato: variantes (6 min, imagen 3000)', 'candidato', 6, 'wav', 3000, { hardwareAcceleration: 'prefer-software', note: 'codificador por software' });
-  add('Candidato: variantes (6 min, imagen 3000)', 'candidato', 6, 'wav', 3000, { throttle: 4, note: 'página frenada ×4 (no frena el codificador)' });
-  for (let n = 1; n <= 5; n++) add('Candidato: 5 seguidos (3 min, imagen 3000)', 'candidato', 3, 'mp3', 3000, { note: `vídeo ${n} de 5`, keepPage: n > 1 });
-  for (const side of SIDES) add('Actual: grabación en tiempo real', 'actual', 1, 'mp3', side);
-  for (const minutes of [3, 6]) add('Actual: grabación en tiempo real', 'actual', minutes, 'mp3', 3000);
-  for (let n = 1; n <= 5; n++) add('Actual: 5 seguidos (1 min, imagen 3000)', 'actual', 1, 'mp3', 3000, { note: `vídeo ${n} de 5`, keepPage: n > 1 });
+  const add = (group, minutes, format, image, extra = {}) => list.push({ group, engine: 'motor', minutes, format, image, ...extra,
+    label: `${minutes} min ${format} · imagen ${image}${extra.note ? ` · ${extra.note}` : ''}` });
+  list.push({ group: 'Referencia: la página sin generar nada (5 s)', engine: 'reposo', minutes: 1, format: 'mp3', image: '1000', label: 'reposo' });
+  for (const minutes of MINUTES) for (const side of SIDES) add('Duración del beat y tamaño de la imagen (MP3)', minutes, 'mp3', String(side));
+  for (const minutes of MINUTES) add('WAV', minutes, 'wav', '3000');
+  for (const name of Object.keys(EXACT)) add('Parecido de la imagen con la portada', 1, 'mp3', name, { quality: true });
+  for (let n = 1; n <= 5; n++) add('5 seguidos', 3, 'mp3', '3000', { note: `vídeo ${n} de 5`, keepPage: n > 1 });
+  add('Condiciones difíciles', 6, 'wav', '3000', { throttle: 4, note: 'página frenada ×4' });
+  add('Condiciones difíciles', 6, 'mp3', '3000', { background: true, note: 'pestaña en segundo plano' });
   return list.filter((item) => !values.filtro || item.label.includes(values.filtro));
 }
+const imageFile = (image) => (/^\d+$/.test(image) ? `portada-${image}.jpg` : `portada-${image}.png`);
 
-// ---- Comprobación del vídeo con ffprobe ----
+// ---- Comprobación del vídeo ----
 function inspect(file) {
   const data = JSON.parse(tool('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]));
   const video = data.streams.find((s) => s.codec_type === 'video');
@@ -95,20 +87,29 @@ function inspect(file) {
   };
 }
 
+// Parecido entre la portada y el fotograma del vídeo en ese segundo, en decibelios (PSNR de la luminancia, que es lo que el
+// ojo distingue): por encima de 40 no se aprecia diferencia. Solo vale para portadas del tamaño exacto del vídeo.
+function likeness(file, cover, second) {
+  const r = spawnSync('ffmpeg', ['-v', 'info', '-ss', String(second), '-i', file, '-i', cover, '-frames:v', '1',
+    '-lavfi', '[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[cover];[0:v][cover]psnr', '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const found = /PSNR y:([\d.]+)/.exec(r.stderr || '');
+  return found ? Math.round(Number(found[1]) * 10) / 10 : null;
+}
+
 // ---- Tabla ----
-const secs = (ms) => (ms == null ? '—' : `${(ms / 1000).toFixed(1)} s`);
+const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 function table(results, environment) {
   const lines = [`Medido el ${environment.date} · ${environment.browser} · ${environment.cpu} · ${environment.memoryGb} GB · ${environment.os}`, ''];
   for (const group of [...new Set(results.map((r) => r.group))]) {
     lines.push(`### ${group}`, '',
-      '| Beat | Imagen | Total | Imagen | Audio (leer) | Vídeo | Audio | Empaquetar | Tamaño | Mayor parón de la página | Memoria JS (pico) | Vídeo resultante | Nota |',
-      '|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+      '| Beat | Imagen | Total | Tamaño | Mayor parón de la página | Memoria JS (pico) | Tiempo en segundo plano | Parecido con la portada (inicio / mitad) | Vídeo resultante | Nota |',
+      '|---|---|---|---|---|---|---|---|---|---|');
     for (const r of results.filter((item) => item.group === group)) {
-      if (r.error) { lines.push(`| ${r.minutes} min ${r.format.toUpperCase()} | ${r.side} | **falló** | | | | | | | | | | ${r.error} ${r.note || ''} |`); continue; }
-      const s = r.stages;
-      const check = r.check ? `${r.check.container}, ${r.check.video}, ${r.check.audio}, ${r.check.seconds ? `${r.check.seconds.toFixed(1)} s` : 'sin duración escrita'}, ${r.check.playsClean ? 'se reproduce entero' : `se reproduce con avisos (${r.check.playWarning})`}` : '—';
-      if (r.engine === 'reposo') { lines.push(`| — | — | ${secs(r.totalMs)} | | | | | | | ${r.longestPauseMs} ms | ${r.heapGrowthPeakMb} MB | — | |`); continue; }
-      lines.push(`| ${r.minutes} min ${r.format.toUpperCase()} | ${r.side} | **${secs(r.totalMs)}** | ${secs(s.image)} | ${secs(s.audioRead ?? s.audioDecode)} | ${secs(s.video)} | ${secs(s.audio)} | ${secs(s.pack)} | ${(r.bytes / 1_048_576).toFixed(1)} MB | ${r.longestPauseMs} ms | ${r.heapGrowthPeakMb} MB | ${check} | ${r.note || ''} |`);
+      if (r.error) { lines.push(`| ${r.minutes} min ${r.format.toUpperCase()} | ${r.image} | **falló** | | | | | | ${r.error} | ${r.note || ''} |`); continue; }
+      if (r.engine === 'reposo') { lines.push(`| — | — | ${secs(r.totalMs)} | | ${r.longestPauseMs} ms | ${r.heapGrowthPeakMb} MB | | | — | |`); continue; }
+      const check = `${r.check.container}, ${r.check.video}, ${r.check.audio}, ${r.check.seconds ? `${r.check.seconds.toFixed(1)} s` : 'sin duración escrita'}, ${r.check.playsClean ? 'se reproduce entero' : `se reproduce con avisos (${r.check.playWarning})`}`;
+      const likeness = r.likenessStartDb == null ? '' : `${r.likenessStartDb} / ${r.likenessMiddleDb} dB`;
+      lines.push(`| ${r.minutes} min ${r.format.toUpperCase()} | ${r.image} | **${secs(r.totalMs)}** | ${(r.bytes / 1_048_576).toFixed(1)} MB | ${r.longestPauseMs} ms | ${r.heapGrowthPeakMb} MB | ${r.hiddenShare} % | ${likeness} | ${check} | ${r.note || ''} |`);
     }
     lines.push('');
   }
@@ -165,11 +166,20 @@ try {
     // Página nueva en cada caso, salvo en las series, que miden justo lo que se acumula de un vídeo al siguiente.
     if (!item.keepPage) await openPage();
     if (item.throttle) await browser.sendCommand('Emulation.setCPUThrottlingRate', { rate: item.throttle });
-    const save = `${String(index + 1).padStart(2, '0')}-${item.engine}.${item.engine === 'actual' ? 'webm' : 'mp4'}`;
-    const spec = { engine: item.engine, audioUrl: audioUrl(item.minutes, item.format), imageUrl: imageUrl(item.side), fps: item.fps, audio: item.audio, hardwareAcceleration: item.hardwareAcceleration, save };
+    const save = `${String(index + 1).padStart(2, '0')}.mp4`;
+    const spec = { engine: item.engine, audioUrl: `/bench-fixtures/beat-${item.minutes}min.${item.format}`, imageUrl: `/bench-fixtures/${imageFile(item.image)}`, save };
+    const tab = await browser.getWindowHandle();
+    const saved = path.join(VIDEOS, save);
+    fs.rmSync(saved, { force: true });
     await browser.execute((value) => window.bench.start(value), spec);
-    const deadline = Date.now() + item.minutes * 60_000 * (item.engine === 'actual' ? 1.6 : 1) + 180_000;
+    const deadline = Date.now() + item.minutes * 60_000 + 180_000;
+    // Otra pestaña pasa a primer plano y nadie mira la de la medición hasta que entrega su vídeo.
+    if (item.background) {
+      await browser.newWindow('about:blank', { type: 'tab' });
+      while (Date.now() < deadline && !fs.existsSync(saved)) await sleep(250);
+    }
     let outcome = null;
+    if (item.background) { await browser.closeWindow(); await browser.switchToWindow(tab); }
     while (Date.now() < deadline) {
       outcome = await browser.execute(() => (window.bench.state === 'done' ? window.bench.result : null));
       if (outcome) break;
@@ -179,7 +189,12 @@ try {
     const entry = { ...item, ...(outcome || { error: 'no terminó a tiempo' }) };
     if (!entry.error && entry.bytes) {
       entry.check = inspect(path.join(VIDEOS, save));
-      fs.rmSync(path.join(VIDEOS, save), { force: true });
+      if (item.quality) {
+        const cover = path.join(FIXTURES, imageFile(item.image));
+        entry.likenessStartDb = likeness(path.join(VIDEOS, save), cover, 0.5);
+        entry.likenessMiddleDb = likeness(path.join(VIDEOS, save), cover, item.minutes * 30);
+      }
+      if (!values.conservar) fs.rmSync(path.join(VIDEOS, save), { force: true });
     } else if (entry.error) failed = true;
     results.push(entry);
     console.log(entry.error ? `FALLÓ: ${entry.error}` : secs(entry.totalMs));

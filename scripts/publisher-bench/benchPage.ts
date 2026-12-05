@@ -1,16 +1,12 @@
-// P-2: the measuring page. bench.mjs opens it in a real browser and asks it to run one case at a time.
-import { renderRealtimeBeatVideo } from "../../src/features/publishing/realtimeVideoEngine";
-import { renderStillBeatVideo, type CandidateOptions } from "./candidateEngine";
+// The measuring page. bench.mjs opens it in a real browser and asks it to run one case at a time on the Publisher's
+// video engine.
+import { renderStillBeatVideo } from "../../src/features/publishing/stillVideoEngine";
 
 interface BenchCase {
   /** "reposo" generates nothing for a few seconds: the reference for how the page feels when idle. */
-  engine: "actual" | "candidato" | "reposo";
+  engine: "motor" | "reposo";
   audioUrl: string;
   imageUrl: string;
-  /** Candidate only. Without them: 1 frame per second, MP3 copied untouched (any other audio encoded as AAC). */
-  fps?: number;
-  audio?: CandidateOptions["audio"];
-  hardwareAcceleration?: CandidateOptions["hardwareAcceleration"];
   /** Name under which the resulting video is handed back to bench.mjs to be inspected. */
   save?: string;
 }
@@ -20,30 +16,27 @@ const heapMb = () => ((performance as Performance & { memory?: { usedJSHeapSize:
 async function run(spec: BenchCase) {
   const [audio, image] = await Promise.all([spec.audioUrl, spec.imageUrl].map(async (url) => (await fetch(url)).blob()));
   // How the page itself feels while generating: the longest pause between two screen frames.
-  let watching = true, last = performance.now(), longestPauseMs = 0, pausesOver50Ms = 0;
+  let watching = true, last = performance.now(), longestPauseMs = 0;
   const watch = (now: number) => {
-    const gap = now - last; last = now;
-    if (gap > longestPauseMs) longestPauseMs = gap;
-    if (gap > 50) pausesOver50Ms++;
+    longestPauseMs = Math.max(longestPauseMs, now - last); last = now;
     if (watching) requestAnimationFrame(watch);
   };
   requestAnimationFrame(watch);
   const heapBefore = heapMb();
-  let heapPeak = heapBefore;
-  const sampler = window.setInterval(() => { heapPeak = Math.max(heapPeak, heapMb()); }, 200);
+  let heapPeak = heapBefore, samples = 0, hiddenSamples = 0;
+  const sampler = window.setInterval(() => { heapPeak = Math.max(heapPeak, heapMb()); samples++; if (document.hidden) hiddenSamples++; }, 200);
   const startedAt = performance.now();
   try {
-    const outcome = spec.engine === "reposo"
-      ? await new Promise<{ video: Blob; stages: Record<string, number> }>((resolve) => { window.setTimeout(() => resolve({ video: new Blob(), stages: {} }), 5000); })
-      : spec.engine === "actual"
-      ? { video: await renderRealtimeBeatVideo(audio, image, new AbortController().signal, () => {}), stages: {} as Record<string, number> }
-      : await renderStillBeatVideo(audio, image, { fps: spec.fps ?? 1, audio: spec.audio ?? (spec.audioUrl.endsWith(".mp3") ? "copy" : "aac"), hardwareAcceleration: spec.hardwareAcceleration ?? "no-preference" });
+    const video = spec.engine === "reposo"
+      ? await new Promise<Blob>((resolve) => { window.setTimeout(() => resolve(new Blob()), 5000); })
+      : await renderStillBeatVideo(audio, image, new AbortController().signal, () => {});
     const totalMs = Math.round(performance.now() - startedAt);
-    if (spec.save && outcome.video.size) await fetch(`/bench-output/${spec.save}`, { method: "POST", body: outcome.video });
+    watching = false;
+    if (spec.save && video.size) await fetch(`/bench-output/${spec.save}`, { method: "POST", body: video });
     return {
-      totalMs, stages: outcome.stages, bytes: outcome.video.size, type: outcome.video.type,
-      longestPauseMs: Math.round(longestPauseMs), pausesOver50Ms,
-      heapGrowthPeakMb: Math.round(heapPeak - heapBefore), heapAfterMb: Math.round(heapMb()),
+      totalMs, bytes: video.size, longestPauseMs: Math.round(longestPauseMs), heapGrowthPeakMb: Math.round(heapPeak - heapBefore),
+      // Share of the run during which this tab was not the one on screen.
+      hiddenShare: samples ? Math.round(hiddenSamples / samples * 100) : 0,
     };
   } finally {
     watching = false;

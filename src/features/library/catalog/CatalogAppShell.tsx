@@ -32,8 +32,10 @@ import CloudFilesModal from "../../downloads/components/CloudFilesModal";
 import { canUpgrade } from "../../billing/billingPresentation";
 import { publisherDevEnabled } from "../../publishing/publisherSwitch";
 
-// P-1: the Publisher is loaded only in a development build with its switch on; production never includes it.
-const PublisherDevPanel = publisherDevEnabled ? lazy(() => import("../../publishing/PublisherDevPanel")) : null;
+// P-1: the Publisher is loaded only in a development build with its switch on; production never includes it. The
+// development check is repeated here on purpose: written in this file, the production build does not even read the
+// Publisher's files (otherwise its video worker would be left in the output, unused).
+const PublisherDevPanel = import.meta.env.DEV && publisherDevEnabled ? lazy(() => import("../../publishing/PublisherDevPanel")) : null;
 
 export interface CatalogAppShellProps {
   services: CatalogServices;

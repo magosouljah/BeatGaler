@@ -345,3 +345,42 @@ Rama `local/ola1-20261205`.
 - **Comprobaciones:** tipos de la aplicación sin errores; `test:node` 88/88. Los dos archivos TypeScript de la herramienta quedan fuera de `tsconfig.json` (solo incluye `src`); se comprobaron aparte con `tsc --noEmit` y sin errores.
 - **Revisión de limpieza:** `knip` marca como «sin uso» los archivos de la herramienta y `mediabunny`, igual que al resto de `scripts/`: no los conoce como puntos de entrada. No hay código duplicado: la página usa el motor actual real, no una copia.
 - **Sin verificar:** todo lo de la tabla «Lo que no se pudo medir aquí» del documento. Lo más importante es que YouTube acepte estos vídeos (S7): depende del Google real.
+
+## P-3 — Motor nuevo de imagen fija
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de implementar)
+
+- **Qué cambia para quien publica:** generar el vídeo pasa de tardar lo que dura el beat a tardar unos segundos, sale a 1080p y no exige dejar la pestaña a la vista.
+- **Un solo motor.** `stillVideoEngine.ts` sustituye a `realtimeVideoEngine.ts`, que se borra. No queda motor de reserva: donde el navegador no pueda codificar vídeo, el Publisher lo dice y no genera. Mantener dos motores sería el doble de código para un caso que el plan no pide.
+- **Piezas, en `src/features/publishing/`:**
+  - `stillVideoEngine.ts`: lo que usa el resto de la aplicación. Misma forma que el motor anterior (audio, imagen, cancelación, progreso → vídeo), así `publishSession` no cambia. Arranca el trabajo en segundo plano, reenvía el progreso y lo detiene al cancelar.
+  - `stillVideoWorker.ts`: el trabajo en sí, fuera del hilo principal. Dibuja la portada en 1920×1080, la codifica en H.264 a 1 fotograma por segundo con el codificador por software, decodifica el audio por trozos y lo codifica en AAC, y empaqueta en MP4.
+- **Decisiones que salen del benchmark P-2:** codificador por software; 1 fotograma por segundo; el audio se decodifica y codifica por trozos para no tener el beat entero descomprimido en memoria.
+- **Audio siempre en AAC, por ahora.** Copiar el MP3 tal cual ahorraría 1–2 segundos, pero nadie ha comprobado que YouTube lo procese bien (S7). H.264 con AAC en MP4 es el formato que YouTube recomienda. La copia directa se añade cuando S7 esté comprobada; no se deja código apagado esperando.
+- **Calidad de la imagen:** se elige con una medida, no a ojo. La herramienta de medición compara un fotograma del vídeo con la portada dibujada y da un índice de parecido (SSIM).
+- **Dependencia:** `mediabunny` pasa de dependencia de desarrollo a dependencia del producto.
+- **Borra:** `realtimeVideoEngine.ts` y el prototipo `scripts/publisher-bench/candidateEngine.ts`. La herramienta de medición pasa a medir el motor del producto y pierde los casos del motor antiguo; sus cifras quedan en `P-2-BENCHMARK.md`.
+- **Pruebas:** el arranque, el progreso, la cancelación y los errores del motor, con un trabajo en segundo plano de mentira. La codificación necesita un navegador real: se comprueba con la sonda del Publisher y con la herramienta de medición, incluida la pestaña en segundo plano y la fluidez de la página.
+- **No cambia:** el Publisher sigue solo en desarrollo; producción no lo incluye.
+
+### Cierre (2026-12-05)
+
+- **Entregado:** `stillVideoEngine.ts` y `stillVideoWorker.ts` en `src/features/publishing/`. Resultados y tabla en [P-3-MOTOR.md](P-3-MOTOR.md).
+- **Resultado frente a los criterios del plan:** un beat de 6 minutos se genera en 4,9–6,3 s (antes, 362 s); con la pestaña oculta todo el tiempo, en 6,1 s; el mayor parón de la página mientras genera es de 18–36 ms, y en reposo de 18 ms.
+- **Borrado:** `realtimeVideoEngine.ts` y `scripts/publisher-bench/candidateEngine.ts`. La herramienta de medición (`bench.mjs`, `benchPage.ts`) se reescribió para medir solo el motor del producto.
+- **Cambios respecto al diseño:**
+  - El parecido de la imagen se mide con PSNR sobre el brillo, usando `ffmpeg` fuera de la página, y no con SSIM dentro de ella. La medida dentro de la página mezclaba la pérdida normal de color del vídeo y daba cifras engañosas.
+  - `CatalogAppShell.tsx` repite la comprobación de «build de desarrollo» junto a la carga del panel. Sin eso, el build de producción dejaba suelto el archivo del trabajo en segundo plano (566 KB que nadie cargaba).
+  - `vite.config.ts` declara `mediabunny` para el servidor de desarrollo. Sin eso, la primera generación tras arrancar recargaba la página.
+- **Arreglo encontrado por el camino:** las imágenes de ejemplo de la prueba manual y de su sonda eran archivos PNG dañados. El motor anterior los toleraba; el nuevo responde «The image could not be read». Ahora se generan válidas con `scripts/prueba-manual/png.cjs`.
+- **Dependencia:** `mediabunny` 1.66.5 pasa a dependencia del producto. No entra en producción mientras el Publisher sea solo de desarrollo.
+- **Comprobaciones:** tipos sin errores (aplicación y herramienta de medición); pruebas de componentes e integración 147 archivos, 1029 pruebas; Cloud 164/164; `test:node` 88/88; unitarias y guardas V1 en verde; prueba manual 7/7. Sonda del Publisher en Chrome real, desde caché vacía: con portada propia y con imagen elegida, vídeo de 1920×1080. Medición completa: 22 casos, todos los vídeos correctos según `ffprobe` y reproducidos enteros con `ffmpeg`.
+- **Producción:** build con el interruptor puesto a propósito: ni panel, ni trabajo en segundo plano, ni `mediabunny` en el resultado.
+- **Revisión de limpieza:** sin referencias al motor borrado fuera de este historial. `knip` solo marca los archivos de `scripts/`, que no conoce como puntos de entrada.
+- **Sin verificar:** que YouTube procese bien estos vídeos (S7); Edge, Firefox y Safari (S6); un equipo más modesto; beats de más de 6 minutos.
+
+## P-8 — Renderización anticipada
+
+**Cierre (2026-12-05): descartada**, por la regla del plan. El beat más largo medido (6 minutos) se genera en unos 6 segundos, por debajo del umbral de 10. No se escribe código. Se reabre solo si los fondos de vídeo en loop (P-9) cambian estos tiempos.

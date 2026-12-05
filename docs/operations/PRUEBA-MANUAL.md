@@ -48,7 +48,7 @@ El Publisher no está en producción. Para verlo en la prueba, arranca con `--pu
 node scripts/prueba-manual.cjs --publisher
 ```
 
-En el menú de cada tarjeta aparece **Upload to YouTube**. El panel genera el vídeo del beat (tarda lo que dura el beat) y lo enseña. No sube nada hasta pulsar **Publish**, y para eso hay que conectar un canal.
+En el menú de cada tarjeta aparece **Upload to YouTube**. El panel genera el vídeo del beat en unos segundos y lo enseña. No sube nada hasta pulsar **Publish**, y para eso hay que conectar un canal.
 
 Sin más opciones, **Connect YouTube** responde que no está disponible: la prueba no habla con Google. Para conectar un canal de verdad hace falta el identificador de cliente de Google del proyecto (es público, no es un secreto) y que ese cliente admita la dirección de la prueba como origen:
 

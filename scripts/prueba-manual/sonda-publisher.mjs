@@ -9,6 +9,9 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
+import png from './png.cjs';
+
+const { solidPng } = png;
 
 const { values } = parseArgs({ options: {
   app: { type: 'string', default: 'http://127.0.0.1:5170' }, correo: { type: 'string', default: 'demo@prueba.local' },
@@ -21,9 +24,9 @@ fs.mkdirSync(OUT, { recursive: true });
 const profile = path.join(OUT, 'perfil');
 fs.rmSync(profile, { recursive: true, force: true });
 
-// Imagen de 2×1 píxeles para los beats sin portada.
+// Imagen para los beats sin portada.
 const image = path.join(OUT, 'imagen.png');
-fs.writeFileSync(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEklEQVR4nGP4z8DwH4QZYAwAR8oH+Rq28akAAAAASUVORK5CYII=', 'base64'));
+fs.writeFileSync(image, solidPng(640, 360, [120, 40, 160]));
 
 const { chromedriver, chromeBinary } = localChromeOptions();
 const browser = await remote({ logLevel: 'error', capabilities: {
@@ -94,7 +97,7 @@ try {
   }
   if (!outcome.bytes) throw new Error(`no se generó el vídeo: ${outcome.error}`);
 
-  // El vídeo generado tiene que poder reproducirse y medir 1280×720.
+  // El vídeo generado tiene que poder reproducirse y medir 1920×1080.
   const video = await waitFor(() => ex(() => {
     const el = document.querySelector('[role="dialog"] video');
     return el && el.readyState >= 1 ? { width: el.videoWidth, height: el.videoHeight } : null;
@@ -109,7 +112,7 @@ try {
   result.connectWithoutGoogleClient = (await waitFor(async () => (await dialog())?.error, 'el aviso de conexión', 20_000));
   result.googleScriptLoaded = await ex(() => Boolean(document.querySelector('script[src*="accounts.google.com"]')));
   await shot('publisher-3-sin-google');
-  result.ok = video.width === 1280 && video.height === 720 && result.publishDisabledWithoutChannel === true && !result.googleScriptLoaded;
+  result.ok = video.width === 1920 && video.height === 1080 && result.publishDisabledWithoutChannel === true && !result.googleScriptLoaded;
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('publisher-error'); } catch { /* sin captura */ }
