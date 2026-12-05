@@ -30,6 +30,16 @@ La primera vez tarda uno o dos minutos. Hace falta WSL con PostgreSQL 18: si su 
 9. **Exportar y borrar la cuenta** (en *Acciones de cuenta*, tras confirmar tu identidad): la exportación descarga `beatgaler-export.json`. Tras el borrado ya no se puede entrar con esa cuenta.
 10. **Gallery** (cuenta de ejemplo o la tuya): sube un beat (botón o arrastrar) y comprueba que aparece la tarjeta. Pulsa play y verás avanzar la barra. Pon y quita tags y filtra por ellos. Envía un beat a la papelera, comprueba que sale de la lista, restáuralo o bórralo para siempre.
 
+## Revisión a tamaño de teléfono (sonda)
+
+Con la prueba arrancada, en otra ventana:
+
+```powershell
+node scripts/prueba-manual/sonda-movil.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repositorio>
+```
+
+Recorre las pantallas con Chrome imitando un teléfono táctil y guarda una captura y unas medidas por pantalla (`resultado.json`). Opciones: `--ancho 390 --alto 664` y `--solo landing,galeria`. No sustituye a un teléfono real: no reproduce el teclado, la barra del navegador ni el tacto. La lista de fallos vigente está en [O1-9-MOVIL.md](../plans/lanzamiento-comercial/O1-9-MOVIL.md).
+
 ## Parar
 
 Pulsa **Ctrl+C**, escribe `stop` y pulsa Intro, o cierra la ventana. El script para los procesos y borra la base y el directorio de la prueba. Termina con «Parado. Base, directorio y procesos de la prueba borrados.». Todo lo que creaste en la prueba desaparece.

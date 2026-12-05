@@ -66,6 +66,15 @@ function probe(host, port) {
   });
 }
 
+// Un WSL recién encendido tarda unos segundos en dejar ver sus puertos desde Windows.
+async function waitListening(host, port, { timeoutMs = 30_000, intervalMs = 500 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while ((await probe(host, port)) === 'free') {
+    if (Date.now() >= deadline) throw new Refusal(`PostgreSQL de prueba no respondió en el puerto ${port}. Vuelve a intentarlo.`);
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+  }
+}
+
 async function checkPorts(ports) {
   for (const port of Object.values(ports)) {
     if ((await probe('127.0.0.1', port)) !== 'free' || (await probe('::1', port)) !== 'free') {
@@ -195,12 +204,14 @@ async function start(values) {
   if (REAL_VALUE.test(target.url.href)) throw new Refusal('la URL de PostgreSQL no es local.');
   requirements();
   const state = { pid: process.pid, lab, startedAt: new Date().toISOString(), children: [] };
-  if ((await probe(target.url.hostname.replace(/^\[|\]$/g, ''), target.port)) === 'free') {
+  const labHost = target.url.hostname.replace(/^\[|\]$/g, '');
+  if ((await probe(labHost, target.port)) === 'free') {
     if (custom) throw new Refusal(`no hay PostgreSQL en el puerto ${target.port}.`);
     say('Arrancando PostgreSQL de prueba en WSL...');
     state.pg = wslLab('start');
   }
   writeRegistry(state);
+  if (state.pg) await waitListening(labHost, target.port);
   await withAdmin(ROOT, labConnection(target), client => verifySentinel(client, target));
 
   state.db = `bgpm_${randomBytes(12).toString('hex')}`;
@@ -329,4 +340,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { guardEnvironment, Refusal };
+module.exports = { guardEnvironment, Refusal, waitListening };

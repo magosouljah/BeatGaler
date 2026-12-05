@@ -67,6 +67,23 @@ test('comprueba los puertos antes de crear nada', async t => {
   assert.equal(r.created, false);
 });
 
+test('espera a que el PostgreSQL recién arrancado escuche y se niega si no llega a hacerlo', async t => {
+  const { Refusal, waitListening } = require(script);
+  const reserve = net.createServer();
+  await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
+  const { port } = reserve.address();
+  await new Promise(resolve => reserve.close(resolve));
+
+  await assert.rejects(waitListening('127.0.0.1', port, { timeoutMs: 300, intervalMs: 50 }), error => error instanceof Refusal && /no respondió/.test(error.message));
+
+  const late = net.createServer();
+  t.after(() => late.close());
+  const opened = new Promise(resolve => setTimeout(() => late.listen(port, '127.0.0.1', resolve), 250));
+  await waitListening('127.0.0.1', port, { timeoutMs: 10_000, intervalMs: 50 });
+  await opened;
+  assert.equal(late.listening, true);
+});
+
 test('rechaza argumentos no válidos', async t => {
   for (const args of [['--beats', '-1'], ['--puerto', '80'], ['otra-orden']]) {
     const r = await run(t, {}, args);

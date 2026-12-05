@@ -249,3 +249,27 @@ Rama `local/ola1-20261205`.
 - **Recomendación para el propietario (no hecha):** la política no nombra dónde se guardan los archivos (Telegram) ni el alojamiento (AWS). Conviene nombrarlos igual que a Polar y a PostHog.
 - **Pendiente de O1-10:** el canal de YouTube recordado, con P-6.
 - **Sin verificar:** navegador real.
+
+## O1-9 — Revisión de la aplicación en tamaño de teléfono
+
+Rama `local/ola1-20261205`.
+
+### Diseño (antes de ejecutar)
+
+- **Qué es:** una revisión, no una reparación. Entrega una lista de fallos ordenada por gravedad, con capturas. Las reparaciones son O2-5.
+- **Cómo:** la aplicación completa en local con `scripts/prueba-manual.cjs` (correo, X, Telegram y cobro falsos; base PostgreSQL de usar y tirar) y Chrome emulando un teléfono de 390×844 con pantalla táctil.
+- **Añade:** `scripts/prueba-manual/sonda-movil.mjs`, la sonda que recorre las pantallas y guarda las capturas fuera del repositorio. Se conserva porque O2-5 la repite para comprobar cada reparación.
+- **Tres fuentes, etiquetadas por separado:** (1) lo que se ve en las capturas emuladas (tamaños, recortes, desbordes, cosas inalcanzables sin ratón); (2) lo que se comprueba leyendo el código con la guía `mobile-native` (altura de pantalla, zoom al escribir, estados de ratón, zonas seguras); (3) lo que solo puede confirmar un teléfono real.
+- **Límite:** no hay teléfono real. La emulación no reproduce el teclado, la barra del navegador ni el tacto. La lista lo dice en cada punto.
+- **No toca:** código de la aplicación.
+
+### Cierre
+
+- **Entregado:** [O1-9-MOVIL.md](O1-9-MOVIL.md) (19 fallos: 3 que impiden usar la aplicación, 7 graves, 9 medios o menores, más la lista de lo que solo confirma un teléfono real) y una página privada para el propietario con las capturas principales (artefacto «Fallos en el teléfono»). Capturas completas en `BeatGaler-plan-backups/o1-9-movil-20261205/`.
+- **Lo más grave:** el registro con correo no se puede terminar en la altura real de un teléfono (el botón queda fuera y la página no se desliza); Ajustes y Planes salen partidos.
+- **Tamaños revisados:** 390×664, 390×844, 360×640 y 844×390, con Chrome 152 emulando pantalla táctil. Servicios falsos y base desechable; nada real.
+- **Archivos:** `scripts/prueba-manual/sonda-movil.mjs` (nuevo), `docs/operations/PRUEBA-MANUAL.md` (cómo lanzarla), `O1-9-MOVIL.md`.
+- **Hallazgo aparte, corregido:** `scripts/prueba-manual.cjs` fallaba al arrancar con WSL apagado (`ECONNREFUSED 127.0.0.1:54329`): el puerto de la base tarda unos segundos en verse desde Windows y el script no esperaba. Ahora espera hasta 30 s (`waitListening`) y, si no llega, se niega con un mensaje claro. Prueba de comportamiento nueva en `cloud-server/tests/prueba-manual.test.cjs` (7/7 PASS) y arranque en frío comprobado a mano: llega a «Abre la app» y para limpio.
+- **Otro hallazgo, sin corregir:** `scripts/catalog-lab/lab.cjs` ya no arranca con el código actual (el Cloud exige `BEATGALER_SIGNUP_PEPPER`). Queda para la limpieza continua (C-4): repararlo o retirarlo junto con las sondas que dependen de él.
+- **Revisión de limpieza:** la sonda no duplica nada (reutiliza `localChromeOptions` y `sleep` de `catalog-lab/browser-common.mjs`); `waitListening` solo lo usan el script y su prueba. Sin cambios en `src/`.
+- **Sin verificar:** teléfono real. La lista lo marca punto por punto.
