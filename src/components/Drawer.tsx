@@ -303,7 +303,7 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
               <button onClick={onSkipCurrent ?? onClose} title="Skip only this beat" style={{ background: "none", border: "none", color: "#aaa", fontSize: 12, cursor: "pointer" }}>Skip beat</button>
               <button onClick={onSkipAll ?? onClose} title="Cancel the remaining import" style={{ background: "none", border: "none", color: "#666", fontSize: 12, cursor: "pointer" }}>Cancel import</button>
             </div>
-          ) : <button onClick={onClose} title="Close" style={{ background: "none", border: "none", color: "#777", fontSize: 18, cursor: "pointer" }} />}
+          ) : <button onClick={onClose} title="Close" aria-label="Close" style={{ background: "none", border: "none", color: "#777", fontSize: 22, lineHeight: 1, padding: "6px 10px", margin: "-6px -10px", cursor: "pointer" }}>×</button>}
         </div>
 
         <div style={{ flex: 1, overflowY: "auto", padding: 22 }}>

@@ -1,8 +1,11 @@
 .bg-auth-shell {
-  min-height: 100vh;
-  min-height: 100dvh;
+  /* Exactly the visible screen, so a form taller than it scrolls inside (the page itself never scrolls). */
+  height: 100vh;
+  height: 100dvh;
   display: grid;
   place-items: center;
+  /* Centered only while it fits: a taller form starts at the top, where it can be reached. */
+  align-items: safe center;
   box-sizing: border-box;
   padding: clamp(20px, 5vw, 56px) 20px;
   background:

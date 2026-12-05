@@ -125,3 +125,16 @@ Los marcados «Sí» cambian el aspecto de Gallery en el teléfono: se diseñan 
 3. Variante móvil de Gallery en Studio, aprobación, y el resto del grupo 2.
 4. Grupo 3, con cada rediseño.
 5. Recorrido del propietario en su teléfono con el apartado D.
+
+## Grupo 1 — hecho (2026-12-05)
+
+Arreglo mínimo, sin pulir pantallas que se rediseñan. Comprobado con la sonda en Chrome emulando 390×664; falta el teléfono real.
+
+| Fallo | Qué se hizo | Comprobación |
+|---|---|---|
+| A1 | La pantalla de entrada mide lo que la pantalla y se desliza por dentro. | El paso `cuenta-nueva` de la sonda, que fallaba, ya crea la cuenta. |
+| C6 | Misma corrección que A1. | No repetida en apaisado: pendiente de la pasada en teléfono. |
+| A2, A3 | Por debajo de 640 px Ajustes pasa a una columna: las secciones arriba en una fila y el contenido a todo el ancho. Los enlaces legales del menú se ocultan ahí (siguen en la landing). | Capturas `ajustes-cuenta-*` y `planes-*`: campos, precios y botón de compra enteros. |
+| B4 | El botón de cerrar del panel existía pero estaba vacío; ahora muestra «×». La revisión al importar ya tenía «Skip beat» y «Cancel import». | Captura `detalle-1`. |
+
+Los 19 siguen como criterios de aceptación: estos cinco quedan a falta de confirmarlos en un teléfono real (lista D).

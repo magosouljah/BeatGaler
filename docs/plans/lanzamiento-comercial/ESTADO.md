@@ -499,3 +499,9 @@ Rama `local/ola1-20261205`.
 - **Reversible:** se borran las cinco piezas y no queda nada.
 - **Límite conocido:** no detecta que el worker del catálogo esté parado si el Cloud sigue en pie (las subidas no terminarían). Queda apuntado como mejora.
 - **Pendiente del propietario:** confirmar el coste y, después, pulsar el enlace del correo de suscripción de AWS.
+
+## O1-9 — Móvil, grupo 1 (2026-12-05)
+
+Diseño: lo mínimo para que se pueda usar, sin tocar el aspecto en escritorio ni Gallery. Tres cambios: `auth-ui.css` (la pantalla de entrada tiene la altura de la pantalla y se desliza), `settings-panel.css` nuevo con una sola regla para menos de 640 px (Ajustes y Planes en una columna) y el «×» del botón de cerrar de `Drawer.tsx`, que estaba vacío.
+
+Cierre: rama `local/ola1-20261205`. tsc, vitest (150 archivos, 1053 pruebas) y guardas V1 en verde. Sonda de teléfono 390×664 completa, incluido `cuenta-nueva`. Sin verificar: apaisado (C6) y teléfono real. Detalle en `O1-9-MOVIL.md`.

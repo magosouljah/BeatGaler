@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { Beat } from "../types";
+import "./settings-panel.css";
 import { platform } from "../platform";
 import type {
   PlatformPlaybackCacheStatus as PlaybackCacheStatus,
@@ -419,8 +420,8 @@ export default function SettingsPanel(props: Props) {
     {accountError && <div role="alert" style={{ padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(accountError)}</div>}
   </div> : null;
 
-  return <div style={{ position: "fixed", inset: 0, zIndex: 310, background: "#0a0a0a", color: "#ddd", display: "flex", fontFamily: "Inter, system-ui, sans-serif" }}>
-    <aside style={{ width: 220, flexShrink: 0, borderRight: "1px solid #191919", background: "#0d0d0d", padding: "24px 16px", display: "flex", flexDirection: "column" }}>
+  return <div className="bg-settings" style={{ position: "fixed", inset: 0, zIndex: 310, background: "#0a0a0a", color: "#ddd", display: "flex", fontFamily: "Inter, system-ui, sans-serif" }}>
+    <aside className="bg-settings-nav" style={{ width: 220, flexShrink: 0, borderRight: "1px solid #191919", background: "#0d0d0d", padding: "24px 16px", display: "flex", flexDirection: "column" }}>
       <div style={{ padding: "0 10px 22px", fontSize: 17, fontWeight: 650 }}>Settings</div>
       {navigationSections.map(section => <button key={section} onClick={() => setActive(section)} style={{ textAlign: "left", border: 0, borderRadius: 8, padding: "10px 12px", marginBottom: 4, background: active === section ? "#1c1c1c" : "transparent", color: active === section ? "#eee" : "#777", cursor: "pointer", textTransform: "capitalize", fontSize: 13 }}>{section}</button>)}
       <div style={{ flex: 1 }}/>
@@ -431,9 +432,9 @@ export default function SettingsPanel(props: Props) {
       <div style={{ padding: "8px 12px 0", color: "#3f3f3f", fontSize: 10 }}>Galer 0.9.0-beta.1</div>
     </aside>
 
-    <main style={{ flex: 1, overflowY: "auto" }}>
+    <main className="bg-settings-main" style={{ flex: 1, overflowY: "auto" }}>
       <div style={{ minHeight: 58, borderBottom: "1px solid #171717", display: "flex", justifyContent: "flex-end", alignItems: "center", padding: "0 26px" }}><button onClick={onClose} style={{ border: 0, background: "transparent", color: "#777", cursor: "pointer", fontSize: 24 }}>×</button></div>
-      <div style={{ maxWidth: 760, margin: "0 auto", padding: "38px 34px 80px" }}>
+      <div className="bg-settings-body" style={{ maxWidth: 760, margin: "0 auto", padding: "38px 34px 80px" }}>
         {active === "account" && <>
           {title("Account", "Manage sign-in methods and account security.")}
           {card(<>
