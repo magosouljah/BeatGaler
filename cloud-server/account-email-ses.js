@@ -10,24 +10,28 @@ const SES_API_PATH = '/v2/email/outbound-emails';
 const EMAIL_TEMPLATES = Object.freeze({
   email_verification: Object.freeze({
     name: 'VERIFY_EMAIL',
+    heading: 'Confirm your email address',
     subject: 'Your BeatGaler verification code',
     intro: 'Use this verification code to continue:',
     requiresToken: true,
   }),
   password_reset: Object.freeze({
     name: 'RESET_PASSWORD',
+    heading: 'Reset your password',
     subject: 'Reset your BeatGaler password',
     intro: 'Enter this 6-digit code in BeatGaler, together with this email address, to reset your password. It works once and expires in 15 minutes:',
     requiresToken: true,
   }),
   email_change_confirmation: Object.freeze({
     name: 'CONFIRM_EMAIL_CHANGE',
+    heading: 'Confirm your new email',
     subject: 'Confirm your new BeatGaler email',
     intro: 'Enter this 6-digit code in BeatGaler Settings to confirm your new sign-in email. It works once and expires in 15 minutes:',
     requiresToken: true,
   }),
   email_changed_notice: Object.freeze({
     name: 'EMAIL_CHANGED_NOTICE',
+    heading: 'Your email was changed',
     subject: 'Your BeatGaler email was changed',
     intro: 'The sign-in email on your BeatGaler account was changed. If you did not make this change, secure your account and contact support.',
     requiresToken: false,
@@ -51,6 +55,35 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+// Diseño único de los correos de cuenta: centrado, sin enlaces ni botones.
+function layoutHtml({ heading, intro, token, notes }) {
+  const noteHtml = notes.map((note, index) => `<p style="margin:0 0 ${index === notes.length - 1 ? 38 : 22}px;font-size:${index === 0 ? 15 : 14}px;line-height:23px;color:#6b7280;">${escapeHtml(note)}</p>`).join('');
+  const tokenHtml = token ? `<div style="margin:0 0 30px;font-size:42px;line-height:50px;font-weight:700;letter-spacing:6px;color:#111111;white-space:nowrap;">${token}</div>` : '';
+  return `<!doctype html>
+<html>
+<body style="margin:0;padding:0;background-color:#ffffff;color:#111111;font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;background-color:#ffffff;">
+    <tr>
+      <td align="center" style="padding:48px 20px;text-align:center;">
+        <table role="presentation" width="460" cellspacing="0" cellpadding="0" border="0" align="center" style="width:100%;max-width:460px;margin:0 auto;">
+          <tr>
+            <td align="center" style="padding:0;text-align:center;">
+              <div style="margin:0 0 42px;font-size:20px;line-height:28px;font-weight:700;color:#111111;">BeatGaler</div>
+              <h1 style="margin:0 0 24px;font-size:30px;line-height:38px;font-weight:700;color:#111111;">${escapeHtml(heading)}</h1>
+              <p style="margin:0 0 22px;font-size:16px;line-height:24px;color:#5f6368;">${escapeHtml(intro)}</p>
+              ${tokenHtml}
+              ${noteHtml}
+              <p style="margin:0;font-size:15px;line-height:23px;color:#6b7280;">Thanks,<br>BeatGaler</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 function renderVerificationEmail(template, rawToken) {
   const safeToken = escapeHtml(rawToken);
   return {
@@ -72,30 +105,8 @@ function renderVerificationEmail(template, rawToken) {
       'Thanks,',
       'BeatGaler',
     ].join('\n'),
-    html: `<!doctype html>
-<html>
-<body style="margin:0;padding:0;background-color:#ffffff;color:#111111;font-family:Arial,Helvetica,sans-serif;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;background-color:#ffffff;">
-    <tr>
-      <td align="center" style="padding:48px 20px;text-align:center;">
-        <table role="presentation" width="460" cellspacing="0" cellpadding="0" border="0" align="center" style="width:100%;max-width:460px;margin:0 auto;">
-          <tr>
-            <td align="center" style="padding:0;text-align:center;">
-              <div style="margin:0 0 42px;font-size:20px;line-height:28px;font-weight:700;color:#111111;">BeatGaler</div>
-              <h1 style="margin:0 0 24px;font-size:30px;line-height:38px;font-weight:700;color:#111111;">Confirm your email address</h1>
-              <p style="margin:0 0 22px;font-size:16px;line-height:24px;color:#5f6368;">${escapeHtml(template.intro)}</p>
-              <div style="margin:0 0 30px;font-size:42px;line-height:50px;font-weight:700;letter-spacing:6px;color:#111111;white-space:nowrap;">${safeToken}</div>
-              <p style="margin:0 0 38px;font-size:15px;line-height:23px;color:#6b7280;">This code expires in 10 minutes.</p>
-              <p style="margin:0 0 38px;font-size:14px;line-height:22px;color:#8a8f98;">If you didn’t request this, you can ignore this email.</p>
-              <p style="margin:0;font-size:15px;line-height:23px;color:#6b7280;">Thanks,<br>BeatGaler</p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`,
+    html: layoutHtml({ heading: 'Confirm your email address', intro: template.intro, token: safeToken,
+      notes: ['This code expires in 10 minutes.', 'If you didn’t request this, you can ignore this email.'] }),
   };
 }
 
@@ -118,17 +129,17 @@ function renderAccountEmail(kind, token, expiresAt) {
       template_name: template.name,
       subject: template.subject,
       text: `${template.intro}\n\nIf you made this change, no action is required.`,
-      html: `<p>${escapeHtml(template.intro)}</p><p>If you made this change, no action is required.</p>`,
+      html: layoutHtml({ heading: template.heading, intro: template.intro, token: '', notes: ['If you made this change, no action is required.'] }),
     };
   }
   if (kind === 'email_verification') return renderVerificationEmail(template, rawToken);
   const safeToken = escapeHtml(rawToken);
-  const safeExpiry = escapeHtml(expiry);
   return {
     template_name: template.name,
     subject: template.subject,
     text: `${template.intro}\n\n${rawToken}\n\n${expiry ? `Expires: ${expiry}\n\n` : ''}If you did not request this, you can ignore this email.`,
-    html: `<p>${escapeHtml(template.intro)}</p><p><code>${safeToken}</code></p>${expiry ? `<p>Expires: ${safeExpiry}</p>` : ''}<p>If you did not request this, you can ignore this email.</p>`,
+    html: layoutHtml({ heading: template.heading, intro: template.intro, token: safeToken,
+      notes: [...(expiry ? [`Expires: ${expiry}`] : []), 'If you did not request this, you can ignore this email.'] }),
   };
 }
 
