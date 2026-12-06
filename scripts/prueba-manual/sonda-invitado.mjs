@@ -1,0 +1,108 @@
+// Recorre la galería de invitado (/create) en un Chrome de verdad: añade un beat sin cuenta, lo reproduce, lo edita y
+// recarga. Comprueba que el beat sigue ahí y que el navegador no pidió nada fuera de la propia página (O2-1).
+//
+// Uso (con la Web local arrancada, sin sesión; no necesita el Cloud):
+//   node scripts/prueba-manual/sonda-invitado.mjs --salida <carpeta fuera del repo>   [--app http://127.0.0.1:5170]
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { remote } from 'webdriverio';
+import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
+
+const { values } = parseArgs({ options: { app: { type: 'string', default: 'http://127.0.0.1:5170' }, salida: { type: 'string' } } });
+if (!values.salida) { console.error('Falta --salida.'); process.exit(2); }
+if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(values.app)) { console.error('NEGADO: --app debe ser la prueba local.'); process.exit(2); }
+const OUT = path.resolve(values.salida);
+fs.mkdirSync(OUT, { recursive: true });
+const profile = path.join(OUT, 'perfil');
+fs.rmSync(profile, { recursive: true, force: true });
+/** Un WAV de unos segundos con un tono: se puede reproducir de verdad. */
+function tone(file, seconds, hz) {
+  const rate = 8000; const samples = rate * seconds; const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(Math.sin((2 * Math.PI * hz * i) / rate) * 6000), 44 + i * 2);
+  fs.writeFileSync(file, wav);
+  return file;
+}
+const AUDIO = [tone(path.join(OUT, 'primero.wav'), 20, 220), tone(path.join(OUT, 'segundo.wav'), 5, 330)];
+
+const { chromedriver, chromeBinary } = localChromeOptions();
+const browser = await remote({ logLevel: 'error', capabilities: {
+  browserName: 'chrome',
+  'wdio:chromedriverOptions': { binary: chromedriver },
+  'goog:chromeOptions': { binary: chromeBinary, args: ['--headless=new', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--window-size=1280,900', `--user-data-dir=${profile}`] },
+} });
+const ex = (fn, ...args) => browser.execute(fn, ...args);
+const exists = (selector) => browser.$(selector).isExisting();
+async function waitFor(fn, what, timeout = 30_000) {
+  const start = Date.now();
+  for (;;) {
+    const value = await fn().catch(() => null);
+    if (value) return value;
+    if (Date.now() - start > timeout) throw new Error(`no apareció: ${what}`);
+    await sleep(150);
+  }
+}
+const shot = async (id) => { await sleep(450); fs.writeFileSync(path.join(OUT, `${id}.png`), Buffer.from(await browser.takeScreenshot(), 'base64')); };
+const press = (text) => waitFor(() => ex((wanted) => {
+  const el = [...document.querySelectorAll('button, a')].find((node) => (node.textContent || '').trim() === wanted && !node.disabled);
+  el?.click();
+  return Boolean(el);
+}, text), `el botón «${text}»`, 10_000);
+const cards = () => ex(() => [...document.querySelectorAll('[data-guest-gallery] [data-card]')].map((card) => card.textContent));
+/** Lo que el navegador pidió fuera de la propia página. */
+const outside = () => ex((origin) => performance.getEntriesByType('resource').map((entry) => entry.name).filter((name) => !name.startsWith(origin) && !name.startsWith('blob:') && !name.startsWith('data:')), values.app);
+/** Añade un archivo por el diálogo de alta y lo guarda con ese nombre. */
+async function add(file, name) {
+  await waitFor(() => ex(() => { const choose = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').startsWith('Choose MP3 or WAV')); choose?.click(); return Boolean(choose); }), 'el botón de elegir archivo');
+  await waitFor(() => exists('input[type="file"]'), 'el selector de archivo');
+  await ex(() => { document.querySelector('input[type="file"]').style.display = 'block'; });
+  await browser.$('input[type="file"]').addValue(file);
+  const field = await waitFor(async () => { const input = await browser.$('input[aria-invalid]'); return (await input.isExisting()) ? input : null; }, 'la revisión del beat');
+  // Lo leído del archivo llega un momento después y rellena la revisión: se escribe cuando ya está.
+  await sleep(3000);
+  await field.setValue(name);
+  await press('Save and finish');
+}
+
+const result = {};
+try {
+  await browser.url(`${values.app}/create`);
+  await waitFor(() => exists('[data-guest-gallery]'), 'la galería de invitado', 90_000);
+  await shot('invitado-1-vacia');
+  result.empty = await ex(() => document.querySelector('.lab-empty')?.textContent ?? null);
+  await press('Add beat');
+  await shot('invitado-2-alta');
+  await add(AUDIO[0], 'Mi primer beat');
+  await waitFor(async () => (await cards()).length === 1, 'la tarjeta del beat');
+  await shot('invitado-3-un-beat');
+
+  // Se reproduce desde el archivo local.
+  await browser.$('[data-card]').moveTo();
+  await browser.$('[aria-label="Play Mi primer beat"]').click();
+  result.playing = await waitFor(() => exists('[data-card] [aria-label="Pause Mi primer beat"]'), 'la reproducción', 15_000);
+  await shot('invitado-4-reproduciendo');
+
+  await browser.refresh();
+  await waitFor(async () => (await cards()).length === 1, 'el beat tras recargar', 60_000);
+  result.afterReload = await cards();
+  await shot('invitado-5-tras-recargar');
+
+  // El segundo beat se guarda y, desde ahí, se pide crear la cuenta.
+  await press('+ Add beat');
+  await add(AUDIO[1], 'Mi segundo beat');
+  await waitFor(() => exists('[role="dialog"][aria-label="Create your account"]'), 'la petición de cuenta');
+  result.twoBeats = (await cards()).length;
+  await shot('invitado-6-pide-cuenta');
+  result.outside = await outside();
+  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.twoBeats === 2 && result.playing === true && result.outside.length === 0;
+} catch (error) {
+  result.error = String(error.message).slice(0, 300);
+  try { await shot('invitado-error'); } catch { /* sin captura */ }
+} finally {
+  await browser.deleteSession().catch(() => {});
+}
+fs.writeFileSync(path.join(OUT, 'resultado.json'), JSON.stringify(result, null, 2));
+console.log(JSON.stringify(result, null, 2));
+process.exit(result.ok ? 0 : 1);

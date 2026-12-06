@@ -6,6 +6,7 @@ import WebExperience from "../../src/app/WebExperience";
 
 const renders = vi.hoisted(() => ({ auth: vi.fn(), landing: vi.fn() }));
 vi.mock("../../src/features/design/LANDING/LandingPage", () => ({ default: () => { renders.landing(); return <main data-landing>Public landing</main>; } }));
+vi.mock("../../src/features/guest/GuestGallery", () => ({ default: () => <main data-guest>Guest gallery</main> }));
 vi.mock("../../src/app/WebGalleryEntry", () => ({ default: (props: {initialPhase:string}) => { renders.auth(props); return <main data-auth={props.initialPhase}>Auth gate</main>; } }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -31,6 +32,12 @@ describe("public and authenticated entry routes", () => {
   it("preserves old root library bookmarks", async () => {
     await open("/?bgPage=80"); expect(window.location.pathname).toBe("/gallery"); expect(window.location.search).toBe("?bgPage=80");
     expect(renders.landing).not.toHaveBeenCalled();
+  });
+  it("opens the guest gallery at /create without the session gate; with a remembered session it goes to the Gallery", async () => {
+    await open("/create"); expect(host.querySelector("[data-guest]")).not.toBeNull(); expect(renders.auth).not.toHaveBeenCalled();
+    await act(async () => root.unmount()); host.remove();
+    rememberSession();
+    await open("/create"); expect(host.querySelector("[data-guest]")).toBeNull(); expect(host.querySelector("[data-auth]")).not.toBeNull(); expect(window.location.pathname).toBe("/gallery");
   });
   it("takes a remembered session from the root straight to the Gallery without painting the Landing", async () => {
     rememberSession(); const entries = window.history.length;

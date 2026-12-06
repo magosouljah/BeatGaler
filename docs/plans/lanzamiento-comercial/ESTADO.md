@@ -560,3 +560,10 @@ Las dos tareas comparten una pieza: el servidor apunta qué beat se mandó a pub
 - **Vista (T3, T4).** `GuestGallery`: vista local sencilla con las piezas reales — `BeatCard`, `Player` con `useAudio` (reproduce el archivo local), `Drawer` de edición con `onWebSave` que guarda en la caja, y `AddBeatModal` con el lector de ID3 actual. No usa `CatalogAppShell` ni simula el catálogo. Sin estados nuevos: hay o no hay beat en la caja.
 - **Nada sale del navegador:** la vista no importa ningún cliente del catálogo ni de la sesión; una prueba lo comprueba con el `fetch` global espiado.
 - **Fuera de esta tarea:** pedir registro con el segundo beat (O2-2), migración y regla límite + 1 (O2-3), onboarding (O2-4), eventos (O2-7).
+
+### Avance (2026-12-06) — O2-1 hecha y O2-2 adelantada, en la rama local `local/limpieza-ola2-20261206` (sin subir)
+
+- **Hecho:** caja local (`guestBeatBox.ts`), pantalla de invitado en `/create` (`GuestGallery.tsx`) con la tarjeta, el reproductor y el panel de edición reales, y sonda de navegador `scripts/prueba-manual/sonda-invitado.mjs`. Con dos beats en la caja, «Add beat» pide crear la cuenta o iniciar sesión; «Not now» y volver atrás dejan la galería intacta (O2-2).
+- **Cambio respecto al diseño:** el botón «Create Galer» de la landing sigue llevando al registro. Se cambiará a `/create` cuando exista la migración (O2-3); antes, un invitado se quedaría sin forma de llevarse su beat. La ola 2 va en rama aparte para no mezclarse con la publicación de la ola 1.
+- **Pruebas:** unitarias de la caja (recarga, dos beats, sin espacio); de la pantalla (vacía, con beat, petición de cuenta, sin llamadas de red); de la ruta. En Chrome real: añadir, reproducir, recargar, segundo beat y ninguna petición fuera de la propia página — PASS.
+- **Pendiente:** O2-3 (importar los beats tras entrar, regla límite + 1 en servidor, casos de 8.1), O2-4 (zona para soltar y mensajes), O2-7 (eventos). Editar un beat de invitado no admite todavía añadirle WAV ni PROJECT: pide crear la cuenta.
