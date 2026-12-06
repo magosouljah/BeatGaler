@@ -673,3 +673,31 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 ### Siguiente fase (no empezada, por orden del propietario)
 
 Design System con el Publisher y el reproductor de `/gallery2` como referencias visuales; después limpieza de Studio, actualización visual, Settings y Planes, conversión a pago, versión móvil y limpieza de código. BeatGaler Studio no se ha tocado.
+
+## Fase 2 — C-1: Studio toma prestadas las piezas oficiales (2026-12-06)
+
+Decisiones del propietario (2026-12-06): se mantiene D8. C-1 no cambia nada visible en producción. El Publisher definitivo es el de BeatGaler (fase 1), no el de Studio. `/gallery2` es la referencia para consolidar la galería, sin dar por aprobadas todas sus piezas. Studio se organiza en tres espacios: Design System (piezas oficiales de BeatGaler), Pages (interfaces consolidadas) y Experiments (variantes en evaluación). Antes de borrar versiones antiguas de Studio se inventaría qué merece conservarse.
+
+### Nota de diseño (antes de escribir código)
+
+- **Mecanismo (T10):** en Studio, un alias `@beatgaler` (Vite y TypeScript) apunta a `src/` del checkout vecino de BeatGaler (`../BeatGaler`, carpeta fija; el CI de Studio clona BeatGaler al lado). `react` y `react-dom` se resuelven una sola vez, desde Studio. Sin paquetes ni versiones.
+- **Regla de partida:** lo oficial es lo que producción muestra hoy. Lo más nuevo de Studio queda como experimento hasta su aprobación.
+- **Orden:** Publisher → tokens → BeatCard → reproductor → barra superior. Cada copia de Studio se borra en la misma tarea en que se sustituye.
+- **Primera pieza, Publisher:** `ui/PublisherV3` ya es solo presentación (recibe todo por propiedades; de la lógica solo usa `publishPlan`, sin red). Studio lo monta con un adaptador de demostración (beats ficticios y una cola simulada) y borra su copia `DESIGN/MASTER/PublisherV3*.tsx` y `publisher-v3.css`. En BeatGaler no cambia ningún archivo de código.
+- **BeatCard y reproductor:** en producción dependen de servicios (`platform`, `playTrace`, estado de subida). Se separa la presentación para que Studio la use con datos ficticios, sin cambio visual y con pruebas; nota propia cuando se aborde.
+- **Qué toca en BeatGaler:** por ahora solo este registro.
+
+### C-1, primera pieza: Publisher (hecho en local, sin subir)
+
+- **Studio:** rama local `local/c1-20261206` @ `b4e5fdf`. Archivos: `DESIGN/vite.config.ts` y `DESIGN/tsconfig.json` (alias), `DESIGN/shared/OfficialPublisher.tsx` (adaptador con beats ficticios y cola simulada), `MasterPage.tsx` y `GalleryPage.tsx` (lo montan), `DESIGN/publisher-browser-check.mjs` (nuevo), CI y `AGENTS.md` (regla 8). Borrados: `DESIGN/MASTER/PublisherV3.tsx`, `PublisherV3Controls.tsx`, `publisher-v3.css`.
+- **BeatGaler:** ningún archivo de código cambia.
+- **Comprobado:** `vite build` correcto; `node DESIGN/publisher-browser-check.mjs` PASS en Chrome real (el Publisher de producción se ve en MASTER con sus cuatro etapas y sin errores de página).
+- **Fallos anteriores al cambio, sin tocar:** `tsc` da 4 errores en `PublisherRefined.tsx` y `npm test` falla 3 de 77 (pruebas de texto fuente sobre BeatCard, Gallery y People). Ninguno toca al Publisher; se resuelven al reorganizar Studio, no se dan por buenos.
+- **Sin verificar:** el CI de Studio con el clon de BeatGaler (necesita subir la rama).
+- **Revisión de limpieza:** búsqueda de usos de `PublisherV3` y `publisher-v3` en Studio: solo quedan el adaptador y la nota de `PUBLISHER.md`, reescrita.
+
+### Inventario de versiones antiguas de Studio (solo lectura)
+
+- **`archive/`** (7 copias): solo `studio-bench-local-20261102` tiene algo que no existe hoy: el banco de cuatro respuestas al pulsar la barra de cristal (`StudioToolbarBench.tsx`, su CSS y su nota) y un ajuste exportado por el propietario (`studio-preset-2026-11-02.json`). Las otras seis son versiones anteriores de lo que ya está en `DESIGN/`. Todo sigue en el historial de git de Studio.
+- **Fuera de git:** `liquid-glass-studio/lab-ig/` (172 archivos, ~15 MB: ajuste de la barra tipo Instagram y su informe) no está guardado en ningún repositorio.
+- **Dentro de `DESIGN/`:** Publisher «Anterior» y «Nuevo», la comparación de tres motores de cristal, la Toolbar V1, `/gallery3` (solo unas reglas de estilo) y cinco ajustes de cristal sin uso son candidatos a retirar; requieren decisión del propietario.
