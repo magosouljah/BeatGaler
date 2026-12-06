@@ -673,3 +673,78 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 ### Siguiente fase (no empezada, por orden del propietario)
 
 Design System con el Publisher y el reproductor de `/gallery2` como referencias visuales; después limpieza de Studio, actualización visual, Settings y Planes, conversión a pago, versión móvil y limpieza de código. BeatGaler Studio no se ha tocado.
+
+## Fase 2 — C-1: Studio toma prestadas las piezas oficiales (2026-12-06)
+
+Decisiones del propietario (2026-12-06): se mantiene D8. C-1 no cambia nada visible en producción. El Publisher definitivo es el de BeatGaler (fase 1), no el de Studio. `/gallery2` es la referencia para consolidar la galería, sin dar por aprobadas todas sus piezas. Studio se organiza en tres espacios: Design System (piezas oficiales de BeatGaler), Pages (interfaces consolidadas) y Experiments (variantes en evaluación). Antes de borrar versiones antiguas de Studio se inventaría qué merece conservarse.
+
+### Acuerdo de reconstrucción de Studio (sesión de preguntas con el propietario, 2026-12-06)
+
+Sustituye a la idea anterior de tres espacios y a la conservación de versiones antiguas.
+
+- **Se reconstruye Studio limpio**, conservando el repositorio y su historial. Solo se conserva: la Landing actual de BeatGaler, Gallery2 de Studio, el Publisher de BeatGaler y el ajuste de portadas (reales o sin portada). Se levanta la regla que impedía borrar `archive/`, con respaldo previo.
+- **Dos espacios:** Design System y Pages. «Experimental» es un estado, no una sección.
+- **Dos marcas independientes:** *oficial* (existe hoy en BeatGaler) o *experimental* (solo en Studio); y *aprobado* (diseño definitivo para el propietario). Hoy solo el Publisher está aprobado.
+- **Aprobación:** solo explícita, tras ver la pieza en contexto en ordenador y teléfono; se anota en `APROBADO.md` de Studio, única fuente. Aprobar mueve el código a BeatGaler y borra la copia de Studio. Aprobar un diseño no autoriza desplegarlo.
+- **Design System:** por categorías (salen de un inventario rápido, sin construir un espejo de lo actual). Cada ficha: pieza base, estados funcionando, usos reales en BeatGaler y enlace «ver en contexto». Se diseña directamente el sistema definitivo con Gallery2 y el Publisher como referencias. Una categoría se termina cuando una pantalla real la usa.
+- **Pages:** Landing (oficial), Gallery (oficial, sobre el catálogo simulado que ya usan las pruebas), Gallery2 Visual (candidata: la Gallery oficial con seis mejoras visuales de Gallery2), Gallery2 Experimental (la actual, completa y congelada como laboratorio de funciones futuras), Publisher; después Settings y Planes.
+- **Gallery2 Visual arranca con:** reproductor nuevo, barra de tags pequeña, datos del beat al pasar el ratón, tono gris de barra y reproductor, botón «···» siempre visible y menús de fondo sólido. Fuera: navegación lateral, carpetas, People y galería pública.
+- **Gallery2 Experimental:** no recibe mejoras visuales; cuando una de sus funciones se construya de verdad, se rehace sobre la Gallery oficial y se retira de ahí.
+- **Cómo se siente:** como BeatGaler con datos ficticios; reproducir, menús, editar, ordenar, filtrar y arrastrar funcionan en memoria. Sin PostgreSQL, Telegram, YouTube, cuentas ni pagos.
+- **Condición para BeatGaler:** no entra ningún interruptor ni variante que solo sirva a Studio.
+- **Navegación de Studio:** barra lateral que plegada ocupa cero píxeles; interruptores globales de portadas y de pantalla (ordenador o teléfono de 390 px); una dirección por ficha y por página. Sin buscador, panel de propiedades ni editor de tokens.
+- **Orden:** 1) Studio limpio; 2) Gallery oficial en Studio; 3) inventario y categorías; 4) bases (color, texto, espacios, cristal, movimiento); 5) Gallery2 Visual; 6) botones y menús; 7) Settings y Planes; 8) resto de categorías según las pida cada pantalla.
+- **Decisiones del ejecutor:** cada página se muestra en su propio marco (documento aparte), para que los estilos de Studio no alteren la página y el modo teléfono sea un ancho real de 390 px. Respaldo externo con SHA-256 de `archive/` y de `liquid-glass-studio/lab-ig/` (esta carpeta no está en ningún git). Las pruebas de texto fuente de Studio se retiran con el código que revisan y se sustituyen por comprobaciones en Chrome real, incluida la comparación de capturas de Gallery2 antes y después.
+
+### Autorización de subidas para toda la fase 2 (propietario, 2026-12-06)
+
+1. **Studio:** el ejecutor puede subir ramas y también `main` cuando sus comprobaciones pasen, sin preguntar.
+2. **BeatGaler, ramas de trabajo `local/limpieza-*`:** puede subirlas sin preguntar, para que corra el CI.
+3. **BeatGaler, integrar en `main`:** se pide cada vez, con todo en verde, diciendo qué entra y si cambia algo visible.
+4. **Desplegar a producción:** solo con autorización expresa.
+
+No cubre force-push, rebase ni borrado de ramas o tags. Termina al cerrar la fase 2.
+
+### Nota de diseño (antes de escribir código)
+
+- **Mecanismo (T10):** en Studio, un alias `@beatgaler` (Vite y TypeScript) apunta a `src/` del checkout vecino de BeatGaler (`../BeatGaler`, carpeta fija; el CI de Studio clona BeatGaler al lado). `react` y `react-dom` se resuelven una sola vez, desde Studio. Sin paquetes ni versiones.
+- **Regla de partida:** lo oficial es lo que producción muestra hoy. Lo más nuevo de Studio queda como experimento hasta su aprobación.
+- **Orden:** Publisher → tokens → BeatCard → reproductor → barra superior. Cada copia de Studio se borra en la misma tarea en que se sustituye.
+- **Primera pieza, Publisher:** `ui/PublisherV3` ya es solo presentación (recibe todo por propiedades; de la lógica solo usa `publishPlan`, sin red). Studio lo monta con un adaptador de demostración (beats ficticios y una cola simulada) y borra su copia `DESIGN/MASTER/PublisherV3*.tsx` y `publisher-v3.css`. En BeatGaler no cambia ningún archivo de código.
+- **BeatCard y reproductor:** en producción dependen de servicios (`platform`, `playTrace`, estado de subida). Se separa la presentación para que Studio la use con datos ficticios, sin cambio visual y con pruebas; nota propia cuando se aborde.
+- **Qué toca en BeatGaler:** por ahora solo este registro.
+
+### C-1, primera pieza: Publisher (hecho en local, sin subir)
+
+- **Studio:** rama local `local/c1-20261206` @ `b4e5fdf`. Archivos: `DESIGN/vite.config.ts` y `DESIGN/tsconfig.json` (alias), `DESIGN/shared/OfficialPublisher.tsx` (adaptador con beats ficticios y cola simulada), `MasterPage.tsx` y `GalleryPage.tsx` (lo montan), `DESIGN/publisher-browser-check.mjs` (nuevo), CI y `AGENTS.md` (regla 8). Borrados: `DESIGN/MASTER/PublisherV3.tsx`, `PublisherV3Controls.tsx`, `publisher-v3.css`.
+- **BeatGaler:** ningún archivo de código cambia.
+- **Comprobado:** `vite build` correcto; `node DESIGN/publisher-browser-check.mjs` PASS en Chrome real (el Publisher de producción se ve en MASTER con sus cuatro etapas y sin errores de página).
+- **Fallos anteriores al cambio, sin tocar:** `tsc` da 4 errores en `PublisherRefined.tsx` y `npm test` falla 3 de 77 (pruebas de texto fuente sobre BeatCard, Gallery y People). Ninguno toca al Publisher; se resuelven al reorganizar Studio, no se dan por buenos.
+- **Sin verificar:** el CI de Studio con el clon de BeatGaler (necesita subir la rama).
+- **Revisión de limpieza:** búsqueda de usos de `PublisherV3` y `publisher-v3` en Studio: solo quedan el adaptador y la nota de `PUBLISHER.md`, reescrita.
+
+### Inventario de versiones antiguas de Studio (solo lectura)
+
+- **`archive/`** (7 copias): solo `studio-bench-local-20261102` tiene algo que no existe hoy: el banco de cuatro respuestas al pulsar la barra de cristal (`StudioToolbarBench.tsx`, su CSS y su nota) y un ajuste exportado por el propietario (`studio-preset-2026-11-02.json`). Las otras seis son versiones anteriores de lo que ya está en `DESIGN/`. Todo sigue en el historial de git de Studio.
+- **Fuera de git:** `liquid-glass-studio/lab-ig/` (172 archivos, ~15 MB: ajuste de la barra tipo Instagram y su informe) no está guardado en ningún repositorio.
+- **Dentro de `DESIGN/`:** Publisher «Anterior» y «Nuevo», la comparación de tres motores de cristal, la Toolbar V1, `/gallery3` (solo unas reglas de estilo) y cinco ajustes de cristal sin uso son candidatos a retirar; requieren decisión del propietario.
+
+### Paso 1 del acuerdo: Studio limpio (2026-12-06)
+
+- **Studio:** rama `local/c1-20261206` @ `de7888d`, subida. Estructura nueva: `src/shell/` (barra lateral, interruptores de portadas y pantalla, una dirección por página), `src/official/` (marco de piezas oficiales: Landing y Publisher de BeatGaler), `src/gallery2-experimental/` (Gallery2 congelada, con carpetas, People y galería pública), `src/demo/` (datos ficticios), `checks/browser-check.mjs`, `APROBADO.md`, `AGENTS.md` y `README.md` reescritos.
+- **Borrado:** `archive/`, `BLUEPRINT/`, las copias congeladas de producción (`src/` antiguo), MASTER y sus variantes (Publisher «Anterior» y «Nuevo», motores de cristal, Toolbar V1, ajustes sin uso), `/gallery` y `/gallery3`, la Landing de Studio, las pruebas de texto fuente y `liquid-glass-studio/` (carpeta sin seguimiento). De 760 archivos versionados quedan unos 150.
+- **Respaldo:** `E:\777\app\BeatGaler-plan-backups\20261206-studio-reconstruccion\` con `studio-archive.tar` y `lab-ig.tar` (SHA-256 en `SHA256SUMS.txt`), el commit anterior de Studio (`studio-HEAD.txt`) y las capturas de Gallery2 de antes y después.
+- **Gallery2 no cambió:** comparación píxel a píxel de las capturas de antes y después, en ordenador (1440×1000) y teléfono (390×844), con portadas reales y sin portada. Única diferencia: la fila de enlaces del laboratorio antiguo, retirada a propósito. La primera comparación detectó 4 px de desplazamiento en el texto del reproductor: Gallery2 dependía de `master.css` y `toolbar.css`, que cargaba la página MASTER; se conservan y se cargan en el mismo orden. Solo se compararon los estados de reposo; menús, carpetas y People no tienen comparación automática.
+- **Marco de piezas oficiales:** toma los estilos base del `index.html` de BeatGaler al compilar (sin copiarlos) y los globales de `src/styles/design-foundations.css`.
+- **Comprobado en local:** `npm run check` (29 pruebas de comportamiento, tipos y compilación) y `npm run check:browser` en Chrome real: cada página en ordenador y teléfono sin errores, el Publisher con sus cuatro etapas, una dirección por página, y la barra plegada deja la página ocupando la ventana exacta.
+- **BeatGaler, único cambio de código:** `publisher-v3.css` tenía un selector cortado (`.pv3-tags-field)::-webkit-scrollbar-corner`), regla inválida que el navegador ignoraba; se restaura el selector completo. Lo detectó la compilación de Studio. Solo afecta a la esquina de las barras de desplazamiento del Publisher.
+- **Revisión de limpieza:** recorrido de imports desde las tres entradas: no queda ningún archivo sin uso en `src/` salvo pruebas y licencias.
+
+### Paso 2 del acuerdo: Gallery oficial en Studio (2026-12-06)
+
+- **Diseño:** la página «Gallery» de Studio monta el `CatalogGalleryWorkspace` de producción con los servicios reales (`createCatalogServices`) y, como único exterior, los dobles que ya usan las pruebas de BeatGaler (`tests/helpers/catalogFakeApi` y `catalogFakeCommands`). **BeatGaler no cambia**: ni interruptores ni variantes para Studio.
+- **Lo que Studio añade** (`src/official/simulatedCatalog.ts`, ~90 líneas): un solo estado (el doble de comandos manda y el de lecturas se refresca desde él tras cada cambio), las portadas de demo servidas como archivo de portada, un bucle de audio sintetizado por beat (`demoAudio.ts`; `dev-beats/*.mp3` son marcadores de 14 bytes) y un sustituto mínimo de `Buffer` para los cursores del doble de lecturas. `noNetwork.ts` hace fallar toda petición que no sea a los archivos de Studio.
+- **Trampas resueltas:** `catalog-gallery.css` solo se carga al importar `CatalogGalleryWorkspace` (montar `CatalogAppShell` directo apila las tarjetas); los keyframes y esqueletos globales viven en el `<style>` de `src/main.tsx` y Studio los toma de ahí al compilar, igual que los de `index.html`; los dobles no pasan el compilador estricto de Studio, así que Studio declara solo la superficie que usa (`beatgaler-tests.d.ts`); los alias privados de mtcute se resuelven como en el `vite.config.ts` de BeatGaler.
+- **Comprobado en Chrome real** (`npm run check:browser`): Gallery en ordenador y teléfono con portadas reales cargadas; sin portadas no hay imágenes; tarjetas en columnas; el reproductor toma el beat y el audio se decodifica (9,8 s); filtrar por tag y limpiar; menú «···» y quitar un beat en memoria (24 → 23); ninguna petición sale de Studio y no hay errores de página. `npm run check`: 29 pruebas, tipos y compilación.
+- **Sin probar todavía:** subida de archivos, Settings, planes y cierre de sesión dentro de Studio (sin red fallan como sin conexión; son del paso 7). El sonido no se comprobó de oído: Chrome sin interfaz bloquea la reproducción automática.
+- **Studio:** rama `local/gallery-oficial-20261206` @ `5726e71`.
