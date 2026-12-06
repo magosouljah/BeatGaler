@@ -1,5 +1,5 @@
-// Recorre la galería de invitado (/create) en un Chrome de verdad: añade un beat sin cuenta, lo reproduce, lo edita y
-// recarga. Comprueba que el beat sigue ahí y que el navegador no pidió nada fuera de la propia página (O2-1).
+// Recorre la galería de invitado (/create) en un Chrome de verdad: añade un beat sin cuenta, lo reproduce y recarga;
+// al soltar un segundo archivo se pide la cuenta sin leerlo ni guardarlo. Comprueba que el beat sigue ahí y que el navegador no pidió nada fuera de la propia página (O2-1).
 //
 // Con --clave (la prueba manual completa arrancada) sigue: inicia sesión en la cuenta de ejemplo y comprueba que los dos
 // beats entran en su galería y la caja local queda vacía (O2-3).
@@ -71,10 +71,9 @@ async function dropFile(file) {
     return new Promise((resolve) => setTimeout(() => { const hint = Boolean(document.querySelector('[data-testid="catalog-drop-overlay"]')); send('drop'); resolve(hint); }, 200));
   }, fs.readFileSync(file).toString('base64'), path.basename(file));
 }
-/** Añade un archivo (por el diálogo de alta o soltándolo) y lo guarda con ese nombre. */
-async function add(file, name, { drop = false } = {}) {
-  if (drop) result.dropHint = await dropFile(file);
-  else {
+/** Añade un archivo por el diálogo de alta y lo guarda con ese nombre. */
+async function add(file, name) {
+  {
     await waitFor(() => ex(() => { const choose = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').startsWith('Choose MP3 or WAV')); choose?.click(); return Boolean(choose); }), 'el botón de elegir archivo');
     await waitFor(() => exists('input[type="file"]'), 'el selector de archivo');
     await ex(() => { document.querySelector('input[type="file"]').style.display = 'block'; });
@@ -119,12 +118,13 @@ try {
   result.afterReload = await cards();
   await shot('invitado-5-tras-recargar');
 
-  // El segundo beat entra soltando el archivo sobre la página; se guarda sin enseñarse y se pide crear la cuenta, en el centro.
-  await add(AUDIO[1], 'Mi segundo beat', { drop: true });
+  // Un segundo archivo soltado sobre la página no se lee ni se guarda: se pide crear la cuenta, en el centro.
+  result.dropHint = await dropFile(AUDIO[1]);
   await waitFor(() => exists('[role="dialog"][aria-label="Create your account"]'), 'la petición de cuenta');
   result.shownBeats = (await cards()).length;
   result.keptBeats = await ex(() => new Promise((resolve) => { const open = indexedDB.open('beatgaler-guest-box'); open.onsuccess = () => { const all = open.result.transaction('beats').objectStore('beats').getAll(); all.onsuccess = () => resolve(all.result.length); }; open.onerror = () => resolve(-1); }));
   result.askCentered = await ex(() => { const box = document.querySelector('[role="dialog"][aria-label="Create your account"]').getBoundingClientRect(); return Math.abs(box.left + box.width / 2 - innerWidth / 2) < 4 && Math.abs(box.top + box.height / 2 - innerHeight / 2) < 4; });
+  result.reviewOpened = await exists('input[aria-invalid]');
   result.askText = await ex(() => document.querySelector('[role="dialog"][aria-label="Create your account"] strong').textContent);
   await shot('invitado-6-pide-cuenta');
   result.outside = await outside();
@@ -161,7 +161,11 @@ try {
   }
   if (enters) {
     const names = () => ex(() => [...document.querySelectorAll('button[aria-label^="More options for "]')].map((node) => node.getAttribute('aria-label').slice('More options for '.length)));
-    result.migrated = await waitFor(async () => { const now = await names(); return now.includes('Mi primer beat') && now.includes('Mi segundo beat') ? now.filter((name) => name.startsWith('Mi ')) : null; }, 'los beats del invitado en la galería de la cuenta', 180_000);
+    // Nada más abrirse la galería de la cuenta, el beat ya tiene su tarjeta (subiendo o ya guardado): nunca se ve vacía.
+    await waitFor(() => exists('[data-library-scroll="true"]'), 'la galería de la cuenta', 120_000);
+    result.firstView = await waitFor(() => ex(() => { const cards = document.querySelectorAll('[data-library-scroll="true"] [data-pending-import], [data-library-scroll="true"] [data-card]').length; const empty = /Empty Gallery/.test(document.querySelector('[data-library-scroll="true"]').textContent); return cards || empty ? { cards, empty } : null; }), 'la primera vista de la galería', 60_000);
+    await shot('invitado-6c-primera-vista');
+    result.migrated = await waitFor(async () => { const now = await names(); return now.includes('Mi primer beat') ? now.filter((name) => name.startsWith('Mi ')) : null; }, 'el beat del invitado en la galería de la cuenta', 180_000);
     await shot('invitado-7-en-la-cuenta');
     // La caja se vacía solo tras confirmarse; y volver a /create con sesión lleva a la galería.
     result.boxAfter = await waitFor(async () => { const left = await ex(() => new Promise((resolve) => { const open = indexedDB.open('beatgaler-guest-box'); open.onsuccess = () => { const all = open.result.transaction('beats').objectStore('beats').getAll(); all.onsuccess = () => resolve(all.result.length); }; open.onerror = () => resolve(-1); })); return left === 0 ? 'vacía' : null; }, 'la caja vacía', 60_000);
@@ -169,8 +173,8 @@ try {
     await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
     result.afterMigrationReload = (await names()).filter((name) => name.startsWith('Mi ')).sort();
   }
-  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.shownBeats === 1 && result.keptBeats === 2 && result.askCentered === true && result.soundAfterLeaving?.players === 1 && result.soundAfterLeaving.playing === 0 && result.dropHint === true && result.playing === true && result.outside.length === 0
-    && (!enters || (result.boxAfter === 'vacía' && result.afterMigrationReload.join() === 'Mi primer beat,Mi segundo beat' && result.migrated.join() === 'Mi primer beat,Mi segundo beat'));
+  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.shownBeats === 1 && result.keptBeats === 1 && result.reviewOpened === false && result.askCentered === true && result.soundAfterLeaving?.players === 1 && result.soundAfterLeaving.playing === 0 && result.dropHint === true && result.playing === true && result.outside.length === 0
+    && (!enters || (result.boxAfter === 'vacía' && result.afterMigrationReload.join() === 'Mi primer beat' && result.migrated.join() === 'Mi primer beat' && result.firstView.cards === 1 && result.firstView.empty === false));
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('invitado-error'); } catch { /* sin captura */ }

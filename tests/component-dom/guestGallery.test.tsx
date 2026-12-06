@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// O2-1/O2-2: la galería de invitado enseña un beat de la caja local, edita sobre él, guarda el segundo sin enseñarlo
-// y pide la cuenta, y no hace ninguna petición de red.
+// O2-1/O2-2: la galería de invitado enseña el beat de la caja local y edita sobre él; al querer un segundo pide la
+// cuenta sin leer ni guardar nada, y no hace ninguna petición de red.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,33 +49,29 @@ describe("galería de invitado", () => {
     expect(host.querySelector(".lab-empty")).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it("con un beat deja añadir el segundo; el segundo espera sin verse y se pide crear la cuenta, con registro e inicio de sesión", async () => {
-    await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
+  it("sin beats deja elegir un archivo; con un beat, querer otro pide la cuenta sin abrir el selector ni guardar nada", async () => {
     await open();
-    await click(button("+ Add beat"));
+    await click(button("Add beat"));
     expect(host.ownerDocument.body.textContent).toContain("Choose MP3 or WAV");
     expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).toBeNull();
 
     await act(async () => root.unmount()); root = createRoot(host);
-    await box.add({ file: audio(), fileName: "b.mp3", meta: meta("B") });
+    await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
     await open();
-    // Solo el primero está a la vista; el segundo sigue guardado.
-    expect([...host.querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"))).toHaveLength(1);
-    expect(host.querySelector("[data-card]")!.textContent).toContain("A");
-    expect(await box.list()).toHaveLength(2);
     await click(button("+ Add beat"));
+    expect(host.ownerDocument.body.textContent).not.toContain("Choose MP3 or WAV");
     const ask = host.querySelector('[role="dialog"][aria-label="Create your account"]')!;
-    expect(ask.textContent).toContain("Create your account to add B");
+    expect(ask.querySelector("strong")!.textContent).toBe("Create your account to add more beats");
     expect([...ask.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Log in", "/gallery"], ["Sign up", "/signup"]]);
     expect(tracked).toEqual(["guest_gallery_opened", "guest_gallery_opened", "guest_second_beat_attempted"]);
-    // «Not now» deja la galería como estaba, con sus dos beats.
+    // «Not now» deja la galería como estaba, con su beat.
     await click(button("Not now"));
     expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).toBeNull();
     expect(host.querySelectorAll("[data-card]")).toHaveLength(1);
-    expect(await box.list()).toHaveLength(2);
+    expect(await box.list()).toHaveLength(1);
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it("un MP3 arrastrado enseña dónde soltarlo; soltado con la caja llena pide la cuenta", async () => {
+  it("un MP3 arrastrado enseña dónde soltarlo; soltado cuando ya hay un beat pide la cuenta y no se guarda", async () => {
     const drag = async (type: string) => {
       const event = new Event(type, { cancelable: true, bubbles: true });
       const file = new File(["audio"], "nuevo.mp3", { type: "audio/mpeg" });
@@ -83,13 +79,14 @@ describe("galería de invitado", () => {
       await act(async () => { window.dispatchEvent(event); await new Promise((resolve) => setTimeout(resolve, 0)); });
     };
     await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
-    await box.add({ file: audio(), fileName: "b.mp3", meta: meta("B") });
     await open();
     await drag("dragover");
     expect(host.querySelector('[data-testid="catalog-drop-overlay"]')?.textContent).toBe("Drop here to add it as a new beat");
     await drag("drop");
     expect(host.querySelector('[data-testid="catalog-drop-overlay"]')).toBeNull();
     expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).not.toBeNull();
+    expect(host.ownerDocument.body.textContent).not.toContain("Choose MP3 or WAV");
+    expect(await box.list()).toHaveLength(1);
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("al salir de la galería el beat que sonaba se detiene y su reproductor se libera", async () => {

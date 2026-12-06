@@ -46,7 +46,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [artworkUrls, setArtworkUrls] = useState<Record<string, string>>({});
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const { refreshAfterMutation, reloadLibrary } = querySession;
-  const { plans, entry: settingsEntry, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, importEvents } = useGalleryPlans(accountId, { ready: !snapshot.provisional, importBeat: mutations.importBeat, refresh: refreshAfterMutation });
+  const { plans, entry: settingsEntry, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, importEvents, guestCards } = useGalleryPlans(accountId, { ready: !snapshot.provisional, importBeat: mutations.importBeat, refresh: refreshAfterMutation });
   const importPorts = useRef({ mutations, refreshLibrary: refreshAfterMutation });
   importPorts.current = { mutations, refreshLibrary: refreshAfterMutation };
   const [importSession] = useState(() => createImportSession({
@@ -141,8 +141,8 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [showAdd, setShowAdd] = useState(false);
   const { open: addBeatsAndReview, cancelReview, cancelImport, save: saveReview } = importSession;
   useEffect(() => { importSession.advanceReview(); }, [importSession, review]);
-  const { residentIds, pendingCards } = useMemo(() => projectPendingCards(pendingImports, snapshot.blocks),
-    [pendingImports, snapshot.blocks]);
+  const { residentIds, pendingCards } = useMemo(() => projectPendingCards([...guestCards, ...pendingImports], snapshot.blocks),
+    [guestCards, pendingImports, snapshot.blocks]);
   useEffect(() => { importSession.noteResident(residentIds); }, [importSession, residentIds]);
   useEffect(() => { services.mainPack?.setBatchOpen(batchOpen); }, [services.mainPack, batchOpen, review, uploads.length]);
   useEffect(() => { if (!snapshot.provisional) void importSession.resumePending(); }, [importSession, snapshot.provisional]);

@@ -23,7 +23,8 @@ function harness(options: FakeCommandsOptions = {}) {
   const stored = new Map<string, string>();
   const mutations = createCatalogMutations({ commands: createCatalogCommandsApi(common), transfer, accountId: () => "acc-1", refStore: createLocalOperationRefStore({ getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => { stored.set(k, v); } }), prepareFiles: async (files) => files });
   let n = 0;
-  const box = createGuestBeatBox({ idb: null, newId: () => `id-${++n}` });
+  // La migración vale para cualquier número de beats guardados, aunque hoy un invitado guarde uno.
+  const box = createGuestBeatBox({ idb: null, capacity: 2, newId: () => `id-${++n}` });
   const ports: GuestMigrationPorts = { box, accountId: "acc-1", importBeat: mutations.importBeat, newKey: () => `key-${++n}` };
   const sent = () => server.directSent.map((message) => message.filename);
   return { server, mutations, box, ports, sent };

@@ -13,6 +13,8 @@ export interface GuestMigrationPorts {
   /** The browser's locks, so that only one tab imports at a time. Without them the import key still prevents a duplicate. */
   locks?: Pick<LockManager, "request"> | null;
   newKey?: () => string;
+  /** A beat of the box stopped being on its way: it is in the account as `beatId`, or (null) the plan has no room for it. */
+  onLanded?(guestId: string, beatId: string | null): void;
 }
 export interface GuestMigrationResult {
   /** Names of the beats now in the account. */
@@ -32,13 +34,13 @@ const filesOf = (beat: GuestBeat): TransferFiles => ({
   wav: beat.wav ? new File([beat.wav.file], beat.wav.fileName, { type: beat.wav.file.type || "audio/wav" }) : null,
 });
 
-async function migrate({ box, accountId, importBeat, newKey = () => crypto.randomUUID() }: GuestMigrationPorts): Promise<GuestMigrationResult> {
+async function migrate({ box, accountId, importBeat, onLanded, newKey = () => crypto.randomUUID() }: GuestMigrationPorts): Promise<GuestMigrationResult> {
   const result: GuestMigrationResult = { imported: [], waiting: 0, limit: false };
   // Newest first: the beat that was waiting for the account goes up before the one already in the guest gallery.
   for (const stored of [...(await box.list())].reverse()) {
     // A beat handed to another account stays for that account.
     if (stored.accountId && stored.accountId !== accountId) continue;
-    if (result.limit) { result.waiting++; continue; }
+    if (result.limit) { result.waiting++; onLanded?.(stored.id, null); continue; }
     // The account is written down before anything is sent.
     let beat = stored.accountId ? stored : await box.update(stored.id, { accountId });
     let done = false;
@@ -47,13 +49,13 @@ async function migrate({ box, accountId, importBeat, newKey = () => crypto.rando
       let again: Parameters<GuestBeatBox["update"]>[1] | null = null;
       try {
         const outcome = await importBeat({ beat: { ...beat.meta, tags: [...beat.meta.tags], image_base64: beat.meta.image_base64 || null }, files: filesOf(beat), resume: { idempotencyKey: beat.idempotencyKey, guest: true } });
-        if (outcome.status === "committed") { result.imported.push(beat.meta.name); await box.remove(beat.id); done = true; }
+        if (outcome.status === "committed") { result.imported.push(beat.meta.name); await box.remove(beat.id); done = true; onLanded?.(beat.id, outcome.beatId ?? null); }
         else if (outcome.status === "conflict" && outcome.error?.code === "NAME_TAKEN") again = { meta: { ...beat.meta, name: renamed(beat.meta.name) }, idempotencyKey: newKey() };
         // The import ended without a beat: the next one is a new operation.
         else if (outcome.status === "failed" || outcome.status === "canceled") again = { idempotencyKey: newKey() };
         else break;
       } catch (error) {
-        if (codeOf(error) === "QUOTA_EXCEEDED") { result.limit = true; break; }
+        if (codeOf(error) === "QUOTA_EXCEEDED") { result.limit = true; onLanded?.(stored.id, null); break; }
         if (codeOf(error) !== "NAME_TAKEN") break;
         again = { meta: { ...beat.meta, name: renamed(beat.meta.name) }, idempotencyKey: newKey() };
       }

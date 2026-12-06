@@ -32,5 +32,5 @@ export function useGalleryPlans(accountId: string, guest: { /** La galería ya m
     openPlans("project_locked");
     throw new Error("PROJECT uploads aren't included in your plan.");
   };
-  return { plans, entry, importEvents, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload };
+  return { plans, entry, importEvents, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, guestCards: guestBeats.cards };
 }

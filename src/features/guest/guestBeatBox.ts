@@ -2,9 +2,11 @@
 // up and the beats are imported. Nothing here talks to the network. At most two beats: the first one is the guest
 // gallery; the second one only waits for the sign-up.
 import { CATALOG_IDB_TIMEOUTS, createIdbConnection, resolveIdbFactory } from "../library/catalog/catalogIdb";
+import type { Beat } from "../../types";
 
 export const GUEST_BOX_DB = "beatgaler-guest-box";
-export const GUEST_BOX_CAPACITY = 2;
+/** A guest keeps one beat; the next one asks for an account before anything is read. */
+export const GUEST_BOX_CAPACITY = 1;
 
 export interface GuestBeatMeta {
   readonly name: string;
@@ -54,8 +56,9 @@ export class GuestBoxFull extends Error {
   constructor() { super("The guest box is full."); this.name = "GuestBoxFull"; }
 }
 
-export function createGuestBeatBox(options: { idb?: IDBFactory | null; newId?: () => string } = {}) {
+export function createGuestBeatBox(options: { idb?: IDBFactory | null; newId?: () => string; capacity?: number } = {}) {
   const newId = options.newId ?? (() => crypto.randomUUID());
+  const capacity = options.capacity ?? GUEST_BOX_CAPACITY;
   let backend: Backend | null = null;
   try { backend = indexedDbBackend(options.idb); } catch { backend = null; }
   // What this tab holds. It is the truth while the page lives; the browser's copy is what survives a reload.
@@ -84,10 +87,10 @@ export function createGuestBeatBox(options: { idb?: IDBFactory | null; newId?: (
     list,
     /** Whether this beat will still be there after a reload. */
     persisted: (id: string) => !unsaved.has(id),
-    /** Adds a beat after the ones already there. Throws GuestBoxFull when the box holds two. */
+    /** Adds a beat after the ones already there. Throws GuestBoxFull when the box is at its capacity. */
     async add(input: { file: Blob; fileName: string; wav?: GuestBeat["wav"]; meta: GuestBeatMeta }): Promise<GuestBeat> {
       const current = await list();
-      if (current.length >= GUEST_BOX_CAPACITY) throw new GuestBoxFull();
+      if (current.length >= capacity) throw new GuestBoxFull();
       const beat: GuestBeat = { id: newId(), order: current.length ? current[current.length - 1].order + 1 : 0, file: input.file, fileName: input.fileName, wav: input.wav ?? null, meta: input.meta, idempotencyKey: newId(), accountId: null };
       beats = [...current, beat];
       await keep(beat);
@@ -115,6 +118,17 @@ export function createGuestBeatBox(options: { idb?: IDBFactory | null; newId?: (
   };
 }
 export type GuestBeatBox = ReturnType<typeof createGuestBeatBox>;
+
+/** The stored beat in the shape the card, the player and the editor work with. `url` plays its file, when there is one to play. */
+export function guestAsBeat(guest: GuestBeat, url: string): Beat {
+  const { meta } = guest;
+  return {
+    id: guest.id, name: meta.name, folder_path: `guest://${guest.id}`, mp3_path: guest.fileName, wav_path: null, playback_path: url,
+    bpm: meta.bpm, key: meta.key, needs_resolution: false, tags: [...meta.tags], rating: meta.rating, image_base64: meta.image_base64 || null,
+    has_wav: false, has_stems: false, has_samples: false, samples_path: null, has_flp: false, has_als: false, stems_path: null, flp_path: null, als_path: null,
+    other_files: [], color: meta.color, color2: meta.color2, has_loop: false, loop_path: null,
+  };
+}
 
 let shared: GuestBeatBox | null = null;
 /** The box of this browser. */

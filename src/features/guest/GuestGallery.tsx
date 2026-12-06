@@ -16,26 +16,14 @@ import { CatalogBeatCard } from "../library/catalog/CatalogBeatCards";
 import { CatalogDropHint } from "../library/catalog/CatalogDropHint";
 import { routeDrop } from "../library/catalog/catalogDropRouting";
 import { useCatalogFileDrop } from "../library/catalog/useCatalogFileDrop";
-import { browserGuestBeatBox, GUEST_BOX_CAPACITY, type GuestBeat, type GuestBeatBox, type GuestBeatMeta } from "./guestBeatBox";
+import { browserGuestBeatBox, GUEST_BOX_CAPACITY, guestAsBeat, type GuestBeat, type GuestBeatBox, type GuestBeatMeta } from "./guestBeatBox";
 import "../design/GALLERY/gallery.css";
 import "../design/GALLERY/product-gallery.css";
 
 const noop = () => {};
-const GUEST_VISIBLE = 1;
 const metaOf = (beat: Beat): GuestBeatMeta => ({
   name: beat.name, bpm: beat.bpm, key: beat.key, tags: beat.tags, rating: beat.rating, color: beat.color, color2: beat.color2, image_base64: beat.image_base64 ?? "",
 });
-/** The stored beat in the shape the card, the player and the editor work with. */
-function asBeat(guest: GuestBeat, url: string): Beat {
-  const { meta } = guest;
-  return {
-    id: guest.id, name: meta.name, folder_path: `guest://${guest.id}`, mp3_path: guest.fileName, wav_path: null, playback_path: url,
-    bpm: meta.bpm, key: meta.key, needs_resolution: false, tags: [...meta.tags], rating: meta.rating, image_base64: meta.image_base64 || null,
-    has_wav: false, has_stems: false, has_samples: false, samples_path: null, has_flp: false, has_als: false, stems_path: null, flp_path: null, als_path: null,
-    other_files: [], color: meta.color, color2: meta.color2, has_loop: false, loop_path: null,
-  };
-}
-
 export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: GuestBeatBox }) {
   const [stored, setStored] = useState<GuestBeat[] | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -54,17 +42,14 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
 
   // One address per stored file, for the player; released when the beat or the page goes away.
   const urls = useRef(new Map<string, string>());
-  // One beat is shown and played. The second one is kept, unseen, until there is an account to put it in.
-  const shown = useMemo(() => (stored ?? []).slice(0, GUEST_VISIBLE), [stored]);
-  const waiting = (stored ?? [])[GUEST_VISIBLE] ?? null;
   const beats = useMemo(() => {
-    const kept = new Set(shown.map((guest) => guest.id));
+    const kept = new Set((stored ?? []).map((guest) => guest.id));
     for (const [id, url] of urls.current) if (!kept.has(id)) { URL.revokeObjectURL(url); urls.current.delete(id); }
-    return shown.map((guest) => {
+    return (stored ?? []).map((guest) => {
       if (!urls.current.has(guest.id)) urls.current.set(guest.id, URL.createObjectURL(guest.file));
-      return asBeat(guest, urls.current.get(guest.id)!);
+      return guestAsBeat(guest, urls.current.get(guest.id)!);
     });
-  }, [shown]);
+  }, [stored]);
   useEffect(() => () => { for (const url of urls.current.values()) URL.revokeObjectURL(url); }, []);
 
   const tagFrequency = useMemo(() => {
@@ -77,6 +62,7 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
   const current = beats.find((beat) => beat.id === currentId) ?? null;
   const opened = drawer ? beats.find((beat) => beat.id === drawer.beatId) ?? null : null;
 
+  // With a beat already here, the next one asks for the account before any file is chosen, read or kept.
   const openAdd = () => { if (full) setAskAccount(true); else setShowAdd(true); };
   const closeAdd = () => { setDropped(null); setShowAdd(false); };
   // An MP3 or WAV dropped anywhere away from a beat starts the same "Add beat" as the button.
@@ -120,8 +106,6 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
       setReview(null);
       track("guest_beat_added", { position: (await box.list()).length });
       await refresh();
-      // The second beat is kept, and it is the moment to say what comes next.
-      if ((await box.list()).length >= GUEST_BOX_CAPACITY) setAskAccount(true);
     } else if (request.kind === "edit") {
       if (Object.keys(request.files).length) throw new Error("Create your account to add more files to a beat.");
       await box.update(request.original.id, { meta: metaOf(request.updated) });
@@ -167,8 +151,8 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
       {askAccount && (
         <div style={{ position: "fixed", inset: 0, zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,0.62)" }}>
           <div role="dialog" aria-modal="true" aria-label="Create your account" style={{ width: "min(440px, 100%)", padding: "22px 24px", borderRadius: 16, border: "1px solid #2a2a2a", background: "#161616", boxShadow: "0 18px 60px rgba(0,0,0,0.7)", textAlign: "center" }}>
-            <strong style={{ display: "block", fontSize: 16, color: "#eee" }}>{waiting ? `Create your account to add ${waiting.meta.name}` : "Create your account to keep adding beats"}</strong>
-            <p style={{ margin: "8px 0 18px", fontSize: 13, lineHeight: 1.5, color: "#999" }}>{waiting ? "It's free. This beat is kept in this browser and joins your gallery, with the first one, as soon as you sign up." : "It's free. The beat you added here comes with you."}</p>
+            <strong style={{ display: "block", fontSize: 16, color: "#eee" }}>Create your account to add more beats</strong>
+            <p style={{ margin: "8px 0 18px", fontSize: 13, lineHeight: 1.5, color: "#999" }}>It&apos;s free.</p>
             <div style={{ display: "flex", gap: 14, justifyContent: "center", alignItems: "center" }}>
               <button type="button" onClick={() => setAskAccount(false)} style={{ background: "none", border: "none", color: "#777", fontSize: 13, cursor: "pointer" }}>Not now</button>
               <a href="/gallery" onClick={openInApp} style={{ color: "#ccc", fontSize: 13, textDecoration: "none" }}>Log in</a>

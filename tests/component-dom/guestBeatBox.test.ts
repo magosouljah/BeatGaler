@@ -7,7 +7,7 @@ import { createFakeIndexedDb, quotaError } from "../helpers/fakeIndexedDb";
 const meta = (name: string): GuestBeatMeta => ({ name, bpm: "98", key: "Dm", tags: ["trap"], rating: 4, color: "#111111", color2: "#222222", image_base64: "" });
 const file = (text: string) => new Blob([text], { type: "audio/mpeg" });
 const ids = () => { let n = 0; return () => `id-${++n}`; };
-const box = (idb: ReturnType<typeof createFakeIndexedDb> | null) => createGuestBeatBox({ idb: idb as unknown as IDBFactory | null, newId: ids() });
+const box = (idb: ReturnType<typeof createFakeIndexedDb> | null, capacity?: number) => createGuestBeatBox({ idb: idb as unknown as IDBFactory | null, newId: ids(), capacity });
 
 describe("caja del invitado", () => {
   it("el beat sigue ahí tras recargar, con su archivo, sus metadatos y su clave de importación", async () => {
@@ -22,9 +22,15 @@ describe("caja del invitado", () => {
     expect(kept).toMatchObject({ id: added.id, order: 0, fileName: "vanta.mp3", idempotencyKey: added.idempotencyKey, accountId: null, meta: { name: "Vanta II", rating: 5 } });
     expect([kept.file instanceof Blob, kept.file.size, kept.file.type]).toEqual([true, 5, "audio/mpeg"]);
   });
-  it("admite dos beats en su orden y ninguno más; quitar uno deja sitio y no vuelve tras recargar", async () => {
+  it("la caja de un invitado guarda un beat y ninguno más", async () => {
+    const guest = box(null);
+    await guest.add({ file: file("a"), fileName: "a.mp3", meta: meta("A") });
+    await expect(guest.add({ file: file("b"), fileName: "b.mp3", meta: meta("B") })).rejects.toBeInstanceOf(GuestBoxFull);
+    expect((await guest.list()).map((beat) => beat.meta.name)).toEqual(["A"]);
+  });
+  it("con sitio para dos, los guarda en su orden y ninguno más; quitar uno deja sitio y no vuelve tras recargar", async () => {
     const disk = new Map();
-    const guest = box(createFakeIndexedDb(disk));
+    const guest = box(createFakeIndexedDb(disk), 2);
     const a = await guest.add({ file: file("a"), fileName: "a.mp3", meta: meta("A") });
     const b = await guest.add({ file: file("b"), fileName: "b.mp3", meta: meta("B") });
     expect((await guest.list()).map((beat) => [beat.meta.name, beat.order])).toEqual([["A", 0], ["B", 1]]);

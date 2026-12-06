@@ -38,6 +38,8 @@ Arranca con la opción del teléfono (el PC y el teléfono en la misma wifi):
 node scripts/prueba-manual.cjs --telefono
 ```
 
+«Upload to YouTube» solo aparece si además arrancas con `--publisher` (ver «Publicar en YouTube»), y nunca en pantallas de teléfono.
+
 Al terminar muestra dos direcciones `https://…:5174`: una para el teléfono (la de la red local) y otra para este PC. En este modo la app se abre siempre por esas direcciones, también en el PC.
 
 - El navegador avisa de que no conoce el certificado: es el de la prueba, creado al arrancar. En Chrome, «Configuración avanzada» → «Continuar»; en Safari, «Mostrar detalles» → «Visitar este sitio web».
@@ -50,9 +52,9 @@ Al terminar muestra dos direcciones `https://…:5174`: una para el teléfono (l
 
 1. Abre `/create` (o «Create Galer» en la portada). Sale una galería vacía, sin registro.
 2. Añade un MP3 o WAV (botón o soltándolo). Se reproduce y se puede editar. Recarga: sigue ahí.
-3. Añade el segundo. Al guardarlo **no** aparece en la galería: queda guardado en el navegador y sale, en el centro, «Create your account to add <nombre>». «Not now» lo deja esperando.
+3. Intenta añadir otro (botón o soltando un archivo): no se abre el selector ni se lee el archivo; sale, en el centro, «Create your account to add more beats».
 4. Pulsa «Sign up», rellena el formulario y escribe el código de 6 cifras de la bandeja de correo.
-5. Al entrar, los dos beats aparecen en la galería de la cuenta (se sube antes el segundo y después el primero). Recarga: siguen ahí. Si vuelves a `/create`, te lleva a tu galería.
+5. Al entrar, el beat ya está en la galería de la cuenta desde el primer momento (primero su tarjeta mientras se sube, luego el beat guardado); nunca se ve la galería vacía. Recarga: sigue ahí. Si vuelves a `/create`, te lleva a tu galería.
 6. Reproduce el beat y sal a la portada por el logo: el sonido se detiene.
 
 El mismo recorrido, automático: `node scripts/prueba-manual/sonda-invitado.mjs --registro --salida <carpeta fuera del repositorio>` (con `--telefono`, añade `--app https://127.0.0.1:5174`).
