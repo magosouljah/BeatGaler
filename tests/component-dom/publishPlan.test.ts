@@ -1,7 +1,7 @@
 // P-4: el plan de una publicación sin interfaz: textos con variables, calendario de varios beats y lo que recibe YouTube.
 import { describe, expect, it } from "vitest";
 import {
-  chronological, dayAfter, fillVariables, followsInterval, initialJobs, jobProblem, localDay, spreadEvery, tagList, videoDetails,
+  chronological, dayAfter, fillVariables, followsInterval, initialJobs, jobProblem, localDay, publishTiming, spreadEvery, tagList, videoDetails,
   type BeatJob, type PublisherBeat,
 } from "../../src/features/publishing/publishPlan";
 
@@ -67,5 +67,14 @@ describe("plan de publicación", () => {
     const before = new Date(2026, 11, 1).getTime();
     expect(videoDetails({ ...job, visibility: "Unlisted" }, beat(), "purp", before)).toMatchObject({ visibility: "unlisted", publishAt: null });
     expect(videoDetails({ ...job, visibility: "Private" }, beat(), "purp", before)).toMatchObject({ visibility: "private", publishAt: null });
+  });
+  it("un día anterior a hoy ya no vale; una hora de hoy que ya pasó se publica al momento; lo público que aún no llega queda programado", () => {
+    const [job] = initialJobs([beat()], "2026-12-10");
+    expect(publishTiming(job, new Date(2026, 11, 10, 17, 59))).toBe("scheduled");
+    expect(publishTiming(job, new Date(2026, 11, 10, 18, 4))).toBe("now");
+    expect(publishTiming(job, new Date(2026, 11, 10, 23, 59))).toBe("now");
+    expect(publishTiming(job, new Date(2026, 11, 11, 0, 0))).toBe("expired");
+    expect(publishTiming({ ...job, visibility: "Private" }, new Date(2026, 11, 9, 12, 0))).toBe("now");
+    expect(publishTiming({ ...job, visibility: "Private" }, new Date(2026, 11, 11, 0, 0))).toBe("expired");
   });
 });

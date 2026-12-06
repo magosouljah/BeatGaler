@@ -81,6 +81,15 @@ export function followsInterval(jobs: readonly BeatJob[], order: readonly number
   return order.every((id, position) => jobs[id].date === dayAfter(first.date, position * days) && jobs[id].time === first.time);
 }
 
+/**
+ * When a job would go out if it were published at `now`: "expired" if its day is already over (it needs a new date),
+ * "scheduled" if it is public and still ahead (YouTube publishes it then), "now" otherwise. A time earlier today is "now".
+ */
+export function publishTiming(job: BeatJob, now: Date): "expired" | "now" | "scheduled" {
+  if (job.date < localDay(now)) return "expired";
+  return job.visibility === "Public" && new Date(moment(job)).getTime() > now.getTime() ? "scheduled" : "now";
+}
+
 /** `text` with its variables replaced by this beat's values. */
 export function fillVariables(text: string, beat: PublisherBeat, username: string): string {
   const values: Record<PlanVariable, string> = { title: beat.title, bpm: beat.bpm, key: beat.key, username: username ? `@${username}` : "" };

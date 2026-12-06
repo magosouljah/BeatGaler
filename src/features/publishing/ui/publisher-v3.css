@@ -104,6 +104,7 @@
 .pv3-beat-row small{font-size:11px;font-weight:400;color:var(--text-2);overflow:hidden;text-overflow:ellipsis}
 .pv3-source-icon{display:flex;flex:none;color:rgba(255,255,255,.32)}
 .pv3-source-icon[data-custom]{color:var(--text-2)}
+.pv3-source-icon[data-missing]{color:#ff7478}
 .pv3-work{min-width:0;min-height:0;display:flex;flex-direction:column;padding:8px 8px 8px 0}
 .pv3-work-header{flex:none}
 .pv3-active-beat{display:flex;align-items:center;gap:14px;margin:0 0 24px}
@@ -134,6 +135,10 @@
 .pv3-source-chevron{display:grid;place-items:center;width:16px;color:var(--text-3)}
 .pv3-preview{position:relative;margin-block:auto;width:min(100%,448px);flex:none;aspect-ratio:16/9;display:grid;place-items:center;overflow:hidden;background:#090909;border-radius:24px}
 .pv3-preview>img,.pv3-expanded-preview>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.pv3-preview-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px;text-align:center;color:var(--text-2);font-size:13px}
+.pv3-preview-empty strong{color:var(--text-1);font-weight:600}
+.pv3-preview-empty button{margin-top:8px}
+.pv3-footer-message[data-alert]{color:#ff7478}
 .pv3-preview-expand{position:absolute;padding:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .pv3-preview-expand:hover:not(:disabled){background:rgba(0,0,0,.72)}
 .pv3-preview-expand{right:12px;bottom:12px;width:36px;height:36px;min-height:36px}
@@ -210,6 +215,7 @@
 .pv3-weekday{display:grid;place-items:center;height:20px;color:var(--text-3);font-size:11px;font-weight:500;letter-spacing:.04em}
 .pv3-day{position:relative;aspect-ratio:1;min-width:0;min-height:0;padding:0;border-radius:12px;overflow:hidden;display:block;background:var(--fill-1)}
 .pv3-day:active:not(:disabled){transform:none}
+.pv3-day:disabled{opacity:.32;cursor:default}
 .pv3-day:focus-visible{outline-offset:-2px;z-index:2}
 .pv3-day>img{display:block;width:100%;height:100%;object-fit:cover}
 .pv3-day[aria-pressed=true]::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 2px #fff,inset 0 0 0 3px rgba(0,0,0,.4);pointer-events:none}
@@ -290,8 +296,14 @@
 :is(.pv3-list-scroll,.pv3-step-content,.pv3-token-editor,.pv3-layer-inner,.pv3-control-menu,.pv3-picker-grid,.pv3-tags-field)::-webkit-scrollbar-thumb:hover{background-color:rgba(255,255,255,.42)}
 :is(.pv3-list-scroll,.pv3-step-content,.pv3-token-editor,.pv3-layer-inner,.pv3-control-menu,.pv3-picker-grid,.pv3-tags-field)::-webkit-scrollbar-button{display:none;width:0;height:0}
 
+/* The beat list: a thin rounded thumb on no track, faint at rest and clearer while the list is pointed at or moving.
+   Its 5px live in the list's own padding (see .pv3-list-scroll), so the rows keep their width with or without it. */
 .pv3-list-scroll::-webkit-scrollbar{width:5px}
-.pv3-list-scroll::-webkit-scrollbar-thumb{border-width:1px}
+.pv3-list-scroll::-webkit-scrollbar-track{background:transparent}
+.pv3-list-scroll::-webkit-scrollbar-thumb{border:0;border-radius:999px;background:rgba(255,255,255,.1)}
+.pv3-list-scroll:hover::-webkit-scrollbar-thumb,.pv3-list-scroll[data-scrolling]::-webkit-scrollbar-thumb{background:rgba(255,255,255,.24)}
+.pv3-list-scroll::-webkit-scrollbar-thumb:hover,.pv3-list-scroll::-webkit-scrollbar-thumb:active{background:rgba(255,255,255,.4)}
+@supports not selector(::-webkit-scrollbar){.pv3-list-scroll{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent}}
 @keyframes pv3-enter{from{opacity:0;transform:translateY(8px) scale(.98)}}
 @keyframes pv3-content-enter{from{opacity:0;transform:translateY(4px)}}
 @keyframes pv3-menu-enter{from{opacity:0;transform:translateY(-4px) scale(.98)}}
@@ -320,6 +332,7 @@
   .pv3-source-option{grid-template-columns:18px minmax(0,1fr);font-size:12px}
   .pv3-source-chevron{display:none}
   .pv3-source-icon{display:none}
+  .pv3-source-icon[data-missing]{display:flex}
 }
 @container pv3 (max-width:640px){
   .pv3-panel{height:auto;min-height:620px;padding:12px;border-radius:32px}

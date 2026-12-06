@@ -3,14 +3,15 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import "./publisher-v3.css";
 import { TokenEditor, DateParts, TimeParts, WheelPart, TagEditor, FloatingMenu, Icon } from "./PublisherV3Controls";
 import type { IconName } from "./PublisherV3Controls";
-import { chronological, dayAfter, followsInterval, initialJobs, jobProblem, localDay, spreadEvery, videoDetails } from "../publishPlan";
+import { chronological, dayAfter, followsInterval, initialJobs, jobProblem, localDay, publishTiming, spreadEvery, videoDetails } from "../publishPlan";
 import type { BeatJob, BeatMetadata, PublisherBeat } from "../publishPlan";
 import type { PublishItem, PublishQueueSnapshot } from "../publishQueue";
 
 /** A beat as the Publisher shows it. */
 export interface PublisherViewBeat extends PublisherBeat {
-  /** The picture shown for the beat: its cover, or a neutral stand-in when it has none. */
+  /** The picture that stands for the beat in lists and in the calendar: its cover, or a generated one when it has none. */
   readonly cover: string;
+  /** Whether the beat has a cover of its own, which is the only kind a video can be made from. */
   readonly hasCover: boolean;
 }
 type Job = BeatJob;
@@ -163,7 +164,7 @@ function CoverFlow({beats,ids,choose,cover}: {beats:readonly PublisherViewBeat[]
   </div>;
 }
 
-function Calendar({beats,ids,jobs,active,cover,assign,select,large=false}: {beats:readonly PublisherViewBeat[];ids:number[];jobs:Job[];active:number;cover:(i:number)=>string;assign:(date:string)=>void;select:(id:number)=>void;large?:boolean}) {
+function Calendar({beats,ids,jobs,active,today,cover,assign,select,large=false}: {beats:readonly PublisherViewBeat[];ids:number[];jobs:Job[];active:number;today:string;cover:(i:number)=>string;assign:(date:string)=>void;select:(id:number)=>void;large?:boolean}) {
   const [pick,setPick]=useState<{anchor:HTMLElement;ids:number[]}|null>(null);
   const [month,setMonth]=useState(()=>jobs[active].date.slice(0,7));
   useEffect(()=>setMonth(jobs[active].date.slice(0,7)),[active,jobs[active].date]);
@@ -173,14 +174,14 @@ function Calendar({beats,ids,jobs,active,cover,assign,select,large=false}: {beat
   const days=new Date(Date.UTC(year,m,0)).getUTCDate();
   const stepMonth=(n:number)=>setMonth(new Date(Date.UTC(year,m-1+n,1)).toISOString().slice(0,7));
   return <div className={"pv3-calendar "+(large?"pv3-calendar-large":"")}>
-    <div className="pv3-calendar-heading"><Round compact label="Previous month" icon="prev" onClick={()=>stepMonth(-1)}/><strong>{first.toLocaleDateString("en-US",{month:"long",year:"numeric",timeZone:"UTC"})}</strong><Round compact label="Next month" icon="next" onClick={()=>stepMonth(1)}/></div>
+    <div className="pv3-calendar-heading"><Round compact label="Previous month" icon="prev" disabled={month<=today.slice(0,7)} onClick={()=>stepMonth(-1)}/><strong>{first.toLocaleDateString("en-US",{month:"long",year:"numeric",timeZone:"UTC"})}</strong><Round compact label="Next month" icon="next" onClick={()=>stepMonth(1)}/></div>
     <div className="pv3-calendar-grid">{["MON","TUE","WED","THU","FRI","SAT","SUN"].map(d=><span className="pv3-weekday" key={d}>{d}</span>)}
       {Array.from({length:offset},(_,i)=><span key={"empty"+i}/>)}
       {Array.from({length:days},(_,i)=>{
         const day=month+"-"+String(i+1).padStart(2,"0");
         const assigned=ids.filter(id=>jobs[id].date===day);
         const index=assigned.includes(active)?active:assigned[0];
-        return <button className={"pv3-day "+(index===undefined?"pv3-day-empty":"pv3-day-art")} type="button" key={day} aria-pressed={jobs[active].date===day} onClick={()=>assign(day)} onContextMenu={e=>{e.preventDefault();if(assigned.length===1)select(assigned[0]);else if(assigned.length>1)setPick({anchor:e.currentTarget,ids:assigned});}} title={dateLabel(day)+" · "+(assigned.length?assigned.map(id=>beats[id].title+" ("+jobs[id].visibility+")").join(", ")+" · Click moves "+beats[active].title+" here · Right-click selects":"Click moves "+beats[active].title+" here")} aria-label={"Move "+beats[active].title+" to "+dateLabel(day)+(assigned.length?". Scheduled: "+assigned.map(id=>beats[id].title).join(", "):"")}>{index===undefined?<span className="pv3-day-number">{i+1}</span>:<><img src={cover(index)} alt=""/><span className="pv3-day-badges">{jobs[index].visibility!=="Public"&&<span className="pv3-day-clock" title={jobs[index].visibility}><Icon name="clock" size={large?16:12}/></span>}<span className="pv3-day-number">{i+1}</span></span>{assigned.length>1&&<span className="pv3-day-count">+{assigned.length-1}</span>}</>}</button>;
+        return <button className={"pv3-day "+(index===undefined?"pv3-day-empty":"pv3-day-art")} type="button" key={day} disabled={day<today} aria-pressed={jobs[active].date===day} onClick={()=>assign(day)} onContextMenu={e=>{e.preventDefault();if(assigned.length===1)select(assigned[0]);else if(assigned.length>1)setPick({anchor:e.currentTarget,ids:assigned});}} title={dateLabel(day)+" · "+(assigned.length?assigned.map(id=>beats[id].title+" ("+jobs[id].visibility+")").join(", ")+" · Click moves "+beats[active].title+" here · Right-click selects":"Click moves "+beats[active].title+" here")} aria-label={"Move "+beats[active].title+" to "+dateLabel(day)+(assigned.length?". Scheduled: "+assigned.map(id=>beats[id].title).join(", "):"")}>{index===undefined?<span className="pv3-day-number">{i+1}</span>:<><img src={cover(index)} alt=""/><span className="pv3-day-badges">{jobs[index].visibility!=="Public"&&<span className="pv3-day-clock" title={jobs[index].visibility}><Icon name="clock" size={large?16:12}/></span>}<span className="pv3-day-number">{i+1}</span></span>{assigned.length>1&&<span className="pv3-day-count">+{assigned.length-1}</span>}</>}</button>;
       })}
     </div>
     {pick&&<FloatingMenu anchor={pick.anchor} close={()=>setPick(null)} label="Select a beat scheduled this day" wide>{pick.ids.map(id=><button type="button" key={id} aria-pressed={id===active} onClick={()=>{setPick(null);select(id);}}><strong>{beats[id].title}</strong><small>{timeLabel(jobs[id].time)}</small></button>)}</FloatingMenu>}
@@ -234,10 +235,19 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
   const [channelMenu,setChannelMenu]=useState(false);
   const connected=queue.channel!==null;
   const current=jobs[active];
-  const visualCover=(i:number)=>images[i]?.url??beats[i].cover;
+  // The clock the dates are judged by. It keeps moving while the Publisher stays open.
+  const [now,setNow]=useState(()=>new Date());
+  useEffect(()=>{const t=window.setInterval(()=>setNow(new Date()),20000);return()=>window.clearInterval(t);},[]);
+  const today=localDay(now);
+  // What the video of a beat is made from: the image chosen for it, or its own cover. Null while it has neither.
+  const visual=(i:number)=>images[i]?.url??(beats[i].hasCover?beats[i].cover:null);
+  const missing=ids.filter(i=>visual(i)===null);
+  const [coverAlert,setCoverAlert]=useState(false);
+  const names=(list:number[])=>list.length<3?list.map(i=>beats[i].title).join(" and "):beats[list[0]].title+", "+beats[list[1]].title+" and "+(list.length-2)+" more";
+  const coverNotice=missing.length===1?"Choose an image for "+names(missing)+" to continue":missing.length+" beats need an image: "+names(missing);
   const variableExamples={title:beats[active].title,bpm:beats[active].bpm,key:beats[active].key,username:username?"@"+username:""};
-  // A beat without cover is shown with the image chosen for it.
-  const cover=(i:number)=>beats[i].hasCover?beats[i].cover:visualCover(i);
+  // The picture that stands for a beat. It is not what its video is made from: that is `visual`.
+  const cover=(i:number)=>beats[i].cover;
   const setImage=(i:number,file:Blob|null)=>{
     const old=images[i];if(old)URL.revokeObjectURL(old.url);
     const url=file?URL.createObjectURL(file):"";
@@ -250,7 +260,14 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
     const next=ids.includes(i)?ids.filter(x=>x!==i):[...ids,i];
     setIds(next);if(!next.includes(active)&&next.length)choose(next[0]);
   };
-  const go=(n:number)=>{if(n>0&&!ids.length)return;setStep(Math.max(0,Math.min(steps.length-1,n)));setMessage("");};
+  const go=(n:number)=>{
+    if(n>0&&!ids.length)return;
+    const to=Math.max(0,Math.min(steps.length-1,n));
+    setMessage("");
+    // Nothing goes past Visual while a beat has nothing to make its video from: the first such beat is shown, with what it needs.
+    if(to>1&&missing.length){setStep(1);setActive(missing[0]);setCoverAlert(true);return;}
+    setStep(to);
+  };
   const schedule=(raw:string)=>{
     const n=Number(raw);
     if(!Number.isFinite(n)||n<1||!ids.length)return;
@@ -264,6 +281,8 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
     if(!followsInterval(jobs,ids,interval))setIntervalDays(null);
   },[ids,jobs,interval]);
   const customSchedule=(value:Partial<Pick<Job,"date"|"time">>)=>{
+    // No day before today can be chosen.
+    if(value.date!==undefined&&value.date<today)value={...value,date:today};
     if((value.date===undefined||value.date===current.date)&&(value.time===undefined||value.time===current.time))return;
     const next=jobs.map((j,i)=>i===active?{...j,...value}:j);
     setJobs(next);setIds(chronological(ids,next));setIntervalDays(null);
@@ -367,6 +386,14 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
     return()=>{document.removeEventListener("keydown",key,true);document.removeEventListener("touchmove",touch);window.removeEventListener("blur",drop);document.documentElement.removeEventListener("mouseleave",drop);};
   });
   useEffect(()=>()=>stopPress(),[]);
+  // The list's scrollbar shows more while the list moves.
+  useEffect(()=>{
+    const root=listRef.current;if(!root)return;
+    let timer=0;
+    const moved=()=>{root.dataset.scrolling="true";window.clearTimeout(timer);timer=window.setTimeout(()=>{delete root.dataset.scrolling;},700);};
+    root.addEventListener("scroll",moved,{passive:true});
+    return()=>{root.removeEventListener("scroll",moved);window.clearTimeout(timer);};
+  },[step===0]);
   useEffect(()=>{if(step!==3)endDrag(false);},[step]);
   // Rows glide to their new slot whenever the order changes (drag preview, drop, or a date edit).
   useLayoutEffect(()=>{
@@ -422,24 +449,31 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
   const picker=<div className="pv3-picker"><div className="pv3-picker-toolbar"><input aria-label="Search beats" placeholder="Search beats…" value={search} onChange={e=>setSearch(e.target.value)}/><button type="button" onClick={()=>{setIds(beats.map((_,i)=>i));}}>Select all</button><button type="button" onClick={()=>setIds([])}>Clear</button></div><div className="pv3-picker-grid">{beats.map((b,i)=>({b,i})).filter(({b})=>b.title.toLowerCase().includes(search.toLowerCase())).map(({b,i})=><button type="button" key={b.id} className="pv3-pick-beat" aria-pressed={ids.includes(i)} onClick={()=>toggle(i)}><img src={cover(i)} alt=""/><span>{b.title}<small>{tempo(b)}</small></span>{ids.includes(i)&&<Icon name="check" size={16}/>}</button>)}</div></div>;
   const isSchedule=step===3;
   // The first thing that stops the publication, in words for the user.
-  const problem=ids.map(i=>!images[i]&&!beats[i].hasCover?"Choose an image for "+beats[i].title:jobProblem(jobs[i],beats[i],username)).find(Boolean)??null;
-  const scheduleStatus=queue.error??problem??(connected?ids.length+(ids.length===1?" beat ready":" beats ready"):"Add a channel to upload");
+  const expired=ids.filter(i=>publishTiming(jobs[i],now)==="expired");
+  const problem=(missing.length?coverNotice:null)??(expired.length?"The date of "+names(expired)+" has passed. Choose a new date.":null)??ids.map(i=>jobProblem(jobs[i],beats[i],username)).find(Boolean)??null;
+  // A public beat whose time today has already gone by is published as soon as it is uploaded; the user is told before.
+  const immediate=ids.filter(i=>jobs[i].visibility==="Public"&&publishTiming(jobs[i],now)==="now");
+  const ready=ids.length+(ids.length===1?" beat ready":" beats ready")+(immediate.length?" · "+(immediate.length===ids.length?(ids.length===1?"publishes":"all publish"):names(immediate)+(immediate.length===1?" publishes":" publish"))+" right away":"");
+  const scheduleStatus=queue.error??problem??(connected?ready:"Add a channel to upload");
   const publish=()=>{
-    const now=Date.now();
-    onPublish(ids.map(i=>({beatId:beats[i].id,image:images[i]?.file??null,details:videoDetails(jobs[i],beats[i],username,now)})));
+    // Judged again at the moment of publishing: a date may have passed since the last look at the clock.
+    const moment=new Date();
+    if(ids.some(i=>publishTiming(jobs[i],moment)==="expired")){setNow(moment);return;}
+    onPublish(ids.map(i=>({beatId:beats[i].id,image:images[i]?.file??null,details:videoDetails(jobs[i],beats[i],username,moment.getTime())})));
     setOverlay("run");
   };
   const allPublished=queue.items.length>0&&queue.items.every(item=>item.stage==="published");
   const run=<>
-    <div className="pv3-run-list">{queue.items.map(item=>{const i=beats.findIndex(b=>b.id===item.beatId);if(i<0)return null;const working=item.stage==="generating"||item.stage==="uploading";return <div className="pv3-run-row" key={item.beatId} data-stage={item.stage}><img src={visualCover(i)} alt=""/><span><strong>{beats[i].title}</strong><small>{item.stage==="waiting"?"Waiting":item.stage==="generating"?"Generating video · "+item.progress+"%":item.stage==="uploading"?"Uploading · "+item.progress+"%":item.stage==="published"?"Uploaded to YouTube":item.error}</small>{working&&<span className="pv3-run-bar" aria-hidden="true"><span style={{width:item.progress+"%"}}/></span>}</span>{item.url&&<a href={item.url} target="_blank" rel="noreferrer">Open</a>}</div>;})}</div>
+    <div className="pv3-run-list">{queue.items.map(item=>{const i=beats.findIndex(b=>b.id===item.beatId);if(i<0)return null;const working=item.stage==="generating"||item.stage==="uploading";return <div className="pv3-run-row" key={item.beatId} data-stage={item.stage}><img src={visual(i)??cover(i)} alt=""/><span><strong>{beats[i].title}</strong><small>{item.stage==="waiting"?"Waiting":item.stage==="generating"?"Generating video · "+item.progress+"%":item.stage==="uploading"?"Uploading · "+item.progress+"%":item.stage==="published"?"Uploaded to YouTube":item.error}</small>{working&&<span className="pv3-run-bar" aria-hidden="true"><span style={{width:item.progress+"%"}}/></span>}</span>{item.url&&<a href={item.url} target="_blank" rel="noreferrer">Open</a>}</div>;})}</div>
     {queue.error&&<p className="pv3-run-error" role="alert">{queue.error}</p>}
     <div className="pv3-run-actions">{queue.running?<button type="button" onClick={onCancel}>Cancel</button>:allPublished?<button type="button" className="pv3-primary" onClick={onClose}>Done</button>:<>{!connected&&<button type="button" disabled={queue.connecting} onClick={onConnect}>Connect YouTube</button>}<button type="button" className="pv3-primary" disabled={!connected||problem!==null} onClick={publish}>Try again</button></>}</div>
   </>;
-  const list=<aside className="pv3-beat-list" aria-label="Selected beats"><div className="pv3-list-heading">{ids.length} {ids.length===1?"beat":"beats"}{isSchedule&&ids.length>1&&<small>Drag to reorder</small>}</div><div className="pv3-list-scroll" data-single={ids.length===1} data-sortable={isSchedule&&ids.length>1||undefined} data-dragging={drag?true:undefined} ref={listRef}>{(isSchedule?view.ids:ids).map(i=>{const job=isSchedule?view.jobs[i]:jobs[i];return <button key={i} type="button" data-beat={i} data-dragging={drag?.id===i||undefined} aria-current={i===active?"true":undefined} className="pv3-beat-row" onClick={()=>{if(!swallowClick.current)choose(i);}} onPointerDown={e=>rowDown(e,i)} onContextMenu={e=>{if(press.current)e.preventDefault();}}><img src={cover(i)} alt="" draggable={false}/><span><strong>{beats[i].title}</strong><small data-changed={isSchedule&&drag&&(job.date!==jobs[i].date||job.time!==jobs[i].time)||undefined}>{isSchedule?dateLabel(job.date)+" · "+timeLabel(job.time):tempo(beats[i])}</small></span><span className="pv3-source-icon" data-custom={images[i]?true:undefined} title={images[i]?"Custom image":"Original artwork"} aria-label={images[i]?"Custom image":"Original artwork"}><Icon name="image" size={16}/></span></button>;})}</div></aside>;
+  const list=<aside className="pv3-beat-list" aria-label="Selected beats"><div className="pv3-list-heading">{ids.length} {ids.length===1?"beat":"beats"}{isSchedule&&ids.length>1&&<small>Drag to reorder</small>}</div><div className="pv3-list-scroll" data-single={ids.length===1} data-sortable={isSchedule&&ids.length>1||undefined} data-dragging={drag?true:undefined} ref={listRef}>{(isSchedule?view.ids:ids).map(i=>{const job=isSchedule?view.jobs[i]:jobs[i];return <button key={i} type="button" data-beat={i} data-dragging={drag?.id===i||undefined} aria-current={i===active?"true":undefined} className="pv3-beat-row" onClick={()=>{if(!swallowClick.current)choose(i);}} onPointerDown={e=>rowDown(e,i)} onContextMenu={e=>{if(press.current)e.preventDefault();}}><img src={cover(i)} alt="" draggable={false}/><span><strong>{beats[i].title}</strong><small data-changed={isSchedule&&drag&&(job.date!==jobs[i].date||job.time!==jobs[i].time)||undefined}>{isSchedule?dateLabel(job.date)+" · "+timeLabel(job.time):tempo(beats[i])}</small></span><span className="pv3-source-icon" data-custom={images[i]?true:undefined} data-missing={visual(i)===null||undefined} title={images[i]?"Custom image":beats[i].hasCover?"Original artwork":"Needs an image"} aria-label={images[i]?"Custom image":beats[i].hasCover?"Original artwork":"Needs an image"}><Icon name="image" size={16}/></span></button>;})}</div></aside>;
   const header=<div className="pv3-active-beat"><img src={cover(active)} alt=""/><div><h2>{beats[active].title}</h2><p>{[facts(beats[active]),(ids.indexOf(active)+1)+" of "+ids.length].filter(Boolean).join(" · ")}</p></div></div>;
-  const preview=<div className={"pv3-preview "+(overlay==="preview"?"pv3-preview-big":"")}><img src={visualCover(active)} alt={"Visual for "+beats[active].title}/><button type="button" className="pv3-preview-expand" aria-label="Expand preview" onClick={()=>setOverlay("preview")}><Icon name="expand" size={16}/></button></div>;
+  const shownVisual=visual(active);
+  const preview=<div className={"pv3-preview "+(overlay==="preview"?"pv3-preview-big":"")}>{shownVisual?<><img src={shownVisual} alt={"Visual for "+beats[active].title}/><button type="button" className="pv3-preview-expand" aria-label="Expand preview" onClick={()=>setOverlay("preview")}><Icon name="expand" size={16}/></button></>:<div className="pv3-preview-empty"><Icon name="image" size={20}/><strong>This beat has no cover</strong><span>Choose an image to make its video.</span><button type="button" onClick={()=>imageInput.current?.click()}>Choose image</button></div>}</div>;
   const sources=<div className="pv3-source-options"><span className="pv3-label">Video source</span>
-    <button type="button" className="pv3-source-option" aria-pressed={!images[active]} onClick={()=>setImage(active,null)}><span className="pv3-radio"/><span className="pv3-source-label">Original artwork</span><span className="pv3-source-chevron"/></button>
+    <button type="button" className="pv3-source-option" aria-pressed={!images[active]&&beats[active].hasCover} disabled={!beats[active].hasCover} onClick={()=>setImage(active,null)}><span className="pv3-radio"/><span className="pv3-source-label">{beats[active].hasCover?"Original artwork":"No original artwork"}</span><span className="pv3-source-chevron"/></button>
     <button type="button" className="pv3-source-option" aria-pressed={!!images[active]} onClick={()=>imageInput.current?.click()}><span className="pv3-radio"/><span className="pv3-source-label">Custom image</span><span className="pv3-source-chevron"><Icon name="chevron" size={14}/></span></button>
     <input ref={imageInput} type="file" accept="image/*" hidden onChange={e=>{const chosen=e.target.files?.[0];e.target.value="";if(chosen)setImage(active,chosen);}}/>
   </div>;
@@ -455,7 +489,7 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
     <div className="pv3-when"><div className="pv3-input-label">Publish date<DateParts value={view.jobs[active].date} onChange={date=>customSchedule({date})}/></div>
     <div className="pv3-input-label">Time<TimeParts value={view.jobs[active].time} onChange={time=>customSchedule({time})}/></div></div>
     <div className="pv3-input-label pv3-scope-all"><span>Interval <small>· all {ids.length} {ids.length===1?"beat":"beats"}</small></span><div className="pv3-interval-mode" role="group" aria-label="Interval mode"><span className="pv3-interval-indicator" aria-hidden="true" style={{transform:"translateX("+(interval===null?0:100)+"%)"}}/><button type="button" aria-pressed={interval===null} onClick={()=>setIntervalDays(null)}>Custom</button><div className="pv3-interval-every" data-on={interval!==null||undefined}>{interval===null?<button type="button" onClick={()=>schedule(String(lastInterval.current))}>Set interval</button>:<><span>Every</span><WheelPart label="Interval days" value={String(interval)} options={intervalOptions} onChange={schedule} wrap={false}/><span className="pv3-interval-unit">{interval===1?"day":"days"}</span></>}</div></div></div>
-  </div><div className="pv3-calendar-area"><Calendar beats={beats} ids={view.ids} jobs={view.jobs} active={active} cover={cover} assign={date=>customSchedule({date})} select={choose}/><div className="pv3-calendar-foot"><span className="pv3-calendar-hint">Click moves the active beat · Right-click selects</span><button type="button" className="pv3-ghost pv3-expand-calendar" onClick={()=>setOverlay("calendar")}>Expand calendar<Icon name="expand" size={16}/></button></div></div></div>;
+  </div><div className="pv3-calendar-area"><Calendar beats={beats} ids={view.ids} jobs={view.jobs} active={active} today={today} cover={cover} assign={date=>customSchedule({date})} select={choose}/><div className="pv3-calendar-foot"><span className="pv3-calendar-hint">Click moves the active beat · Right-click selects</span><button type="button" className="pv3-ghost pv3-expand-calendar" onClick={()=>setOverlay("calendar")}>Expand calendar<Icon name="expand" size={16}/></button></div></div></div>;
   return <div className="pv3-specimen" data-variant="v3" data-embedded role="dialog" aria-modal aria-label="Upload to YouTube">
     <div className="pv3-stack">
       <nav className="pv3-step-pill" aria-label="Publisher steps"><span className="pv3-step-indicator" style={{transform:"translateX("+step*100+"%)"}}/>{steps.map((s,i)=><button type="button" key={s} aria-current={step===i?"step":undefined} disabled={i>0&&!ids.length} onClick={()=>go(i)}>{s}</button>)}</nav>
@@ -466,12 +500,12 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
           <div className="pv3-selection-footer"><button type="button" onClick={()=>{setSearch("");setOverlay("selection");}}>Edit selection</button><button type="button" className="pv3-primary" disabled={!ids.length} onClick={()=>go(1)}><span>Continue</span><Icon name="chevron" size={16}/></button></div>
         </div>:<div className="pv3-content">
           {list}<div className="pv3-work"><div className="pv3-work-header">{header}</div><div key={step} className="pv3-step-content">{step===1?<div className="pv3-visual-grid">{sources}{preview}</div>:step===2?metadata:scheduling}</div>
-          <footer className="pv3-footer"><Round label="Back" icon="back" onClick={()=>go(step-1)}/><span className="pv3-footer-message" role="status">{presetError||message||(isSchedule?scheduleStatus:"")}{!presetError&&message.startsWith("Applied")&&undo.current&&<button type="button" className="pv3-ghost pv3-undo" onClick={()=>{if(undo.current)setJobs(undo.current);undo.current=null;setMessage("Reverted");}}>Undo</button>}</span><button type="button" className="pv3-primary" disabled={isSchedule&&(!connected||problem!==null)} onClick={()=>isSchedule?publish():go(step+1)}><span>{isSchedule?"Generate & Upload":"Continue"}</span>{!isSchedule&&<Icon name="chevron" size={16}/>}</button></footer></div>
+          <footer className="pv3-footer"><Round label="Back" icon="back" onClick={()=>go(step-1)}/><span className="pv3-footer-message" role="status" data-alert={step===1&&coverAlert&&missing.length>0||undefined}>{presetError||message||(step===1&&coverAlert&&missing.length?coverNotice:isSchedule?scheduleStatus:"")}{!presetError&&message.startsWith("Applied")&&undo.current&&<button type="button" className="pv3-ghost pv3-undo" onClick={()=>{if(undo.current)setJobs(undo.current);undo.current=null;setMessage("Reverted");}}>Undo</button>}</span><button type="button" className="pv3-primary" disabled={isSchedule&&(!connected||problem!==null)} onClick={()=>isSchedule?publish():go(step+1)}><span>{isSchedule?"Generate & Upload":"Continue"}</span>{!isSchedule&&<Icon name="chevron" size={16}/>}</button></footer></div>
         </div>}
       </section>
     </div>
     {overlay&&<Layer title={overlay==="selection"?"Edit selection":overlay==="description"?"Description · "+beats[active].title:overlay==="calendar"?"Release calendar":overlay==="save"?"Save preset":overlay==="rename"?"Rename preset":overlay==="run"?"Publishing":"Preview · "+beats[active].title} close={overlay==="run"&&queue.running?onCancel:closeLayer}>
-      {overlay==="selection"?<>{picker}<button className="pv3-primary" type="button" onClick={closeLayer}>Done · {ids.length} selected</button></>:overlay==="description"?<><TokenEditor examples={variableExamples} label="Video description" value={current.description} onChange={description=>patch({description})} multiline expanded/><button type="button" className="pv3-primary" onClick={closeLayer}>Done</button></>:overlay==="calendar"?<><Calendar beats={beats} ids={ids} jobs={jobs} active={active} cover={cover} assign={date=>customSchedule({date})} select={choose} large/><button type="button" className="pv3-primary" onClick={closeLayer}>Done</button></>:(overlay==="save"||overlay==="rename")?<><label className="pv3-input-label">Preset name<input autoFocus value={presetName} onChange={e=>setPresetName(e.target.value)}/></label><button type="button" className="pv3-primary" disabled={!presetName.trim()} onClick={overlay==="rename"?renamePreset:savePreset}>{overlay==="rename"?"Rename":"Save"}</button></>:overlay==="run"?run:<div className="pv3-expanded-preview"><img src={visualCover(active)} alt={beats[active].title}/></div>}
+      {overlay==="selection"?<>{picker}<button className="pv3-primary" type="button" onClick={closeLayer}>Done · {ids.length} selected</button></>:overlay==="description"?<><TokenEditor examples={variableExamples} label="Video description" value={current.description} onChange={description=>patch({description})} multiline expanded/><button type="button" className="pv3-primary" onClick={closeLayer}>Done</button></>:overlay==="calendar"?<><Calendar beats={beats} ids={ids} jobs={jobs} active={active} today={today} cover={cover} assign={date=>customSchedule({date})} select={choose} large/><button type="button" className="pv3-primary" onClick={closeLayer}>Done</button></>:(overlay==="save"||overlay==="rename")?<><label className="pv3-input-label">Preset name<input autoFocus value={presetName} onChange={e=>setPresetName(e.target.value)}/></label><button type="button" className="pv3-primary" disabled={!presetName.trim()} onClick={overlay==="rename"?renamePreset:savePreset}>{overlay==="rename"?"Rename":"Save"}</button></>:overlay==="run"?run:<div className="pv3-expanded-preview"><img src={shownVisual??cover(active)} alt={beats[active].title}/></div>}
     </Layer>}
   </div>;
 }

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { Beat } from "../../types";
 import { getBeatGalerAccountInfo } from "../auth/webSession";
+import { getProceduralBeatBackgroundDataUrl } from "../../lib/proceduralBeatBackground";
 import type { BeatMetadata } from "./publishPlan";
 import { createPublishQueue, type PublishQueue } from "./publishQueue";
 import { createPublisherPresetStore } from "./publisherPresets";
@@ -20,7 +21,7 @@ interface PublisherPanelProps {
   onClose: () => void;
 }
 
-/** What is shown for a beat without cover. */
+/** What is shown while a cover is still loading, or where the generated picture cannot be drawn. */
 const NO_COVER = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#1c1c1c"/></svg>')}`;
 
 export default function PublisherPanel({ beats, catalog, onClose }: PublisherPanelProps) {
@@ -59,7 +60,8 @@ export default function PublisherPanel({ beats, catalog, onClose }: PublisherPan
 
   const shown = useMemo(() => beats.map((beat): PublisherViewBeat => ({
     id: beat.id, title: beat.name, bpm: beat.bpm, key: beat.key, tags: beat.tags,
-    cover: beat.image_preview_base64 ?? beat.image_base64 ?? NO_COVER,
+    // A beat without cover is shown with the picture the gallery generates for it. That picture is not a cover: it never becomes a video.
+    cover: beat.image_preview_base64 ?? beat.image_base64 ?? (beat.artwork_pending ? null : getProceduralBeatBackgroundDataUrl(beat.id)) ?? NO_COVER,
     hasCover: Boolean(beat.image_base64 || beat.artwork_pending),
   })), [beats]);
 
