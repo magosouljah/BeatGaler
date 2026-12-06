@@ -31,7 +31,7 @@ import { routeDrop } from "./catalogDropRouting";
 import { createCatalogTrashSource } from "./catalogTrashSource";
 import CloudFilesModal from "../../downloads/components/CloudFilesModal";
 import { canUpgrade } from "../../billing/billingPresentation";
-import { publisherDevEnabled } from "../../publishing/publisherSwitch";
+import { publisherDevEnabled, publisherFitsScreen, PUBLISHER_NEEDS_COMPUTER } from "../../publishing/publisherSwitch";
 
 // P-1: the Publisher is loaded only in a development build with its switch on; production never includes it. The
 // development check is repeated here on purpose: written in this file, the production build does not even read the
@@ -55,6 +55,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   const trashSource = useMemo(() => createCatalogTrashSource({ api: services.api, mutations: services.mutations }), [services]);
   const [tagColorMenu, setTagColorMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
   const [publishing, setPublishing] = useState<Beat[] | null>(null);
+  const publish = (beats: Beat[]) => { if (publisherFitsScreen()) setPublishing(beats); else void appAlert(PUBLISHER_NEEDS_COMPUTER); };
   const { snapshot, interaction, playback, audio, currentBeat, notice } = scope;
   const { selectMode, selectedCount } = scope.selection;
   const { drawer, setDrawer } = scope.editor;
@@ -100,8 +101,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         onPlay={scope.transport.handlePlay} onWarm={scope.transport.handleWarm}
         onDetail={(b) => setDrawer({ beat: b, mode: "detail" })} onEdit={(b) => { if (!scope.rejectOfflineMutation("Editing metadata")) setDrawer({ beat: b, mode: "edit" }); }}
         onDelete={scope.editor.deleteBeat} onAddToQueue={scope.transport.addToQueue} onCloudFiles={scope.downloads.open}
-        onUpload={PublisherPanel ? (b) => setPublishing([b]) : undefined}
-        onBulkUpload={PublisherPanel ? () => { if (scope.selection.selectedBeats.length) setPublishing(scope.selection.selectedBeats); } : undefined}
+        onUpload={PublisherPanel ? (b) => publish([b]) : undefined}
+        onBulkUpload={PublisherPanel ? () => { if (scope.selection.selectedBeats.length) publish(scope.selection.selectedBeats); } : undefined}
         onToggleSelect={(b, e) => scope.selection.toggleSelection(b, e.shiftKey)}
       />
     );

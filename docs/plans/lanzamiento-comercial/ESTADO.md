@@ -604,3 +604,9 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **Comportamiento:** un MP3 o WAV soltado en `/create` abre el alta con ese archivo; con la caja llena pide crear la cuenta; soltado sobre un beat explica que eso requiere cuenta. El estado vacío dice «Drop an MP3 or WAV here, or choose a file. No account needed.». Todo se alcanza con teclado (botón «Add beat»).
 - **Pruebas:** vitest 1023 pasan (los 10 archivos que fallan son los de mtcute de este worktree); trinquete PASS; en Chrome, `sonda-invitado.mjs` añade el segundo beat soltándolo (aviso visible, beat guardado y migrado).
 - **Aplazado al rediseño (O2-6, decisión del propietario de esperar al Design System):** la zona grande para soltar como elemento visual y las indicaciones contextuales de la primera subida.
+
+## O2-5 — Publisher en el teléfono (2026-12-06)
+
+- **Comportamiento:** en pantallas de 760 px o menos, «Upload to YouTube» no abre el Publisher: avisa «Publishing to YouTube is available on a computer.». La decisión vive en `publisherSwitch.ts` (`publisherFitsScreen`) y la aplica `CatalogAppShell`.
+- **Pruebas:** `publisherSwitch.test.ts`; suite completa y trinquete en verde. Sin verificar en teléfono real.
+- **Resto de O2-5:** los arreglos sin cambio visible ya estaban hechos (grupos 1 y 2 de `O1-9-MOVIL.md`). Lo que queda cambia el aspecto de Gallery en el teléfono o pertenece a pantallas que se rediseñan: espera a la variante móvil en Studio y al Design System (C-1 / O2-6), y a la aprobación del propietario en su teléfono.
