@@ -509,3 +509,17 @@ Cierre: rama `local/ola1-20261205`. tsc, vitest (150 archivos, 1053 pruebas) y g
 ### O1-13 — Creado (2026-12-05)
 
 Autorizado por el propietario con coste de unos 2 USD al mes (máximo 5,50). Creados en la cuenta de producción: tema SNS con suscripción de correo, dos comprobaciones de Route 53 (web y `/readyz`) y dos alarmas en `us-east-1`. Las comprobaciones van por nombre de dominio, no por IP. Ambas alarmas en OK. Descripción en `docs/operations/DEPLOY-AWS.md`. Pendiente: que el propietario confirme el correo de suscripción y la prueba de caída y recuperación simuladas.
+
+## P-4c — Correcciones del propietario al Publisher (2026-12-05)
+
+Diseño:
+- **Portada visual y recurso del vídeo, separados.** `cover` es la imagen que representa al beat en listas y calendario: su portada o, si no tiene, la que genera Gallery (`getProceduralBeatBackgroundDataUrl`). `visual` es de lo que se hace el vídeo: la imagen elegida o la portada propia; una imagen generada nunca lo es.
+- **Sin imagen no se pasa de Visual**, ni con «Continue» ni por la barra de pasos: se muestra el primer beat incompleto y el pie dice cuáles faltan.
+- **Fechas.** Los días anteriores a hoy salen desactivados y no se pueden elegir. `publishTiming` (en `publishPlan.ts`) decide: día ya pasado → hay que elegir otro; público y aún futuro → lo programa YouTube con `publishAt`; el resto, incluida una hora de hoy ya pasada → se publica al subirlo, y el pie lo avisa antes. El reloj se revisa cada 20 s y otra vez al pulsar publicar.
+- **Barra de la lista**: fina, redonda, sin pista, tenue en reposo y más visible al apuntar o desplazar; su ancho vive en el margen de la lista.
+
+Cierre: pruebas nuevas `publisherSteps.test.tsx` y caso de `publishTiming`; sonda en Chrome real con el recorrido completo (bloqueo, imagen generada, 4 días pasados desactivados, vídeo 1920×1080). Sin verificar a la vista: la barra con una lista larga. Las mismas correcciones están en Studio (`a18332d`, local).
+
+## CI de la rama (2026-12-05)
+
+Subida como `local/limpieza-ola1-20261205` con main (`bda3214`) integrado. Dos fallos corregidos: la prueba de presets no activaba su entorno, y el trinquete de métricas (H1, H2, E3). Para este: la lógica de planes sale a `useGalleryPlans`, el Publisher queda con un solo interruptor (`VITE_YOUTUBE_OAUTH_CLIENT_ID` en compilación de desarrollo; se retira `VITE_PUBLISHER_DEV`) y dos subidas de una unidad quedan justificadas en el baseline. Verde en `773977a`.

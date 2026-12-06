@@ -147,3 +147,11 @@ Los 19 siguen como criterios de aceptación: estos cinco quedan a falta de confi
 | C2 | En pantallas táctiles todo campo de texto usa letra de 16 px (`library-ux.css`). | La sonda ya no encuentra ningún campo que provoque zoom (antes 7 pantallas). |
 
 Quedan del grupo 2 sin cambio visible en la galería: B5, C9 y B7. Tocan BeatCard y la barra de tags, que están protegidas: van con pruebas propias, en una tanda aparte.
+
+## Grupo 2 — B5, C9 y B7 (2026-12-05)
+
+| Fallo | Qué se hizo | Comprobación |
+|---|---|---|
+| B5 | Donde no hay ratón, tocar una tarjeta ya no la deja con aspecto de «ratón encima». Los estilos `:hover` de las hojas de estilo quedan para el rediseño. | Pruebas automáticas; falta verlo en teléfono. |
+| C9 | Las entradas del menú de la tarjeta son botones (`role="menuitem"`), con el mismo aspecto. | Pruebas automáticas y sonda del Publisher en Chrome. |
+| B7 | Ya existía: la pulsación larga sobre un tag abre el mismo menú que el clic derecho. | Solo confirmable en un iPhone real. |
