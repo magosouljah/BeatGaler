@@ -87,9 +87,10 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
 
   const save: WebDrawerSave = async (request) => {
     if (request.kind === "review") {
-      const file = platform.importer.fileForBeat(request.updated.id);
-      if (!file) throw new Error("The file is no longer available. Add it again.");
-      await box.add({ file, fileName: file.name, meta: metaOf(request.updated) });
+      // What is kept is what will be imported later: the MP3 (already converted, for a WAV) and the original WAV.
+      const { MASTER: master, WAV: wav } = platform.importer.slotFilesForBeat(request.updated.id);
+      if (!master) throw new Error("The file is still being prepared or is no longer available. Try again.");
+      await box.add({ file: master, fileName: master.name, wav: wav ? { file: wav, fileName: wav.name } : null, meta: metaOf(request.updated) });
       platform.importer.releaseBeat(request.updated.id);
       setReview(null);
       await refresh();

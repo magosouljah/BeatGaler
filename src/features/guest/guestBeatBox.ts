@@ -21,8 +21,11 @@ export interface GuestBeat {
   readonly id: string;
   /** Position in the gallery: the first beat added is 0. */
   readonly order: number;
+  /** The MP3 the beat plays from and is imported with. For a WAV it is the converted MP3, made once: converting again may not give the same bytes. */
   readonly file: Blob;
   readonly fileName: string;
+  /** The original WAV, when the beat was added from one. */
+  readonly wav: { readonly file: Blob; readonly fileName: string } | null;
   readonly meta: GuestBeatMeta;
   /** The same key on every try of this beat's import, so that it is never imported twice. */
   readonly idempotencyKey: string;
@@ -82,16 +85,19 @@ export function createGuestBeatBox(options: { idb?: IDBFactory | null; newId?: (
     /** Whether this beat will still be there after a reload. */
     persisted: (id: string) => !unsaved.has(id),
     /** Adds a beat after the ones already there. Throws GuestBoxFull when the box holds two. */
-    async add(input: { file: Blob; fileName: string; meta: GuestBeatMeta }): Promise<GuestBeat> {
+    async add(input: { file: Blob; fileName: string; wav?: GuestBeat["wav"]; meta: GuestBeatMeta }): Promise<GuestBeat> {
       const current = await list();
       if (current.length >= GUEST_BOX_CAPACITY) throw new GuestBoxFull();
-      const beat: GuestBeat = { id: newId(), order: current.length ? current[current.length - 1].order + 1 : 0, file: input.file, fileName: input.fileName, meta: input.meta, idempotencyKey: newId(), accountId: null };
+      const beat: GuestBeat = { id: newId(), order: current.length ? current[current.length - 1].order + 1 : 0, file: input.file, fileName: input.fileName, wav: input.wav ?? null, meta: input.meta, idempotencyKey: newId(), accountId: null };
       beats = [...current, beat];
       await keep(beat);
       return beat;
     },
-    /** Changes a beat's metadata or the account it is assigned to. Returns the beat as it is now, or null if it is gone. */
-    async update(id: string, patch: { meta?: GuestBeatMeta; accountId?: string | null }): Promise<GuestBeat | null> {
+    /**
+     * Changes a beat's metadata, the account it is assigned to, or its import key (only once the import made with the
+     * old key ended without a beat). Returns the beat as it is now, or null if it is gone.
+     */
+    async update(id: string, patch: { meta?: GuestBeatMeta; accountId?: string | null; idempotencyKey?: string }): Promise<GuestBeat | null> {
       const current = await list();
       const found = current.find((beat) => beat.id === id);
       if (!found) return null;

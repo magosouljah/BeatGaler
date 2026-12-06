@@ -34,6 +34,8 @@ export type TransferOutcome =
   | { status: "committed"; operationId: string; beatId: string; version: string; revision: string; operation: TransferOperationDto }
   | { status: "uncertain"; operationId: string; beatId: string; parts: string[]; operation: TransferOperationDto | null }
   | { status: "conflict" | "blocked" | "failed" | "canceled" | "timeout"; operationId: string; beatId: string; operation: TransferOperationDto | null; retained: boolean; error: CatalogApiError | null };
+/** Importar con una clave fija, para poder repetir el intento tras un corte sin duplicar el beat ni reenviar lo ya recibido. */
+export interface ImportResume { idempotencyKey: string; /** El beat de un invitado (regla límite + 1). */ guest?: boolean }
 export interface OperationRef { operationId: string; kind: "IMPORT" | "REPLACE" | "BULK_TRASH" | "BULK_RESTORE" | "BULK_PATCH" | "TAG_RENAME" | "PURGE"; beatId: string | null; createdAt: number; label: string; /** IMPORT: nombre normalizado (trim + minúsculas), para no duplicar la subida del mismo beat. */ nameKey?: string }
 export interface OperationRefStore { load(accountId: string): OperationRef[]; save(accountId: string, refs: OperationRef[]): void }
 
@@ -203,15 +205,25 @@ export function createCatalogMutations(options: CatalogMutationsOptions) {
     const map = { CONFLICT: "conflict", BLOCKED: "blocked", FAILED: "failed", CANCELED: "canceled", RECONCILE: "blocked" } as const;
     return { status: map[result.status], operationId, beatId, operation: result.operation, retained: result.status !== "CANCELED", error: result.error };
   }
-  async function runTransferInner(intent: TransferIntent, prepared: PreparedTransferFiles, parts: Array<{ file: File; stage: MutationStage; role: TransferRole; spec: TransferPartSpec }>, { onProgress, kind, beatId: knownBeatId, label }: { onProgress?: (p: MutationProgress) => void; kind: "IMPORT" | "REPLACE"; beatId: string | null; label: string }): Promise<TransferOutcome> {
+  async function runTransferInner(intent: TransferIntent, prepared: PreparedTransferFiles, parts: Array<{ file: File; stage: MutationStage; role: TransferRole; spec: TransferPartSpec }>, { onProgress, kind, beatId: knownBeatId, label, resume }: { resume?: ImportResume; onProgress?: (p: MutationProgress) => void; kind: "IMPORT" | "REPLACE"; beatId: string | null; label: string }): Promise<TransferOutcome> {
     const totalBytes = parts.reduce((n, p) => n + p.file.size, 0);
     onProgress?.({ stage: "preparing", uploadedBytes: 0, totalBytes });
-    const op = await transfer.createOperation(intent, { idempotencyKey: newKey(), signal: options.signal });
+    const op = await transfer.createOperation(intent, { idempotencyKey: resume?.idempotencyKey ?? newKey(), signal: options.signal });
     const beatId = knownBeatId ?? op.beatId;
+    // Reanudación: la misma clave devuelve la operación de antes. Si ya se confirmó, el beat existe y no hay nada que subir.
+    if (resume && op.status === "COMMITTED") { forgetOperation(op.operationId); return outcomeOf({ status: "COMMITTED", operation: op }, op.operationId, beatId); }
+    // Si terminó sin beat (o quedó en manos de la reconciliación), aquí no hay nada que enviar: se devuelve tal cual.
+    if (resume && (op.status === "FAILED" || op.status === "CANCELED" || op.status === "CONFLICT" || op.status === "BLOCKED" || op.status === "RECONCILE")) {
+      if (op.status === "FAILED" || op.status === "CANCELED") forgetOperation(op.operationId);
+      return outcomeOf({ status: op.status, operation: op, error: null }, op.operationId, beatId);
+    }
+    // Lo ya recibido no se vuelve a enviar; del resto decide el servidor (C7.8: una parte de envío incierto no se reenvía a ciegas).
+    const received = new Set(resume ? op.parts.filter((part) => part.dispatchState === "RECEIPT" || part.dispatchState === "VERIFIED").map((part) => part.partKey) : []);
     const name = typeof intent.metadata?.name === "string" ? intent.metadata.name : null;
     rememberOperation({ operationId: op.operationId, kind, beatId, label, ...(kind === "IMPORT" && name ? { nameKey: importNameKey(name) } : {}) });
     let uploaded = 0; const uncertain: string[] = [];
     for (const p of parts) {
+      if (received.has(p.spec.partKey)) { uploaded += p.file.size; continue; }
       onProgress?.({ stage: p.stage, uploadedBytes: uploaded, totalBytes });
       // E80: avance real DENTRO de cada parte (eventos de bytes de Direct B), monótono: un reintento de la misma parte no hace retroceder el aviso.
       let partBest = 0; const before = uploaded;
@@ -237,15 +249,16 @@ export function createCatalogMutations(options: CatalogMutationsOptions) {
     try { const outcome = await runTransferInner(intent, prepared, parts, meta); committed = outcome.status === "committed"; return outcome; }
     finally { notify({ phase: "end", committedMasterMp3: committed && masterMp3 }); }
   };
-  async function importBeat({ beat, files, onProgress }: { beat: Pick<Beat, "name" | "bpm" | "key" | "tags" | "rating" | "color" | "color2" | "image_base64">; files: TransferFiles; onProgress?: (p: MutationProgress) => void }): Promise<TransferOutcome> {
+  async function importBeat({ beat, files, onProgress, resume }: { beat: Pick<Beat, "name" | "bpm" | "key" | "tags" | "rating" | "color" | "color2" | "image_base64">; files: TransferFiles; onProgress?: (p: MutationProgress) => void; resume?: ImportResume }): Promise<TransferOutcome> {
     if (!files.master) throw new CatalogApiError(400, "INPUT_INVALID", "Add a MASTER MP3 before saving this beat.", { reason: "IMPORT_REQUIRES_MASTER" });
     assertBeatNameWithinLimit(beat.name.trim()); // antes de leer/subir nada: el nombre nunca se recorta ni se toca el archivo original
-    const key = importNameKey(beat.name); await assertNoUnresolvedTransfer((r) => r.kind === "IMPORT" && r.nameKey === key);
+    // Una reanudación es la misma operación pendiente: su clave la identifica y no se confunde con otra importación del mismo nombre.
+    if (!resume) { const key = importNameKey(beat.name); await assertNoUnresolvedTransfer((r) => r.kind === "IMPORT" && r.nameKey === key); }
     const prepared = await prepareFiles({ ...files, artwork: files.artwork ?? (beat.image_base64 ? dataUrlToFile(beat.image_base64, beat.name) : null) }, beat.name);
     const specs = partSpecs(prepared); const resolved = await Promise.all(specs.map(async (s) => ({ ...s, spec: await s.spec })));
     const metadata: Record<string, unknown> = { name: beat.name.trim(), bpm: beat.bpm, key: beat.key, tags: [...beat.tags], rating: beat.rating };
     if (beat.color) metadata.color = beat.color; if (beat.color2) metadata.color2 = beat.color2;
-    return runTransfer({ kind: "IMPORT", parts: resolved.map((r) => r.spec), metadata }, prepared, resolved, { onProgress, kind: "IMPORT", beatId: null, label: beat.name });
+    return runTransfer({ kind: "IMPORT", parts: resolved.map((r) => r.spec), metadata, ...(resume?.guest ? { guest: true as const } : {}) }, prepared, resolved, { onProgress, kind: "IMPORT", beatId: null, label: beat.name, resume });
   }
   async function replaceBeat({ beatId, expectedVersion, original, updated, files, onProgress }: { beatId: string; expectedVersion: string; original: Pick<Beat, "name" | "bpm" | "key" | "tags" | "rating" | "color" | "color2">; updated: Pick<Beat, "name" | "bpm" | "key" | "tags" | "rating" | "color" | "color2">; files: TransferFiles; onProgress?: (p: MutationProgress) => void }): Promise<TransferOutcome | (PatchOutcome & { idempotencyKey: string })> {
     const patch = metadataPatch(original, updated);

@@ -567,3 +567,16 @@ Las dos tareas comparten una pieza: el servidor apunta qué beat se mandó a pub
 - **Cambio respecto al diseño:** el botón «Create Galer» de la landing sigue llevando al registro. Se cambiará a `/create` cuando exista la migración (O2-3); antes, un invitado se quedaría sin forma de llevarse su beat. La ola 2 va en rama aparte para no mezclarse con la publicación de la ola 1.
 - **Pruebas:** unitarias de la caja (recarga, dos beats, sin espacio); de la pantalla (vacía, con beat, petición de cuenta, sin llamadas de red); de la ruta. En Chrome real: añadir, reproducir, recargar, segundo beat y ninguna petición fuera de la propia página — PASS.
 - **Pendiente:** O2-3 (importar los beats tras entrar, regla límite + 1 en servidor, casos de 8.1), O2-4 (zona para soltar y mensajes), O2-7 (eventos). Editar un beat de invitado no admite todavía añadirle WAV ni PROJECT: pide crear la cuenta.
+
+## O2-3 — Migración del invitado
+
+### Diseño (antes de implementar, 2026-12-06)
+
+Hecho comprobado en el código: hoy una importación interrumpida no se reanuda (tras recargar solo se informa de que sigue pendiente) y repetirla sin más falla en las partes ya recibidas. La migración necesita reanudar, así que:
+
+- **Importación reanudable** (`catalogMutations.importBeat`, opción `resume: { idempotencyKey, guest }`): usa la clave fija de la caja. El servidor devuelve la misma operación; si ya está confirmada, se da por hecha sin subir nada; las partes ya recibidas o verificadas se saltan; las demás se piden al servidor, que es quien decide si un envío es incierto (C7.8: sin reenvío a ciegas, no cambia). El import normal no cambia.
+- **Bytes idénticos en cada intento:** la caja guarda el MP3 ya convertido cuando el origen es WAV (convertir otra vez puede dar otros bytes y otra huella) y el WAV original aparte.
+- **Módulo `guestMigration.ts`** (sin interfaz): recorre la caja en orden 1.º → 2.º (T2). Antes de enviar anota la cuenta en el beat; un beat anotado para otra cuenta no se toca. Solo borra de la caja con la operación confirmada. Límite del plan: el beat se queda y se abren los planes. Nombre repetido: se renombra con un sufijo y se reintenta. Operación terminada sin beat (fallida o cancelada): clave nueva. Lo demás (red, Telegram, incierto, en espera): se queda en la caja y se reintenta con espera creciente y la misma clave.
+- **Una pestaña a la vez:** bloqueo del navegador (`navigator.locks`); sin esa API se ejecuta igual, y la clave de idempotencia evita el duplicado.
+- **Enganche:** una vez por cuenta al abrir la galería (cuando ya no es provisional), y de nuevo cuando cambia la capacidad (compra o papelera vaciada).
+- Al terminar esto, «Create Galer» de la landing pasa a `/create`.

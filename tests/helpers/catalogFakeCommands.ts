@@ -129,12 +129,15 @@ export function createCatalogFakeCommands(options: FakeCommandsOptions = {}) {
     if ((m = /^\/catalog\/v1\/selections\/([^/]+)\/release$/.exec(path)) && method === "POST") { const s = selections.get(m[1]); if (!s) return err(404, "NOT_FOUND", "sel"); if (s.status === "FROZEN") return err(409, "SELECTION_CONFLICT", "frozen"); s.status = "RELEASED"; return ok(selDto(s)); }
     if (path === "/catalog/v1/operations" && method === "POST") {
       if (["IMPORT", "REPLACE"].includes(String(j.kind))) {
-        const idk = `transfer:${key}`; if (key && idem.has(idk)) return ok({ ...idem.get(idk)!, replay: true });
-        if (options.quotaMax != null && [...beats.values()].length + transfers.size >= options.quotaMax) return err(409, "QUOTA_EXCEEDED", "quota", { used: beats.size, max: options.quotaMax });
+        // Como el servidor real: la misma clave devuelve la operación tal como está AHORA (para reanudar), y con otro contenido es un conflicto.
+        const idk = `transfer:${key}`; const sameAs = JSON.stringify(j);
+        if (key && idem.has(idk)) { const before = idem.get(idk)!; if (before.request !== sameAs) return err(409, "IDEMPOTENCY_MISMATCH", "mismatch", { operation_id: before.operationId }); return ok(transferDto(transfers.get(String(before.operationId))!, { replay: true, created: false })); }
+        // T5: el beat de un invitado entra hasta un beat por encima del límite.
+        if (options.quotaMax != null && [...beats.values()].length + transfers.size >= options.quotaMax + (j.guest === true ? 1 : 0)) return err(409, "QUOTA_EXCEEDED", "quota", { used: beats.size, max: options.quotaMax });
         if (j.kind === "REPLACE") { const b = beats.get(String(j.beatId)); if (!b) return err(404, "NOT_FOUND", "beat"); if (String(b.version) !== String(j.expectedVersion)) return err(409, "VERSION_CONFLICT", "version", { current_version: String(b.version), expected_version: String(j.expectedVersion) }); }
         const operationId = `top-${nextId++}`; const beatId = j.kind === "IMPORT" ? `b-${nextId++}` : String(j.beatId);
         const t = { operationId, kind: String(j.kind), status: "PREPARED", beatId, polls: 0, intent: j, parts: ((j.parts as Json[]) ?? []).map((p) => ({ ...p, dispatchState: "PENDING", attempts: 0 })) };
-        transfers.set(operationId, t); const r = transferDto(t, { created: true }); if (key) idem.set(idk, r); return ok(r, 201);
+        transfers.set(operationId, t); const r = transferDto(t, { created: true }); if (key) idem.set(idk, { operationId, request: sameAs }); return ok(r, 201);
       }
       if (j.kind === "PURGE") {
         const ids = Array.isArray(j.beatIds) ? (j.beatIds as string[]) : [...beats.values()].filter((b) => b.state === "TRASH").map((b) => b.id);

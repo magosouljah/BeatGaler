@@ -30,6 +30,8 @@ export interface TransferIntent {
   metadata?: Record<string, unknown> | null;
   beatId?: string;
   expectedVersion?: string;
+  /** Solo IMPORT: el beat que trae un invitado al crear su cuenta; entra hasta un beat por encima del límite del plan. */
+  guest?: true;
 }
 type TransferOperationStatus = "PREPARED" | "TRANSFERRING" | "VERIFYING" | "READY" | "COMMITTED" | "RECONCILE" | "CONFLICT" | "CANCELED" | "FAILED" | "BLOCKED";
 interface TransferPartDto { partKey: string; slotKey: string; role: string; partIndex: number; dispatchState: "PENDING" | "DISPATCHED" | "RECEIPT" | "VERIFIED" | "FAILED"; verified: boolean; attempts: number }
