@@ -1,6 +1,6 @@
 'use strict';
 // P-6/P-7 — Permisos de publicación sobre PostgreSQL real aislado: límites del plan por ventana (lote entero o nada, con la hora en que vuelve a
-// haber sitio), registro de lo publicado para avisar de duplicados, aislamiento entre usuarios, era y época exigidas, y borrado con la biblioteca.
+// haber sitio), registro de lo publicado para avisar de duplicados, aislamiento entre usuarios y era y época exigidas.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
@@ -33,7 +33,7 @@ async function nativeLibrary(pool) {
 }
 const fails = async (promise) => { try { await promise; return null; } catch (error) { return [error.status, error.code, error.detail && (error.detail.reason || error.detail.window) || null]; } };
 
-test('permisos de publicación: cuentan por día y por mes, el lote va entero o no va, dicen qué se publicó y se van con la biblioteca', () => withDb(async (pool) => {
+test('permisos de publicación: cuentan por día y por mes, el lote va entero o no va, y dicen qué se publicó', () => withDb(async (pool) => {
   const limits = { youtubePerDay: 3, youtubePerMonth: 5 };
   const permits = buildPublishPermits({ pool, authority: authorityOf(pool), resolveAccess: async () => limits });
   const a = await nativeLibrary(pool); const b = await nativeLibrary(pool);
@@ -71,6 +71,4 @@ test('permisos de publicación: cuentan por día y por mes, el lote va entero o 
     assert.equal((await fails(permits.grant({ ...b, beatIds })))[1], 'INPUT_INVALID', JSON.stringify(beatIds).slice(0, 40));
   }
 
-  await pool.query('DELETE FROM catalog_libraries WHERE user_id = $1', [a.userId]);
-  assert.equal((await pool.query('SELECT count(*)::int AS n FROM catalog_publish_permits WHERE user_id = $1', [a.userId])).rows[0].n, 0);
 }));

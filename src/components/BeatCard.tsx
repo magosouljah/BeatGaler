@@ -151,10 +151,12 @@ function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, onClose }
     const close = () => onClose();
     const keydown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("beatcard:close-menus", onClose);
-    setTimeout(() => window.addEventListener("click", close), 10);
+    // The click that opened the menu must not close it; a menu closed before that never starts listening.
+    const listen = window.setTimeout(() => window.addEventListener("click", close), 10);
     window.addEventListener("contextmenu", close, true);
     window.addEventListener("keydown", keydown);
     return () => {
+      window.clearTimeout(listen);
       window.removeEventListener("beatcard:close-menus", onClose);
       window.removeEventListener("click", close);
       window.removeEventListener("contextmenu", close, true);
