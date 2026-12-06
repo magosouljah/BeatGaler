@@ -31,7 +31,9 @@ const CONFIG: Partial<PostHogConfig> = {
 export type AnalyticsEvent =
   | "landing_viewed" | "create_gallery_clicked" | "login_clicked"
   | "signup_started" | "signup_completed" | "login_completed"
-  | "beat_added" | "beat_limit_reached" | "plans_viewed" | "checkout_started";
+  | "beat_added" | "beat_limit_reached" | "plans_viewed" | "checkout_started"
+  // Entrada sin registro (O2-7). Solo cuentan pasos: nunca llevan nombres ni datos de un beat.
+  | "guest_gallery_opened" | "guest_beat_added" | "guest_second_beat_attempted" | "guest_migration_completed" | "guest_migration_failed";
 export type AnalyticsProps = Record<string, string | number | boolean>;
 
 export interface AnalyticsClient {

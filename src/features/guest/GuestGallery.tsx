@@ -7,6 +7,7 @@ import Drawer, { type WebDrawerSave } from "../../components/Drawer";
 import Player from "../../components/Player";
 import { useAudio } from "../../hooks/useAudio";
 import { openInApp } from "../../app/inAppNavigation";
+import { track } from "../analytics/analytics";
 import { BEAT_NAME_MAX } from "../../lib/metadataValidation";
 import { platform } from "../../platform";
 import type { Beat } from "../../types";
@@ -41,6 +42,9 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
 
   const refresh = useCallback(async () => setStored([...(await box.list())]), [box]);
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { track("guest_gallery_opened"); }, []);
+  // Asking for the account is the step the funnel counts as "wanted a second beat".
+  useEffect(() => { if (askAccount) track("guest_second_beat_attempted"); }, [askAccount]);
 
   // One address per stored file, for the player; released when the beat or the page goes away.
   const urls = useRef(new Map<string, string>());
@@ -93,6 +97,7 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
       await box.add({ file: master, fileName: master.name, wav: wav ? { file: wav, fileName: wav.name } : null, meta: metaOf(request.updated) });
       platform.importer.releaseBeat(request.updated.id);
       setReview(null);
+      track("guest_beat_added", { position: (await box.list()).length });
       await refresh();
       // The second beat is kept, and it is the moment to say what comes next.
       if ((await box.list()).length >= GUEST_BOX_CAPACITY) setAskAccount(true);

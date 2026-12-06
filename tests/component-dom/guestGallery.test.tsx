@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import GuestGallery from "../../src/features/guest/GuestGallery";
 import { createGuestBeatBox, type GuestBeatBox, type GuestBeatMeta } from "../../src/features/guest/guestBeatBox";
 
+const tracked = vi.hoisted(() => [] as string[]);
+vi.mock("../../src/features/analytics/analytics", () => ({ track: (event: string) => { tracked.push(event); } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const meta = (name: string): GuestBeatMeta => ({ name, bpm: "98", key: "Dm", tags: ["trap"], rating: 4, color: "#111111", color2: "#222222", image_base64: "" });
 const audio = () => new Blob(["audio"], { type: "audio/mpeg" });
@@ -17,6 +19,7 @@ const button = (text: string) => [...host.querySelectorAll("button")].find((b) =
 const click = async (el: Element | null | undefined) => { if (!el) throw new Error("no está"); await act(async () => { (el as HTMLElement).click(); await new Promise((resolve) => setTimeout(resolve, 0)); }); };
 
 beforeEach(() => {
+  tracked.length = 0;
   fetcher = vi.fn(async () => { throw new Error("la galería de invitado no usa la red"); });
   vi.stubGlobal("fetch", fetcher);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -34,6 +37,7 @@ describe("galería de invitado", () => {
     expect(host.querySelectorAll("[data-card]")).toHaveLength(0);
     expect(button("Add beat")).toBeDefined();
     expect(fetcher).not.toHaveBeenCalled();
+    expect(tracked).toEqual(["guest_gallery_opened"]);
   });
   it("enseña el beat de la caja con sus datos y lo reproduce desde el archivo local", async () => {
     await box.add({ file: audio(), fileName: "vanta.mp3", meta: meta("Vanta") });
@@ -59,6 +63,7 @@ describe("galería de invitado", () => {
     await click(button("+ Add beat"));
     const ask = host.querySelector('[role="dialog"][aria-label="Create your account"]')!;
     expect([...ask.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Log in", "/gallery"], ["Sign up", "/signup"]]);
+    expect(tracked).toEqual(["guest_gallery_opened", "guest_gallery_opened", "guest_second_beat_attempted"]);
     // «Not now» deja la galería como estaba, con sus dos beats.
     await click(button("Not now"));
     expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).toBeNull();

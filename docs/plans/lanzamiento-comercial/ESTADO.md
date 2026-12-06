@@ -590,3 +590,10 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **En Chrome real (prueba manual local, Telegram de mentira):** invitado añade dos beats (uno desde WAV), inicia sesión en la cuenta de ejemplo, los dos aparecen en su galería (con su WAV), la caja queda vacía y siguen ahí tras recargar — `sonda-invitado.mjs --clave` PASS.
 - **Sin verificar:** la prueba de PostgreSQL de límite + 1 (solo corre en CI y la rama no está subida); registro nuevo con código de correo desde `/create` (se probó con inicio de sesión); recarga a mitad de una subida en navegador real (cubierto solo con dobles); teléfono real; proveedor real.
 - **Pendiente de la ola 2:** O2-4 (zona para soltar y mensajes), O2-5 (móvil), O2-6 (rediseño, espera a C-1), O2-7 (eventos del embudo).
+
+## O2-7 — Eventos del embudo de invitado (2026-12-06)
+
+- **Qué mide:** `guest_gallery_opened` (abre `/create`), `guest_beat_added` (con la posición 1 o 2), `guest_second_beat_attempted` (aparece «Create your account»), `guest_migration_completed` (beats pasados a la cuenta) y `guest_migration_failed` (una sola vez por sesión, con motivo `plan_limit` o `pending`). Sin nombres de beats ni datos personales.
+- **Dónde:** `analytics.ts` (lista de eventos), `GuestGallery.tsx`, `useGuestMigration.ts`. Prueba en `guestGallery.test.tsx`.
+- **Resultado:** tsc limpio; vitest 1022 pasan (los 10 archivos que fallan son los de mtcute de este worktree, ajenos); trinquete PASS.
+- **Sin verificar:** llegada real de los eventos a PostHog.
