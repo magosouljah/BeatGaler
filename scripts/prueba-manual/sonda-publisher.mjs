@@ -122,6 +122,17 @@ try {
   await shot('publisher-1-beats');
   await press('Continue');
   await shot('publisher-2-visual');
+  // Sin imagen no se pasa de Visual, ni con «Continue» ni por la barra de pasos: lo dice y deja el beat a la vista.
+  await press('Continue');
+  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
+  single.blockedAt = await ex((scope) => document.querySelector(`${scope} [aria-current="step"]`)?.textContent, PUBLISHER);
+  single.withoutImage = await status();
+  // En la lista sale la imagen que genera la galería, no un recuadro gris; no sirve para el vídeo.
+  single.listPicture = await ex((scope) => { const img = document.querySelector(`${scope} .pv3-beat-row img`); return { generated: img.src.startsWith('data:image/') && !img.src.includes('svg'), drawn: img.naturalWidth > 8 }; }, PUBLISHER);
+  await shot('publisher-2b-sin-imagen');
+  await browser.$(`${PUBLISHER} input[type="file"]`).addValue(image);
+  await waitFor(() => exists(`${PUBLISHER} .pv3-source-icon[data-custom]`), 'la imagen elegida');
+  await shot('publisher-4-imagen-propia');
   await press('Continue');
   // Un preset guardado aquí tiene que seguir ahí tras recargar: vive en el servidor, no en el navegador.
   await presetMenu('Save as preset…');
@@ -130,12 +141,8 @@ try {
   await waitFor(async () => (await status()) === 'Preset saved', 'el aviso de preset guardado');
   await shot('publisher-3-metadata');
   await press('Continue');
-  single.withoutImage = await status();
-  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(2)`).click();
-  await browser.$(`${PUBLISHER} input[type="file"]`).addValue(image);
-  await waitFor(() => exists(`${PUBLISHER} .pv3-source-icon[data-custom]`), 'la imagen elegida');
-  await shot('publisher-4-imagen-propia');
-  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
+  // Los días anteriores a hoy no se pueden elegir.
+  single.days = await ex((scope) => { const days = [...document.querySelectorAll(`${scope} .pv3-day`)]; const today = new Date().getDate(); return { past: days.filter((d) => d.disabled).length, expected: today - 1 }; }, PUBLISHER);
   single.withoutChannel = await status();
   single.publishDisabledWithoutChannel = await ex((scope) => document.querySelector(`${scope} .pv3-footer .pv3-primary`).disabled, PUBLISHER);
   await shot('publisher-5-publish-sin-canal');
