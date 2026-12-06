@@ -195,7 +195,7 @@ try {
   await browser.refresh();
   await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
   await browser.$('button[aria-label="Select beats"]').click();
-  const many = titles.slice(0, 9);
+  const many = titles;
   for (const title of many) {
     await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);
     await waitFor(() => exists(`[role="checkbox"][aria-checked="true"][aria-label=${JSON.stringify(`Select ${title}`)}]`), `${title} seleccionado`, 15_000);
