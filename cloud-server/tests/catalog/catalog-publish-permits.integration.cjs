@@ -66,7 +66,7 @@ test('permisos de publicación: cuentan por día y por mes, el lote va entero o 
 
   // Cada usuario tiene su cuenta; la era y la época son obligatorias; la forma se valida.
   assert.deepEqual((await permits.status({ userId: b.userId })).used, { day: 0, month: 0 });
-  assert.deepEqual(await fails(permits.grant({ userId: b.userId, beatIds: ['x'] })), [428, 'PRECONDITION_REQUIRED', null]);
+  assert.deepEqual(await fails(permits.grant({ userId: b.userId, beatIds: ['x'] })), [400, 'CATALOG_ERA_REQUIRED', null]);
   for (const beatIds of [[], ['x', 'x'], [''], [7], 'x', Array.from({ length: 101 }, (_, i) => `x${i}`)]) {
     assert.equal((await fails(permits.grant({ ...b, beatIds })))[1], 'INPUT_INVALID', JSON.stringify(beatIds).slice(0, 40));
   }

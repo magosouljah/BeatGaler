@@ -157,12 +157,13 @@ try {
   await waitFor(async () => !(await exists(PUBLISHER)), 'el cierre del Publisher');
 
   // 2. Varios beats elegidos en la galería, uno de ellos con portada: van juntos y cada uno se publica una vez.
+  //    Son dos porque el plan gratuito de la cuenta de ejemplo da tres vídeos al día y ya va uno.
   const several = {};
   result.several = several;
   await browser.refresh();
   await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
   await browser.$('button[aria-label="Select beats"]').click();
-  for (const title of [titles[0], titles[1], WITH_COVER]) {
+  for (const title of [titles[0], WITH_COVER]) {
     await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);
     await waitFor(() => exists(`[role="checkbox"][aria-checked="true"][aria-label=${JSON.stringify(`Select ${title}`)}]`), `${title} seleccionado`, 15_000);
   }
@@ -174,7 +175,7 @@ try {
   await shot('publisher-8-varios-beats');
   await press('Continue');
   // Los beats sin portada reciben la imagen uno a uno; el que tiene portada se publica con ella.
-  for (let index = 0; index < 3; index++) {
+  for (let index = 0; index < 2; index++) {
     await browser.$(`${PUBLISHER} .pv3-beat-row:nth-of-type(${index + 1})`).click();
     const title = await ex((scope) => document.querySelector(`${scope} .pv3-beat-row[aria-current="true"] strong`).textContent, PUBLISHER);
     if (title !== WITH_COVER) await browser.$(`${PUBLISHER} input[type="file"]`).addValue(image);
@@ -183,10 +184,18 @@ try {
   await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(3)`).click();
   several.presetsAfterReload = await presetMenu();
   await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
-  await press('Add channel');
+  // Tras recargar no hay permiso de Google, pero el canal de antes se ofrece con un clic.
+  several.withoutChannelAfterReload = await status();
+  several.remembered = await ex((scope) => [...document.querySelectorAll(`${scope} span`)].map((node) => (node.textContent || '').trim()).find((text) => text.startsWith('Reconnect ')) ?? null, PUBLISHER);
+  if (!several.remembered) throw new Error('no se ofrece el canal conectado antes');
+  await press(several.remembered);
   await waitFor(async () => /beats ready/.test(await status()), 'los beats listos');
   await shot('publisher-9-varios-publish');
-  Object.assign(several, await publishAll(3));
+  // Uno de los dos ya se publicó en el paso anterior: la primera pulsación solo avisa.
+  await press('Generate & Upload');
+  several.repeatNotice = await waitFor(async () => { const text = await status(); return /already published/.test(text) ? text : null; }, 'el aviso de beat ya publicado');
+  several.publishedAfterNotice = (await rows()).length;
+  Object.assign(several, await publishAll(2));
   await shot('publisher-10-varios-publicados');
 
   // 3. Una lista larga: su barra de desplazamiento va sobre el material del Publisher, sin el fondo que la página pinta a las demás.
@@ -210,10 +219,28 @@ try {
   }, PUBLISHER);
   await shot('publisher-11-lista-larga');
 
+  // 4. Con los tres vídeos del día gastados, el plan no da otro: lo dice, no sube nada y lleva a los planes.
+  const limit = {};
+  result.limit = limit;
+  await browser.refresh();
+  await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
+  await openFromMenu(WITH_COVER);
+  await browser.$(`${PUBLISHER} .pv3-step-pill button:nth-of-type(4)`).click();
+  await press('Reconnect Canal de prueba');
+  await waitFor(async () => /beat ready/.test(await status()), 'el beat listo');
+  await press('Generate & Upload');
+  await waitFor(async () => /already published/.test(await status()), 'el aviso de beat ya publicado');
+  await press('Generate & Upload');
+  limit.notice = await waitFor(() => ex(() => document.querySelector('.pv3-run-error')?.textContent ?? null), 'el aviso del límite del plan', 20_000);
+  await shot('publisher-12-limite');
+  await press('See plans');
+  limit.plansShown = await waitFor(() => ex((scope) => document.querySelector(scope)?.hidden === true && /video limit/.test(document.body.textContent), PUBLISHER), 'los planes', 15_000);
+  await shot('publisher-13-planes');
+
   result.google = { ...google.seen, uploads: google.uploads.map((upload) => ({ bytes: upload.total, received: upload.held.length, pieces: upload.pieces.length, type: upload.type, title: upload.details.snippet?.title, privacy: upload.details.status?.privacyStatus, publishAt: upload.details.status?.publishAt ?? null })) };
   const published = (run) => run.rows.every((row) => row.stage === 'published' && row.link);
   result.ok = published(single) && published(several) && single.video.width === 1920 && single.video.height === 1080
-    && single.publishDisabledWithoutChannel === true && several.presetsAfterReload.includes(PRESET) && google.uploads.length === 4 && google.uploads.every((upload) => upload.held.length === upload.total);
+    && single.publishDisabledWithoutChannel === true && several.presetsAfterReload.includes(PRESET) && google.uploads.length === 3 && /^Your plan allows 3 videos a day./.test(limit.notice) && limit.plansShown === true && google.uploads.every((upload) => upload.held.length === upload.total);
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('publisher-error'); } catch { /* sin captura */ }
