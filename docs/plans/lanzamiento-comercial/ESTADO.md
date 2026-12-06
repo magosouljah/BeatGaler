@@ -678,6 +678,24 @@ Design System con el Publisher y el reproductor de `/gallery2` como referencias 
 
 Decisiones del propietario (2026-12-06): se mantiene D8. C-1 no cambia nada visible en producción. El Publisher definitivo es el de BeatGaler (fase 1), no el de Studio. `/gallery2` es la referencia para consolidar la galería, sin dar por aprobadas todas sus piezas. Studio se organiza en tres espacios: Design System (piezas oficiales de BeatGaler), Pages (interfaces consolidadas) y Experiments (variantes en evaluación). Antes de borrar versiones antiguas de Studio se inventaría qué merece conservarse.
 
+### Acuerdo de reconstrucción de Studio (sesión de preguntas con el propietario, 2026-12-06)
+
+Sustituye a la idea anterior de tres espacios y a la conservación de versiones antiguas.
+
+- **Se reconstruye Studio limpio**, conservando el repositorio y su historial. Solo se conserva: la Landing actual de BeatGaler, Gallery2 de Studio, el Publisher de BeatGaler y el ajuste de portadas (reales o sin portada). Se levanta la regla que impedía borrar `archive/`, con respaldo previo.
+- **Dos espacios:** Design System y Pages. «Experimental» es un estado, no una sección.
+- **Dos marcas independientes:** *oficial* (existe hoy en BeatGaler) o *experimental* (solo en Studio); y *aprobado* (diseño definitivo para el propietario). Hoy solo el Publisher está aprobado.
+- **Aprobación:** solo explícita, tras ver la pieza en contexto en ordenador y teléfono; se anota en `APROBADO.md` de Studio, única fuente. Aprobar mueve el código a BeatGaler y borra la copia de Studio. Aprobar un diseño no autoriza desplegarlo.
+- **Design System:** por categorías (salen de un inventario rápido, sin construir un espejo de lo actual). Cada ficha: pieza base, estados funcionando, usos reales en BeatGaler y enlace «ver en contexto». Se diseña directamente el sistema definitivo con Gallery2 y el Publisher como referencias. Una categoría se termina cuando una pantalla real la usa.
+- **Pages:** Landing (oficial), Gallery (oficial, sobre el catálogo simulado que ya usan las pruebas), Gallery2 Visual (candidata: la Gallery oficial con seis mejoras visuales de Gallery2), Gallery2 Experimental (la actual, completa y congelada como laboratorio de funciones futuras), Publisher; después Settings y Planes.
+- **Gallery2 Visual arranca con:** reproductor nuevo, barra de tags pequeña, datos del beat al pasar el ratón, tono gris de barra y reproductor, botón «···» siempre visible y menús de fondo sólido. Fuera: navegación lateral, carpetas, People y galería pública.
+- **Gallery2 Experimental:** no recibe mejoras visuales; cuando una de sus funciones se construya de verdad, se rehace sobre la Gallery oficial y se retira de ahí.
+- **Cómo se siente:** como BeatGaler con datos ficticios; reproducir, menús, editar, ordenar, filtrar y arrastrar funcionan en memoria. Sin PostgreSQL, Telegram, YouTube, cuentas ni pagos.
+- **Condición para BeatGaler:** no entra ningún interruptor ni variante que solo sirva a Studio.
+- **Navegación de Studio:** barra lateral que plegada ocupa cero píxeles; interruptores globales de portadas y de pantalla (ordenador o teléfono de 390 px); una dirección por ficha y por página. Sin buscador, panel de propiedades ni editor de tokens.
+- **Orden:** 1) Studio limpio; 2) Gallery oficial en Studio; 3) inventario y categorías; 4) bases (color, texto, espacios, cristal, movimiento); 5) Gallery2 Visual; 6) botones y menús; 7) Settings y Planes; 8) resto de categorías según las pida cada pantalla.
+- **Decisiones del ejecutor:** cada página se muestra en su propio marco (documento aparte), para que los estilos de Studio no alteren la página y el modo teléfono sea un ancho real de 390 px. Respaldo externo con SHA-256 de `archive/` y de `liquid-glass-studio/lab-ig/` (esta carpeta no está en ningún git). Las pruebas de texto fuente de Studio se retiran con el código que revisan y se sustituyen por comprobaciones en Chrome real, incluida la comparación de capturas de Gallery2 antes y después.
+
 ### Autorización de subidas para toda la fase 2 (propietario, 2026-12-06)
 
 1. **Studio:** el ejecutor puede subir ramas y también `main` cuando sus comprobaciones pasen, sin preguntar.
