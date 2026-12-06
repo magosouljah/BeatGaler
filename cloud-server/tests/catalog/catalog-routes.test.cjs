@@ -285,3 +285,42 @@ test('P-4b: presets del Publisher. El usuario sale de la sesión, guardar exige 
   assert.deepEqual(reason({ A: { title: '', description: '' } }), [400, 'INPUT_INVALID', 'PRESET_TAGS']);
   assert.deepEqual(reason(Object.fromEntries(Array.from({ length: PRESET_LIMITS.presets + 1 }, (_, i) => [`p${i}`, { title: '', description: '', tags: '' }]))), [400, 'INPUT_INVALID', 'TOO_MANY_PRESETS']);
 });
+
+test('P-6/P-7: permisos de publicación. El usuario sale de la sesión, conceder exige era y época (428), el límite del plan es 409 con su detalle; sin el servicio no hay ruta', async () => {
+  const calls = [];
+  const state = { published: { b1: '2026-12-01T10:00:00.000Z' }, used: { day: 1, month: 4 }, limits: { day: 3, month: 31 } };
+  const publishPermits = {
+    async status(a) { calls.push(['permits-status', a]); return state; },
+    async grant(a) {
+      calls.push(['permits-grant', a]);
+      if (a.beatIds.length > 2) throw new CatalogQueryError('PUBLISH_LIMIT', 409, 'limit', { window: 'day', limit: 3, used: 1, requested: a.beatIds.length, retry_at: '2026-12-06T10:00:00.000Z' });
+      return state;
+    },
+  };
+  const router = (services) => createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: fakeAuthority(calls), queries: fakeQueries(calls), authenticate, ...services });
+  const s = await serve(router({ publishPermits }));
+  const E = { 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
+  const callH = async (server, method, p, headers, body) => {
+    const res = await fetch(`http://127.0.0.1:${server.port}${p}`, { method, headers: { authorization: 'Bearer tok-a', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  try {
+    const read = await callH(s, 'GET', '/catalog/v1/publisher/permits?userId=ub', {});
+    assert.deepEqual([read.status, read.body], [200, state]);
+    assert.deepEqual(calls.at(-1), ['permits-status', { userId: 'ua' }], 'el usuario es el de la sesión, no el de la consulta');
+
+    assert.equal((await callH(s, 'POST', '/catalog/v1/publisher/permits', {}, { beatIds: ['b2'] })).status, 428);
+    const granted = await callH(s, 'POST', '/catalog/v1/publisher/permits', E, { beatIds: ['b2', 'b3'], userId: 'ub' });
+    assert.equal(granted.status, 200);
+    assert.deepEqual(calls.at(-1), ['permits-grant', { userId: 'ua', era: 'era-1', epoch: '1', beatIds: ['b2', 'b3'] }]);
+
+    const limit = await callH(s, 'POST', '/catalog/v1/publisher/permits', E, { beatIds: ['b2', 'b3', 'b4'] });
+    assert.deepEqual([limit.status, limit.body.code, limit.body.detail.window, limit.body.detail.retry_at], [409, 'PUBLISH_LIMIT', 'day', '2026-12-06T10:00:00.000Z']);
+  } finally { await s.close(); }
+
+  const off = await serve(router({}));
+  try {
+    assert.equal((await callH(off, 'GET', '/catalog/v1/publisher/permits', {})).status, 501);
+    assert.equal((await callH(off, 'POST', '/catalog/v1/publisher/permits', E, { beatIds: ['b2'] })).status, 501);
+  } finally { await off.close(); }
+});

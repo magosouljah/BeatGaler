@@ -6,36 +6,53 @@ import type { Beat } from "../../types";
 import { getBeatGalerAccountInfo } from "../auth/webSession";
 import { getProceduralBeatBackgroundDataUrl } from "../../lib/proceduralBeatBackground";
 import type { BeatMetadata } from "./publishPlan";
-import { createPublishQueue, type PublishQueue } from "./publishQueue";
+import { createPublishQueue, type PublishItem, type PublishQueue } from "./publishQueue";
 import { createPublisherPresetStore } from "./publisherPresets";
+import { createPublishPermits } from "./publishPermits";
+import { rememberedChannel } from "./rememberedChannel";
 import { loadPublisherSources, type PublisherCatalogPorts } from "./publisherSources";
 import { renderStillBeatVideo } from "./stillVideoEngine";
-import PublisherV3, { type PublisherViewBeat } from "./ui/PublisherV3";
+import PublisherV3, { type PublisherV3Props, type PublisherViewBeat } from "./ui/PublisherV3";
 import { connectYouTube, prepareYouTubeAccess, revokeYouTube } from "./youtubeAccess";
 import { createYouTubeUpload } from "./youtubeUpload";
 
 interface PublisherPanelProps {
   /** The beats to publish, in the order they were chosen. */
   beats: readonly Beat[];
+  accountId: string;
   catalog: PublisherCatalogPorts;
+  /** Opens the plans because the plan gives no more videos. */
+  onSeePlans: () => void;
+  /** Kept alive but out of sight, while the plans are shown over it. */
+  hidden: boolean;
   onClose: () => void;
 }
 
 /** What is shown while a cover is still loading, or where the generated picture cannot be drawn. */
 const NO_COVER = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#1c1c1c"/></svg>')}`;
 
-export default function PublisherPanel({ beats, catalog, onClose }: PublisherPanelProps) {
+export default function PublisherPanel({ beats, accountId, catalog, onSeePlans, hidden, onClose }: PublisherPanelProps) {
   const [queue, setQueue] = useState<PublishQueue | null>(null);
   useEffect(() => {
     const created = createPublishQueue({
       loadSources: (beatId) => loadPublisherSources(beatId, catalog),
       render: renderStillBeatVideo, connect: connectYouTube, startUpload: createYouTubeUpload, revoke: revokeYouTube,
+      remembered: rememberedChannel(accountId),
     });
     setQueue(created);
     // Google's script is loaded ahead of the click that connects. Without a Google client, connecting says what is missing.
     void prepareYouTubeAccess().catch(() => {});
     return () => created.close();
-  }, [catalog]);
+  }, [catalog, accountId]);
+
+  // The server counts the plan's videos and remembers what was published. Without its answer nothing is assumed published.
+  const permits = useMemo(() => createPublishPermits(catalog.mutations), [catalog]);
+  const [publishedBefore, setPublishedBefore] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let current = true;
+    permits.published().then((found) => { if (current) setPublishedBefore(found); }, () => { /* no duplicate warning this time */ });
+    return () => { current = false; };
+  }, [permits]);
 
   const [username, setUsername] = useState("");
   useEffect(() => {
@@ -66,14 +83,25 @@ export default function PublisherPanel({ beats, catalog, onClose }: PublisherPan
   })), [beats]);
 
   // Placed on the page itself, so it covers the whole gallery, toolbar included.
-  return queue && createPortal(<Connected queue={queue} beats={shown} username={username} presets={presets} presetError={presetError} onPresets={keepPresets} onClose={onClose} />, document.body);
+  return queue && createPortal(<Connected queue={queue} permits={permits} beats={shown} username={username} presets={presets} presetError={presetError} onPresets={keepPresets} publishedBefore={publishedBefore} onSeePlans={onSeePlans} hidden={hidden} onClose={onClose} />, document.body);
 }
 
-function Connected({ queue, ...view }: { queue: PublishQueue; beats: readonly PublisherViewBeat[]; username: string; presets: Record<string, BeatMetadata>; presetError: string | null; onPresets: (presets: Record<string, BeatMetadata>) => void; onClose: () => void }) {
+type ViewProps = Pick<PublisherV3Props, "beats" | "username" | "presets" | "presetError" | "onPresets" | "publishedBefore" | "onSeePlans" | "hidden" | "onClose">;
+function Connected({ queue, permits, ...view }: ViewProps & { queue: PublishQueue; permits: ReturnType<typeof createPublishPermits> }) {
   const state = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  // Each beat takes its permit before anything is generated or uploaded.
+  const publish = async (items: PublishItem[]) => {
+    setRefusal(null);
+    try {
+      const refused = await permits.request(items.map((item) => item.beatId));
+      if (refused) { setRefusal(refused); return; }
+    } catch { setRefusal("Could not check your plan's video limit. Check your connection and try again."); return; }
+    await queue.publish(items);
+  };
   return (
-    <PublisherV3 {...view} queue={state}
+    <PublisherV3 {...view} queue={state} planRefusal={refusal}
       onConnect={() => void queue.connect()} onDisconnect={() => void queue.disconnect()}
-      onPublish={(items) => void queue.publish(items)} onCancel={queue.cancel} />
+      onPublish={(items) => void publish(items)} onCancel={queue.cancel} />
   );
 }

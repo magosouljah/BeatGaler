@@ -261,6 +261,8 @@ export function createCatalogMutations(options: CatalogMutationsOptions) {
 
   return Object.freeze({ patchBeat, trashBeats, restoreBeats, purgeTrash, purgeState, importBeat, replaceBeat, pendingOperations, resolvePendingTransfers, rememberOperation, forgetOperation, getBeat: (beatId: string) => commands.getBeat(beatId, options.signal), listBeatFiles: (beatId: string) => commands.listBeatFiles(beatId, options.signal),
     getPublisherPresets: () => commands.getPublisherPresets(options.signal),
+    getPublishPermits: () => commands.getPublishPermits(options.signal),
+    grantPublishPermits: (beatIds: string[]) => commands.grantPublishPermits(beatIds, options.signal),
     putPublisherPresets: (presets: CatalogPublisherPresets["presets"], expectedVersion: string) => commands.putPublisherPresets(presets, expectedVersion, options.signal) });
 }
 export type CatalogMutations = ReturnType<typeof createCatalogMutations>;

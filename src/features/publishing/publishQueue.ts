@@ -23,6 +23,8 @@ export interface PublishItemState {
 }
 export interface PublishQueueSnapshot {
   readonly channel: YouTubeChannel | null;
+  /** The channel this browser connected last time, offered again while none is connected. */
+  readonly remembered: YouTubeChannel | null;
   readonly connecting: boolean;
   readonly running: boolean;
   /** The beats of the last publish(), in its order. */
@@ -33,7 +35,10 @@ export interface PublishQueueSnapshot {
 export interface PublishQueuePorts {
   loadSources(beatId: string): Promise<PublisherSources>;
   render(audio: Blob, artwork: Blob, signal: AbortSignal, progress: (percent: number) => void): Promise<Blob>;
-  connect(signal: AbortSignal): Promise<YouTubeSession>;
+  /** `again`: reconnect the remembered channel without choosing the account. */
+  connect(signal: AbortSignal, again: boolean): Promise<YouTubeSession>;
+  /** Where the last connected channel is kept between visits. */
+  remembered?: { load(): YouTubeChannel | null; save(channel: YouTubeChannel | null): void };
   startUpload(details: YouTubeVideoDetails, video: Blob): YouTubeUpload;
   revoke(token: string): Promise<void>;
   now?(): number;
@@ -51,7 +56,7 @@ interface Done {
   url: string | null;
 }
 
-const INITIAL: PublishQueueSnapshot = { channel: null, connecting: false, running: false, items: [], error: null };
+const INITIAL: PublishQueueSnapshot = { channel: null, remembered: null, connecting: false, running: false, items: [], error: null };
 const EXPIRED = "Your Google session expired. Connect again.";
 const messageOf = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback);
 
@@ -59,7 +64,7 @@ export function createPublishQueue(ports: PublishQueuePorts) {
   const now = ports.now ?? Date.now;
   const listeners = new Set<() => void>();
   const done = new Map<string, Done>();
-  let snapshot = INITIAL;
+  let snapshot: PublishQueueSnapshot = { ...INITIAL, remembered: ports.remembered?.load() ?? null };
   let access: YouTubeSession | null = null;
   let work: AbortController | null = null;
   let link: AbortController | null = null;
@@ -78,10 +83,11 @@ export function createPublishQueue(ports: PublishQueuePorts) {
     const controller = link = new AbortController();
     set({ connecting: true, error: null });
     try {
-      const session = await ports.connect(controller.signal);
+      const session = await ports.connect(controller.signal, snapshot.remembered !== null);
       if (controller.signal.aborted) return;
       access = session;
-      set({ channel: session.channel, connecting: false });
+      ports.remembered?.save(session.channel);
+      set({ channel: session.channel, remembered: session.channel, connecting: false });
     } catch (error) {
       set({ connecting: false, error: controller.signal.aborted ? null : messageOf(error, "Could not connect YouTube.") });
     } finally {
@@ -89,11 +95,12 @@ export function createPublishQueue(ports: PublishQueuePorts) {
     }
   }
 
-  /** Forgets the channel and asks Google to revoke the permission. */
+  /** Forgets the channel, here and for the next visits, and asks Google to revoke the permission. */
   async function disconnect(): Promise<void> {
     const token = access?.token;
     access = null;
-    set({ channel: null });
+    ports.remembered?.save(null);
+    set({ channel: null, remembered: null });
     if (token) await ports.revoke(token).catch(() => { /* the user can still revoke it from their Google account */ });
   }
 

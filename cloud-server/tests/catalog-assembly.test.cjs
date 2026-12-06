@@ -42,6 +42,7 @@ function fixture(t, { cutoverAuthority = 'postgres', nativeEnabled = true, activ
     './catalog/purge': { buildCatalogPurge: record('purge', purge) },
     './catalog/prefix-packs': { buildPrefixPacks: record('prefixPacks') },
     './catalog/publisher-presets': { buildPublisherPresets: record('publisherPresets') },
+    './catalog/publish-permits': { buildPublishPermits: record('publishPermits') },
     './catalog/direct': {
       createProjectAccessResolver: record('projectAccess', () => {}),
       buildCatalogDirect: record('direct', null),
@@ -74,7 +75,7 @@ test('Ensamblado HTTP: conserva orden, catálogo sin gateway ni journal y estado
   const services = await f.runServer();
   assert.deepEqual(f.order(), [
     'authority', 'queries', 'commands', 'operations', 'gateway', 'publishGateway',
-    'playback', 'media', 'purge', 'prefixPacks', 'publisherPresets', 'direct', 'transport', 'log',
+    'playback', 'media', 'purge', 'prefixPacks', 'publisherPresets', 'publishPermits', 'direct', 'transport', 'log',
   ]);
   assert.equal(services.authority, f.authority);
   assert.equal(services.queries, f.queries);
@@ -137,7 +138,7 @@ test('Ensamblado del worker: sin cutover ni lectura de cuentas; conserva disponi
     transport: null, purge: f.purge, options: { pollMs: 1000 }, log: undefined,
   });
   assert.deepEqual(catalog, { worker: f.worker, gatewayRuntime: null, mediaGateway: null });
-  assert.deepEqual(await f.input('operations').resolveAccess('user-1'), { maxBeats: 7 });
+  assert.deepEqual(await f.input('operations').resolveAccess('user-1'), { maxBeats: 7, youtubePerDay: 30, youtubePerMonth: 300 });
   assert.deepEqual(f.input('resolveAccess'), { id: 'user-1' });
 });
 
@@ -146,7 +147,7 @@ test('D11: una cuota comercial sin límite, o un acceso sin cuotas, se admite ha
     const f = fixture(t, { access });
     const env = {};
     await f.assembly.assembleWorkerCatalog({ ctx: { pool: f.pool, config: readCatalogConfig(env) }, env });
-    assert.deepEqual(await f.input('operations').resolveAccess('user-1'), { maxBeats: 5000 });
+    assert.deepEqual(await f.input('operations').resolveAccess('user-1'), { maxBeats: 5000, youtubePerDay: 30, youtubePerMonth: 300 });
   }
 });
 

@@ -32,6 +32,15 @@ async function access({ dev = true, clientId = "test-client" } = {}) {
 }
 
 describe("permiso de Google para YouTube", () => {
+  it("la primera vez deja elegir la cuenta; al reconectar un canal recordado no lo vuelve a preguntar", async () => {
+    const s = await access();
+    void s.api.connectYouTube(new AbortController().signal).catch(() => {});
+    await s.asked();
+    expect(s.requestAccessToken).toHaveBeenLastCalledWith({ prompt: "select_account" });
+    void s.api.connectYouTube(new AbortController().signal, true).catch(() => {});
+    await vi.waitFor(() => expect(s.requestAccessToken).toHaveBeenCalledTimes(2));
+    expect(s.requestAccessToken).toHaveBeenLastCalledWith({ prompt: "" });
+  });
   it("pide exactamente dos permisos y lee solo la identificación del canal", async () => {
     const s = await access();
     const pending = s.api.connectYouTube(new AbortController().signal);

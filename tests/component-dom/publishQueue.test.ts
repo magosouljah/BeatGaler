@@ -165,6 +165,23 @@ describe("cola de publicación", () => {
     await running;
     expect(queue.getSnapshot().items).toMatchObject([{ stage: "published" }]);
   });
+  it("recuerda el canal entre visitas: lo ofrece al abrir, lo reconecta sin elegir cuenta y desconectar lo olvida", async () => {
+    let kept: typeof channel | null = null;
+    const remembered = { load: () => kept, save: (next: typeof channel | null) => { kept = next; } };
+    const first = setup({ remembered });
+    expect(first.queue.getSnapshot().remembered).toBeNull();
+    await first.queue.connect();
+    expect(first.ports.connect).toHaveBeenLastCalledWith(expect.anything(), false);
+    expect(kept).toEqual(channel);
+    // Otra visita: el canal se ofrece, pero sin permiso de Google no hay canal conectado.
+    const second = setup({ remembered });
+    expect(second.queue.getSnapshot()).toMatchObject({ channel: null, remembered: channel });
+    await second.queue.connect();
+    expect(second.ports.connect).toHaveBeenLastCalledWith(expect.anything(), true);
+    await second.queue.disconnect();
+    expect(kept).toBeNull();
+    expect(second.queue.getSnapshot()).toMatchObject({ channel: null, remembered: null });
+  });
   it("desconectar olvida el canal y pide a Google retirar el permiso", async () => {
     const { ports, queue } = setup({ revoke: vi.fn(async () => { throw new Error("sin red"); }) });
     await queue.connect();

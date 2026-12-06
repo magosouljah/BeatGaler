@@ -41,8 +41,11 @@ function load(): Promise<OAuth> {
 /** Loads Google's sign-in ahead of the click that opens it, so the browser does not block its window. */
 export function prepareYouTubeAccess(): Promise<void> { return load().then(() => undefined); }
 
-/** Asks for both permissions and identifies the single channel of the chosen Google account. */
-export async function connectYouTube(signal: AbortSignal): Promise<YouTubeSession> {
+/**
+ * Asks for both permissions and identifies the single channel of the chosen Google account. `again` reconnects a
+ * channel this browser already connected: Google does not ask to choose the account unless it has to.
+ */
+export async function connectYouTube(signal: AbortSignal, again = false): Promise<YouTubeSession> {
   const api = await load();
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -79,7 +82,7 @@ export async function connectYouTube(signal: AbortSignal): Promise<YouTubeSessio
             resolve({ token, expiresAt, channel: { id: item.id, name: item.snippet.title, avatarUrl: item.snippet.thumbnails?.default?.url ?? null } });
           } catch (error) { fail(error instanceof Error ? error.message : "Could not read YouTube channel."); }
         },
-      }).requestAccessToken({ prompt: "select_account" });
+      }).requestAccessToken({ prompt: again ? "" : "select_account" });
     } catch { fail("Could not start Google authorization."); }
   });
 }

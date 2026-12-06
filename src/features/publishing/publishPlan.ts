@@ -90,6 +90,14 @@ export function publishTiming(job: BeatJob, now: Date): "expired" | "now" | "sch
   return job.visibility === "Public" && new Date(moment(job)).getTime() > now.getTime() ? "scheduled" : "now";
 }
 
+/** The time zone the job's date and time are read in — the browser's, on that day: "GMT-5", "GMT+5:30". */
+export function zoneLabel(job: BeatJob): string {
+  const minutes = -new Date(moment(job)).getTimezoneOffset();
+  if (!Number.isFinite(minutes)) return "";
+  const rest = Math.abs(minutes) % 60;
+  return `GMT${minutes < 0 ? "-" : "+"}${Math.floor(Math.abs(minutes) / 60)}${rest ? `:${two(rest)}` : ""}`;
+}
+
 /** `text` with its variables replaced by this beat's values. */
 export function fillVariables(text: string, beat: PublisherBeat, username: string): string {
   const values: Record<PlanVariable, string> = { title: beat.title, bpm: beat.bpm, key: beat.key, username: username ? `@${username}` : "" };

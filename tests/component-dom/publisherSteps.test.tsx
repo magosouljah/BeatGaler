@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// El Publisher no deja pasar de Visual sin una imagen válida por beat, ni elegir días anteriores a hoy.
+// El Publisher no deja pasar de Visual sin una imagen válida por beat, ni elegir días anteriores a hoy, ni repetir
+// un beat ya publicado sin avisar.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,11 +9,12 @@ import type { PublishItem, PublishQueueSnapshot } from "../../src/features/publi
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const beat = (id: string, title: string, hasCover: boolean): PublisherViewBeat => ({ id, title, bpm: "98", key: "Dm", tags: [], cover: `data:image/png;base64,${id}`, hasCover });
-const CONNECTED: PublishQueueSnapshot = { channel: { id: "c", name: "Canal", avatarUrl: null }, connecting: false, running: false, items: [], error: null };
+const CONNECTED: PublishQueueSnapshot = { channel: { id: "c", name: "Canal", avatarUrl: null }, remembered: null, connecting: false, running: false, items: [], error: null };
 
 let root: Root; let host: HTMLElement; let published: PublishItem[][];
-function open(beats: PublisherViewBeat[]) {
-  act(() => root.render(<PublisherV3 beats={beats} username="purp" presets={{}} presetError={null} onPresets={() => {}} queue={CONNECTED}
+function open(beats: PublisherViewBeat[], over: { publishedBefore?: Record<string, string>; queue?: PublishQueueSnapshot } = {}) {
+  act(() => root.render(<PublisherV3 beats={beats} username="purp" presets={{}} presetError={null} onPresets={() => {}} queue={over.queue ?? CONNECTED}
+    publishedBefore={over.publishedBefore ?? {}} planRefusal={null} onSeePlans={() => {}} hidden={false}
     onConnect={() => {}} onDisconnect={() => {}} onPublish={(items) => published.push(items)} onCancel={() => {}} onClose={() => {}} />));
 }
 const click = (el: Element | null | undefined) => { if (!el) throw new Error("no está"); act(() => { (el as HTMLElement).click(); }); };
@@ -80,5 +82,24 @@ describe("pasos del Publisher", () => {
     act(() => { vi.setSystemTime(new Date(2026, 11, 11, 9, 0)); vi.advanceTimersByTime(20000); });
     expect(status()).toBe("The date of Vanta has passed. Choose a new date.");
     expect(button("Generate & Upload")!.disabled).toBe(true);
+  });
+
+  it("un beat ya publicado pide una segunda pulsación antes de publicarse otra vez", () => {
+    open([beat("a", "Vanta", true), beat("b", "Lumen", true)], { publishedBefore: { a: new Date(2026, 11, 3, 12, 0).toISOString() } });
+    click(button("Publish"));
+    click(button("Generate & Upload"));
+    expect(published).toHaveLength(0);
+    expect(status()).toContain("Vanta was already published on");
+    expect(status()).toContain("Press again to publish anyway.");
+    click(button("Generate & Upload"));
+    expect(published).toHaveLength(1);
+  });
+
+  it("sin canal conectado ofrece el de la última vez y dice la zona horaria de la hora", () => {
+    open([beat("a", "Vanta", true)], { queue: { ...CONNECTED, channel: null, remembered: { id: "c", name: "Canal", avatarUrl: null } } });
+    click(button("Publish"));
+    expect(host.textContent).toContain("Reconnect Canal");
+    expect(status()).toBe("Reconnect your channel to upload");
+    expect(host.textContent).toMatch(/Time · GMT[+-]\d/);
   });
 });

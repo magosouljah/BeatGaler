@@ -12,6 +12,7 @@
 //  - E77: ninguna ruta recibe ni sirve bytes de archivos. Los archivos (MASTER, WAV, portada, PROJECT, MAIN) viajan navegador ↔ Telegram por
 //    Direct B: send-ticket → envío del navegador → direct-receipt; GET /operations/:id/attempts muestra los intentos. Todos los cuerpos son JSON.
 //  - GET/PUT /catalog/v1/publisher/presets         presets de metadatos del Publisher (P-4b): documento por biblioteca con versión → 200 | 400 | 409 | 428
+//  - GET/POST /catalog/v1/publisher/permits         permisos de publicación (P-6/P-7): qué se publicó, uso y límites; conceder un lote → 200 | 400 | 409 | 428
 // Todo error se responde como JSON {error, code, detail}; nunca 200 vacío ante error (C5).
 // Cualquier entrada con cerco legacy (410 LEGACY_CLIENT_UNSUPPORTED) no pasa por aquí: estas rutas son solo nativas.
 
@@ -46,7 +47,7 @@ function eraHeaders(req) {
 }
 const body = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 
-function createCatalogRouter({ authority = null, queries = null, commands = null, operations = null, direct = null, transportProvisioner = null, playback = null, media = null, purge = null, prefixPacks = null, publisherPresets = null, authenticate, getActor, log = () => {} } = {}) {
+function createCatalogRouter({ authority = null, queries = null, commands = null, operations = null, direct = null, transportProvisioner = null, playback = null, media = null, purge = null, prefixPacks = null, publisherPresets = null, publishPermits = null, authenticate, getActor, log = () => {} } = {}) {
   if (typeof authenticate !== 'function') throw new Error('createCatalogRouter requires authenticate(req, res) → user | null');
   // E5 (PD): every catalog route, /dispatch included, needs the actor of the live session ({ userId, sessionHash }).
   if (typeof getActor !== 'function') throw new Error('createCatalogRouter requires getActor(req, user) → actor | null');
@@ -186,6 +187,11 @@ function createCatalogRouter({ authority = null, queries = null, commands = null
     // P-4b — presets del Publisher: el documento entero, con la versión leída como condición para guardar.
     router.get(`${CATALOG_PREFIX}/publisher/presets`, handle(async (_req, _res, userId) => ({ body: await publisherPresets.get({ userId }) })));
     router.put(`${CATALOG_PREFIX}/publisher/presets`, handle(async (req, _res, userId) => { const b = body(req); return { body: await publisherPresets.put({ userId, ...eraHeaders(req), presets: b.presets, expectedVersion: b.expectedVersion }) }; }));
+  }
+  if (publishPermits) {
+    // P-6/P-7 — permisos de publicación: el plan decide cuántos vídeos; el registro avisa de duplicados.
+    router.get(`${CATALOG_PREFIX}/publisher/permits`, handle(async (_req, _res, userId) => ({ body: await publishPermits.status({ userId }) })));
+    router.post(`${CATALOG_PREFIX}/publisher/permits`, handle(async (req, _res, userId) => ({ body: await publishPermits.grant({ userId, ...eraHeaders(req), beatIds: body(req).beatIds }) })));
   }
   if (direct) {
     router.post(`${CATALOG_PREFIX}/direct/session`, handle(async (req, _res, userId) => {

@@ -72,5 +72,8 @@ const BILLING_V1_ACCESS_CATALOG = Object.freeze(Object.fromEntries(
 
 // Tope de uso razonable para una cuota comercial sin límite: ningún productor real lo alcanza y evita usar una cuenta como almacén masivo.
 const FAIR_USE_MAX_BEATS = 5000;
+// Lo mismo para los vídeos del plan sin límite comercial (D11).
+const FAIR_USE_YOUTUBE_PER_DAY = 30;
+const FAIR_USE_YOUTUBE_PER_MONTH = 300;
 
-module.exports = { PLAN_DEFINITIONS, BILLING_V1_ACCESS_CATALOG, FAIR_USE_MAX_BEATS };
+module.exports = { PLAN_DEFINITIONS, BILLING_V1_ACCESS_CATALOG, FAIR_USE_MAX_BEATS, FAIR_USE_YOUTUBE_PER_DAY, FAIR_USE_YOUTUBE_PER_MONTH };

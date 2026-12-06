@@ -172,7 +172,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           busyId={scope.downloads.busyId} downloadedIds={scope.downloads.downloaded} onDownload={scope.downloads.download} onClose={scope.downloads.close} />
       )}
       {PublisherPanel && publishing && (
-        <Suspense fallback={null}><PublisherPanel beats={publishing} catalog={services} onClose={() => setPublishing(null)} /></Suspense>
+        <Suspense fallback={null}><PublisherPanel beats={publishing} accountId={accountId} catalog={services} hidden={Boolean(scope.settings.entry)} onSeePlans={() => scope.settings.openPlans("video_limit")} onClose={() => setPublishing(null)} /></Suspense>
       )}
       {scope.imports.showAdd && <AddBeatModal key={droppedFile ? "drop" : "pick"} initialFile={droppedFile ?? undefined} onClose={closeAdd} onAdd={scope.imports.addBeatsAndReview} existingBeats={[]} />}
       {scope.imports.review && !drawer && (

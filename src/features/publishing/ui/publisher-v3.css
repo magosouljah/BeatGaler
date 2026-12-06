@@ -28,6 +28,7 @@
 .pv3-specimen{isolation:isolate;width:100%;display:grid;place-items:center;padding:36px 32px}
 /* No opacity/transform/filter here: the glass children must sample the sharp gallery. */
 .pv3-stack{position:relative;width:min(100%,1020px);display:flex;flex-direction:column;align-items:center;gap:16px;container:pv3/inline-size}
+.pv3-specimen[hidden]{display:none}
 /* A fixed layer over the gallery. Only a light scrim, never a blur or opacity on this
    layer, so the glass keeps sampling the sharp gallery behind it. */
 .pv3-specimen[data-embedded]{position:fixed;inset:0;z-index:20000;min-height:0;height:100svh;overflow:auto;background:rgba(0,0,0,.22);overscroll-behavior:contain}

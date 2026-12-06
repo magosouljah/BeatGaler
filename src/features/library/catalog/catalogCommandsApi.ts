@@ -33,6 +33,8 @@ export interface CatalogPatchResult { noop: boolean; beat: CatalogBeatDto | null
 export interface CatalogVersionedItem { beatId: string; expectedVersion: string }
 /** Presets de metadatos del Publisher: un documento por biblioteca; `version` es la condición para guardar. */
 export interface CatalogPublisherPresets { presets: Record<string, { title: string; description: string; tags: string }>; version: string }
+/** Permisos de publicación del Publisher: cuándo se mandó a publicar cada beat, y el uso frente a los límites del plan (24 horas y 30 días). */
+export interface CatalogPublishPermits { published: Record<string, string>; used: { day: number; month: number }; limits: { day: number; month: number } }
 export interface CatalogBatchResult { items: Array<{ beatId: string; version: string }>; revision: string; operationId: string; replay: boolean }
 export interface CatalogQuerySet { setId: string; status: "BUILDING" | "READY" | "STALE" | "FAILED" | "CANCELLED" | "RELEASED"; scope: string; baseRevision: string; memberCount: number; checkpointSeq: number; predicateHash: string; errorCode: string | null; created?: boolean }
 export interface CatalogQuerySetQuery { state?: CatalogState; q?: string; includeTags?: string[]; excludeTags?: string[]; includeMode?: "any" | "all"; sort?: CatalogSort }
@@ -87,6 +89,9 @@ export function createCatalogCommandsApi(options: CatalogCommandsOptions) {
     getPublisherPresets: async (signal?: AbortSignal) => (await request<CatalogPublisherPresets>("GET", "/catalog/v1/publisher/presets", { signal })).body,
     /** Sustituye el documento entero si `expectedVersion` sigue vigente; si otro dispositivo guardó antes, 409 VERSION_CONFLICT. */
     putPublisherPresets: async (presets: CatalogPublisherPresets["presets"], expectedVersion: string, signal?: AbortSignal) => (await request<CatalogPublisherPresets>("PUT", "/catalog/v1/publisher/presets", { body: { presets, expectedVersion }, signal })).body,
+    getPublishPermits: async (signal?: AbortSignal) => (await request<CatalogPublishPermits>("GET", "/catalog/v1/publisher/permits", { signal })).body,
+    /** Un permiso por beat, todos o ninguno; si el plan no da más, 409 PUBLISH_LIMIT. */
+    grantPublishPermits: async (beatIds: string[], signal?: AbortSignal) => (await request<CatalogPublishPermits>("POST", "/catalog/v1/publisher/permits", { body: { beatIds }, signal })).body,
     getBeat: async (beatId: string, signal?: AbortSignal) => (await request<CatalogBeatDetail>("GET", `/catalog/v1/beats/${enc(beatId)}`, { signal })).body,
     patchBeat: async (beatId: string, { expectedVersion, patch, idempotencyKey, ifMatch = null }: { expectedVersion: string; patch: CatalogMetadataPatch; idempotencyKey: string; ifMatch?: string | null }, signal?: AbortSignal) => {
       assertBeatNameWithinLimit(patch?.name);

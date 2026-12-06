@@ -62,6 +62,7 @@ const SETTINGS_PLANS_ENTRY: PlansEntry = { source: "settings" };
 const PLANS_REASON: Partial<Record<PlansEntry["source"], { heading: string; body: string }>> = {
   beat_limit: { heading: "You've reached your plan's beat limit", body: "Upgrade to keep adding beats." },
   project_locked: { heading: "PROJECT uploads aren't included in your plan", body: "Upgrade to store project files with your beats." },
+  video_limit: { heading: "You've reached your plan's video limit", body: "Upgrade to publish more videos." },
 };
 
 export default function SettingsPanel(props: Props) {

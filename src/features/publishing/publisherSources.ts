@@ -1,9 +1,10 @@
 // Where the Publisher gets a beat's audio and cover: the catalog's own files, downloaded like any other download.
 import type { CatalogBeatFile } from "../library/catalog/catalogCommandsApi";
 import type { PublisherPresetsPort } from "./publisherPresets";
+import type { PublishPermitsPort } from "./publishPermits";
 
 export interface PublisherCatalogPorts {
-  readonly mutations: PublisherPresetsPort & { listBeatFiles(beatId: string): Promise<CatalogBeatFile[]> };
+  readonly mutations: PublisherPresetsPort & PublishPermitsPort & { listBeatFiles(beatId: string): Promise<CatalogBeatFile[]> };
   readonly media: { downloadFile(fileId: string): Promise<{ blob: Blob }> };
 }
 export interface PublisherSources { readonly audio: Blob; readonly artwork: Blob | null }

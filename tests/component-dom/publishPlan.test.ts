@@ -1,7 +1,7 @@
 // P-4: el plan de una publicación sin interfaz: textos con variables, calendario de varios beats y lo que recibe YouTube.
 import { describe, expect, it } from "vitest";
 import {
-  chronological, dayAfter, fillVariables, followsInterval, initialJobs, jobProblem, localDay, publishTiming, spreadEvery, tagList, videoDetails,
+  chronological, dayAfter, fillVariables, followsInterval, initialJobs, jobProblem, localDay, publishTiming, spreadEvery, tagList, videoDetails, zoneLabel,
   type BeatJob, type PublisherBeat,
 } from "../../src/features/publishing/publishPlan";
 
@@ -76,5 +76,16 @@ describe("plan de publicación", () => {
     expect(publishTiming(job, new Date(2026, 11, 11, 0, 0))).toBe("expired");
     expect(publishTiming({ ...job, visibility: "Private" }, new Date(2026, 11, 9, 12, 0))).toBe("now");
     expect(publishTiming({ ...job, visibility: "Private" }, new Date(2026, 11, 11, 0, 0))).toBe("expired");
+  });
+  it("la hora se lee en la zona del navegador, también al otro lado de un cambio de hora", () => {
+    const [job] = initialJobs([beat()], "2026-07-01");
+    const offset = -new Date(2026, 6, 1, 18, 0).getTimezoneOffset();
+    const rest = Math.abs(offset) % 60;
+    expect(zoneLabel(job)).toBe(`GMT${offset < 0 ? "-" : "+"}${Math.floor(Math.abs(offset) / 60)}${rest ? `:${String(rest).padStart(2, "0")}` : ""}`);
+    // Las 18:00 del día elegido son las 18:00 de ese día, sea verano o invierno.
+    for (const date of ["2026-01-15", "2026-07-15"]) {
+      const at = new Date(videoDetails({ ...job, date }, beat(), "purp", 0).publishAt!);
+      expect([localDay(at), at.getHours(), at.getMinutes()]).toEqual([date, 18, 0]);
+    }
   });
 });

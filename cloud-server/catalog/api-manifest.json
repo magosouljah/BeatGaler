@@ -1,6 +1,6 @@
 {
   "schema": "beatgaler.catalog-api-manifest",
-  "version": 13,
+  "version": 14,
   "task": "T06/T07/T09/T10/T12/T14/T15/T16/T17/E70/E75/E77/P-4b",
   "date": "2026-11-09",
   "note": "Manifiesto tipado de /catalog/v1 (CONTRATO C5 + C12-r4 + NATIVO r2.1 §3.3 + V02-A). status: delivered = implementado y probado en T06; contract = forma fijada aquí, implementación adscrita a la tarea indicada (responde 501 NOT_IMPLEMENTED hasta entonces, nunca un éxito ficticio). Ningún endpoint de metadata toca Telegram; en T12 los bytes de una parte pasan por el gateway del servidor (§8.6) mediante una capacidad opaca: el cliente nunca recibe chat, message_id, random_id ni credenciales. Encargo T12 con fakes: T11 sigue NO PASS y G2 NOT_PROVEN. E70 (Direct B Web): el plano de datos del navegador va directo a Telegram (BEATGALER_CATALOG_DIRECT_ENABLED, apagado por defecto); el cliente Web recibe chat/message_id/random_id SOLO por estas rutas, nunca bot_token/api_hash/clave permanente. G2 sigue NOT_PROVEN.",
@@ -868,6 +868,30 @@
         "428 PRECONDITION_REQUIRED"
       ],
       "notes": "Body {presets, expectedVersion}. Sustituye el documento entero si expectedVersion es la version vigente."
+    },
+    {
+      "status": "delivered",
+      "task": "P-6/P-7 (permisos de publicacion)",
+      "method": "GET",
+      "path": "/publisher/permits",
+      "headers": "Bearer",
+      "response": "200 {published{<beatId>: fecha}, used{day, month}, limits{day, month}}",
+      "errors": [],
+      "notes": "Que beats se mandaron a publicar y cuando, y el uso frente a los limites del plan (ultimas 24 horas y 30 dias). Sin datos de Google."
+    },
+    {
+      "status": "delivered",
+      "task": "P-6/P-7 (permisos de publicacion)",
+      "method": "POST",
+      "path": "/publisher/permits",
+      "headers": "X-Catalog-Era, X-Catalog-Epoch",
+      "response": "200 {published, used, limits}",
+      "errors": [
+        "400 INPUT_INVALID (1 a 100 ids de beat distintos)",
+        "409 PUBLISH_LIMIT (detail: window day|month, limit, used, requested, retry_at)",
+        "428 PRECONDITION_REQUIRED"
+      ],
+      "notes": "Body {beatIds}. Concede el lote entero o nada. El permiso se gasta al concederse."
     }
   ],
   "v02a_decisions": {

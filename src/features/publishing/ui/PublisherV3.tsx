@@ -3,7 +3,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import "./publisher-v3.css";
 import { TokenEditor, DateParts, TimeParts, WheelPart, TagEditor, FloatingMenu, Icon } from "./PublisherV3Controls";
 import type { IconName } from "./PublisherV3Controls";
-import { chronological, dayAfter, followsInterval, initialJobs, jobProblem, localDay, publishTiming, spreadEvery, videoDetails } from "../publishPlan";
+import { chronological, dayAfter, followsInterval, initialJobs, jobProblem, localDay, publishTiming, spreadEvery, videoDetails, zoneLabel } from "../publishPlan";
 import type { BeatJob, BeatMetadata, PublisherBeat } from "../publishPlan";
 import type { PublishItem, PublishQueueSnapshot } from "../publishQueue";
 
@@ -196,6 +196,13 @@ export interface PublisherV3Props {
   /** Why the presets could not be loaded or saved, if they could not. */
   presetError: string | null;
   onPresets: (presets: Record<string, BeatMetadata>) => void;
+  /** When each beat was last published, by beat id: publishing one again is confirmed first. */
+  publishedBefore: Readonly<Record<string, string>>;
+  /** Why the plan gives no more videos now, after trying to publish. */
+  planRefusal: string | null;
+  onSeePlans: () => void;
+  /** Kept alive but out of sight. */
+  hidden: boolean;
   /** The channel and the progress of what is being published. */
   queue: PublishQueueSnapshot;
   onConnect: () => void;
@@ -205,7 +212,7 @@ export interface PublisherV3Props {
   onClose: () => void;
 }
 // A fixed layer over the gallery. It presents and edits the plan; generating and uploading happen outside.
-export default function PublisherV3({beats,username,presets,presetError,onPresets,queue,onConnect,onDisconnect,onPublish,onCancel,onClose}: PublisherV3Props) {
+export default function PublisherV3({beats,username,presets,presetError,onPresets,publishedBefore,planRefusal,onSeePlans,hidden,queue,onConnect,onDisconnect,onPublish,onCancel,onClose}: PublisherV3Props) {
   const [step,setStep]=useState(0);
   const [ids,setIds]=useState(()=>beats.map((_,i)=>i));
   const [active,setActive]=useState(0);
@@ -450,23 +457,29 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
   const isSchedule=step===3;
   // The first thing that stops the publication, in words for the user.
   const expired=ids.filter(i=>publishTiming(jobs[i],now)==="expired");
+  // Beats already published once: the first press says so, the second publishes them anyway.
+  const repeats=ids.filter(i=>publishedBefore[beats[i].id]);
+  const [repeatAsked,setRepeatAsked]=useState(false);
+  useEffect(()=>setRepeatAsked(false),[ids]);
+  const repeatNotice=names(repeats)+(repeats.length===1?" was already published on "+dateLabel(localDay(new Date(publishedBefore[beats[repeats[0]].id]))):" were already published")+". Press again to publish anyway.";
   const problem=(missing.length?coverNotice:null)??(expired.length?"The date of "+names(expired)+" has passed. Choose a new date.":null)??ids.map(i=>jobProblem(jobs[i],beats[i],username)).find(Boolean)??null;
   // A public beat whose time today has already gone by is published as soon as it is uploaded; the user is told before.
   const immediate=ids.filter(i=>jobs[i].visibility==="Public"&&publishTiming(jobs[i],now)==="now");
   const ready=ids.length+(ids.length===1?" beat ready":" beats ready")+(immediate.length?" · "+(immediate.length===ids.length?(ids.length===1?"publishes":"all publish"):names(immediate)+(immediate.length===1?" publishes":" publish"))+" right away":"");
-  const scheduleStatus=queue.error??problem??(connected?ready:"Add a channel to upload");
+  const scheduleStatus=queue.error??problem??(!connected?(queue.remembered?"Reconnect your channel to upload":"Add a channel to upload"):repeatAsked&&repeats.length?repeatNotice:ready);
   const publish=()=>{
     // Judged again at the moment of publishing: a date may have passed since the last look at the clock.
     const moment=new Date();
     if(ids.some(i=>publishTiming(jobs[i],moment)==="expired")){setNow(moment);return;}
+    if(repeats.length&&!repeatAsked){setRepeatAsked(true);return;}
     onPublish(ids.map(i=>({beatId:beats[i].id,image:images[i]?.file??null,details:videoDetails(jobs[i],beats[i],username,moment.getTime())})));
     setOverlay("run");
   };
   const allPublished=queue.items.length>0&&queue.items.every(item=>item.stage==="published");
   const run=<>
-    <div className="pv3-run-list">{queue.items.map(item=>{const i=beats.findIndex(b=>b.id===item.beatId);if(i<0)return null;const working=item.stage==="generating"||item.stage==="uploading";return <div className="pv3-run-row" key={item.beatId} data-stage={item.stage}><img src={visual(i)??cover(i)} alt=""/><span><strong>{beats[i].title}</strong><small>{item.stage==="waiting"?"Waiting":item.stage==="generating"?"Generating video · "+item.progress+"%":item.stage==="uploading"?"Uploading · "+item.progress+"%":item.stage==="published"?"Uploaded to YouTube":item.error}</small>{working&&<span className="pv3-run-bar" aria-hidden="true"><span style={{width:item.progress+"%"}}/></span>}</span>{item.url&&<a href={item.url} target="_blank" rel="noreferrer">Open</a>}</div>;})}</div>
-    {queue.error&&<p className="pv3-run-error" role="alert">{queue.error}</p>}
-    <div className="pv3-run-actions">{queue.running?<button type="button" onClick={onCancel}>Cancel</button>:allPublished?<button type="button" className="pv3-primary" onClick={onClose}>Done</button>:<>{!connected&&<button type="button" disabled={queue.connecting} onClick={onConnect}>Connect YouTube</button>}<button type="button" className="pv3-primary" disabled={!connected||problem!==null} onClick={publish}>Try again</button></>}</div>
+    <div className="pv3-run-list">{queue.items.map(item=>{const i=beats.findIndex(b=>b.id===item.beatId);if(i<0)return null;const working=item.stage==="generating"||item.stage==="uploading";return <div className="pv3-run-row" key={item.beatId} data-stage={item.stage}><img src={visual(i)??cover(i)} alt=""/><span><strong>{beats[i].title}</strong><small>{item.stage==="waiting"?"Waiting":item.stage==="generating"?"Generating video · "+item.progress+"%":item.stage==="uploading"?"Uploading · "+item.progress+"%":item.stage==="published"?(publishTiming(jobs[i],now)==="scheduled"?"Scheduled for "+dateLabel(jobs[i].date)+" · "+timeLabel(jobs[i].time):jobs[i].visibility==="Public"?"Published":"Uploaded as "+jobs[i].visibility.toLowerCase()):item.error}</small>{working&&<span className="pv3-run-bar" aria-hidden="true"><span style={{width:item.progress+"%"}}/></span>}</span>{item.url&&<a href={item.url} target="_blank" rel="noreferrer">Open</a>}</div>;})}</div>
+    {(planRefusal??queue.error)&&<p className="pv3-run-error" role="alert">{planRefusal??queue.error}</p>}
+    <div className="pv3-run-actions">{queue.running?<button type="button" onClick={onCancel}>Cancel</button>:allPublished?<button type="button" className="pv3-primary" onClick={onClose}>Done</button>:planRefusal?<><button type="button" onClick={closeLayer}>Close</button><button type="button" className="pv3-primary" onClick={()=>{closeLayer();onSeePlans();}}>See plans</button></>:<>{!connected&&<button type="button" disabled={queue.connecting} onClick={onConnect}>{queue.remembered?"Reconnect YouTube":"Connect YouTube"}</button>}<button type="button" className="pv3-primary" disabled={!connected||problem!==null} onClick={publish}>Try again</button></>}</div>
   </>;
   const list=<aside className="pv3-beat-list" aria-label="Selected beats"><div className="pv3-list-heading">{ids.length} {ids.length===1?"beat":"beats"}{isSchedule&&ids.length>1&&<small>Drag to reorder</small>}</div><div className="pv3-list-scroll" data-single={ids.length===1} data-sortable={isSchedule&&ids.length>1||undefined} data-dragging={drag?true:undefined} ref={listRef}>{(isSchedule?view.ids:ids).map(i=>{const job=isSchedule?view.jobs[i]:jobs[i];return <button key={i} type="button" data-beat={i} data-dragging={drag?.id===i||undefined} aria-current={i===active?"true":undefined} className="pv3-beat-row" onClick={()=>{if(!swallowClick.current)choose(i);}} onPointerDown={e=>rowDown(e,i)} onContextMenu={e=>{if(press.current)e.preventDefault();}}><img src={cover(i)} alt="" draggable={false}/><span><strong>{beats[i].title}</strong><small data-changed={isSchedule&&drag&&(job.date!==jobs[i].date||job.time!==jobs[i].time)||undefined}>{isSchedule?dateLabel(job.date)+" · "+timeLabel(job.time):tempo(beats[i])}</small></span><span className="pv3-source-icon" data-custom={images[i]?true:undefined} data-missing={visual(i)===null||undefined} title={images[i]?"Custom image":beats[i].hasCover?"Original artwork":"Needs an image"} aria-label={images[i]?"Custom image":beats[i].hasCover?"Original artwork":"Needs an image"}><Icon name="image" size={16}/></span></button>;})}</div></aside>;
   const header=<div className="pv3-active-beat"><img src={cover(active)} alt=""/><div><h2>{beats[active].title}</h2><p>{[facts(beats[active]),(ids.indexOf(active)+1)+" of "+ids.length].filter(Boolean).join(" · ")}</p></div></div>;
@@ -483,14 +496,16 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
     <TokenEditor examples={variableExamples} key={"description-"+active} label="Description" value={current.description} onChange={description=>patch({description})} multiline expand={()=>setOverlay("description")}/>
     <TagEditor key={"tags-"+active} value={current.tags} onChange={tags=>patch({tags})}/>
   </div>;
+  // While none is connected, the channel of the last visit is the one offered.
+  const shownChannel=queue.channel??queue.remembered;
   const scheduling=<div className="pv3-publish-grid"><div className="pv3-schedule-controls">
-    <div className="pv3-input-label">Channel<button ref={channelButton} className="pv3-channel" type="button" disabled={queue.connecting} aria-expanded={connected?channelMenu:undefined} onClick={()=>{if(connected)setChannelMenu(v=>!v);else onConnect();}}><span className="pv3-channel-avatar">{queue.channel?.avatarUrl?<img src={queue.channel.avatarUrl} alt="" referrerPolicy="no-referrer"/>:queue.channel?<span aria-hidden="true">{queue.channel.name.slice(0,1).toUpperCase()}</span>:<Icon name="plus" size={16}/>}</span><span>{queue.channel?.name??(queue.connecting?"Connecting…":"Add channel")}</span></button>{channelMenu&&channelButton.current&&<FloatingMenu anchor={channelButton.current} close={()=>setChannelMenu(false)} label="Channel"><button type="button" className="is-action" onClick={()=>{setChannelMenu(false);onDisconnect();}}>Disconnect</button></FloatingMenu>}</div>
+    <div className="pv3-input-label">Channel<button ref={channelButton} className="pv3-channel" type="button" disabled={queue.connecting} aria-expanded={connected?channelMenu:undefined} onClick={()=>{if(connected)setChannelMenu(v=>!v);else onConnect();}}><span className="pv3-channel-avatar">{shownChannel?.avatarUrl?<img src={shownChannel.avatarUrl} alt="" referrerPolicy="no-referrer"/>:shownChannel?<span aria-hidden="true">{shownChannel.name.slice(0,1).toUpperCase()}</span>:<Icon name="plus" size={16}/>}</span><span>{queue.channel?.name??(queue.connecting?"Connecting…":queue.remembered?"Reconnect "+queue.remembered.name:"Add channel")}</span></button>{channelMenu&&channelButton.current&&<FloatingMenu anchor={channelButton.current} close={()=>setChannelMenu(false)} label="Channel"><button type="button" className="is-action" onClick={()=>{setChannelMenu(false);onDisconnect();}}>Disconnect</button></FloatingMenu>}</div>
     <div className="pv3-input-label">Visibility<div className="pv3-segment pv3-visibility" role="group" aria-label="Visibility"><span aria-hidden="true" className="pv3-visibility-indicator" style={{transform:"translateX("+["Public","Unlisted","Private"].indexOf(current.visibility)*100+"%)"}}/>{(["Public","Unlisted","Private"] as const).map(v=><button type="button" key={v} aria-pressed={current.visibility===v} onClick={()=>patch({visibility:v})}>{v}</button>)}</div></div>
     <div className="pv3-when"><div className="pv3-input-label">Publish date<DateParts value={view.jobs[active].date} onChange={date=>customSchedule({date})}/></div>
-    <div className="pv3-input-label">Time<TimeParts value={view.jobs[active].time} onChange={time=>customSchedule({time})}/></div></div>
+    <div className="pv3-input-label"><span>Time <small>· {zoneLabel(view.jobs[active])}</small></span><TimeParts value={view.jobs[active].time} onChange={time=>customSchedule({time})}/></div></div>
     <div className="pv3-input-label pv3-scope-all"><span>Interval <small>· all {ids.length} {ids.length===1?"beat":"beats"}</small></span><div className="pv3-interval-mode" role="group" aria-label="Interval mode"><span className="pv3-interval-indicator" aria-hidden="true" style={{transform:"translateX("+(interval===null?0:100)+"%)"}}/><button type="button" aria-pressed={interval===null} onClick={()=>setIntervalDays(null)}>Custom</button><div className="pv3-interval-every" data-on={interval!==null||undefined}>{interval===null?<button type="button" onClick={()=>schedule(String(lastInterval.current))}>Set interval</button>:<><span>Every</span><WheelPart label="Interval days" value={String(interval)} options={intervalOptions} onChange={schedule} wrap={false}/><span className="pv3-interval-unit">{interval===1?"day":"days"}</span></>}</div></div></div>
   </div><div className="pv3-calendar-area"><Calendar beats={beats} ids={view.ids} jobs={view.jobs} active={active} today={today} cover={cover} assign={date=>customSchedule({date})} select={choose}/><div className="pv3-calendar-foot"><span className="pv3-calendar-hint">Click moves the active beat · Right-click selects</span><button type="button" className="pv3-ghost pv3-expand-calendar" onClick={()=>setOverlay("calendar")}>Expand calendar<Icon name="expand" size={16}/></button></div></div></div>;
-  return <div className="pv3-specimen" data-variant="v3" data-embedded role="dialog" aria-modal aria-label="Upload to YouTube">
+  return <div className="pv3-specimen" data-variant="v3" data-embedded hidden={hidden} role="dialog" aria-modal aria-label="Upload to YouTube">
     <div className="pv3-stack">
       <nav className="pv3-step-pill" aria-label="Publisher steps"><span className="pv3-step-indicator" style={{transform:"translateX("+step*100+"%)"}}/>{steps.map((s,i)=><button type="button" key={s} aria-current={step===i?"step":undefined} disabled={i>0&&!ids.length} onClick={()=>go(i)}>{s}</button>)}</nav>
       <section className="pv3-panel" aria-label="YouTube Publisher">
@@ -500,7 +515,7 @@ export default function PublisherV3({beats,username,presets,presetError,onPreset
           <div className="pv3-selection-footer"><button type="button" onClick={()=>{setSearch("");setOverlay("selection");}}>Edit selection</button><button type="button" className="pv3-primary" disabled={!ids.length} onClick={()=>go(1)}><span>Continue</span><Icon name="chevron" size={16}/></button></div>
         </div>:<div className="pv3-content">
           {list}<div className="pv3-work"><div className="pv3-work-header">{header}</div><div key={step} className="pv3-step-content">{step===1?<div className="pv3-visual-grid">{sources}{preview}</div>:step===2?metadata:scheduling}</div>
-          <footer className="pv3-footer"><Round label="Back" icon="back" onClick={()=>go(step-1)}/><span className="pv3-footer-message" role="status" data-alert={step===1&&coverAlert&&missing.length>0||undefined}>{presetError||message||(step===1&&coverAlert&&missing.length?coverNotice:isSchedule?scheduleStatus:"")}{!presetError&&message.startsWith("Applied")&&undo.current&&<button type="button" className="pv3-ghost pv3-undo" onClick={()=>{if(undo.current)setJobs(undo.current);undo.current=null;setMessage("Reverted");}}>Undo</button>}</span><button type="button" className="pv3-primary" disabled={isSchedule&&(!connected||problem!==null)} onClick={()=>isSchedule?publish():go(step+1)}><span>{isSchedule?"Generate & Upload":"Continue"}</span>{!isSchedule&&<Icon name="chevron" size={16}/>}</button></footer></div>
+          <footer className="pv3-footer"><Round label="Back" icon="back" onClick={()=>go(step-1)}/><span className="pv3-footer-message" role="status" data-alert={step===1&&coverAlert&&missing.length>0||isSchedule&&connected&&!problem&&repeatAsked&&repeats.length>0||undefined}>{presetError||message||(step===1&&coverAlert&&missing.length?coverNotice:isSchedule?scheduleStatus:"")}{!presetError&&message.startsWith("Applied")&&undo.current&&<button type="button" className="pv3-ghost pv3-undo" onClick={()=>{if(undo.current)setJobs(undo.current);undo.current=null;setMessage("Reverted");}}>Undo</button>}</span><button type="button" className="pv3-primary" disabled={isSchedule&&(!connected||problem!==null)} onClick={()=>isSchedule?publish():go(step+1)}><span>{isSchedule?"Generate & Upload":"Continue"}</span>{!isSchedule&&<Icon name="chevron" size={16}/>}</button></footer></div>
         </div>}
       </section>
     </div>

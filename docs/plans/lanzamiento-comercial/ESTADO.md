@@ -523,3 +523,28 @@ Cierre: pruebas nuevas `publisherSteps.test.tsx` y caso de `publishTiming`; sond
 ## CI de la rama (2026-12-05)
 
 Subida como `local/limpieza-ola1-20261205` con main (`bda3214`) integrado. Dos fallos corregidos: la prueba de presets no activaba su entorno, y el trinquete de métricas (H1, H2, E3). Para este: la lógica de planes sale a `useGalleryPlans`, el Publisher queda con un solo interruptor (`VITE_YOUTUBE_OAUTH_CLIENT_ID` en compilación de desarrollo; se retira `VITE_PUBLISHER_DEV`) y dos subidas de una unidad quedan justificadas en el baseline. Verde en `773977a`.
+
+## P-6 y P-7 — Fiabilidad y límites del Publisher
+
+### Decisiones del propietario (2026-12-05)
+
+Publisher aprobado tras su revisión (portadas, fechas, imágenes generadas, programación real en YouTube comprobada por él). El rendimiento del render es suficiente: **renderización anticipada, en segundo plano y más optimización quedan para después del lanzamiento** (P-8 se cierra así; P-9 no se empieza).
+
+### Diseño (antes de implementar)
+
+Las dos tareas comparten una pieza: el servidor apunta qué beat se mandó a publicar y cuándo. Con eso se cuentan los límites (T12) y se avisa de duplicados desde cualquier dispositivo. No guarda ningún dato de Google (D4).
+
+- **Servidor.** Tabla `catalog_publish_permits` (migración 0049): usuario, beat, fecha. Módulo `catalog/publish-permits.js`: `status` (qué beats se publicaron y cuándo, uso y límites) y `grant` (concede permisos para una lista de beats o responde 409 `PUBLISH_LIMIT` con la ventana agotada y cuándo reintentar; todo o nada). Ventanas móviles de 24 horas y 30 días. Límites de `plan-definitions.js`; el plan sin límite comercial usa los topes de uso razonable de D11 (30 al día, 300 al mes). Rutas `GET`/`POST /catalog/v1/publisher/permits`.
+- **Web.** Al pulsar «Generate & Upload» se piden permisos para los beats que aún no los tienen en esa sesión; si el plan no da más, el Publisher lo dice (con la hora en que vuelve a haber sitio) y ofrece ver los planes. El permiso se gasta al pedirlo, aunque la subida falle después: reintentar ese beat no gasta otro.
+- **Duplicados.** Si un beat elegido ya se publicó, el pie lo dice con su fecha y hay que pulsar otra vez para publicarlo igualmente.
+- **Canal recordado (D4).** El navegador guarda, por cuenta, el nombre y la imagen del canal (nunca el permiso). Al volver, el botón del canal lo muestra y un clic lo reconecta sin elegir cuenta. «Disconnect» lo olvida. S4 se comprueba con Google real.
+- **Zona horaria visible** junto a la hora. La fecha programada es la hora local elegida (prueba a ambos lados de un cambio de horario).
+- **Fallos parciales**: ya resuelto en la cola de P-4 (cada beat es independiente y reintentar repite solo lo que falta); se añade solo la prueba del criterio «falla 1 de 5».
+- **Estado tras subir**: la fila dice si quedó programado (con su fecha), público, oculto o privado. No se consulta a YouTube el procesado: no cambia nada que el usuario pueda hacer.
+
+### Cierre (2026-12-05, noche)
+
+- Hecho según el diseño: permisos en servidor (migración 0049, `GET/POST /catalog/v1/publisher/permits`, 30 al día y 300 cada 30 días), aviso de duplicados con segunda pulsación, canal recordado por cuenta en el navegador, zona horaria junto a la hora, estado final por fila y botón «See plans» cuando el plan no da más.
+- «Falla 1 de 5»: lo cubre la prueba de la cola que ya existía (un beat falla, los demás siguen y reintentar repite solo lo que falta); no se duplicó.
+- Pruebas (fakes): tsc; vitest Web 1004 (los 10 archivos de mtcute se ejecutan en `predespliegue`); `catalog-check unit` y `faults`; Cloud 165/165; `test:node`; guardas V1; trinquete de métricas PASS; knip sin restos nuevos.
+- Sin verificar: la integración con PostgreSQL de los permisos (solo corre en CI) y el flujo en pantalla con un canal real (canal recordado y aviso de límite).

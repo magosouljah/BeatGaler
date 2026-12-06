@@ -119,6 +119,8 @@ const CATALOG_REQUIRED_TABLES = Object.freeze([
   'catalog_prefix_packs', 'catalog_prefix_pack_entries',
   // P-4b (0048_catalog_publisher_presets.sql): presets de metadatos del Publisher, un documento TEXT por biblioteca.
   'catalog_publisher_presets',
+  // P-6/P-7 (0049_catalog_publish_permits.sql): qué beat se mandó a publicar y cuándo.
+  'catalog_publish_permits',
 ]);
 // Guardas 0027 que el contrato exige presentes (NATIVO r2.1 §3.2, §5.1, §6, §7). No relajan nada de 0026.
 const CATALOG_NATIVE_REQUIRED = Object.freeze([
