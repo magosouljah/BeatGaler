@@ -46,7 +46,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [artworkUrls, setArtworkUrls] = useState<Record<string, string>>({});
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const { refreshAfterMutation, reloadLibrary } = querySession;
-  const { plans, entry: settingsEntry, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, importEvents } = useGalleryPlans(accountId);
+  const { plans, entry: settingsEntry, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, importEvents } = useGalleryPlans(accountId, { ready: !snapshot.provisional, importBeat: mutations.importBeat, refresh: refreshAfterMutation });
   const importPorts = useRef({ mutations, refreshLibrary: refreshAfterMutation });
   importPorts.current = { mutations, refreshLibrary: refreshAfterMutation };
   const [importSession] = useState(() => createImportSession({

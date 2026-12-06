@@ -168,7 +168,7 @@ export default function LandingPage() {
       <section className="lab-landing-center" aria-labelledby="lab-hero-title">
         <h1 id="lab-hero-title">BeatGaler</h1>
         <p>A gallery for your music.</p>
-        <a className="lab-button lab-button--primary lab-button--hero lab-button--pill lab-create" href="/signup" onClick={(event) => { track("create_gallery_clicked"); openInApp(event); }}>
+        <a className="lab-button lab-button--primary lab-button--hero lab-button--pill lab-create" href="/create" onClick={(event) => { track("create_gallery_clicked"); openInApp(event); }}>
           <span className="lab-button__content"><span className="lab-button__label">Create Galer</span><span className="lab-button__icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></span></span>
         </a>
         <a className="lab-login" href="/gallery" onClick={(event) => { track("login_clicked"); openInApp(event); }}>Log in</a>

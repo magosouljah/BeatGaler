@@ -580,3 +580,13 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **Una pestaña a la vez:** bloqueo del navegador (`navigator.locks`); sin esa API se ejecuta igual, y la clave de idempotencia evita el duplicado.
 - **Enganche:** una vez por cuenta al abrir la galería (cuando ya no es provisional), y de nuevo cuando cambia la capacidad (compra o papelera vaciada).
 - Al terminar esto, «Create Galer» de la landing pasa a `/create`.
+
+### Cierre de O2-3 (2026-12-06), rama local `local/limpieza-ola2-20261206` (sin subir)
+
+- **Hecho según el diseño:** regla límite + 1 en el servidor (`guest: true` en el intent, comprobada al reservar, al confirmar y al readmitir), importación reanudable (`resume`), la caja guarda el MP3 ya convertido y el WAV original, módulo `guestMigration.ts` y su enganche. «Create Galer» abre ya `/create`.
+- **Cambio respecto al diseño:** el enganche vive en `useGalleryPlans` (la pieza que ya decide qué pasa cuando el plan admite o no más beats), no en `useCatalogGalleryScope`; así ese archivo no crece.
+- **El servidor de mentira de las pruebas** repite ahora una operación con su estado actual y detecta la misma clave con otro contenido, como el real.
+- **Pruebas (fakes):** casos de 8.1 — corte y reanudación sin reenviar lo recibido, beat ya confirmado sin borrar de la caja, cuenta llena (entra uno y el otro espera con aviso), otra cuenta, una pestaña a la vez, nombre repetido, operación terminada sin beat, reintentos con espera. Suite Web 1022, Cloud 165/165, `catalog-check unit` y `faults`, guardas V1, trinquete y knip en verde.
+- **En Chrome real (prueba manual local, Telegram de mentira):** invitado añade dos beats (uno desde WAV), inicia sesión en la cuenta de ejemplo, los dos aparecen en su galería (con su WAV), la caja queda vacía y siguen ahí tras recargar — `sonda-invitado.mjs --clave` PASS.
+- **Sin verificar:** la prueba de PostgreSQL de límite + 1 (solo corre en CI y la rama no está subida); registro nuevo con código de correo desde `/create` (se probó con inicio de sesión); recarga a mitad de una subida en navegador real (cubierto solo con dobles); teléfono real; proveedor real.
+- **Pendiente de la ola 2:** O2-4 (zona para soltar y mensajes), O2-5 (móvil), O2-6 (rediseño, espera a C-1), O2-7 (eventos del embudo).

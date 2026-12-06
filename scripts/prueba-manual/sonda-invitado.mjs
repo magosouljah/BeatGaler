@@ -1,15 +1,19 @@
 // Recorre la galería de invitado (/create) en un Chrome de verdad: añade un beat sin cuenta, lo reproduce, lo edita y
 // recarga. Comprueba que el beat sigue ahí y que el navegador no pidió nada fuera de la propia página (O2-1).
 //
-// Uso (con la Web local arrancada, sin sesión; no necesita el Cloud):
+// Con --clave (la prueba manual completa arrancada) sigue: inicia sesión en la cuenta de ejemplo y comprueba que los dos
+// beats entran en su galería y la caja local queda vacía (O2-3).
+//
+// Uso:
 //   node scripts/prueba-manual/sonda-invitado.mjs --salida <carpeta fuera del repo>   [--app http://127.0.0.1:5170]
+//   Opcionales: --clave <contraseña de la cuenta de ejemplo>  --correo demo@prueba.local
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
 
-const { values } = parseArgs({ options: { app: { type: 'string', default: 'http://127.0.0.1:5170' }, salida: { type: 'string' } } });
+const { values } = parseArgs({ options: { app: { type: 'string', default: 'http://127.0.0.1:5170' }, salida: { type: 'string' }, clave: { type: 'string' }, correo: { type: 'string', default: 'demo@prueba.local' } } });
 if (!values.salida) { console.error('Falta --salida.'); process.exit(2); }
 if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(values.app)) { console.error('NEGADO: --app debe ser la prueba local.'); process.exit(2); }
 const OUT = path.resolve(values.salida);
@@ -96,7 +100,25 @@ try {
   result.twoBeats = (await cards()).length;
   await shot('invitado-6-pide-cuenta');
   result.outside = await outside();
-  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.twoBeats === 2 && result.playing === true && result.outside.length === 0;
+
+  if (values.clave) {
+    // Inicia sesión desde la petición de cuenta: los dos beats tienen que aparecer en la galería de la cuenta.
+    await press('Log in');
+    await waitFor(() => exists('#auth-login-identifier'), 'el inicio de sesión', 60_000);
+    await browser.$('#auth-login-identifier').setValue(values.correo);
+    await browser.$('#auth-login-password').setValue(values.clave);
+    await browser.$('.bg-auth-form button[type="submit"]').click();
+    const names = () => ex(() => [...document.querySelectorAll('button[aria-label^="More options for "]')].map((node) => node.getAttribute('aria-label').slice('More options for '.length)));
+    result.migrated = await waitFor(async () => { const now = await names(); return now.includes('Mi primer beat') && now.includes('Mi segundo beat') ? now.filter((name) => name.startsWith('Mi ')) : null; }, 'los beats del invitado en la galería de la cuenta', 180_000);
+    await shot('invitado-7-en-la-cuenta');
+    // La caja se vacía solo tras confirmarse; y volver a /create con sesión lleva a la galería.
+    result.boxAfter = await waitFor(async () => { const left = await ex(() => new Promise((resolve) => { const open = indexedDB.open('beatgaler-guest-box'); open.onsuccess = () => { const all = open.result.transaction('beats').objectStore('beats').getAll(); all.onsuccess = () => resolve(all.result.length); }; open.onerror = () => resolve(-1); })); return left === 0 ? 'vacía' : null; }, 'la caja vacía', 60_000);
+    await browser.refresh();
+    await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
+    result.afterMigrationReload = (await names()).filter((name) => name.startsWith('Mi ')).sort();
+  }
+  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.twoBeats === 2 && result.playing === true && result.outside.length === 0
+    && (!values.clave || (result.boxAfter === 'vacía' && result.afterMigrationReload.join() === 'Mi primer beat,Mi segundo beat'));
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('invitado-error'); } catch { /* sin captura */ }
