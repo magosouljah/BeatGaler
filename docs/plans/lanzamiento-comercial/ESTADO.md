@@ -678,6 +678,15 @@ Design System con el Publisher y el reproductor de `/gallery2` como referencias 
 
 Decisiones del propietario (2026-12-06): se mantiene D8. C-1 no cambia nada visible en producción. El Publisher definitivo es el de BeatGaler (fase 1), no el de Studio. `/gallery2` es la referencia para consolidar la galería, sin dar por aprobadas todas sus piezas. Studio se organiza en tres espacios: Design System (piezas oficiales de BeatGaler), Pages (interfaces consolidadas) y Experiments (variantes en evaluación). Antes de borrar versiones antiguas de Studio se inventaría qué merece conservarse.
 
+### Autorización de subidas para toda la fase 2 (propietario, 2026-12-06)
+
+1. **Studio:** el ejecutor puede subir ramas y también `main` cuando sus comprobaciones pasen, sin preguntar.
+2. **BeatGaler, ramas de trabajo `local/limpieza-*`:** puede subirlas sin preguntar, para que corra el CI.
+3. **BeatGaler, integrar en `main`:** se pide cada vez, con todo en verde, diciendo qué entra y si cambia algo visible.
+4. **Desplegar a producción:** solo con autorización expresa.
+
+No cubre force-push, rebase ni borrado de ramas o tags. Termina al cerrar la fase 2.
+
 ### Nota de diseño (antes de escribir código)
 
 - **Mecanismo (T10):** en Studio, un alias `@beatgaler` (Vite y TypeScript) apunta a `src/` del checkout vecino de BeatGaler (`../BeatGaler`, carpeta fija; el CI de Studio clona BeatGaler al lado). `react` y `react-dom` se resuelven una sola vez, desde Studio. Sin paquetes ni versiones.
