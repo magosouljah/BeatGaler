@@ -34,7 +34,8 @@ const filesOf = (beat: GuestBeat): TransferFiles => ({
 
 async function migrate({ box, accountId, importBeat, newKey = () => crypto.randomUUID() }: GuestMigrationPorts): Promise<GuestMigrationResult> {
   const result: GuestMigrationResult = { imported: [], waiting: 0, limit: false };
-  for (const stored of await box.list()) {
+  // Newest first: the beat that was waiting for the account goes up before the one already in the guest gallery.
+  for (const stored of [...(await box.list())].reverse()) {
     // A beat handed to another account stays for that account.
     if (stored.accountId && stored.accountId !== accountId) continue;
     if (result.limit) { result.waiting++; continue; }

@@ -16,7 +16,7 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { parseArgs } = require('node:util');
 const { LabRefusal, adminTarget, verifySentinel, withAdmin } = require('./cloud-test-pg.cjs');
-const { openPhoneDoor, TELEGRAM_PREFIX } = require('./prueba-manual/puerta-telefono.cjs');
+const { openPhoneDoor, TELEGRAM_PREFIX, MAIL_PATH } = require('./prueba-manual/puerta-telefono.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const HELPERS = path.join(ROOT, 'cloud-server', 'tests', 'helpers');
@@ -302,19 +302,21 @@ async function main(argv) {
     const outcome = await Promise.race([run.ready.then(() => 'ready'), stopped.then(() => 'stopped'), died]);
     if (outcome === 'ready') {
       const { ports, demo, state } = run;
-      if (ports.phone) door = await openPhoneDoor({ dir: state.dir, port: ports.phone, web: ports.web, telegram: ports.telegram });
+      if (ports.phone) door = await openPhoneDoor({ dir: state.dir, port: ports.phone, web: ports.web, telegram: ports.telegram, mail: ports.aux });
       say([
         '',
         '================ BeatGaler · PRUEBA MANUAL (todo es falso y local) ================',
         ...(door ? [
           `  En el TELÉFONO (misma wifi): ${door.urls.join('   o   ')}`,
           `  En este PC:             https://127.0.0.1:${ports.phone}`,
+          `  Códigos de correo en el teléfono: ${door.urls[0]}${MAIL_PATH}   (el correo es FALSO: no llega a tu buzón real)`,
           '  El navegador avisará de que no conoce el certificado: «Avanzado» → «Continuar». Es el de esta prueba.',
           '  Si Windows pregunta por el cortafuegos, permite el acceso en redes privadas.',
         ] : [`  Abre la app:            http://127.0.0.1:${ports.web}`]),
         `  Bandeja de correo:      http://127.0.0.1:${ports.aux}/correo   (también ${path.join(state.dir, 'correo.txt')})`,
         `  Acciones de cuenta:     http://127.0.0.1:${ports.aux}/cuenta   (recuperación, sesiones, exportar y borrar)`,
         `  Cuenta con beats:       ${demo.email}  /  ${demo.password}`,
+        '  El correo es FALSO: los códigos de registro aparecen en la bandeja de arriba, no en tu buzón real.',
         '  Google y X son falsos: te piden un correo o un usuario inventado.',
         '  Para PARAR y borrarlo todo: Ctrl+C, escribe stop y pulsa Intro, o cierra esta ventana.',
         '====================================================================================',

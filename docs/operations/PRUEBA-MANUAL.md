@@ -42,7 +42,7 @@ Al terminar muestra dos direcciones `https://…:5174`: una para el teléfono (l
 
 - El navegador avisa de que no conoce el certificado: es el de la prueba, creado al arrancar. En Chrome, «Configuración avanzada» → «Continuar»; en Safari, «Mostrar detalles» → «Visitar este sitio web».
 - Si Windows pregunta por el cortafuegos, permite el acceso en redes **privadas**. Si el teléfono no carga la página, comprueba que la wifi del PC está marcada como red privada.
-- Los códigos de correo se leen en el PC, en la bandeja de siempre (`http://127.0.0.1:5172/correo`).
+- **El correo es falso: los códigos no llegan a tu buzón real.** Se leen en la bandeja de la prueba: en el PC, `http://127.0.0.1:5172/correo`; en el teléfono, la dirección de la app seguida de `/__correo` (el arranque la muestra).
 - Google y X falsos solo funcionan en el PC. En el teléfono, regístrate con correo.
 - Cualquiera en tu wifi puede abrir esa dirección mientras la prueba esté arrancada. Todo lo que hay detrás es falso.
 
@@ -50,9 +50,10 @@ Al terminar muestra dos direcciones `https://…:5174`: una para el teléfono (l
 
 1. Abre `/create` (o «Create Galer» en la portada). Sale una galería vacía, sin registro.
 2. Añade un MP3 o WAV (botón o soltándolo). Se reproduce y se puede editar. Recarga: sigue ahí.
-3. Añade el segundo. Al guardarlo aparece «Create your account to keep adding beats».
+3. Añade el segundo. Al guardarlo **no** aparece en la galería: queda guardado en el navegador y sale, en el centro, «Create your account to add <nombre>». «Not now» lo deja esperando.
 4. Pulsa «Sign up», rellena el formulario y escribe el código de 6 cifras de la bandeja de correo.
-5. Al entrar, los dos beats aparecen en la galería de la cuenta. Recarga: siguen ahí. Si vuelves a `/create`, te lleva a tu galería.
+5. Al entrar, los dos beats aparecen en la galería de la cuenta (se sube antes el segundo y después el primero). Recarga: siguen ahí. Si vuelves a `/create`, te lleva a tu galería.
+6. Reproduce el beat y sal a la portada por el logo: el sonido se detiene.
 
 El mismo recorrido, automático: `node scripts/prueba-manual/sonda-invitado.mjs --registro --salida <carpeta fuera del repositorio>` (con `--telefono`, añade `--app https://127.0.0.1:5174`).
 

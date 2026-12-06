@@ -62,6 +62,13 @@ export function useAudio(onUnavailable?: () => void) {
     return audioRef.current;
   }, []);
   const isAudioPaused = useCallback(() => audioRef.current?.paused ?? true, []);
+  // Leaving the screen ends the playback: an audio element that is playing keeps playing with nobody holding it.
+  useEffect(() => () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.pause(); audio.removeAttribute("src"); audio.load();
+    audioRef.current = null;
+  }, []);
 
   useEffect(() => {
     const audio = getAudio();

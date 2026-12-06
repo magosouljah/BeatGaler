@@ -99,21 +99,33 @@ try {
   await waitFor(async () => (await cards()).length === 1, 'la tarjeta del beat');
   await shot('invitado-3-un-beat');
 
+  // Se apunta cada reproductor que suene, para saber después si alguno sigue sonando.
+  await ex(() => { const play = HTMLMediaElement.prototype.play; window.__audios = new Set(); HTMLMediaElement.prototype.play = function playAndNote() { window.__audios.add(this); return play.apply(this, arguments); }; });
   // Se reproduce desde el archivo local.
   await browser.$('[data-card]').moveTo();
   await browser.$('[aria-label="Play Mi primer beat"]').click();
   result.playing = await waitFor(() => exists('[data-card] [aria-label="Pause Mi primer beat"]'), 'la reproducción', 15_000);
   await shot('invitado-4-reproduciendo');
+  // Salir a la portada por el logo detiene el sonido: no queda ningún reproductor sonando.
+  await ex(() => document.querySelector('a[aria-label="BeatGaler home"]').click());
+  await waitFor(async () => !(await exists('[data-guest-gallery]')), 'la salida a la portada', 30_000);
+  await sleep(500);
+  result.soundAfterLeaving = await ex(() => ({ players: window.__audios.size, playing: [...window.__audios].filter((one) => !one.paused).length }));
+  await browser.url(`${values.app}/create`);
+  await waitFor(async () => (await cards()).length === 1, 'la galería de invitado al volver', 60_000);
 
   await browser.refresh();
   await waitFor(async () => (await cards()).length === 1, 'el beat tras recargar', 60_000);
   result.afterReload = await cards();
   await shot('invitado-5-tras-recargar');
 
-  // El segundo beat entra soltando el archivo sobre la página; se guarda y, desde ahí, se pide crear la cuenta.
+  // El segundo beat entra soltando el archivo sobre la página; se guarda sin enseñarse y se pide crear la cuenta, en el centro.
   await add(AUDIO[1], 'Mi segundo beat', { drop: true });
   await waitFor(() => exists('[role="dialog"][aria-label="Create your account"]'), 'la petición de cuenta');
-  result.twoBeats = (await cards()).length;
+  result.shownBeats = (await cards()).length;
+  result.keptBeats = await ex(() => new Promise((resolve) => { const open = indexedDB.open('beatgaler-guest-box'); open.onsuccess = () => { const all = open.result.transaction('beats').objectStore('beats').getAll(); all.onsuccess = () => resolve(all.result.length); }; open.onerror = () => resolve(-1); }));
+  result.askCentered = await ex(() => { const box = document.querySelector('[role="dialog"][aria-label="Create your account"]').getBoundingClientRect(); return Math.abs(box.left + box.width / 2 - innerWidth / 2) < 4 && Math.abs(box.top + box.height / 2 - innerHeight / 2) < 4; });
+  result.askText = await ex(() => document.querySelector('[role="dialog"][aria-label="Create your account"] strong').textContent);
   await shot('invitado-6-pide-cuenta');
   result.outside = await outside();
 
@@ -157,8 +169,8 @@ try {
     await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
     result.afterMigrationReload = (await names()).filter((name) => name.startsWith('Mi ')).sort();
   }
-  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.twoBeats === 2 && result.dropHint === true && result.playing === true && result.outside.length === 0
-    && (!enters || (result.boxAfter === 'vacía' && result.afterMigrationReload.join() === 'Mi primer beat,Mi segundo beat'));
+  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.shownBeats === 1 && result.keptBeats === 2 && result.askCentered === true && result.soundAfterLeaving?.players === 1 && result.soundAfterLeaving.playing === 0 && result.dropHint === true && result.playing === true && result.outside.length === 0
+    && (!enters || (result.boxAfter === 'vacía' && result.afterMigrationReload.join() === 'Mi primer beat,Mi segundo beat' && result.migrated.join() === 'Mi primer beat,Mi segundo beat'));
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
   try { await shot('invitado-error'); } catch { /* sin captura */ }

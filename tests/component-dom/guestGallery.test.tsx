@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// O2-1/O2-2: la galería de invitado enseña lo que hay en la caja local, edita sobre ella, pide cuenta a partir del
-// segundo beat y no hace ninguna petición de red.
+// O2-1/O2-2: la galería de invitado enseña un beat de la caja local, edita sobre él, guarda el segundo sin enseñarlo
+// y pide la cuenta, y no hace ninguna petición de red.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,7 +49,7 @@ describe("galería de invitado", () => {
     expect(host.querySelector(".lab-empty")).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it("con un beat deja añadir el segundo; con dos pide crear la cuenta y ofrece registro e inicio de sesión", async () => {
+  it("con un beat deja añadir el segundo; el segundo espera sin verse y se pide crear la cuenta, con registro e inicio de sesión", async () => {
     await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
     await open();
     await click(button("+ Add beat"));
@@ -59,15 +59,20 @@ describe("galería de invitado", () => {
     await act(async () => root.unmount()); root = createRoot(host);
     await box.add({ file: audio(), fileName: "b.mp3", meta: meta("B") });
     await open();
-    expect(host.querySelectorAll("[data-card]")).toHaveLength(2);
+    // Solo el primero está a la vista; el segundo sigue guardado.
+    expect([...host.querySelectorAll("[data-card]")].map((card) => card.getAttribute("data-card"))).toHaveLength(1);
+    expect(host.querySelector("[data-card]")!.textContent).toContain("A");
+    expect(await box.list()).toHaveLength(2);
     await click(button("+ Add beat"));
     const ask = host.querySelector('[role="dialog"][aria-label="Create your account"]')!;
+    expect(ask.textContent).toContain("Create your account to add B");
     expect([...ask.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Log in", "/gallery"], ["Sign up", "/signup"]]);
     expect(tracked).toEqual(["guest_gallery_opened", "guest_gallery_opened", "guest_second_beat_attempted"]);
     // «Not now» deja la galería como estaba, con sus dos beats.
     await click(button("Not now"));
     expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).toBeNull();
-    expect(host.querySelectorAll("[data-card]")).toHaveLength(2);
+    expect(host.querySelectorAll("[data-card]")).toHaveLength(1);
+    expect(await box.list()).toHaveLength(2);
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("un MP3 arrastrado enseña dónde soltarlo; soltado con la caja llena pide la cuenta", async () => {
@@ -86,6 +91,24 @@ describe("galería de invitado", () => {
     expect(host.querySelector('[data-testid="catalog-drop-overlay"]')).toBeNull();
     expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).not.toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("al salir de la galería el beat que sonaba se detiene y su reproductor se libera", async () => {
+    const made: HTMLAudioElement[] = [];
+    const RealAudio = globalThis.Audio;
+    vi.stubGlobal("Audio", function Audio() { const element = new RealAudio(); made.push(element); return element; });
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
+    await open();
+    await click(host.querySelector('[aria-label="Play A"]'));
+    expect(made).toHaveLength(1);
+    expect(made[0].getAttribute("src") ?? made[0].src).toContain("blob:local-");
+    pause.mockClear();
+    await act(async () => root.unmount()); root = createRoot(host);
+    expect(pause).toHaveBeenCalled();
+    expect(made[0].getAttribute("src")).toBeNull();
+    vi.restoreAllMocks();
   });
   it("avisa cuando el navegador no pudo guardar el beat", async () => {
     await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });

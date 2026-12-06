@@ -627,3 +627,14 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 
 - Suscripción de correo confirmada por el propietario. Caída simulada invirtiendo la comprobación de la web (producción no se tocó): la alarma `beatgaler-web-caido` pasó a ALARM a los 3 minutos y envió el aviso; al deshacer la inversión volvió a OK en otros 3 minutos y envió el de recuperación. Las dos alarmas quedan en OK y la comprobación sin invertir.
 - **Sin verificar por mí:** la llegada de los dos correos a la bandeja del propietario. La alarma del backend no se probó aparte: usa el mismo tema y la misma configuración.
+
+## Correcciones tras la prueba manual del propietario (2026-12-06)
+
+- **O1-13 aprobado** por el propietario: recibió los dos correos (ALARM y OK).
+- **Varias reproducciones a la vez.** Causa: al salir de la galería de invitado el reproductor (`useAudio`) quitaba sus escuchas pero no detenía el elemento de audio; un elemento que suena sigue sonando aunque nadie lo guarde, y al volver se creaba otro. Ahora, al desmontarse, lo detiene y lo vacía. Vale también para la galería con cuenta, que usa el mismo reproductor.
+- **Un solo beat a la vista (decisión del propietario).** La galería de invitado enseña y reproduce un beat. El segundo se revisa y se guarda en la caja local sin enseñarse, y sale la petición de cuenta. La caja sigue admitiendo dos. El selector de archivos solo deja elegir uno; soltar varios a la vez da el aviso «Drop one file at a time».
+- **Orden de subida (decisión del propietario):** la migración sube primero el último beat añadido y después el primero.
+- **Petición de cuenta** centrada en la pantalla, con fondo oscurecido, y nombra el beat que espera.
+- **«No llega el código».** No es un fallo ni usa Resend: en la prueba manual el correo es falso y los códigos aparecen en la bandeja local, no en el buzón real (el intento del propietario estaba en ella). Ahora el arranque lo dice con claridad y la bandeja se abre también desde el teléfono (`/__correo` en la puerta).
+- **Pruebas:** vitest 156 archivos y 1088 pruebas en verde; trinquete y guardas V1 en verde. En Chrome, `sonda-invitado.mjs --registro` por la puerta HTTPS: al salir a la portada no queda ningún reproductor sonando, un beat a la vista y dos guardados, aviso centrado, cuenta nueva con código, los dos beats en la galería y la caja vacía. PASS.
+- **Sin verificar:** teléfono real.

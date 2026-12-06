@@ -30,12 +30,12 @@ function harness(options: FakeCommandsOptions = {}) {
 }
 
 describe("migración del invitado", () => {
-  it("los dos beats entran en orden, cada uno una vez, y la caja queda vacía", async () => {
+  it("los dos beats entran, primero el último añadido, cada uno una vez, y la caja queda vacía", async () => {
     const h = harness();
     await h.box.add({ file: mp3(100), fileName: "uno.mp3", meta: meta("Uno") });
     await h.box.add({ file: mp3(200), fileName: "dos.mp3", wav: { file: wav(300), fileName: "dos.wav" }, meta: meta("Dos") });
-    expect(await migrateGuestBeats(h.ports)).toEqual({ imported: ["Uno", "Dos"], waiting: 0, limit: false });
-    expect(h.sent()).toEqual(["uno.mp3", "dos.mp3", "dos.wav"]);
+    expect(await migrateGuestBeats(h.ports)).toEqual({ imported: ["Dos", "Uno"], waiting: 0, limit: false });
+    expect(h.sent()).toEqual(["dos.mp3", "dos.wav", "uno.mp3"]);
     expect(await h.box.list()).toEqual([]);
     // Otra pasada no tiene nada que hacer.
     expect(await migrateGuestBeats(h.ports)).toEqual({ imported: [], waiting: 0, limit: false });
@@ -70,9 +70,9 @@ describe("migración del invitado", () => {
     const h = harness({ beats: [{ id: "g0", version: 1, name: "Ya estaba", bpm: "90", key: "Am", tags: [], rating: 0, state: "ACTIVE" } as never], quotaMax: 1 });
     await h.box.add({ file: mp3(100), fileName: "uno.mp3", meta: meta("Uno") });
     await h.box.add({ file: mp3(200), fileName: "dos.mp3", meta: meta("Dos") });
-    expect(await migrateGuestBeats(h.ports)).toEqual({ imported: ["Uno"], waiting: 1, limit: true });
-    expect((await h.box.list()).map((beat) => beat.meta.name)).toEqual(["Dos"]);
-    expect(h.sent()).toEqual(["uno.mp3"]);
+    expect(await migrateGuestBeats(h.ports)).toEqual({ imported: ["Dos"], waiting: 1, limit: true });
+    expect((await h.box.list()).map((beat) => beat.meta.name)).toEqual(["Uno"]);
+    expect(h.sent()).toEqual(["dos.mp3"]);
   });
   it("un beat anotado para otra cuenta no se importa en esta", async () => {
     const h = harness();

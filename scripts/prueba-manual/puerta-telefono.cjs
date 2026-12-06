@@ -1,7 +1,7 @@
 'use strict';
 // Puerta para probar desde un teléfono de la misma red (`node scripts/prueba-manual.cjs --telefono`).
 // Escucha HTTPS en la red local y reenvía a la Web de la prueba, que sigue en 127.0.0.1; bajo /__telegram reenvía al
-// Telegram falso. HTTPS hace falta porque, fuera de 127.0.0.1, el navegador solo da almacenamiento y bloqueos a páginas
+// Telegram falso y, en /__correo, a la bandeja de correo falsa (para leer los códigos desde el teléfono). HTTPS hace falta porque, fuera de 127.0.0.1, el navegador solo da almacenamiento y bloqueos a páginas
 // seguras. El certificado se crea al arrancar, vale unos días y vive en el directorio desechable de la prueba.
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const TELEGRAM_PREFIX = '/__telegram';
+const MAIL_PATH = '/__correo';
 const VIRTUAL = /vEthernet|WSL|Hyper-V|VirtualBox|VMware|Loopback|Docker|Bluetooth/i;
 const rank = address => (address.startsWith('192.168.') ? 0 : address.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(address) ? 2 : 9);
 
@@ -47,14 +48,15 @@ function certificate(dir, addresses) {
 }
 
 /**
- * Abre la puerta. `web` y `telegram` son los puertos locales de la prueba. Devuelve las direcciones que abrir y `close`.
+ * Abre la puerta. `web`, `telegram` y `mail` son los puertos locales de la prueba. Devuelve las direcciones que abrir y `close`.
  */
-function openPhoneDoor({ dir, port, web, telegram }) {
+function openPhoneDoor({ dir, port, web, telegram, mail }) {
   const addresses = lanAddresses();
   if (!addresses.length) throw new Error('este PC no tiene dirección en una red local (¿wifi apagado?).');
   const localOrigin = `http://127.0.0.1:${web}`;
-  const route = url => (url === TELEGRAM_PREFIX || url.startsWith(`${TELEGRAM_PREFIX}/`)
-    ? { port: telegram, path: url.slice(TELEGRAM_PREFIX.length) || '/' } : { port: web, path: url });
+  const route = url => (url === MAIL_PATH ? { port: mail, path: '/correo' }
+    : url === TELEGRAM_PREFIX || url.startsWith(`${TELEGRAM_PREFIX}/`) ? { port: telegram, path: url.slice(TELEGRAM_PREFIX.length) || '/' }
+    : { port: web, path: url });
   // La Web y el Cloud de la prueba solo conocen su dirección local: se les presenta la petición como si viniera de ahí.
   const headersFor = (request, target) => {
     const headers = { ...request.headers, host: `127.0.0.1:${target.port}` };
@@ -92,4 +94,4 @@ function openPhoneDoor({ dir, port, web, telegram }) {
   });
 }
 
-module.exports = { openPhoneDoor, TELEGRAM_PREFIX };
+module.exports = { openPhoneDoor, TELEGRAM_PREFIX, MAIL_PATH };

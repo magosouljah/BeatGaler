@@ -21,6 +21,7 @@ import "../design/GALLERY/gallery.css";
 import "../design/GALLERY/product-gallery.css";
 
 const noop = () => {};
+const GUEST_VISIBLE = 1;
 const metaOf = (beat: Beat): GuestBeatMeta => ({
   name: beat.name, bpm: beat.bpm, key: beat.key, tags: beat.tags, rating: beat.rating, color: beat.color, color2: beat.color2, image_base64: beat.image_base64 ?? "",
 });
@@ -53,14 +54,17 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
 
   // One address per stored file, for the player; released when the beat or the page goes away.
   const urls = useRef(new Map<string, string>());
+  // One beat is shown and played. The second one is kept, unseen, until there is an account to put it in.
+  const shown = useMemo(() => (stored ?? []).slice(0, GUEST_VISIBLE), [stored]);
+  const waiting = (stored ?? [])[GUEST_VISIBLE] ?? null;
   const beats = useMemo(() => {
-    const kept = new Set((stored ?? []).map((guest) => guest.id));
+    const kept = new Set(shown.map((guest) => guest.id));
     for (const [id, url] of urls.current) if (!kept.has(id)) { URL.revokeObjectURL(url); urls.current.delete(id); }
-    return (stored ?? []).map((guest) => {
+    return shown.map((guest) => {
       if (!urls.current.has(guest.id)) urls.current.set(guest.id, URL.createObjectURL(guest.file));
       return asBeat(guest, urls.current.get(guest.id)!);
     });
-  }, [stored]);
+  }, [shown]);
   useEffect(() => () => { for (const url of urls.current.values()) URL.revokeObjectURL(url); }, []);
 
   const tagFrequency = useMemo(() => {
@@ -68,7 +72,7 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
     for (const beat of beats) for (const tag of beat.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
     return counts;
   }, [beats]);
-  const full = beats.length >= GUEST_BOX_CAPACITY;
+  const full = (stored?.length ?? 0) >= GUEST_BOX_CAPACITY;
   const unsaved = (stored ?? []).some((guest) => !box.persisted(guest.id));
   const current = beats.find((beat) => beat.id === currentId) ?? null;
   const opened = drawer ? beats.find((beat) => beat.id === drawer.beatId) ?? null : null;
@@ -161,13 +165,15 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
         )}
       </div>
       {askAccount && (
-        <div role="dialog" aria-label="Create your account" style={{ position: "fixed", left: "50%", bottom: current ? 96 : 76, transform: "translateX(-50%)", zIndex: 60, width: "min(520px, calc(100vw - 32px))", padding: "16px 18px", borderRadius: 14, border: "1px solid #2a2a2a", background: "#161616", boxShadow: "0 12px 34px rgba(0,0,0,.5)" }}>
-          <strong style={{ display: "block", fontSize: 14, color: "#eee" }}>Create your account to keep adding beats</strong>
-          <p style={{ margin: "6px 0 14px", fontSize: 12, lineHeight: 1.5, color: "#999" }}>It&apos;s free. The beats you added here come with you.</p>
-          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", alignItems: "center" }}>
-            <button type="button" onClick={() => setAskAccount(false)} style={{ background: "none", border: "none", color: "#777", fontSize: 12, cursor: "pointer" }}>Not now</button>
-            <a href="/gallery" onClick={openInApp} style={{ color: "#ccc", fontSize: 13, textDecoration: "none" }}>Log in</a>
-            <a href="/signup" onClick={openInApp} style={{ padding: "8px 16px", borderRadius: 40, background: "#eee", color: "#111", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>Sign up</a>
+        <div style={{ position: "fixed", inset: 0, zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,0.62)" }}>
+          <div role="dialog" aria-modal="true" aria-label="Create your account" style={{ width: "min(440px, 100%)", padding: "22px 24px", borderRadius: 16, border: "1px solid #2a2a2a", background: "#161616", boxShadow: "0 18px 60px rgba(0,0,0,0.7)", textAlign: "center" }}>
+            <strong style={{ display: "block", fontSize: 16, color: "#eee" }}>{waiting ? `Create your account to add ${waiting.meta.name}` : "Create your account to keep adding beats"}</strong>
+            <p style={{ margin: "8px 0 18px", fontSize: 13, lineHeight: 1.5, color: "#999" }}>{waiting ? "It's free. This beat is kept in this browser and joins your gallery, with the first one, as soon as you sign up." : "It's free. The beat you added here comes with you."}</p>
+            <div style={{ display: "flex", gap: 14, justifyContent: "center", alignItems: "center" }}>
+              <button type="button" onClick={() => setAskAccount(false)} style={{ background: "none", border: "none", color: "#777", fontSize: 13, cursor: "pointer" }}>Not now</button>
+              <a href="/gallery" onClick={openInApp} style={{ color: "#ccc", fontSize: 13, textDecoration: "none" }}>Log in</a>
+              <a href="/signup" onClick={openInApp} style={{ padding: "9px 20px", borderRadius: 40, background: "#eee", color: "#111", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>Sign up</a>
+            </div>
           </div>
         </div>
       )}
