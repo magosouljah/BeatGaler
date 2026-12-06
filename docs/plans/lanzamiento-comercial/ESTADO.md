@@ -648,3 +648,28 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **Polar.** Las olas no tocan los avisos de Polar (webhooks) ni la activación de suscripciones (solo se añade un observador que cuenta la compra y no puede detener el proceso). Sí cambian el pago: la Web lo abre encima de la página en vez de redirigir, y el servidor envía a Polar el origen de la página (`embed_origin`) al crear la sesión. También cambian los permisos de plan en un punto: topes de vídeos de YouTube por plan. Por la regla del propietario («si nada cambió, se elimina la compra manual»), la compra manual **no** se elimina: queda reducida a comprobar tras desplegar que el pago se abre y se completa.
 - **PostHog.** No hay eventos reales que comprobar todavía: la medición llega con la ola 1 y no está en `main` ni en producción. Se verifica al desplegar.
 - **Pruebas:** vitest 156 archivos y 1089 pruebas en verde; trinquete en verde. En Chrome, `sonda-invitado.mjs --registro`: el segundo archivo no abre la revisión ni se guarda, aviso centrado, cuenta nueva con código, la primera vista de la galería ya tiene la tarjeta del beat, el beat queda guardado y la caja vacía. PASS.
+
+## Cierre de la fase 1 (2026-12-06)
+
+- **Integrado:** las olas 1 y 2 están en `main` (`0630418`, PR #163, con todas las comprobaciones en verde). Las ramas temporales `local/limpieza-ola1-20261205` y `local/limpieza-ola2-20261206` se borraron de GitHub tras integrarse.
+- **NO desplegado.** Producción sigue en `f40bd95` (la versión anterior), sana (`/readyz` listo). El despliegue autorizado por el propietario no se pudo hacer: la sesión de AWS caducó y renovarla (`aws login`) exige al propietario.
+
+### Para terminar (en este orden)
+
+1. El propietario ejecuta `aws login`.
+2. Copia de seguridad de la base (instantánea de RDS) antes de desplegar: el despliegue aplica las migraciones `0048` y `0049`, y la versión anterior no arranca sobre una base con migraciones que no conoce.
+3. `bash scripts/aws/deploy.sh` desde `main` actualizado, con `npm install` hecho en la raíz (la ola 1 añade dependencias).
+4. Comprobar producción: `/readyz`, que la Web sirve el mismo commit, la portada, `/create` y el inicio de sesión.
+5. **PostHog:** abrir `beatgaler.com` y ver en PostHog (eventos en vivo) `landing_viewed`; después `guest_gallery_opened` al abrir `/create`.
+6. **Polar:** comprobar que «Choose plan» abre el pago encima de la página y que una compra se completa y activa el plan. Motivo: las olas cambiaron cómo se abre el pago y un dato que el servidor envía a Polar al crear la sesión; los avisos de Polar y la activación de suscripciones no cambiaron.
+
+### Pendientes que siguen abiertos
+
+- Verificación de Google para el Publisher: tarea personal del propietario; no bloquea. El Publisher sigue sin incluirse en producción.
+- Correcciones visuales de móvil: con el rediseño de la versión móvil.
+- Fondos de vídeo en bucle (P-9) y renderización anticipada: aplazados por el propietario.
+- Recurso de SES y demás pendientes de `PENDIENTES-POST-LIVE` y de `CLAUDE.md` §4, sin cambios.
+
+### Siguiente fase (no empezada, por orden del propietario)
+
+Design System con el Publisher y el reproductor de `/gallery2` como referencias visuales; después limpieza de Studio, actualización visual, Settings y Planes, conversión a pago, versión móvil y limpieza de código. BeatGaler Studio no se ha tocado.
