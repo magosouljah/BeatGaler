@@ -610,3 +610,7 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **Comportamiento:** en pantallas de 760 px o menos, «Upload to YouTube» no abre el Publisher: avisa «Publishing to YouTube is available on a computer.». La decisión vive en `publisherSwitch.ts` (`publisherFitsScreen`) y la aplica `CatalogAppShell`.
 - **Pruebas:** `publisherSwitch.test.ts`; suite completa y trinquete en verde. Sin verificar en teléfono real.
 - **Resto de O2-5:** los arreglos sin cambio visible ya estaban hechos (grupos 1 y 2 de `O1-9-MOVIL.md`). Lo que queda cambia el aspecto de Gallery en el teléfono o pertenece a pantallas que se rediseñan: espera a la variante móvil en Studio y al Design System (C-1 / O2-6), y a la aprobación del propietario en su teléfono.
+
+## C-5 — Reglas para agentes (2026-12-06)
+
+- `AGENTS.md` gana dos secciones: **Pruebas** (worktree limpio, qué repetir, trinquete y knip, sondas de navegador, decir lo no verificado) y **Publisher** (nada sale antes de publicar, el permiso de Google no llega al servidor, capas y reintentos). Solo documentación.
