@@ -70,6 +70,23 @@ describe("galería de invitado", () => {
     expect(host.querySelectorAll("[data-card]")).toHaveLength(2);
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it("un MP3 arrastrado enseña dónde soltarlo; soltado con la caja llena pide la cuenta", async () => {
+    const drag = async (type: string) => {
+      const event = new Event(type, { cancelable: true, bubbles: true });
+      const file = new File(["audio"], "nuevo.mp3", { type: "audio/mpeg" });
+      Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [file], items: [{ kind: "file", type: "audio/mpeg" }] } });
+      await act(async () => { window.dispatchEvent(event); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    };
+    await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
+    await box.add({ file: audio(), fileName: "b.mp3", meta: meta("B") });
+    await open();
+    await drag("dragover");
+    expect(host.querySelector('[data-testid="catalog-drop-overlay"]')?.textContent).toBe("Drop here to add it as a new beat");
+    await drag("drop");
+    expect(host.querySelector('[data-testid="catalog-drop-overlay"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).not.toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("avisa cuando el navegador no pudo guardar el beat", async () => {
     await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
     await open();

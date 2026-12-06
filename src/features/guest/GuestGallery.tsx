@@ -8,10 +8,14 @@ import Player from "../../components/Player";
 import { useAudio } from "../../hooks/useAudio";
 import { openInApp } from "../../app/inAppNavigation";
 import { track } from "../analytics/analytics";
+import { appAlert } from "../../lib/dialog";
 import { BEAT_NAME_MAX } from "../../lib/metadataValidation";
 import { platform } from "../../platform";
 import type { Beat } from "../../types";
 import { CatalogBeatCard } from "../library/catalog/CatalogBeatCards";
+import { CatalogDropHint } from "../library/catalog/CatalogDropHint";
+import { routeDrop } from "../library/catalog/catalogDropRouting";
+import { useCatalogFileDrop } from "../library/catalog/useCatalogFileDrop";
 import { browserGuestBeatBox, GUEST_BOX_CAPACITY, type GuestBeat, type GuestBeatBox, type GuestBeatMeta } from "./guestBeatBox";
 import "../design/GALLERY/gallery.css";
 import "../design/GALLERY/product-gallery.css";
@@ -38,6 +42,7 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
   const [drawer, setDrawer] = useState<{ beatId: string; mode: "detail" | "edit" } | null>(null);
   const [askAccount, setAskAccount] = useState(false);
   const [currentId, setCurrentId] = useState<string | null>(null);
+  const [dropped, setDropped] = useState<File | null>(null);
   const audio = useAudio();
 
   const refresh = useCallback(async () => setStored([...(await box.list())]), [box]);
@@ -69,6 +74,18 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
   const opened = drawer ? beats.find((beat) => beat.id === drawer.beatId) ?? null : null;
 
   const openAdd = () => { if (full) setAskAccount(true); else setShowAdd(true); };
+  const closeAdd = () => { setDropped(null); setShowAdd(false); };
+  // An MP3 or WAV dropped anywhere away from a beat starts the same "Add beat" as the button.
+  const drop = useCatalogFileDrop({
+    enabled: stored !== null && !showAdd && !review && !drawer,
+    onDrop: (event) => {
+      const action = routeDrop(event);
+      if (action.type === "alert") void appAlert({ title: action.title, message: action.message });
+      else if (action.type !== "import") void appAlert({ title: "Create your account", message: "With an account you can drop files and images onto a beat to add them to it." });
+      else if (full) setAskAccount(true);
+      else { setDropped(action.file); setShowAdd(true); }
+    },
+  });
   const play = (beat: Beat) => {
     if (audio.state.playingId === beat.id) { audio.togglePause(); return; }
     setCurrentId(beat.id);
@@ -125,7 +142,7 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
         {stored !== null && beats.length === 0 && (
           <div className="lab-empty">
             <strong>Empty Gallery</strong>
-            <span>Add a beat to start your library.</span>
+            <span>Drop an MP3 or WAV here, or choose a file. No account needed.</span>
             <button type="button" onClick={openAdd}>Add beat</button>
           </div>
         )}
@@ -159,8 +176,9 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
           <button type="button" onClick={openAdd} style={{ padding: "9px 20px", borderRadius: 40, background: "#161616", border: "1px solid #242424", color: "#999", fontSize: 13, cursor: "pointer", boxShadow: "0 4px 24px rgba(0,0,0,0.6)" }}>+ Add beat</button>
         </div>
       )}
-      {showAdd && <AddBeatModal onClose={() => setShowAdd(false)} existingBeats={[]} maxNameChars={BEAT_NAME_MAX}
-        onAdd={([beat]) => { setShowAdd(false); setReview(beat); }}
+      {drop.active && !drop.targetId && <CatalogDropHint bottom={current ? 86 : 24} onBeats={false} />}
+      {showAdd && <AddBeatModal key={dropped ? "drop" : "pick"} initialFile={dropped ?? undefined} onClose={closeAdd} existingBeats={[]} maxNameChars={BEAT_NAME_MAX}
+        onAdd={([beat]) => { closeAdd(); setReview(beat); }}
         onCandidateHydrated={(beat) => setReview((now) => (now && now.id === beat.id ? beat : now))} />}
       {review && (
         <Drawer beat={review} mode="edit" tagSuggestions={[...tagFrequency.keys()]} reviewInfo={{ current: 1, total: 1 }} closeAfterSave={false}

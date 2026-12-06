@@ -597,3 +597,10 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **Dónde:** `analytics.ts` (lista de eventos), `GuestGallery.tsx`, `useGuestMigration.ts`. Prueba en `guestGallery.test.tsx`.
 - **Resultado:** tsc limpio; vitest 1022 pasan (los 10 archivos que fallan son los de mtcute de este worktree, ajenos); trinquete PASS.
 - **Sin verificar:** llegada real de los eventos a PostHog.
+
+## O2-4 — Primer beat sin ayuda (2026-12-06)
+
+- **Diseño:** la galería de invitado usa el mismo mecanismo de soltar archivos que la galería real (`useCatalogFileDrop` + `routeDrop`), sin copia propia. El aviso «Drop here to add it as a new beat» pasa a un componente compartido (`CatalogDropHint`) que usan las dos.
+- **Comportamiento:** un MP3 o WAV soltado en `/create` abre el alta con ese archivo; con la caja llena pide crear la cuenta; soltado sobre un beat explica que eso requiere cuenta. El estado vacío dice «Drop an MP3 or WAV here, or choose a file. No account needed.». Todo se alcanza con teclado (botón «Add beat»).
+- **Pruebas:** vitest 1023 pasan (los 10 archivos que fallan son los de mtcute de este worktree); trinquete PASS; en Chrome, `sonda-invitado.mjs` añade el segundo beat soltándolo (aviso visible, beat guardado y migrado).
+- **Aplazado al rediseño (O2-6, decisión del propietario de esperar al Design System):** la zona grande para soltar como elemento visual y las indicaciones contextuales de la primera subida.

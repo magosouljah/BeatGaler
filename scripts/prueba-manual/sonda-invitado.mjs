@@ -57,12 +57,26 @@ const press = (text) => waitFor(() => ex((wanted) => {
 const cards = () => ex(() => [...document.querySelectorAll('[data-guest-gallery] [data-card]')].map((card) => card.textContent));
 /** Lo que el navegador pidió fuera de la propia página. */
 const outside = () => ex((origin) => performance.getEntriesByType('resource').map((entry) => entry.name).filter((name) => !name.startsWith(origin) && !name.startsWith('blob:') && !name.startsWith('data:')), values.app);
-/** Añade un archivo por el diálogo de alta y lo guarda con ese nombre. */
-async function add(file, name) {
-  await waitFor(() => ex(() => { const choose = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').startsWith('Choose MP3 or WAV')); choose?.click(); return Boolean(choose); }), 'el botón de elegir archivo');
-  await waitFor(() => exists('input[type="file"]'), 'el selector de archivo');
-  await ex(() => { document.querySelector('input[type="file"]').style.display = 'block'; });
-  await browser.$('input[type="file"]').addValue(file);
+/** Arrastra el archivo sobre la página y lo suelta; devuelve si apareció el aviso de dónde soltarlo. */
+async function dropFile(file) {
+  return ex((base64, fileName) => {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], fileName, { type: 'audio/wav' }));
+    const send = (type) => document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    send('dragenter'); send('dragover');
+    return new Promise((resolve) => setTimeout(() => { const hint = Boolean(document.querySelector('[data-testid="catalog-drop-overlay"]')); send('drop'); resolve(hint); }, 200));
+  }, fs.readFileSync(file).toString('base64'), path.basename(file));
+}
+/** Añade un archivo (por el diálogo de alta o soltándolo) y lo guarda con ese nombre. */
+async function add(file, name, { drop = false } = {}) {
+  if (drop) result.dropHint = await dropFile(file);
+  else {
+    await waitFor(() => ex(() => { const choose = [...document.querySelectorAll('button')].find((button) => (button.textContent || '').startsWith('Choose MP3 or WAV')); choose?.click(); return Boolean(choose); }), 'el botón de elegir archivo');
+    await waitFor(() => exists('input[type="file"]'), 'el selector de archivo');
+    await ex(() => { document.querySelector('input[type="file"]').style.display = 'block'; });
+    await browser.$('input[type="file"]').addValue(file);
+  }
   const field = await waitFor(async () => { const input = await browser.$('input[aria-invalid]'); return (await input.isExisting()) ? input : null; }, 'la revisión del beat');
   // Lo leído del archivo llega un momento después y rellena la revisión: se escribe cuando ya está.
   await sleep(3000);
@@ -93,9 +107,8 @@ try {
   result.afterReload = await cards();
   await shot('invitado-5-tras-recargar');
 
-  // El segundo beat se guarda y, desde ahí, se pide crear la cuenta.
-  await press('+ Add beat');
-  await add(AUDIO[1], 'Mi segundo beat');
+  // El segundo beat entra soltando el archivo sobre la página; se guarda y, desde ahí, se pide crear la cuenta.
+  await add(AUDIO[1], 'Mi segundo beat', { drop: true });
   await waitFor(() => exists('[role="dialog"][aria-label="Create your account"]'), 'la petición de cuenta');
   result.twoBeats = (await cards()).length;
   await shot('invitado-6-pide-cuenta');
@@ -117,7 +130,7 @@ try {
     await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
     result.afterMigrationReload = (await names()).filter((name) => name.startsWith('Mi ')).sort();
   }
-  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.twoBeats === 2 && result.playing === true && result.outside.length === 0
+  result.ok = /Empty Gallery/.test(result.empty ?? '') && result.afterReload.length === 1 && /Mi primer beat/.test(result.afterReload[0]) && result.twoBeats === 2 && result.dropHint === true && result.playing === true && result.outside.length === 0
     && (!values.clave || (result.boxAfter === 'vacía' && result.afterMigrationReload.join() === 'Mi primer beat,Mi segundo beat'));
 } catch (error) {
   result.error = String(error.message).slice(0, 300);
