@@ -189,6 +189,27 @@ try {
   Object.assign(several, await publishAll(3));
   await shot('publisher-10-varios-publicados');
 
+  // 3. Una lista larga: su barra de desplazamiento va sobre el material del Publisher, sin el fondo que la página pinta a las demás.
+  await press('Done');
+  await waitFor(async () => !(await exists(PUBLISHER)), 'el cierre del Publisher');
+  await browser.refresh();
+  await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
+  await browser.$('button[aria-label="Select beats"]').click();
+  const many = titles.slice(0, 9);
+  for (const title of many) {
+    await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);
+    await waitFor(() => exists(`[role="checkbox"][aria-checked="true"][aria-label=${JSON.stringify(`Select ${title}`)}]`), `${title} seleccionado`, 15_000);
+  }
+  await openFromMenu(many[0]);
+  await press('Continue');
+  await browser.$(`${PUBLISHER} .pv3-list-scroll`).moveTo();
+  result.list = await ex((scope) => {
+    const list = document.querySelector(`${scope} .pv3-list-scroll`); const row = list.querySelector('.pv3-beat-row');
+    const bar = getComputedStyle(list, '::-webkit-scrollbar');
+    return { rows: list.querySelectorAll('.pv3-beat-row').length, scrolls: list.scrollHeight > list.clientHeight, barWidth: list.offsetWidth - list.clientWidth, barBackground: bar.backgroundColor, rowFills: Math.round(row.getBoundingClientRect().width) >= list.clientWidth - 6 };
+  }, PUBLISHER);
+  await shot('publisher-11-lista-larga');
+
   result.google = { ...google.seen, uploads: google.uploads.map((upload) => ({ bytes: upload.total, received: upload.held.length, pieces: upload.pieces.length, type: upload.type, title: upload.details.snippet?.title, privacy: upload.details.status?.privacyStatus, publishAt: upload.details.status?.publishAt ?? null })) };
   const published = (run) => run.rows.every((row) => row.stage === 'published' && row.link);
   result.ok = published(single) && published(several) && single.video.width === 1920 && single.video.height === 1080
