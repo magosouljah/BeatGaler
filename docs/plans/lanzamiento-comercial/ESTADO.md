@@ -622,3 +622,8 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 - **Modo teléfono** (`node scripts/prueba-manual.cjs --telefono`): una puerta HTTPS en la red local (`scripts/prueba-manual/puerta-telefono.cjs`) reenvía a la Web local y al Telegram falso. Hace falta HTTPS porque fuera de 127.0.0.1 el navegador solo da almacenamiento local y bloqueos a páginas seguras. Nada sale a Internet.
 - **Registro desde la galería de invitado:** `sonda-invitado.mjs --registro` por la puerta HTTPS: dos beats sin cuenta, cuenta nueva con código de correo, los dos beats en la galería, caja local vacía, siguen tras recargar. PASS.
 - **Sin verificar:** un teléfono real por la puerta (solo se comprobó desde el PC por la dirección de red local); PostHog (la medición solo envía desde `beatgaler.com`, así que se comprueba tras desplegar); compra en Polar Sandbox (la prueba local no tiene cobro).
+
+## O1-13 — Prueba de caída y recuperación (2026-12-06, 03:48–03:54 UTC)
+
+- Suscripción de correo confirmada por el propietario. Caída simulada invirtiendo la comprobación de la web (producción no se tocó): la alarma `beatgaler-web-caido` pasó a ALARM a los 3 minutos y envió el aviso; al deshacer la inversión volvió a OK en otros 3 minutos y envió el de recuperación. Las dos alarmas quedan en OK y la comprobación sin invertir.
+- **Sin verificar por mí:** la llegada de los dos correos a la bandeja del propietario. La alarma del backend no se probó aparte: usa el mismo tema y la misma configuración.
