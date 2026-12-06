@@ -748,3 +748,18 @@ No cubre force-push, rebase ni borrado de ramas o tags. Termina al cerrar la fas
 - **Comprobado en Chrome real** (`npm run check:browser`): Gallery en ordenador y teléfono con portadas reales cargadas; sin portadas no hay imágenes; tarjetas en columnas; el reproductor toma el beat y el audio se decodifica (9,8 s); filtrar por tag y limpiar; menú «···» y quitar un beat en memoria (24 → 23); ninguna petición sale de Studio y no hay errores de página. `npm run check`: 29 pruebas, tipos y compilación.
 - **Sin probar todavía:** subida de archivos, Settings, planes y cierre de sesión dentro de Studio (sin red fallan como sin conexión; son del paso 7). El sonido no se comprobó de oído: Chrome sin interfaz bloquea la reproducción automática.
 - **Studio:** rama `local/gallery-oficial-20261206` @ `5726e71`.
+
+### Design System: forma de trabajo aprobada (propietario, 2026-12-06)
+
+- **Objetivo de la fase:** simplificar y unificar los componentes existentes, eliminar duplicaciones e inconsistencias, y poder delegar estudios del diseño a otras IA. No es un catálogo visual ni un rediseño continuo: es dejar un sistema que haga sencillos los cambios puntuales futuros (cambiar una pieza base cambia todos sus usos).
+- **Tres niveles**, cada uno usa solo los anteriores: **Bases** (color, texto, espacios, cristal, movimiento, iconos) → **Componentes base** (botones, campos, menús, ventanas y paneles, avisos y estados) → **Piezas de producto** (Beat, Gallery, Publisher, Cuenta). La Landing queda solo como página.
+- **Mapa** legible por IA, generado del código (pieza, dónde vive, sobre qué se construye, dónde se usa); Studio arma su barra lateral con él. **Expediente de diseño** generado (capturas por estado en ordenador y teléfono + usos + duplicados) para delegar estudios. **Guardián**: la comprobación de métricas existente cuenta duplicados.
+- **Por categoría:** estudio → decisión del propietario sobre las diferencias → unificación → comprobación visual → cierre. Unificar implica elegir: la versión única la aprueba el propietario.
+- **No se eliminan diferencias justificadas** solo para llegar a cero duplicados. Lo más sencillo posible.
+- **Orden corregido:** bases → componentes base unificados → Gallery2 Visual → Settings y Planes → resto. (Gallery2 Visual pasa a ir después de unificar los componentes base.)
+
+### Paso 3: inventario (2026-12-06)
+
+- Botones: existe `UiButton`, lo usan 2 archivos; 26 archivos escriben `<button>` propio. Menús: implementaciones separadas en `BeatCard` (dos), `Player`, `SortMenu`, `TagColorMenu`, barra superior (cuenta) y Publisher (`FloatingMenu`, `Menu`). Ventanas: `UiDialog` sin usos; `appAlert`/`appConfirm`, `AddBeatModal`, `ImageCropModal`, `CloudFilesModal`, `TagRenameDialog`, `Drawer`, `SettingsPanel`, `PlansView` cada una aparte. Dos `TagEditor` (`components/ui.tsx` y Publisher). Avisos (`FloatingNotice`, `lib/notice`) y la tarjeta (`BeatCard`) ya son únicos.
+- **Estudio de bases** (todo `src/` salvo Landing): 190 colores hex y 130 `rgba` distintos escritos a mano, 36 tamaños de letra, 40 radios, 14 desenfoques, 23 duraciones, 19 pesos. Estilos en línea: `SettingsPanel` 84, `Drawer` 60, `Player` 41, `BeatCard` 35, `PlansView` 28, `AddBeatModal` 26. Los tokens existen (`styles/design-foundations.css`; `--lab-*` en `tokens.css` son casi todos alias) pero se usan poco.
+- **El Publisher aprobado ya define un juego limpio** (`publisher-v3.css`): alturas 28/36/44/48/56, radios 8/12/16/24/32/40/píldora, espacios 2/4/8/12/16/24/32/40/48, letra 11/12/13/14/20/26/34, pesos 400/500/600, cuatro cristales, cuatro rellenos, cuatro niveles de texto, movimiento 120/180/260 ms. Propuesta al propietario: adoptarlo como único juego de bases.
