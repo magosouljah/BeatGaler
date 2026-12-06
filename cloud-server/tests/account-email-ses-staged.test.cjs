@@ -62,6 +62,16 @@ BeatGaler`;
   assert.doesNotMatch(rendered.html, /undefined|null/);
 }
 
+// Los cuatro correos comparten el diseño centrado (título, código grande, sin enlaces ni botones).
+for (const [kind, token] of [['password_reset', '909-697'], ['email_change_confirmation', '111-222'], ['email_changed_notice', undefined]]) {
+  const { html } = renderAccountEmail(kind, token);
+  assert.match(html, /<h1[^>]*font-size:30px/);
+  assert.match(html, /max-width:460px/);
+  assert.match(html, /Thanks,<br>BeatGaler/);
+  assert.doesNotMatch(html, /<a\b|href\s*=|<button\b|<code/i);
+  if (token) assert.ok(html.includes(`>${token}</div>`));
+}
+
 assert.equal(EMAIL_TEMPLATES.email_change_confirmation.requiresToken, true);
 assert.equal(EMAIL_TEMPLATES.email_changed_notice.requiresToken, false);
 
