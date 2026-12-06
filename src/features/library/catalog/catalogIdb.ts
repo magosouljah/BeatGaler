@@ -39,6 +39,7 @@ export const CATALOG_IDB_TIMEOUTS = Object.freeze({
   artwork: Object.freeze({ read: 1000, write: 8000 }),
   prefix: Object.freeze({ read: 250, write: 2000, index: 8000 }),
   firstBlock: Object.freeze({ read: 250, write: 2000 }),
+  guestBox: Object.freeze({ read: 2000, write: 15000 }),
 });
 /** Un plazo vencido NO es un fallo de la base de datos: las cachés no se apagan por él. */
 export class IdbTimeoutError extends Error {}

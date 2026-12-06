@@ -550,3 +550,13 @@ Las dos tareas comparten una pieza: el servidor apunta qué beat se mandó a pub
 - Sin verificar: la integración con PostgreSQL de los permisos (solo corre en CI) y el flujo en pantalla con un canal real (canal recordado y aviso de límite).
 - En pantalla (entorno local con Google de mentira, 2026-12-05): `sonda-publisher` PASS con los escenarios nuevos — canal recordado tras recargar, aviso de duplicado con segunda pulsación, «Scheduled for…» en la fila, aviso de límite del plan gratuito (3 al día) sin subir nada y salto a los planes. `sonda-movil` sin desbordes ni zoom; el botón de reproducir y el menú de la tarjeta se ven y se pulsan en táctil (B5, C9).
 - CI: la primera subida falló solo por una expectativa equivocada de la prueba de integración nueva (sin era responde 400 `CATALOG_ERA_REQUIRED`); corregida.
+
+## O2-1 — Galería de invitado
+
+### Diseño (antes de implementar, 2026-12-06)
+
+- **Entrada.** «Create Galer» de la landing deja de llevar al registro y abre `/create`: la galería de invitado. Con sesión recordada se va directo a `/gallery`, como hoy. «Log in» no cambia. La landing no cambia de aspecto.
+- **Caja local (T1).** Módulo `src/features/guest/guestBeatBox.ts`, base IndexedDB propia `beatgaler-guest-box` con la utilidad `catalogIdb.ts` (misma convención que las cachés: fábrica inyectable y respaldo en memoria). Guarda como máximo dos beats (el segundo solo espera al registro, O2-2): archivo, metadatos, orden, clave de idempotencia fija para la migración (O2-3) y la cuenta a la que se asignó (vacía hasta entonces). Sin espacio o sin IndexedDB: el beat sigue en memoria durante la sesión y la caja lo dice (`persisted: false`).
+- **Vista (T3, T4).** `GuestGallery`: vista local sencilla con las piezas reales — `BeatCard`, `Player` con `useAudio` (reproduce el archivo local), `Drawer` de edición con `onWebSave` que guarda en la caja, y `AddBeatModal` con el lector de ID3 actual. No usa `CatalogAppShell` ni simula el catálogo. Sin estados nuevos: hay o no hay beat en la caja.
+- **Nada sale del navegador:** la vista no importa ningún cliente del catálogo ni de la sesión; una prueba lo comprueba con el `fetch` global espiado.
+- **Fuera de esta tarea:** pedir registro con el segundo beat (O2-2), migración y regla límite + 1 (O2-3), onboarding (O2-4), eventos (O2-7).

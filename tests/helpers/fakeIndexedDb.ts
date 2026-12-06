@@ -40,7 +40,13 @@ export interface FakeIdbFactory {
   dump(db: string, store: string): Map<string, unknown> | undefined;
 }
 
-const clone = <T,>(v: T): T => (typeof Blob !== "undefined" && v instanceof Blob ? v : structuredClone(v));
+// Como el IndexedDB real, guarda los Blob tal cual, también dentro de un registro (jsdom no sabe clonarlos).
+const isBlob = (v: unknown): v is Blob => typeof Blob !== "undefined" && v instanceof Blob;
+const clone = <T,>(v: T): T => {
+  if (isBlob(v)) return v;
+  if (v && typeof v === "object" && !Array.isArray(v) && Object.values(v).some(isBlob)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) as T;
+  return structuredClone(v);
+};
 const later = (fn: () => void) => { setTimeout(fn, 0); };
 const err = (name: string, message = name) => Object.assign(new Error(message), { name });
 

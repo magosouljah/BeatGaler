@@ -1,0 +1,115 @@
+// The guest's box: the beats of a visitor without an account, kept only in this browser (IndexedDB) until they sign
+// up and the beats are imported. Nothing here talks to the network. At most two beats: the first one is the guest
+// gallery; the second one only waits for the sign-up.
+import { CATALOG_IDB_TIMEOUTS, createIdbConnection, resolveIdbFactory } from "../library/catalog/catalogIdb";
+
+export const GUEST_BOX_DB = "beatgaler-guest-box";
+export const GUEST_BOX_CAPACITY = 2;
+
+export interface GuestBeatMeta {
+  readonly name: string;
+  readonly bpm: string;
+  readonly key: string;
+  readonly tags: readonly string[];
+  readonly rating: number;
+  readonly color: string;
+  readonly color2: string;
+  /** The cover as a data URL, or "" when the beat has none. */
+  readonly image_base64: string;
+}
+export interface GuestBeat {
+  readonly id: string;
+  /** Position in the gallery: the first beat added is 0. */
+  readonly order: number;
+  readonly file: Blob;
+  readonly fileName: string;
+  readonly meta: GuestBeatMeta;
+  /** The same key on every try of this beat's import, so that it is never imported twice. */
+  readonly idempotencyKey: string;
+  /** The account this beat was handed to when its import started; it is not imported into another one. */
+  readonly accountId: string | null;
+}
+interface Backend {
+  all(): Promise<GuestBeat[]>;
+  put(beat: GuestBeat): Promise<void>;
+  delete(id: string): Promise<void>;
+}
+
+function indexedDbBackend(factory?: IDBFactory | null): Backend | null {
+  const idb = resolveIdbFactory(factory);
+  if (!idb) return null;
+  const conn = createIdbConnection({ factory: idb, name: GUEST_BOX_DB, version: 1, stores: [{ name: "beats", keyPath: "id" }], settle: "transaction", retryOpen: true, closeOnVersionChange: true, timeouts: CATALOG_IDB_TIMEOUTS.guestBox });
+  const tx = <T,>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T> | void) => conn.run<T>(mode, ["beats"], (t) => fn(t.objectStore("beats")));
+  return {
+    all: async () => (await tx<GuestBeat[]>("readonly", (store) => store.getAll())) ?? [],
+    put: async (beat) => { await tx("readwrite", (store) => { store.put(beat); }); },
+    delete: async (id) => { await tx("readwrite", (store) => { store.delete(id); }); },
+  };
+}
+
+export class GuestBoxFull extends Error {
+  constructor() { super("The guest box is full."); this.name = "GuestBoxFull"; }
+}
+
+export function createGuestBeatBox(options: { idb?: IDBFactory | null; newId?: () => string } = {}) {
+  const newId = options.newId ?? (() => crypto.randomUUID());
+  let backend: Backend | null = null;
+  try { backend = indexedDbBackend(options.idb); } catch { backend = null; }
+  // What this tab holds. It is the truth while the page lives; the browser's copy is what survives a reload.
+  let beats: GuestBeat[] | null = null;
+  // Beats the browser could not keep (no space, no IndexedDB): they live until the page is closed.
+  const unsaved = new Set<string>();
+
+  const sorted = (list: GuestBeat[]) => [...list].sort((a, b) => a.order - b.order);
+  async function list(): Promise<GuestBeat[]> {
+    if (!beats) {
+      let stored: GuestBeat[] = [];
+      try { stored = (await backend?.all()) ?? []; } catch { stored = []; }
+      beats ??= sorted(stored);
+    }
+    return beats;
+  }
+  async function keep(beat: GuestBeat): Promise<void> {
+    try {
+      if (!backend) throw new Error("no IndexedDB");
+      await backend.put(beat);
+      unsaved.delete(beat.id);
+    } catch { unsaved.add(beat.id); }
+  }
+
+  return {
+    list,
+    /** Whether this beat will still be there after a reload. */
+    persisted: (id: string) => !unsaved.has(id),
+    /** Adds a beat after the ones already there. Throws GuestBoxFull when the box holds two. */
+    async add(input: { file: Blob; fileName: string; meta: GuestBeatMeta }): Promise<GuestBeat> {
+      const current = await list();
+      if (current.length >= GUEST_BOX_CAPACITY) throw new GuestBoxFull();
+      const beat: GuestBeat = { id: newId(), order: current.length ? current[current.length - 1].order + 1 : 0, file: input.file, fileName: input.fileName, meta: input.meta, idempotencyKey: newId(), accountId: null };
+      beats = [...current, beat];
+      await keep(beat);
+      return beat;
+    },
+    /** Changes a beat's metadata or the account it is assigned to. Returns the beat as it is now, or null if it is gone. */
+    async update(id: string, patch: { meta?: GuestBeatMeta; accountId?: string | null }): Promise<GuestBeat | null> {
+      const current = await list();
+      const found = current.find((beat) => beat.id === id);
+      if (!found) return null;
+      const next: GuestBeat = { ...found, ...patch };
+      beats = current.map((beat) => (beat.id === id ? next : beat));
+      await keep(next);
+      return next;
+    },
+    /** Forgets a beat. During the migration this is called only once the beat is confirmed in the account. */
+    async remove(id: string): Promise<void> {
+      beats = (await list()).filter((beat) => beat.id !== id);
+      unsaved.delete(id);
+      try { await backend?.delete(id); } catch { /* it is gone from this tab; a leftover copy is removed by the next successful delete */ }
+    },
+  };
+}
+export type GuestBeatBox = ReturnType<typeof createGuestBeatBox>;
+
+let shared: GuestBeatBox | null = null;
+/** The box of this browser. */
+export function browserGuestBeatBox(): GuestBeatBox { return shared ??= createGuestBeatBox(); }
