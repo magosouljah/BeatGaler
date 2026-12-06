@@ -4,8 +4,9 @@
 // desechable del laboratorio, con proveedores FALSOS (correo, Google, X, Telegram y cobro), y al parar lo borra todo.
 //   node scripts/prueba-manual.cjs            arranca (parar: Ctrl+C, escribir `stop` o cerrar la ventana)
 //   node scripts/prueba-manual.cjs limpiar    borra lo que dejó una ejecución cortada a la fuerza
-// Guía: docs/operations/PRUEBA-MANUAL.md. Nunca lee .env*, nunca usa red fuera de 127.0.0.1 y se niega ante credenciales
-// o URLs reales en el entorno.
+//   node scripts/prueba-manual.cjs --telefono además abre una puerta HTTPS en la red local para probar desde un teléfono
+// Guía: docs/operations/PRUEBA-MANUAL.md. Nunca lee .env*, nunca sale a Internet (solo habla con 127.0.0.1; con --telefono
+// además escucha en la red local) y se niega ante credenciales o URLs reales en el entorno.
 const { fork, spawnSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
@@ -15,6 +16,7 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { parseArgs } = require('node:util');
 const { LabRefusal, adminTarget, verifySentinel, withAdmin } = require('./cloud-test-pg.cjs');
+const { openPhoneDoor, TELEGRAM_PREFIX } = require('./prueba-manual/puerta-telefono.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const HELPERS = path.join(ROOT, 'cloud-server', 'tests', 'helpers');
@@ -197,7 +199,7 @@ async function start(values) {
   // Limpiar restos de una ejecución cortada necesita pg (borra su base) y libera sus puertos antes de comprobarlos.
   if (readRegistry()) requirements();
   await cleanLeftovers({ explicit: false });
-  const ports = { web: base, cloud: base + 1, aux: base + 2, telegram: base + 3 };
+  const ports = { web: base, cloud: base + 1, aux: base + 2, telegram: base + 3, ...(values.telefono ? { phone: base + 4 } : {}) };
   await checkPorts(ports);
 
   const lab = Object.fromEntries(LAB_INPUTS.map(key => [key, process.env[key] || '']));
@@ -249,7 +251,8 @@ async function start(values) {
   };
   const webEnv = {
     ...common, STAGE1_CLOUD_URL: `http://127.0.0.1:${ports.cloud}`, VITE_CATALOG_API_ENABLED: 'true',
-    VITE_CATALOG_LAB_DIRECT: `http://127.0.0.1:${ports.telegram}`, CATALOG_NET_POLICY: 'loopback',
+    // Con la puerta del teléfono la Web se abre siempre por ella, y el Telegram falso cuelga de su misma dirección.
+    VITE_CATALOG_LAB_DIRECT: ports.phone ? TELEGRAM_PREFIX : `http://127.0.0.1:${ports.telegram}`, CATALOG_NET_POLICY: 'loopback',
     // El Publisher se enciende al nombrar un cliente de Google; con --publisher a secas vale uno inventado (la conexión real fallará).
     ...(values.publisher || googleClient ? { VITE_YOUTUBE_OAUTH_CLIENT_ID: googleClient || 'prueba.apps.googleusercontent.com' } : {}),
   };
@@ -272,8 +275,8 @@ async function main(argv) {
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
       puerto: { type: 'string', default: '5170' }, beats: { type: 'string', default: '12' },
-      publisher: { type: 'boolean', default: false }, 'cliente-google': { type: 'string' } } });
-  } catch { throw new Refusal('uso: node scripts/prueba-manual.cjs [limpiar] [--puerto 5170] [--beats 12] [--publisher] [--cliente-google <id>]'); }
+      publisher: { type: 'boolean', default: false }, 'cliente-google': { type: 'string' }, telefono: { type: 'boolean', default: false } } });
+  } catch { throw new Refusal('uso: node scripts/prueba-manual.cjs [limpiar] [--puerto 5170] [--beats 12] [--publisher] [--cliente-google <id>] [--telefono]'); }
   const command = parsed.positionals[0] || 'iniciar';
   if (command === 'limpiar') return cleanLeftovers({ explicit: true });
   if (command !== 'iniciar') throw new Refusal('órdenes válidas: iniciar (por defecto) y limpiar.');
@@ -287,6 +290,7 @@ async function main(argv) {
   input.once('close', () => { if (!process.stdin.isTTY) stop.abort('fin de la entrada'); });
 
   let run;
+  let door = null;
   let failure = null;
   try {
     run = await start(parsed.values);
@@ -298,10 +302,16 @@ async function main(argv) {
     const outcome = await Promise.race([run.ready.then(() => 'ready'), stopped.then(() => 'stopped'), died]);
     if (outcome === 'ready') {
       const { ports, demo, state } = run;
+      if (ports.phone) door = await openPhoneDoor({ dir: state.dir, port: ports.phone, web: ports.web, telegram: ports.telegram });
       say([
         '',
         '================ BeatGaler · PRUEBA MANUAL (todo es falso y local) ================',
-        `  Abre la app:            http://127.0.0.1:${ports.web}`,
+        ...(door ? [
+          `  En el TELÉFONO (misma wifi): ${door.urls.join('   o   ')}`,
+          `  En este PC:             https://127.0.0.1:${ports.phone}`,
+          '  El navegador avisará de que no conoce el certificado: «Avanzado» → «Continuar». Es el de esta prueba.',
+          '  Si Windows pregunta por el cortafuegos, permite el acceso en redes privadas.',
+        ] : [`  Abre la app:            http://127.0.0.1:${ports.web}`]),
         `  Bandeja de correo:      http://127.0.0.1:${ports.aux}/correo   (también ${path.join(state.dir, 'correo.txt')})`,
         `  Acciones de cuenta:     http://127.0.0.1:${ports.aux}/cuenta   (recuperación, sesiones, exportar y borrar)`,
         `  Cuenta con beats:       ${demo.email}  /  ${demo.password}`,
@@ -324,7 +334,7 @@ async function main(argv) {
       }
     }
     say('Parando y borrando todo lo creado...');
-    await Promise.all([stopChild(run?.cloud, 20_000), stopChild(run?.web, 10_000)]);
+    await Promise.all([stopChild(run?.cloud, 20_000), stopChild(run?.web, 10_000), door?.close()]);
     const state = readRegistry();
     const problems = state && state.pid === process.pid ? await cleanup(state) : [];
     input.close();

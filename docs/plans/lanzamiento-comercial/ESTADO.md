@@ -614,3 +614,11 @@ Hecho comprobado en el código: hoy una importación interrumpida no se reanuda 
 ## C-5 — Reglas para agentes (2026-12-06)
 
 - `AGENTS.md` gana dos secciones: **Pruebas** (worktree limpio, qué repetir, trinquete y knip, sondas de navegador, decir lo no verificado) y **Publisher** (nada sale antes de publicar, el permiso de Google no llega al servidor, capas y reintentos). Solo documentación.
+
+## Ola 2 subida y entorno de prueba para el teléfono (2026-12-06)
+
+- **Rama subida** con autorización del propietario: `local/limpieza-ola2-20261206`. CI en verde en los dos flujos (incluye la prueba de PostgreSQL de límite + 1).
+- **Los 10 archivos de prueba que fallaban** eran del enlace de dependencias del worktree `ola1-fix`, no del código: con dependencias reales pasan los 156 archivos (1087 pruebas). El enlace se sustituyó por una instalación real; ya no falla ninguno ahí.
+- **Modo teléfono** (`node scripts/prueba-manual.cjs --telefono`): una puerta HTTPS en la red local (`scripts/prueba-manual/puerta-telefono.cjs`) reenvía a la Web local y al Telegram falso. Hace falta HTTPS porque fuera de 127.0.0.1 el navegador solo da almacenamiento local y bloqueos a páginas seguras. Nada sale a Internet.
+- **Registro desde la galería de invitado:** `sonda-invitado.mjs --registro` por la puerta HTTPS: dos beats sin cuenta, cuenta nueva con código de correo, los dos beats en la galería, caja local vacía, siguen tras recargar. PASS.
+- **Sin verificar:** un teléfono real por la puerta (solo se comprobó desde el PC por la dirección de red local); PostHog (la medición solo envía desde `beatgaler.com`, así que se comprueba tras desplegar); compra en Polar Sandbox (la prueba local no tiene cobro).

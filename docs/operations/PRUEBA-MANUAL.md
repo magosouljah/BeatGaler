@@ -30,6 +30,32 @@ La primera vez tarda uno o dos minutos. Hace falta WSL con PostgreSQL 18: si su 
 9. **Exportar y borrar la cuenta** (en *Acciones de cuenta*, tras confirmar tu identidad): la exportación descarga `beatgaler-export.json`. Tras el borrado ya no se puede entrar con esa cuenta.
 10. **Gallery** (cuenta de ejemplo o la tuya): sube un beat (botón o arrastrar) y comprueba que aparece la tarjeta. Pulsa play y verás avanzar la barra. Pon y quita tags y filtra por ellos. Envía un beat a la papelera, comprueba que sale de la lista, restáuralo o bórralo para siempre.
 
+## Desde tu teléfono
+
+Arranca con la opción del teléfono (el PC y el teléfono en la misma wifi):
+
+```powershell
+node scripts/prueba-manual.cjs --telefono
+```
+
+Al terminar muestra dos direcciones `https://…:5174`: una para el teléfono (la de la red local) y otra para este PC. En este modo la app se abre siempre por esas direcciones, también en el PC.
+
+- El navegador avisa de que no conoce el certificado: es el de la prueba, creado al arrancar. En Chrome, «Configuración avanzada» → «Continuar»; en Safari, «Mostrar detalles» → «Visitar este sitio web».
+- Si Windows pregunta por el cortafuegos, permite el acceso en redes **privadas**. Si el teléfono no carga la página, comprueba que la wifi del PC está marcada como red privada.
+- Los códigos de correo se leen en el PC, en la bandeja de siempre (`http://127.0.0.1:5172/correo`).
+- Google y X falsos solo funcionan en el PC. En el teléfono, regístrate con correo.
+- Cualquiera en tu wifi puede abrir esa dirección mientras la prueba esté arrancada. Todo lo que hay detrás es falso.
+
+## Entrar sin cuenta y pasar los beats a una cuenta nueva
+
+1. Abre `/create` (o «Create Galer» en la portada). Sale una galería vacía, sin registro.
+2. Añade un MP3 o WAV (botón o soltándolo). Se reproduce y se puede editar. Recarga: sigue ahí.
+3. Añade el segundo. Al guardarlo aparece «Create your account to keep adding beats».
+4. Pulsa «Sign up», rellena el formulario y escribe el código de 6 cifras de la bandeja de correo.
+5. Al entrar, los dos beats aparecen en la galería de la cuenta. Recarga: siguen ahí. Si vuelves a `/create`, te lleva a tu galería.
+
+El mismo recorrido, automático: `node scripts/prueba-manual/sonda-invitado.mjs --registro --salida <carpeta fuera del repositorio>` (con `--telefono`, añade `--app https://127.0.0.1:5174`).
+
 ## Revisión a tamaño de teléfono (sonda)
 
 Con la prueba arrancada, en otra ventana:
