@@ -402,6 +402,8 @@ function createPolarAdapter(options = {}) {
         customer_email: optionalText(email) || undefined,
         success_url: requiredUrl(successUrl, 'successUrl'),
         return_url: requiredUrl(returnUrl, 'returnUrl'),
+        // La Web abre el pago encima de su página: Polar solo se comunica con el origen al que vuelve la compra (ya validado por el servicio de checkout).
+        embed_origin: new URL(successUrl).origin,
         allow_trial: false,
         metadata: {
           beatgaler_user_id: externalCustomerId,

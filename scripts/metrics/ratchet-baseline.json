@@ -21,13 +21,13 @@
     "X2": 1196,
     "X3": 14,
     "X4": 26,
-    "H1": 189,
+    "H1": 190,
     "H2": 48,
     "H3": 0,
     "H4": 34,
     "E1": 42,
     "E2": 3,
-    "E3": 5,
+    "E3": 6,
     "T12g": 0,
     "F+M": 17,
     "F+M:v1": 17,
@@ -39,6 +39,8 @@
     "CYF": 0
   },
   "justifiedRaises": [
+    {"metric": "H1", "to": 190, "reason": "Ola 1: el AppShell abre la pantalla de planes (límite de beats, PROJECT bloqueado, vuelta del pago); la lógica vive en useGalleryPlans y aquí queda una línea de enlace", "review": "docs/plans/lanzamiento-comercial/ESTADO.md (CI de la rama ola 1)"},
+    {"metric": "E3", "to": 6, "reason": "P-1: VITE_YOUTUBE_OAUTH_CLIENT_ID nombra el cliente de Google del Publisher y es su único interruptor; se retiraron VITE_PUBLISHER_DEV e import.meta.env.PROD", "review": "docs/plans/lanzamiento-comercial/ESTADO.md (CI de la rama ola 1)"},
     {
       "metric": "X1p",
       "to": 3,

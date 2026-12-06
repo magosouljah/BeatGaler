@@ -26,6 +26,8 @@ Mapa de la rama de integración de la limpieza V1. [Glosario](../../GLOSSARY.md)
 | `operations.js` | Transferencias C7 (IMPORT/REPLACE): intención, reservas de cuota, partes, recibos y commit. Dueño del ciclo de vida de la cola. |
 | `direct.js` | Direct B: sesión del navegador, tickets/recibos de envío, lectura directa; nunca transporta bytes. |
 | `prefix-packs.js` | Coordinación del MAIN (tickets de construcción, manifiesto); los bytes los sube el navegador. |
+| `publisher-presets.js` | Presets de metadatos del Publisher: un documento por biblioteca con versión (`GET`/`PUT /publisher/presets`). No es catálogo ni toca beats. |
+| `publish-permits.js` | Permisos de publicación del Publisher: qué beat se mandó a publicar y cuándo, para los límites de vídeos del plan y el aviso de duplicados (`GET`/`POST /publisher/permits`). Sin datos de Google. |
 | `media.js`, `playback.js` | Acceso a medios por concesión; rondas Shuffle y vecinos de orden. |
 | `purge.js` | Eliminación definitiva: fase de catálogo (TRASH→PURGED + manifiesto) y limpieza física por objeto (DELETED / conservado / diferido / REJECTED / UNCERTAIN). |
 | `worker.js` | Ejecutor de jobs con lease y fencing (verificación, commit, reconciliación, conjuntos, purga). Transporte inyectado. |

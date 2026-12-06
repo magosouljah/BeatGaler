@@ -14,6 +14,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 
 const { accountPage, proxyAccount } = require('./cuenta.cjs');
+const { solidPng } = require('./png.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CLOUD = path.join(ROOT, 'cloud-server');
@@ -242,7 +243,7 @@ function installTelegram(pool) {
     } catch (e) { return json(502, { error: String(e?.code || e?.message || e).slice(0, 200) }); }
   }).listen(P.telegram, '127.0.0.1');
 
-  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhQGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const PNG = solidPng(64, 64, [18, 110, 90]);
   function silentMp3(seconds) {
     const frame = Buffer.alloc(417);
     frame[0] = 0xff; frame[1] = 0xfb; frame[2] = 0x90;

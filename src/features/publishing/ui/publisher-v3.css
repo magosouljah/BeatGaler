@@ -1,0 +1,379 @@
+/* Publisher V3 — self-contained.
+   Scales: heights 28/36/44/48/56 · radii 8/12/16/24/32/40/pill · space 2/4/8/12/16/24/32/40/48 · type 11/12/13/14/20/26/34 · weights 400/500/600.
+   Base element rules sit in :where() (zero specificity), so every component rule wins by order and no !important is needed. */
+.pv3-specimen,.pv3-layer,.pv3-control-menu{
+  --glass-blur:blur(48px) saturate(.75);
+  --glass-nav:rgba(32,32,32,.68);--glass-window:rgba(32,32,32,.70);--glass-dialog:rgba(32,32,32,.82);--glass-menu:rgba(44,44,44,.92);
+  --edge:inset 0 1px 0 rgba(255,255,255,.14),inset 0 0 0 1px rgba(255,255,255,.06);
+  --well:rgba(0,0,0,.30);--well-soft:rgba(0,0,0,.16);
+  --fill-1:rgba(255,255,255,.08);--fill-2:rgba(255,255,255,.13);--fill-3:rgba(255,255,255,.18);--fill-4:rgba(255,255,255,.23);
+  --text-1:rgba(255,255,255,.96);--text-2:rgba(255,255,255,.72);--text-3:rgba(255,255,255,.50);--text-off:rgba(255,255,255,.40);
+  --fast:var(--lab-fast,120ms);--normal:var(--lab-normal,180ms);--slow:var(--lab-slow,260ms);--ease:var(--lab-ease,cubic-bezier(.2,.7,.2,1));
+  font-family:"SF Pro Text","Segoe UI Variable Text","Segoe UI","Helvetica Neue",system-ui,sans-serif;
+  font-size:14px;line-height:1.4;color:var(--text-1);box-sizing:border-box;font-variant-numeric:tabular-nums
+}
+:where(.pv3-specimen,.pv3-layer,.pv3-control-menu) *{box-sizing:border-box}
+:where(.pv3-specimen,.pv3-layer,.pv3-control-menu) button{font:inherit;font-weight:500;border:0;color:inherit;background:var(--fill-1);min-height:44px;border-radius:999px;padding:0 16px;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color var(--fast) ease,color var(--fast) ease,transform var(--fast) var(--ease)}
+@media(hover:hover) and (pointer:fine){:where(.pv3-specimen,.pv3-layer,.pv3-control-menu) :where(button:hover:not(:disabled)){background:var(--fill-2)}}
+:where(.pv3-specimen,.pv3-layer) :where(button:active:not(:disabled)){transform:scale(.97)}
+:where(.pv3-specimen,.pv3-layer) :where(button:disabled){color:var(--text-off);cursor:default}
+:where(.pv3-specimen,.pv3-layer,.pv3-control-menu) svg{flex:none;display:block}
+:where(.pv3-specimen,.pv3-layer) input{font:inherit;color:var(--text-1);background:var(--well);border:0;border-radius:16px;height:44px;padding:0 14px;width:100%;min-width:0;outline:none}
+:where(.pv3-specimen,.pv3-layer) input::placeholder{color:var(--text-3)}
+/* Keyboard focus only; never shown for pointer input. */
+:where(.pv3-specimen,.pv3-layer,.pv3-control-menu) button:focus-visible{outline:2px solid rgba(255,255,255,.9);outline-offset:2px}
+:where(.pv3-specimen,.pv3-layer) :is(input,[role=textbox]):focus-visible{outline:1.5px solid rgba(255,255,255,.34);outline-offset:-1.5px}
+
+/* Stage */
+.pv3-specimen{isolation:isolate;width:100%;display:grid;place-items:center;padding:36px 32px}
+/* No opacity/transform/filter here: the glass children must sample the sharp gallery. */
+.pv3-stack{position:relative;width:min(100%,1020px);display:flex;flex-direction:column;align-items:center;gap:16px;container:pv3/inline-size}
+.pv3-specimen[hidden]{display:none}
+/* A fixed layer over the gallery. Only a light scrim, never a blur or opacity on this
+   layer, so the glass keeps sampling the sharp gallery behind it. */
+.pv3-specimen[data-embedded]{position:fixed;inset:0;z-index:20000;min-height:0;height:100svh;overflow:auto;background:rgba(0,0,0,.22);overscroll-behavior:contain}
+
+/* Step pill: 4 + 40 + 4 = 48; (480 - 8) / 4 = 118 */
+.pv3-step-pill{position:relative;display:grid;grid-template-columns:repeat(4,1fr);padding:4px;width:min(100%,480px);background:var(--glass-nav);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);border-radius:999px;box-shadow:var(--edge),0 6px 22px rgba(0,0,0,.2)}
+.pv3-step-indicator{position:absolute;left:4px;top:4px;bottom:4px;width:calc((100% - 8px)/4);border-radius:999px;background:rgba(255,255,255,.16);pointer-events:none;transition:transform var(--slow) var(--ease)}
+.pv3-step-pill button{position:relative;z-index:1;background:transparent;color:rgba(255,255,255,.78);min-height:40px;padding:0 6px;transform:none}
+.pv3-step-pill button:hover:not(:disabled){background:transparent;color:rgba(255,255,255,.92)}
+.pv3-step-pill button[aria-current=step]{color:#fff}
+
+/* Window: 40 → (16) → 24 → (8) → 16 → (8) → 8 */
+.pv3-panel{position:relative;width:100%;height:clamp(620px,calc(100svh - 160px),680px);min-height:0;display:flex;flex-direction:column;padding:16px;border-radius:40px;background:var(--glass-window);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);box-shadow:var(--edge),0 24px 80px rgba(0,0,0,.4),0 2px 8px rgba(0,0,0,.25)}
+.pv3-primary{background:var(--lab-primary,#ececec);color:var(--lab-on-primary,#101010);font-weight:600;padding:0 22px}
+.pv3-primary:hover:not(:disabled){background:#fff}
+.pv3-primary:disabled{background:var(--fill-1);color:var(--text-off)}
+.pv3-primary:has(>svg){padding:0 16px 0 22px}
+.pv3-round{width:44px;height:44px;flex:0 0 44px;padding:0;border-radius:50%}
+.pv3-round.is-compact{width:36px;height:36px;min-height:36px;flex-basis:36px}
+.pv3-ghost{background:transparent;color:var(--text-2);min-height:28px;padding:0 8px;font-size:12px;gap:6px}
+.pv3-ghost:hover:not(:disabled){background:var(--fill-1);color:var(--text-1)}
+.pv3-label,.pv3-input-label{font-size:13px;color:var(--text-2)}
+.pv3-input-label{display:flex;flex-direction:column;gap:8px;min-width:0}
+
+/* Beats */
+.pv3-close{position:absolute;top:18px;right:18px;z-index:2}
+.pv3-selection-stage{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;flex:1;min-height:0;padding:8px 0}
+.pv3-selection-stage h1{font-size:34px;font-weight:600;letter-spacing:-.8px;line-height:1.15;margin:0;text-align:center}
+.pv3-selection-stage>p{color:var(--text-2);margin:24px 0}
+.pv3-flow{width:100%;max-width:870px;min-width:0}
+/* Carousel geometry and motion taken from Publisher · Nuevo: five whole covers, wheel in half-cover steps,
+   proximity magnification. Gap = side padding = fade (20px) so the next cover starts exactly at the edge. */
+.pv3-flow-row{--flow-gap:20px;--fade-left:0px;--fade-right:0px;display:flex;justify-content:flex-start;align-items:flex-start;gap:var(--flow-gap);width:100%;padding:49px var(--flow-gap) 24px;min-height:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;scroll-behavior:auto;touch-action:pan-x;overscroll-behavior-x:contain;isolation:isolate;mask-image:linear-gradient(to right,transparent 0,black var(--fade-left),black calc(100% - var(--fade-right)),transparent 100%);-webkit-mask-image:linear-gradient(to right,transparent 0,black var(--fade-left),black calc(100% - var(--fade-right)),transparent 100%)}
+.pv3-flow-row::-webkit-scrollbar{display:none}
+.pv3-flow-row[data-fade-left=true]{--fade-left:var(--flow-gap)}
+.pv3-flow-row[data-fade-right=true]{--fade-right:var(--flow-gap)}
+.pv3-flow-row[data-short=true]{justify-content:center}
+.pv3-cover-slot{flex:0 0 calc((100% - 4*var(--flow-gap))/5);width:calc((100% - 4*var(--flow-gap))/5);min-width:0;min-height:0;height:auto;padding:0;position:relative;display:flex;flex-direction:column;align-items:stretch;align-self:flex-start;justify-content:flex-start;gap:12px;overflow:visible;border-radius:0;background:transparent;white-space:normal;transition:none}
+.pv3-cover-slot:hover:not(:disabled){background:transparent}
+.pv3-cover-slot:active:not(:disabled){transform:none}
+.pv3-cover-slot img{display:block;width:100%;height:auto;aspect-ratio:1;flex:none;object-fit:cover;border-radius:24px;box-shadow:0 8px 24px rgba(0,0,0,.33);transform-origin:50% 50%;pointer-events:none;transition:transform 180ms var(--ease)}
+.pv3-flow-row[data-scrolling=true] .pv3-cover-slot img{transition:none}
+.pv3-flow-info{min-width:0;display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px}
+.pv3-flow-info strong{font-size:14px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.pv3-flow-info small{font-size:11px;font-weight:400;color:var(--text-2);max-width:100%}
+.pv3-selection-footer{display:flex;gap:12px;justify-content:center;align-items:center;width:100%;margin-top:16px}
+.pv3-selection-footer>button{width:152px;flex:0 1 152px}
+
+/* Two-column stages */
+.pv3-content{display:grid;grid-template-columns:minmax(232px,25%) minmax(0,1fr);gap:24px;flex:1;min-height:0}
+.pv3-beat-list{display:flex;flex-direction:column;min-height:0;background:var(--well-soft);border-radius:24px;padding:8px 6px;overflow:hidden}
+.pv3-list-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:8px 10px 12px;color:var(--text-2);font-size:13px;font-weight:500}
+.pv3-list-heading small{font-size:11px;font-weight:400;color:var(--text-3)}
+/* Rows keep 8px on both sides (6 + 2). The 2px inside the scroll box is room for the dragged row to grow
+   without being clipped; the 5px scrollbar gutter overlaps the list's own padding. */
+.pv3-list-scroll{position:relative;overflow:auto;min-height:0;padding:0 2px;margin-right:-5px;scrollbar-gutter:stable}
+.pv3-list-scroll[data-single=true]{margin-right:0;scrollbar-gutter:auto;overflow:hidden}
+.pv3-beat-row{width:100%;justify-content:flex-start;gap:10px;background:transparent;padding:8px;border-radius:16px;min-height:56px;margin-bottom:2px;text-align:left}
+.pv3-beat-row:hover:not(:disabled){background:var(--fill-1)}
+.pv3-beat-row[aria-current=true]{background:var(--fill-3)}
+.pv3-beat-row[aria-current=true]:hover{background:var(--fill-4)}
+.pv3-beat-row:active:not(:disabled){transform:none}
+.pv3-beat-row:focus-visible{outline-offset:-2px}
+/* Publish: rows are sortable. The dragged row is lifted; rows whose date would change show it at full strength. */
+.pv3-list-scroll[data-sortable] .pv3-beat-row{cursor:grab;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.pv3-list-scroll[data-dragging] .pv3-beat-row{cursor:grabbing}
+.pv3-list-scroll[data-dragging] .pv3-beat-row:hover:not([aria-current=true]):not([data-dragging]){background:transparent}
+.pv3-beat-row[data-dragging]{position:relative;z-index:2;transition:background-color var(--fast) ease,box-shadow var(--normal) ease;background:rgba(84,84,84,.96);box-shadow:0 8px 16px -4px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.14);transform-origin:50% 50%}
+.pv3-beat-row[data-dragging]:hover{background:rgba(84,84,84,.96)}
+.pv3-beat-row small[data-changed]{color:var(--text-1)}
+.pv3-beat-row img{width:40px;height:40px;border-radius:8px;object-fit:cover;flex:none}
+.pv3-beat-row>span:nth-child(2){display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}
+.pv3-beat-row strong{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis}
+.pv3-beat-row small{font-size:11px;font-weight:400;color:var(--text-2);overflow:hidden;text-overflow:ellipsis}
+.pv3-source-icon{display:flex;flex:none;color:rgba(255,255,255,.32)}
+.pv3-source-icon[data-custom]{color:var(--text-2)}
+.pv3-source-icon[data-missing]{color:#ff7478}
+.pv3-work{min-width:0;min-height:0;display:flex;flex-direction:column;padding:8px 8px 8px 0}
+.pv3-work-header{flex:none}
+.pv3-active-beat{display:flex;align-items:center;gap:14px;margin:0 0 24px}
+.pv3-active-beat>img{width:58px;height:58px;border-radius:12px;object-fit:cover;flex:none}
+.pv3-active-beat>div:nth-child(2){flex:1;min-width:0}
+.pv3-active-beat h2{font-weight:600;font-size:26px;line-height:1.1;letter-spacing:-.6px;margin:0 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pv3-active-beat p{font-size:12px;margin:0;color:var(--text-2)}
+/* Reserve the same close-button corner in all stages. */
+.pv3-work-header .pv3-active-beat{padding-right:48px}
+/* 4px bleed so focus rings on edge-aligned controls are not clipped by the scroll container. */
+.pv3-step-content{min-height:0;flex:1;display:flex;flex-direction:column;overflow:auto;padding:4px;margin:-4px;animation:pv3-content-enter var(--normal) var(--ease) backwards}
+.pv3-footer{display:flex;align-items:center;gap:12px;justify-content:space-between;padding-top:12px;flex:none;min-height:56px}
+.pv3-footer-message{flex:1;display:flex;align-items:center;gap:4px;color:var(--text-2);font-size:12px}
+.pv3-footer>.pv3-primary{min-width:140px}
+
+/* Visual */
+.pv3-visual-grid{display:flex;flex-direction:column;align-items:center;gap:16px;flex:1;min-height:0}
+.pv3-source-options{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.pv3-source-options>.pv3-label{grid-column:1/-1}
+/* Radio and label are one unit: fixed 10px between them in every option. */
+.pv3-source-option{display:grid;grid-template-columns:18px minmax(0,1fr) 16px;align-items:center;justify-content:stretch;gap:10px;min-width:0;min-height:48px;padding:0 14px;border-radius:16px;font-size:13px;text-align:left}
+.pv3-source-option[aria-pressed=true]{background:var(--fill-3)}
+.pv3-source-option[aria-pressed=true]:hover{background:var(--fill-4)}
+.pv3-radio{width:18px;height:18px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--text-3);display:grid;place-items:center}
+.pv3-source-option[aria-pressed=true] .pv3-radio{box-shadow:inset 0 0 0 1.5px var(--text-1)}
+.pv3-source-option[aria-pressed=true] .pv3-radio::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--text-1)}
+.pv3-source-label{justify-self:start;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pv3-source-chevron{display:grid;place-items:center;width:16px;color:var(--text-3)}
+.pv3-preview{position:relative;margin-block:auto;width:min(100%,448px);flex:none;aspect-ratio:16/9;display:grid;place-items:center;overflow:hidden;background:#090909;border-radius:24px}
+.pv3-preview>img,.pv3-expanded-preview>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.pv3-preview-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:16px;text-align:center;color:var(--text-2);font-size:13px}
+.pv3-preview-empty strong{color:var(--text-1);font-weight:600}
+.pv3-preview-empty button{margin-top:8px}
+.pv3-footer-message[data-alert]{color:#ff7478}
+.pv3-preview-expand{position:absolute;padding:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.pv3-preview-expand:hover:not(:disabled){background:rgba(0,0,0,.72)}
+.pv3-preview-expand{right:12px;bottom:12px;width:36px;height:36px;min-height:36px}
+
+/* Metadata */
+.pv3-metadata{display:flex;flex-direction:column;flex:1;min-height:0;gap:12px}
+.pv3-preset-row{display:flex;align-items:center;gap:8px}
+.pv3-menu{flex:1;min-width:144px}
+.pv3-menu-trigger{width:100%;justify-content:space-between;background:var(--well);font-weight:400;padding:0 14px 0 16px}
+.pv3-menu-trigger:hover:not(:disabled){background:rgba(0,0,0,.38)}
+.pv3-menu-trigger>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pv3-menu-trigger>svg{color:var(--text-2)}
+.pv3-menu-trigger:active:not(:disabled){transform:none}
+.pv3-token-field{min-width:0;display:flex;flex-direction:column;gap:8px}
+.pv3-token-field.is-multiline{flex:1;min-height:150px}
+.pv3-token-label{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;font-size:13px;color:var(--text-2)}
+.pv3-token-actions{display:flex;align-items:center;gap:2px}
+.pv3-token-expand{padding:0;width:28px}
+.pv3-token-shell{position:relative;min-height:0;display:flex;flex:1;border-radius:16px;background:var(--well)}
+.pv3-token-editor{width:100%;min-width:0;min-height:44px;max-height:66px;padding:11px 14px;color:var(--text-1);font-size:14px;line-height:22px;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;outline:none;border-radius:16px}
+.pv3-token-field.is-multiline .pv3-token-editor{max-height:none;min-height:114px;padding:12px 14px}
+.pv3-token-field.is-expanded .pv3-token-editor{height:min(52svh,460px);min-height:280px}
+/* 20px chip inside a 22px line; radius 6 keeps it distinct from pill tags. */
+.pv3-variable-chip{display:inline-block;vertical-align:1px;line-height:16px;padding:2px 8px;margin:0 1px;border-radius:6px;background:var(--fill-3);color:var(--text-1);font-size:12px;font-weight:500;cursor:pointer;user-select:all;white-space:nowrap}
+.pv3-variable-chip:hover{background:var(--fill-4)}
+.pv3-tags-field{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--well);border-radius:16px;padding:8px;min-height:44px;max-height:78px;overflow:auto;cursor:text}
+.pv3-tags-field:focus-within{box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.2)}
+.pv3-tag-chip{display:inline-flex;align-items:center;gap:2px;background:var(--fill-2);color:var(--text-1);height:28px;border-radius:999px;padding:0 4px 0 10px;font-size:12px;font-weight:500;white-space:nowrap;max-width:100%;overflow:hidden}
+/* The remove control has its own reserved slot: hovering never changes a chip's width or hides its text. */
+.pv3-tag-remove{width:20px;height:20px;min-height:20px;flex:none;padding:0;border-radius:50%;background:transparent;color:var(--text-3)}
+.pv3-tag-remove:hover:not(:disabled){background:var(--fill-3);color:#fff}
+.pv3-tag-remove:active:not(:disabled){transform:none}
+.pv3-tags-field input{background:transparent;height:28px;min-width:56px;flex:1 1 64px;padding:0 4px;font-size:12px;border-radius:8px}
+.pv3-tags-field input:focus-visible{outline:none}
+.pv3-undo{color:var(--text-1);text-decoration:underline;text-underline-offset:3px}
+
+/* Publish */
+.pv3-publish-grid{display:grid;grid-template-columns:minmax(0,1fr) 332px;gap:24px;align-items:start}
+.pv3-schedule-controls{display:flex;flex-direction:column;gap:16px;min-width:0}
+.pv3-when{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:8px}
+.pv3-channel{justify-content:flex-start;gap:10px;padding:0 16px 0 8px;font-size:13px;background:var(--well)}
+.pv3-channel:hover:not(:disabled){background:rgba(0,0,0,.38)}
+.pv3-channel:active:not(:disabled){transform:none}
+.pv3-channel-avatar{width:28px;height:28px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--fill-2);color:#60d888;overflow:hidden}
+.pv3-channel-avatar img{width:100%;height:100%;object-fit:cover}
+/* Segments: 4 + 36 + 4 = 44 */
+.pv3-visibility,.pv3-interval-mode{position:relative;isolation:isolate;display:grid;gap:0;padding:4px;border-radius:999px;background:var(--well);min-height:44px}
+.pv3-visibility{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pv3-interval-mode{grid-template-columns:1fr 1fr;align-items:stretch}
+.pv3-visibility-indicator,.pv3-interval-indicator{position:absolute;left:4px;top:4px;bottom:4px;border-radius:999px;background:var(--fill-3);z-index:-1;transition:transform var(--slow) var(--ease)}
+.pv3-visibility-indicator{width:calc((100% - 8px)/3)}
+.pv3-interval-indicator{width:calc((100% - 8px)/2)}
+.pv3-visibility button,.pv3-interval-mode>button,.pv3-interval-every>button:not(.pv3-wheel-part){min-width:0;min-height:36px;padding:0 4px;background:transparent;color:var(--text-2);font-size:13px;transform:none}
+.pv3-visibility button:hover:not(:disabled),.pv3-interval-mode>button:hover:not(:disabled),.pv3-interval-every>button:not(.pv3-wheel-part):hover{background:transparent;color:rgba(255,255,255,.92)}
+.pv3-visibility button[aria-pressed=true],.pv3-interval-mode>button[aria-pressed=true]{color:#fff}
+.pv3-interval-every{display:flex;align-items:center;justify-content:center;gap:2px;min-width:0;white-space:nowrap;font-size:13px;font-weight:500;color:var(--text-2)}
+.pv3-interval-every[data-on]{color:#fff}
+.pv3-interval-every>button:not(.pv3-wheel-part){width:100%}
+.pv3-interval-unit{width:32px;text-align:left}
+.pv3-wheel-field{display:flex;align-items:center;justify-content:center;gap:2px;background:var(--well);border-radius:999px;padding:0 8px;height:44px;font-size:14px}
+.pv3-wheel-part{min-width:0;min-height:32px;padding:0 8px;background:transparent;border-radius:999px;font-weight:400;color:var(--text-1)}
+.pv3-wheel-part:hover:not(:disabled),.pv3-wheel-part[aria-expanded=true]{background:var(--fill-2)}
+.pv3-interval-every .pv3-wheel-part{min-height:28px;min-width:30px;padding:0 4px;font-size:13px;font-weight:600}
+.pv3-wheel-sep{color:var(--text-3);margin:0 -4px}
+/* Interval rewrites every beat, so it is set apart from the per-beat fields above. */
+.pv3-scope-all{padding-top:16px;border-top:1px solid rgba(255,255,255,.08)}
+.pv3-scope-all small{font-size:12px;color:var(--text-3)}
+/* Calendar: 7 × 44 + 6 × 4 = 332 */
+.pv3-calendar-area{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0}
+.pv3-calendar{width:332px;max-width:100%}
+.pv3-calendar-heading{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:12px}
+.pv3-calendar-heading strong{font-size:14px;font-weight:600}
+.pv3-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.pv3-weekday{display:grid;place-items:center;height:20px;color:var(--text-3);font-size:11px;font-weight:500;letter-spacing:.04em}
+.pv3-day{position:relative;aspect-ratio:1;min-width:0;min-height:0;padding:0;border-radius:12px;overflow:hidden;display:block;background:var(--fill-1)}
+.pv3-day:active:not(:disabled){transform:none}
+.pv3-day:disabled{opacity:.32;cursor:default}
+.pv3-day:focus-visible{outline-offset:-2px;z-index:2}
+.pv3-day>img{display:block;width:100%;height:100%;object-fit:cover}
+.pv3-day[aria-pressed=true]::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 2px #fff,inset 0 0 0 3px rgba(0,0,0,.4);pointer-events:none}
+/* The day number always sits in the same corner, with or without artwork. */
+.pv3-day-badges{position:absolute;right:4px;bottom:4px;display:flex;align-items:center;gap:2px;pointer-events:none}
+.pv3-day-number,.pv3-day-clock{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:rgba(16,16,16,.88);color:#fff;font-size:11px;font-weight:600;line-height:1}
+.pv3-day-clock{color:#ff7478}
+.pv3-day-empty>.pv3-day-number{position:absolute;right:4px;bottom:4px;background:transparent;color:var(--text-2);font-weight:500}
+.pv3-day-count{position:absolute;top:4px;left:4px;font-size:11px;font-weight:600;line-height:16px;background:rgba(16,16,16,.88);border-radius:999px;padding:0 5px;color:#fff}
+.pv3-calendar-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;width:332px;max-width:100%}
+.pv3-calendar-hint{min-width:0;font-size:11px;line-height:1.3;color:var(--text-3)}
+.pv3-expand-calendar{min-height:36px;font-size:13px;padding:0 12px}
+
+/* Dialogs */
+.pv3-layer{margin:auto;width:min(720px,calc(100vw - 32px));max-height:calc(100svh - 32px);padding:0;border:0;border-radius:32px;overflow:visible;background:var(--glass-dialog);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);box-shadow:var(--edge),0 24px 80px rgba(0,0,0,.5);animation:pv3-enter var(--slow) var(--ease) backwards}
+.pv3-layer::backdrop{background:rgba(0,0,0,.36)}
+.pv3-layer-inner{max-height:calc(100svh - 32px);overflow:auto;padding:24px;display:flex;flex-direction:column;gap:24px}
+.pv3-layer header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pv3-layer h2{font-size:20px;font-weight:600;letter-spacing:-.2px;margin:0}
+.pv3-layer p{margin:0;color:var(--text-2)}
+.pv3-layer-inner>button{align-self:flex-end;min-width:120px}
+.pv3-layer .pv3-token-field.is-expanded{min-height:0}
+.pv3-expanded-preview{position:relative;aspect-ratio:16/9;background:#090909;border-radius:24px;overflow:hidden}
+/* Run: what is being generated and uploaded, one row per beat. */
+.pv3-run-list{display:flex;flex-direction:column;gap:4px;max-height:min(420px,50svh);overflow:auto}
+.pv3-run-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 12px 8px 8px;border-radius:16px;background:var(--fill-1)}
+.pv3-run-row>img{width:44px;height:44px;border-radius:8px;object-fit:cover}
+.pv3-run-row>span{min-width:0;display:flex;flex-direction:column;gap:2px}
+.pv3-run-row strong{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv3-run-row small{font-size:12px;color:var(--text-2)}
+.pv3-run-row[data-stage=waiting] small{color:var(--text-3)}
+.pv3-run-row[data-stage=failed] small,.pv3-run-error{color:#ff7478}
+.pv3-run-row a{display:inline-flex;align-items:center;min-height:36px;padding:0 14px;border-radius:999px;background:var(--fill-1);color:inherit;font-size:13px;font-weight:500;text-decoration:none}
+.pv3-run-row a:hover{background:var(--fill-2)}
+.pv3-run-bar{height:4px;margin-top:4px;border-radius:999px;background:var(--well);overflow:hidden}
+.pv3-run-bar>span{display:block;height:100%;border-radius:inherit;background:var(--text-1);transition:width var(--normal) var(--ease)}
+.pv3-run-error{margin:0;font-size:13px}
+.pv3-run-actions{display:flex;justify-content:flex-end;gap:8px}
+.pv3-run-actions>button{min-width:120px}
+/* Large calendar: 7 × 74 + 6 × 6 = 554 */
+.pv3-calendar-large{width:554px;margin:0 auto}
+.pv3-calendar-large .pv3-calendar-heading{margin-bottom:16px}
+.pv3-calendar-large .pv3-calendar-heading strong{font-size:20px;letter-spacing:-.2px}
+.pv3-calendar-large .pv3-calendar-grid{gap:6px}
+.pv3-calendar-large .pv3-weekday{height:28px}
+.pv3-calendar-large .pv3-day{border-radius:16px}
+.pv3-calendar-large .pv3-day-badges,.pv3-calendar-large .pv3-day-empty>.pv3-day-number{right:6px;bottom:6px}
+.pv3-calendar-large .pv3-day-number,.pv3-calendar-large .pv3-day-clock{width:28px;height:28px;font-size:13px}
+.pv3-calendar-large .pv3-day-count{top:6px;left:6px}
+.pv3-picker{display:flex;flex-direction:column;gap:12px;width:100%;min-height:0}
+.pv3-picker-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pv3-picker-toolbar input{flex:1;min-width:128px;border-radius:999px;padding:0 16px}
+.pv3-picker-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));gap:8px;overflow:auto;max-height:392px;padding:2px;margin:-2px}
+.pv3-pick-beat{justify-content:flex-start;min-width:0;min-height:56px;border-radius:16px;padding:8px;gap:10px;font-size:13px;text-align:left}
+.pv3-pick-beat img{width:40px;height:40px;border-radius:8px;object-fit:cover;flex:none}
+.pv3-pick-beat span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.pv3-pick-beat small{display:block;color:var(--text-2);font-size:11px;font-weight:400}
+.pv3-pick-beat[aria-pressed=true]{background:var(--fill-3)}
+.pv3-pick-beat:active:not(:disabled){transform:none}
+
+/* Floating menu: 16 − 4 = 12 */
+.pv3-control-menu{position:fixed;z-index:99999;max-height:216px;overflow:auto;overscroll-behavior:contain;border-radius:16px;padding:4px;background:var(--glass-menu);backdrop-filter:blur(40px);-webkit-backdrop-filter:blur(40px);box-shadow:var(--edge),0 12px 36px rgba(0,0,0,.5);font-size:13px;transform-origin:top left;animation:pv3-menu-enter var(--normal) var(--ease) backwards}
+.pv3-control-menu.opens-up{transform-origin:bottom left;translate:0 -100%}
+.pv3-control-menu button{justify-content:space-between;gap:12px;width:100%;background:transparent;font-weight:400;text-align:left;min-height:36px;border-radius:12px;padding:0 12px}
+.pv3-control-menu button:hover{background:var(--fill-2)}
+.pv3-control-menu button[aria-pressed=true]{background:var(--fill-3)}
+.pv3-control-menu button:focus-visible{outline-offset:-2px}
+.pv3-control-menu button.is-action{color:var(--text-2)}
+.pv3-control-menu.is-numeric button{justify-content:center}
+.pv3-control-menu button strong{font-weight:500}
+.pv3-control-menu button small{font-size:11px;color:var(--text-3)}
+.pv3-control-menu hr{border:0;height:1px;margin:4px 8px;background:rgba(255,255,255,.1)}
+
+/* Thin overlay-style scrollbars */
+:is(.pv3-list-scroll,.pv3-step-content,.pv3-token-editor,.pv3-layer-inner,.pv3-control-menu,.pv3-picker-grid,.pv3-tags-field)::-webkit-scrollbar{width:7px;height:7px;background:transparent}
+:is(.pv3-list-scroll,.pv3-control-menu)::-webkit-scrollbar-track{margin-block:8px;background:transparent}
+:is(.pv3-list-scroll,.pv3-step-content,.pv3-token-editor,.pv3-layer-inner,.pv3-control-menu,.pv3-picker-grid,.pv3-tags-field)::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+:is(.pv3-list-scroll,.pv3-step-content,.pv3-token-editor,.pv3-layer-inner,.pv3-control-menu,.pv3-picker-grid,.pv3-tags-field)::-webkit-scrollbar-thumb:hover{background-color:rgba(255,255,255,.42)}
+:is(.pv3-list-scroll,.pv3-step-content,.pv3-token-editor,.pv3-layer-inner,.pv3-control-menu,.pv3-picker-grid,.pv3-tags-field)::-webkit-scrollbar-button{display:none;width:0;height:0}
+.pv3-tags-field)::-webkit-scrollbar-corner{background:transparent}
+
+/* The beat list: a thin rounded thumb on no track, faint at rest and clearer while the list is pointed at or moving.
+   Its 5px live in the list's own padding (see .pv3-list-scroll), so the rows keep their width with or without it. */
+.pv3-list-scroll::-webkit-scrollbar{width:5px}
+.pv3-list-scroll::-webkit-scrollbar-track{background:transparent}
+.pv3-list-scroll::-webkit-scrollbar-thumb{border:0;border-radius:999px;background:rgba(255,255,255,.1)}
+.pv3-list-scroll:hover::-webkit-scrollbar-thumb,.pv3-list-scroll[data-scrolling]::-webkit-scrollbar-thumb{background:rgba(255,255,255,.24)}
+.pv3-list-scroll::-webkit-scrollbar-thumb:hover,.pv3-list-scroll::-webkit-scrollbar-thumb:active{background:rgba(255,255,255,.4)}
+@supports not selector(::-webkit-scrollbar){.pv3-list-scroll{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent}}
+@keyframes pv3-enter{from{opacity:0;transform:translateY(8px) scale(.98)}}
+@keyframes pv3-content-enter{from{opacity:0;transform:translateY(4px)}}
+@keyframes pv3-menu-enter{from{opacity:0;transform:translateY(-4px) scale(.98)}}
+
+/* Adaptation follows the panel's own width, not the viewport: MASTER has a resizable sidebar. */
+@container pv3 (max-width:900px){
+  .pv3-content{gap:16px;grid-template-columns:minmax(208px,26%) minmax(0,1fr)}
+  .pv3-flow-row{--flow-gap:14px}
+  .pv3-publish-grid{grid-template-columns:minmax(0,1fr) 304px;gap:16px}
+  .pv3-calendar,.pv3-calendar-foot{width:304px}
+  .pv3-day-number,.pv3-day-clock{width:18px;height:18px}
+  .pv3-preview{width:min(100%,400px)}
+  .pv3-source-option{padding:0 12px;gap:8px}
+}
+@container pv3 (max-width:800px){
+  .pv3-content{grid-template-columns:minmax(184px,24%) minmax(0,1fr)}
+  .pv3-publish-grid{grid-template-columns:minmax(0,1fr) 276px}
+  .pv3-calendar,.pv3-calendar-foot{width:276px}
+  .pv3-calendar-hint{display:none}
+  .pv3-calendar-foot{justify-content:flex-end}
+  .pv3-schedule-controls{gap:12px}
+  .pv3-scope-all{padding-top:12px}
+  .pv3-when{grid-template-columns:1fr;gap:12px}
+  .pv3-day{border-radius:8px}
+  .pv3-day-badges,.pv3-day-empty>.pv3-day-number{right:2px;bottom:2px}
+  .pv3-source-option{grid-template-columns:18px minmax(0,1fr);font-size:12px}
+  .pv3-source-chevron{display:none}
+  .pv3-source-icon{display:none}
+  .pv3-source-icon[data-missing]{display:flex}
+}
+@container pv3 (max-width:640px){
+  .pv3-panel{height:auto;min-height:620px;padding:12px;border-radius:32px}
+  .pv3-close{top:12px;right:12px}
+  .pv3-content{display:flex;flex-direction:column;gap:12px}
+  .pv3-beat-list{flex:none;border-radius:20px}
+  .pv3-list-heading{padding:4px 8px 8px}
+  .pv3-list-scroll{display:flex;gap:4px;margin-right:0;scrollbar-gutter:auto}
+  .pv3-list-scroll::-webkit-scrollbar{height:5px}
+  .pv3-beat-row{width:160px;flex:0 0 160px;margin-bottom:0}
+  .pv3-work{padding:4px}
+  .pv3-step-content{min-height:360px;overflow:visible}
+  .pv3-active-beat{margin-bottom:16px}
+  .pv3-active-beat>img{width:44px;height:44px}
+  .pv3-active-beat h2{font-size:20px}
+  .pv3-selection-stage{min-height:560px}
+  .pv3-selection-stage h1{font-size:26px}
+  .pv3-flow-row{--flow-gap:10px;padding:35px var(--flow-gap) 16px}
+  .pv3-cover-slot,.pv3-cover-slot img{border-radius:16px}
+  .pv3-flow-info strong{font-size:12px}
+  .pv3-source-options{grid-template-columns:1fr}
+  .pv3-source-option{grid-template-columns:18px minmax(0,1fr) 16px;font-size:13px}
+  .pv3-source-chevron{display:grid}
+  .pv3-publish-grid{grid-template-columns:1fr}
+  .pv3-calendar-area{align-items:center}
+  .pv3-metadata{min-height:400px}
+  .pv3-layer-inner{padding:16px;gap:16px}
+  .pv3-calendar-large{width:100%}
+  .pv3-calendar-large .pv3-day-number,.pv3-calendar-large .pv3-day-clock{width:20px;height:20px;font-size:11px}
+}
+@media(max-width:640px){.pv3-specimen{padding:20px 10px}.pv3-calendar-large{width:100%}}
+@media(prefers-reduced-motion:reduce){.pv3-specimen *,.pv3-layer,.pv3-layer *,.pv3-control-menu{animation:none!important;transition:none!important}.pv3-cover-slot img{transform:none!important}}
+
+/* Gallery beat context menu (shares the floating-menu surface). */
+.pv3-control-menu.is-context{min-width:216px;transform-origin:top left}
+.pv3-control-menu.is-context button{justify-content:flex-start;gap:10px}
+
+@container pv3 (max-width:640px){
+  /* On stacked layouts the X occupies the list heading corner. */
+  .pv3-content .pv3-list-heading{padding-right:50px;min-height:48px;align-items:center}
+  .pv3-work-header .pv3-active-beat{padding-right:0}
+}

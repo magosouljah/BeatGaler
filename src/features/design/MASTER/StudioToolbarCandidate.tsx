@@ -102,13 +102,13 @@ function Glyph({kind}:{kind:Kind}){
 export default function StudioToolbarCandidate({
   gallery=false, galleryTagsOpen=false, search:controlledSearch, onSearchChange,
   sort:controlledSort, onSortChange, selecting:controlledSelecting,
-  onToggleSelect, onProfileAction, onAddBeat, onReload, reloading=false
+  onToggleSelect, onProfileAction, canUpgrade=false, onAddBeat, onReload, reloading=false
 }:{
   onAddBeat?:()=>void; onReload?:()=>void; reloading?:boolean;
   gallery?:boolean;galleryTagsOpen?:boolean;search?:string;onSearchChange?:(value:string)=>void;
   sort?:LabSort;onSortChange?:(value:LabSort)=>void;
   selecting?:boolean;onToggleSelect?:()=>void;
-  onProfileAction?:(action:"settings"|"logout")=>void;
+  onProfileAction?:(action:"settings"|"logout"|"upgrade"|"help")=>void;canUpgrade?:boolean;
 }={}){
   const stage=useRef<HTMLDivElement>(null);
   const display=useRef<HTMLCanvasElement>(null);
@@ -269,7 +269,7 @@ export default function StudioToolbarCandidate({
       if(gallery&&!galleryShaderAvailable)throw Error("Studio Gallery shader unavailable");
       canvas.width=2;canvas.height=2;
       gl=canvas.getContext("webgl2",{alpha:gallery,antialias:false,premultipliedAlpha:false});
-      if(!gl)throw Error("WebGL2 no disponible");
+      if(!gl)throw Error("WebGL2 is not available");
       renderer=new MultiPassRenderer(canvas,[
         {name:"bgPass",shader:{vertex,fragment:include(bg)}},
         {name:"vBlurPass",shader:{vertex,fragment:blurV},inputs:{u_prevPassTexture:"bgPass"}},
@@ -278,7 +278,7 @@ export default function StudioToolbarCandidate({
           inputs:{u_blurredBg:"hBlurPass",u_bg:"bgPass"},outputToScreen:true}
       ]);
       texture=gl.createTexture();
-      if(!texture)throw Error("Error al crear textura");
+      if(!texture)throw Error("Could not create the texture");
       gl.bindTexture(gl.TEXTURE_2D,texture);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
@@ -461,9 +461,9 @@ export default function StudioToolbarCandidate({
   return <div className={"studio-candidate"+(gallery?" is-gallery":"")} data-studio-candidate>
     <div className="studio-candidate-controls">
       <span>LIQUID GLASS STUDIO · 44 PX</span>
-      <div className="studio-candidate-theme" role="group" aria-label="Fondo de prueba">
-        <button type="button" aria-pressed={theme==="dark"} onClick={()=>setTheme("dark")}>Oscuro</button>
-        <button type="button" aria-pressed={theme==="light"} onClick={()=>setTheme("light")}>Claro</button>
+      <div className="studio-candidate-theme" role="group" aria-label="Test background">
+        <button type="button" aria-pressed={theme==="dark"} onClick={()=>setTheme("dark")}>Dark</button>
+        <button type="button" aria-pressed={theme==="light"} onClick={()=>setTheme("light")}>Light</button>
       </div>
     </div>
     <div ref={stage} className={"studio-candidate-stage is-"+theme} data-glass-engine={error?"fallback":"studio"}>
@@ -526,18 +526,24 @@ export default function StudioToolbarCandidate({
           <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1} className="lab-toolbar-v2-menu-item" onClick={()=>{onAddBeat?.();closeMenu("profile");}}>Add beat</button>
           <button type="button" role="menuitem" disabled={reloading} tabIndex={menu==="profile"?0:-1} className="lab-toolbar-v2-menu-item" onClick={()=>{onReload?.();closeMenu("profile");}}>Reload Library</button>
           <div className="lab-toolbar-v2-menu-divider"/>
+          {canUpgrade&&<button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
+            className="lab-toolbar-v2-menu-item is-current"
+            onClick={()=>{onProfileAction?.("upgrade");closeMenu("profile");}}>Upgrade</button>}
           <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
             className="lab-toolbar-v2-menu-item"
             onClick={()=>{onProfileAction?.("settings");if(!gallery)setMessage("Settings · demo");closeMenu("profile");}}>Settings</button>
+          <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
+            className="lab-toolbar-v2-menu-item"
+            onClick={()=>{onProfileAction?.("help");closeMenu("profile");}}>Help &amp; feedback</button>
           <div className="lab-toolbar-v2-menu-divider"/>
           <button type="button" role="menuitem" tabIndex={menu==="profile"?0:-1}
             className="lab-toolbar-v2-menu-item"
             onClick={()=>{onProfileAction?.("logout");if(!gallery)setMessage("Log out · demo");closeMenu("profile");}}>Log out</button>
         </div>
       </div>
-      {error&&<div className="studio-candidate-error" role="status">Studio: {error}. Se muestra fallback.</div>}
+      {error&&<div className="studio-candidate-error" role="status">Studio: {error}. Showing the fallback.</div>}
       {message&&<div className="studio-candidate-message" role="status">{message}</div>}
     </div>
-    <p className="studio-candidate-hint">Material Studio original, sobre fondo plano. Pulsación: crecimiento uniforme y rebote al soltar. Search y Select: cambio de dimensiones con resorte sutil, sin deformaciones jelly.</p>
+    <p className="studio-candidate-hint">Original Material Studio on a flat background. Press: uniform growth and a bounce on release. Search and Select: size changes with a subtle spring, no jelly distortion.</p>
   </div>;
 }

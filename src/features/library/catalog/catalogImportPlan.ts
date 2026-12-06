@@ -17,7 +17,7 @@ export async function resolveImportPlan({ beat, hydrated, slotFiles, originalFil
   const master = asFile(slots.MASTER, `${beat.name}.mp3`) ?? (isWav ? null : originalFile);
   const wav = asFile(slots.WAV, originalFile?.name ?? `${beat.name}.wav`);
   const project = asFile(slots.PROJECT, `${beat.name}.zip`);
-  if (!master) throw new Error("El WAV no pudo convertirse a MP3 para la reproducción.");
+  if (!master) throw new Error("The WAV could not be converted to MP3 for playback.");
   const merged: Beat = { ...beat, bpm: beat.bpm || h?.bpm || "", key: beat.key || h?.key || "", tags: cleanTags([...(beat.tags || []), ...(h?.tags || [])]).tags, image_base64: beat.image_base64 ?? h?.image_base64 ?? null };
   return { beat: merged, files: { master, wav, project } };
 }

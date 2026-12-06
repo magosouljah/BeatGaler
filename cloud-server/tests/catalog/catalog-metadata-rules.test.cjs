@@ -51,5 +51,5 @@ test('nombre de beat: máximo 50 code points, rechazo con detalle (nunca recorte
   assert.match(long.errors[0].reason, /exceeds 50 characters \(has 51\)/);
   assert.equal(rules.validatePatch({ name: '🎵'.repeat(50) }).ok, true);
   assert.equal(rules.validatePatch({ name: '🎵'.repeat(51) }).ok, false);
-  assert.match(ts.validateBeatName('ñ'.repeat(51)).reason, /50 caracteres/);
+  assert.match(ts.validateBeatName('ñ'.repeat(51)).reason, /at most 50 characters/);
 });

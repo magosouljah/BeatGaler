@@ -5,6 +5,7 @@ import { createCatalogMutations, type OperationRef } from "../../src/features/li
 import { createCatalogTransfer } from "../../src/features/library/catalog/catalogTransfer";
 import { createCatalogFakeCommands } from "../helpers/catalogFakeCommands";
 import { createFakeImportPort, reviewBeat } from "../helpers/catalogImportHarness";
+import { errorNotice, successNotice } from "../../src/lib/notice";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -56,9 +57,11 @@ function setup(result: "committed" | "uncertain" | "blocked" | "timeout" | "reje
   const setBusy = vi.fn();
   const refreshLibrary = vi.fn();
   const importBeat = vi.fn(mutations.importBeat);
+  const onImported = vi.fn();
+  const onBeatLimit = vi.fn();
   const session = createImportSession({
     mutations: { ...mutations, importBeat }, importer: importer.port, landsProbe: () => true,
-    clock: { setTimeout }, setBusy, refreshLibrary, alert: async () => {},
+    clock: { setTimeout }, setBusy, refreshLibrary, onImported, onBeatLimit, alert: async () => {},
   });
   const trace: unknown[] = [];
   session.subscribe(() => {
@@ -69,10 +72,10 @@ function setup(result: "committed" | "uncertain" | "blocked" | "timeout" | "reje
   importer.retain(beat.id, new File([new Uint8Array(16)], "beat.mp3", { type: "audio/mpeg" }));
   session.open([beat]);
   return {
-    beat, importer, importBeat, session, trace, setBusy, refreshLibrary, server, persistedAtSend, requests, sendEntered,
-    async settle() {
+    beat, importer, importBeat, session, trace, setBusy, refreshLibrary, onImported, onBeatLimit, server, persistedAtSend, requests, sendEntered,
+    async settle(attempt = 0) {
       sendGate.release();
-      const outcome = await importBeat.mock.results[0].value;
+      const outcome = await importBeat.mock.results[attempt].value;
       // Deja correr la continuación que publica el resultado de la subida.
       await Promise.resolve();
       await Promise.resolve();
@@ -104,8 +107,8 @@ it("publica revisión, tarjeta provisional y real, y confirma el traspaso una so
     ["Beat", [], [], null, true],
     [null, [0], [h.beat.id], null, true],
     ...[23, 47, 70, 94, 100].map((percent) => [null, [percent], [h.beat.id], null, true]),
-    [null, [], [realId], "«Beat» importado.", false],
-    [null, [], [], "«Beat» importado.", false],
+    [null, [], [realId], successNotice("\"Beat\" imported."), false],
+    [null, [], [], successNotice("\"Beat\" imported."), false],
   ]);
   expect(h.setBusy.mock.calls).toEqual([[h.beat.id, true], [realId, true], [realId, false, true], [h.beat.id, false]]);
   vi.advanceTimersByTime(3999);
@@ -114,6 +117,7 @@ it("publica revisión, tarjeta provisional y real, y confirma el traspaso una so
   expect(h.session.getSeededArtwork(realId)).toBeUndefined();
   expect(h.setBusy.mock.calls.filter(([, , completed]) => completed)).toEqual([[realId, false, true]]);
   expect(h.refreshLibrary).toHaveBeenCalledTimes(1);
+  expect(h.onImported).toHaveBeenCalledTimes(1);
   expect(h.importer.released).toEqual([h.beat.id]);
 });
 
@@ -123,12 +127,16 @@ it.each(["uncertain", "blocked", "timeout"] as const)("publica el resultado %s, 
   expect(h.session.getSnapshot().pendingCards.map((card) => card.id)).toEqual([h.beat.id]);
   const outcome = await h.settle();
   expect(outcome.status).toBe(status);
-  const notice = status === "uncertain" ? /no se pudo confirmar.*No se reenvía/ : /sigue confirmándose.*No se reenvía/;
+  const notice = status === "uncertain"
+    ? { tone: "error", text: expect.stringMatching(/could not be confirmed.*Nothing is resent/) }
+    : { tone: "info", text: expect.stringMatching(/still being confirmed.*Nothing is resent/) };
   expect(h.trace[0]).toEqual(["Beat", [], [], null, true]);
   expect(h.trace[1]).toEqual([null, [0], [h.beat.id], null, true]);
-  expect(h.trace.at(-1)).toEqual([null, [], [], expect.stringMatching(notice), false]);
+  expect(h.trace.at(-1)).toEqual([null, [], [], notice, false]);
   expect(h.importer.released).toEqual([h.beat.id]);
   expect(h.refreshLibrary).toHaveBeenCalledTimes(1);
+  // Una subida sin confirmar no cuenta como beat guardado.
+  expect(h.onImported).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(6000);
   expect(h.importBeat).toHaveBeenCalledTimes(1);
   expect(h.requests.filter((request) => request === "POST /api/catalog/v1/operations")).toHaveLength(1);
@@ -145,6 +153,41 @@ it("mantiene la revisión abierta si el rechazo llega tras preparar y antes del 
   expect(h.refreshLibrary).not.toHaveBeenCalled();
 });
 
+it("con el plan lleno avisa, conserva la revisión con su archivo y guarda el beat cuando vuelve a haber sitio", async () => {
+  const h = setup();
+  h.server.setFailure({ route: /\/operations$/, status: 409, code: "QUOTA_EXCEEDED" });
+  const edited = { ...h.beat, name: "Editado" };
+  await expect(h.session.save(edited)).rejects.toThrow("You've reached your plan's beat limit");
+  expect(h.onBeatLimit).toHaveBeenCalledTimes(1);
+  expect(h.session.getSnapshot().review?.beat.id).toBe(h.beat.id);
+  expect(h.importer.released).toEqual([]);
+  expect(h.onImported).not.toHaveBeenCalled();
+
+  h.server.setFailure(null);
+  h.session.retryBlocked();
+  await h.sendEntered.wait;
+  const outcome = await h.settle(1);
+  expect(outcome.status).toBe("committed");
+  expect(h.server.beats.get(outcome.beatId)?.name).toBe("Editado");
+  expect(h.session.getSnapshot().review).toBeNull();
+  expect(h.importer.released).toEqual([h.beat.id]);
+  expect(h.onImported).toHaveBeenCalledTimes(1);
+  expect(h.onBeatLimit).toHaveBeenCalledTimes(1);
+});
+
+it("no reintenta nada si la revisión rechazada por el límite ya se cerró, ni si el plan no estaba lleno", async () => {
+  const h = setup();
+  h.session.retryBlocked();
+  expect(h.importBeat).not.toHaveBeenCalled();
+  h.server.setFailure({ route: /\/operations$/, status: 409, code: "QUOTA_EXCEEDED" });
+  await expect(h.session.save(h.beat)).rejects.toThrow("beat limit");
+  h.session.cancelReview();
+  h.server.setFailure(null);
+  h.session.retryBlocked();
+  expect(h.importBeat).toHaveBeenCalledTimes(1);
+  expect(h.importer.released).toEqual([h.beat.id]);
+});
+
 it("reabre la revisión con lo editado al fallar en segundo plano", async () => {
   const h = setup("failed");
   const updated = { ...h.beat, name: "Editado", bpm: "125", tags: ["drums"] };
@@ -152,7 +195,7 @@ it("reabre la revisión con lo editado al fallar en segundo plano", async () => 
   expect(h.trace[1]).toEqual([null, [0], [h.beat.id], null, true]);
   await expect(h.settle()).rejects.toThrow("fake BOOM");
   expect(h.session.getSnapshot().review?.beat).toEqual(updated);
-  expect(h.trace.at(-1)).toEqual(["Editado", [], [], "No se pudo importar «Editado»: fake BOOM. Tus cambios siguen en la revisión.", true]);
+  expect(h.trace.at(-1)).toEqual(["Editado", [], [], errorNotice("Couldn't import \"Editado\": fake BOOM. Your changes are still in the review."), true]);
   expect(h.importer.released).toEqual([]);
   expect(h.refreshLibrary).not.toHaveBeenCalled();
 });
@@ -161,7 +204,7 @@ it.each(["varios intentos", "varios intentos.", "varios intentos. \t"])("conserv
   const h = setup("failed", reason);
   await h.session.save(h.beat);
   await expect(h.settle()).rejects.toThrow("fake varios intentos");
-  expect(h.session.getSnapshot().notice).toBe("No se pudo importar «Beat»: fake varios intentos. Tus cambios siguen en la revisión.");
+  expect(h.session.getSnapshot().notice).toEqual(errorNotice("Couldn't import \"Beat\": fake varios intentos. Your changes are still in the review."));
 });
 
 it("retira la provisional a los 5000 ms si la real todavía no reside", async () => {

@@ -140,7 +140,7 @@ describe("nombre de beat: máximo 50 caracteres (rechazo claro, nunca recorte)",
     expect(ok.status).toBe("ok"); expect(h.server.beats.get("g1")?.name).toBe(fifty);
     const before = h.server.beats.get("g1")?.name;
     const bad = await h.mutations.patchBeat({ beatId: "g1", expectedVersion: "2", patch: { name: long } });
-    expect(bad).toMatchObject({ status: "error", error: { code: "INPUT_INVALID", detail: { reason: "NAME_TOO_LONG", field: "name" }, message: expect.stringContaining("50 caracteres") } });
+    expect(bad).toMatchObject({ status: "error", error: { code: "INPUT_INVALID", detail: { reason: "NAME_TOO_LONG", field: "name" }, message: expect.stringContaining("50 characters") } });
     expect(h.server.beats.get("g1")?.name).toBe(before);
   });
   it("import: nombre de 51 se rechaza antes de preparar o subir archivos (el archivo original no se toca ni se renombra); 50 se importa íntegro", async () => {

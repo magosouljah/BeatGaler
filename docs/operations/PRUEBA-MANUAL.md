@@ -30,6 +30,72 @@ La primera vez tarda uno o dos minutos. Hace falta WSL con PostgreSQL 18: si su 
 9. **Exportar y borrar la cuenta** (en *Acciones de cuenta*, tras confirmar tu identidad): la exportación descarga `beatgaler-export.json`. Tras el borrado ya no se puede entrar con esa cuenta.
 10. **Gallery** (cuenta de ejemplo o la tuya): sube un beat (botón o arrastrar) y comprueba que aparece la tarjeta. Pulsa play y verás avanzar la barra. Pon y quita tags y filtra por ellos. Envía un beat a la papelera, comprueba que sale de la lista, restáuralo o bórralo para siempre.
 
+## Desde tu teléfono
+
+Arranca con la opción del teléfono (el PC y el teléfono en la misma wifi):
+
+```powershell
+node scripts/prueba-manual.cjs --telefono
+```
+
+«Upload to YouTube» solo aparece si además arrancas con `--publisher` (ver «Publicar en YouTube»), y nunca en pantallas de teléfono.
+
+Al terminar muestra dos direcciones `https://…:5174`: una para el teléfono (la de la red local) y otra para este PC. En este modo la app se abre siempre por esas direcciones, también en el PC.
+
+- El navegador avisa de que no conoce el certificado: es el de la prueba, creado al arrancar. En Chrome, «Configuración avanzada» → «Continuar»; en Safari, «Mostrar detalles» → «Visitar este sitio web».
+- Si Windows pregunta por el cortafuegos, permite el acceso en redes **privadas**. Si el teléfono no carga la página, comprueba que la wifi del PC está marcada como red privada.
+- **El correo es falso: los códigos no llegan a tu buzón real.** Se leen en la bandeja de la prueba: en el PC, `http://127.0.0.1:5172/correo`; en el teléfono, la dirección de la app seguida de `/__correo` (el arranque la muestra).
+- Google y X falsos solo funcionan en el PC. En el teléfono, regístrate con correo.
+- Cualquiera en tu wifi puede abrir esa dirección mientras la prueba esté arrancada. Todo lo que hay detrás es falso.
+
+## Entrar sin cuenta y pasar los beats a una cuenta nueva
+
+1. Abre `/create` (o «Create Galer» en la portada). Sale una galería vacía, sin registro.
+2. Añade un MP3 o WAV (botón o soltándolo). Se reproduce y se puede editar. Recarga: sigue ahí.
+3. Intenta añadir otro (botón o soltando un archivo): no se abre el selector ni se lee el archivo; sale, en el centro, «Create your account to add more beats».
+4. Pulsa «Sign up», rellena el formulario y escribe el código de 6 cifras de la bandeja de correo.
+5. Al entrar, el beat ya está en la galería de la cuenta desde el primer momento (primero su tarjeta mientras se sube, luego el beat guardado); nunca se ve la galería vacía. Recarga: sigue ahí. Si vuelves a `/create`, te lleva a tu galería.
+6. Reproduce el beat y sal a la portada por el logo: el sonido se detiene.
+
+El mismo recorrido, automático: `node scripts/prueba-manual/sonda-invitado.mjs --registro --salida <carpeta fuera del repositorio>` (con `--telefono`, añade `--app https://127.0.0.1:5174`).
+
+## Revisión a tamaño de teléfono (sonda)
+
+Con la prueba arrancada, en otra ventana:
+
+```powershell
+node scripts/prueba-manual/sonda-movil.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repositorio>
+```
+
+Recorre las pantallas con Chrome imitando un teléfono táctil y guarda una captura y unas medidas por pantalla (`resultado.json`). Opciones: `--ancho 390 --alto 664` y `--solo landing,galeria`. No sustituye a un teléfono real: no reproduce el teclado, la barra del navegador ni el tacto. La lista de fallos vigente está en [O1-9-MOVIL.md](../plans/lanzamiento-comercial/O1-9-MOVIL.md).
+
+## Publicar en YouTube (solo en desarrollo)
+
+El Publisher no está en producción. Para verlo en la prueba, arranca con `--publisher`:
+
+```powershell
+node scripts/prueba-manual.cjs --publisher
+```
+
+En el menú de cada tarjeta aparece **Upload to YouTube**. Con varios beats seleccionados (botón **Select**), la misma entrada del menú lleva la selección entera. El Publisher tiene cuatro pasos: **Beats**, **Visual** (la portada del beat u otra imagen del equipo; un beat sin portada necesita una), **Metadata** (título, descripción y etiquetas, con variables y presets) y **Publish** (canal, visibilidad, fecha y hora). No genera ni sube nada hasta pulsar **Generate & Upload**, y para eso hay que conectar un canal.
+
+Sin más opciones, **Add channel** responde que no está disponible: la prueba no habla con Google. Para conectar un canal de verdad hace falta el identificador de cliente de Google del proyecto (es público, no es un secreto) y que ese cliente admita la dirección de la prueba como origen:
+
+```powershell
+node scripts/prueba-manual.cjs --cliente-google <identificador>.apps.googleusercontent.com
+```
+
+Con esa opción, **Generate & Upload** sube los vídeos al canal real que elijas y muestra el avance de cada beat. Déjalo en *Private* mientras pruebas. Si una subida se corta o la cancelas, pulsa **Try again**: continúa donde se quedó y no repite lo ya publicado.
+
+Comprobación automática, sin Google real. Arranca la prueba con un cliente cualquiera y lanza la sonda:
+
+```powershell
+node scripts/prueba-manual.cjs --publisher --cliente-google prueba.apps.googleusercontent.com
+node scripts/prueba-manual/sonda-publisher.mjs --clave <contraseña de la cuenta de ejemplo> --salida <carpeta fuera del repositorio>
+```
+
+La sonda abre un Chrome real cuyas peticiones a Google se desvían a un Google de mentira en el propio equipo (`google-falso.mjs`): nada sale de él y no se publica nada. Publica un beat sin portada y después tres seleccionados, guarda un preset y comprueba que sigue ahí tras recargar, corta una subida a medias para comprobar que continúa, y deja una captura por pantalla y `resultado.json`. Necesita `openssl` (viene con Git para Windows).
+
 ## Parar
 
 Pulsa **Ctrl+C**, escribe `stop` y pulsa Intro, o cierra la ventana. El script para los procesos y borra la base y el directorio de la prueba. Termina con «Parado. Base, directorio y procesos de la prueba borrados.». Todo lo que creaste en la prueba desaparece.

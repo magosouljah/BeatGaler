@@ -1,0 +1,11 @@
+/* Narrow screens: Settings stacks into one column so the account forms, the plans and the buy button fit.
+   The least that makes it usable on a phone; the screen itself is redesigned later (O1-9, A2 and A3). */
+@media (max-width: 640px) {
+  .bg-settings { flex-direction: column !important; }
+  .bg-settings-nav { width: auto !important; flex-direction: row !important; align-items: center; gap: 4px; padding: 10px 12px !important; border-right: 0 !important; border-bottom: 1px solid #191919; overflow-x: auto; }
+  /* Only the sections stay in the strip; the legal links are also on the landing page. */
+  .bg-settings-nav > :not(button) { display: none !important; }
+  .bg-settings-nav > button { flex: none; margin-bottom: 0 !important; white-space: nowrap; }
+  .bg-settings-main { min-height: 0; }
+  .bg-settings-body { padding: 22px 14px 60px !important; }
+}

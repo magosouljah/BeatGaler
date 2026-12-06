@@ -179,6 +179,18 @@ test('cuota: plan con una plaza y dos imports → una sola reserva (QUOTA_EXCEED
     assert.equal((await ops.commitOperation({ ...hdr, operationId: op.operationId })).status, 200);
     // TRASH y PURGING siguen ocupando cuota: con max 1 y un beat ACTIVE no hay plaza
     await assert.rejects(ops.createOperation({ ...hdr, idempotencyKey: key(), intent: importIntent('No cabe') }), (e) => e.code === 'QUOTA_EXCEEDED' && e.detail.counts.active === 1);
+    // T5 (límite + 1): el beat del invitado entra con la biblioteca llena; un segundo ya no, ni al reservar ni al confirmar tras bajar de plan.
+    const guestKey = key();
+    const guest = await ops.createOperation({ ...hdr, idempotencyKey: guestKey, intent: { ...importIntent('Invitado'), guest: true } });
+    assert.equal((await ops.createOperation({ ...hdr, idempotencyKey: guestKey, intent: { ...importIntent('Invitado'), guest: true } })).operationId, guest.operationId, 'la misma clave repite la misma operación');
+    await assert.rejects(ops.createOperation({ ...hdr, idempotencyKey: guestKey, intent: importIntent('Invitado') }), (e) => e.code === 'IDEMPOTENCY_MISMATCH');
+    await assert.rejects(ops.createOperation({ ...hdr, idempotencyKey: key(), intent: { ...importIntent('Invitado 2'), guest: true } }), (e) => e.code === 'QUOTA_EXCEEDED');
+    await transfer(ops, hdr, guest);
+    access.maxBeats = 0;
+    await assert.rejects(ops.commitOperation({ ...hdr, operationId: guest.operationId }), (e) => e.code === 'QUOTA_EXCEEDED');
+    access.maxBeats = 1;
+    assert.equal((await ops.commitOperation({ ...hdr, operationId: guest.operationId })).status, 200);
+    assert.equal((await libRow(pool, lib.userId)).active, 2, 'límite 1 + el beat del invitado');
   } finally { await Promise.all(pools.map((p) => p.end())); }
 }));
 

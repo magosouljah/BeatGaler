@@ -28,7 +28,7 @@ export class DirectUnavailableError extends Error {
  */
 export interface DirectReadyOptions { maxWaitMs?: number }
 export const DIRECT_WAIT = Object.freeze({ readMs: 15_000, sendMs: 30_000 });
-export const DIRECT_UNAVAILABLE_MESSAGE = "No se pudo conectar con Telegram desde este navegador. Comprueba tu conexión e inténtalo de nuevo; no se ha transferido nada.";
+export const DIRECT_UNAVAILABLE_MESSAGE = "Couldn't connect to Telegram from this browser. Check your connection and try again; nothing was transferred.";
 const LATE = Symbol("late");
 /** Resuelve con el valor de `p` o con LATE si pasa `ms`; no cancela `p`. */
 export function settleWithin<T>(p: Promise<T>, ms: number): Promise<T | typeof LATE> {

@@ -189,7 +189,7 @@ describe("Borrado individual del catálogo", () => {
   it("409 avisa del conflicto y refresca el mismo beat con los datos del servidor", async () => {
     const h = await mountCatalog("conflict");
     await h.deleteBeat();
-    expect(h.scope.notice).toMatch(/cambió en otro dispositivo/);
+    expect(h.scope.notice).toEqual({ tone: "error", text: expect.stringMatching(/changed on another device/) });
     expect(h.scope.snapshot.revision).toBe("2");
     expect(h.resident()).toContainEqual(expect.objectContaining({ id: h.target.id, name: renamed }));
   });
@@ -198,7 +198,7 @@ describe("Borrado individual del catálogo", () => {
     const h = await mountCatalog("offline");
     const before = h.resident();
     await h.deleteBeat();
-    expect(h.scope.notice).toContain("Could not reach BeatGaler Cloud");
+    expect(h.scope.notice).toEqual({ tone: "error", text: expect.stringContaining("Could not reach BeatGaler Cloud") });
     expect(h.resident()).toEqual(before);
   });
 
@@ -208,7 +208,7 @@ describe("Borrado individual del catálogo", () => {
     const { current, source, queue } = h.scope.playback;
     expect(h.scope.currentBeat?.id).toBe(h.target.id);
     await h.deleteBeat(h.scope.currentBeat!);
-    expect(h.scope.notice).toContain("Could not reach BeatGaler Cloud");
+    expect(h.scope.notice).toEqual({ tone: "error", text: expect.stringContaining("Could not reach BeatGaler Cloud") });
     expect(h.scope.playback).toMatchObject({ current, source, queue, status: "playing" });
     expect(h.release).not.toHaveBeenCalled();
     expect(h.scope.audio).toMatchObject({ playingId: h.target.id, isPlaying: true });
@@ -264,7 +264,7 @@ it("avisa si el motor pierde el medio, después de reproducir sin aviso", async 
   expect(h.scope.notice).toBeNull();
 
   await act(async () => { h.audioElement.dispatchEvent(new Event("error")); });
-  expect(h.scope.notice).toBe("No se pudo reproducir este beat.");
+  expect(h.scope.notice).toEqual({ tone: "error", text: "Couldn't play this beat." });
 });
 
 it("avisa si no se puede adquirir la fuente del beat", async () => {
@@ -272,7 +272,7 @@ it("avisa si no se puede adquirir la fuente del beat", async () => {
   await h.playBeat();
   expect(h.scope.playback.status).toBe("error");
   expect(h.playAudio).not.toHaveBeenCalled();
-  expect(h.scope.notice).toBe("No se pudo reproducir este beat.");
+  expect(h.scope.notice).toEqual({ tone: "error", text: "Couldn't play this beat." });
 });
 
 it("repite una pista al terminar con el elemento de audio fuera del DOM", async () => {

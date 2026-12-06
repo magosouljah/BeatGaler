@@ -3,6 +3,7 @@ import type { CatalogBeatFile } from "../../src/features/library/catalog/catalog
 import { createGalleryDownloadsStore } from "../../src/features/library/catalog/catalogDownloads";
 import { beatFromCatalogDetail } from "../../src/features/library/catalog/catalogMutations";
 import type { CatalogBeatDto } from "../../src/features/library/catalog/catalogApi";
+import { errorNotice, successNotice, type Notice } from "../../src/lib/notice";
 
 // Caracterizacion del estado de descargas tal como lo ve la UI (cloudFiles, downloadBusy, downloaded, avisos).
 const dto = (id: string): CatalogBeatDto => ({
@@ -16,7 +17,7 @@ const deferred = <T,>() => { let resolve!: (v: T) => void; let reject!: (e: unkn
 
 // Adaptador: unico lugar que sabe como se monta el estado de descargas y como se lee lo que ve la UI.
 function mount(opts: { offline?: boolean; listBeatFiles?: (id: string) => Promise<CatalogBeatFile[]>; downloadFile?: (id: string) => Promise<{ blob: Blob }> } = {}) {
-  const notices: Array<string | null> = [];
+  const notices: Array<Notice | null> = [];
   const save = vi.fn();
   const listBeatFiles = vi.fn(opts.listBeatFiles ?? (async () => []));
   const downloadFile = vi.fn(opts.downloadFile ?? (async (id: string) => ({ blob: new Blob([id]) })));
@@ -53,7 +54,7 @@ describe("estado de descargas de la Gallery", () => {
   it("error al abrir: aviso exacto y sin modal", async () => {
     const m = mount({ listBeatFiles: async () => { throw new Error("boom"); } });
     m.open(beatA);
-    await vi.waitFor(() => expect(m.notices).toEqual(["No se pudo leer los archivos del beat: boom"]));
+    await vi.waitFor(() => expect(m.notices).toEqual([errorNotice("Couldn't read the beat's files: boom")]));
     expect(m.read().cloudFiles).toBeNull();
   });
 
@@ -69,7 +70,7 @@ describe("estado de descargas de la Gallery", () => {
     await vi.waitFor(() => expect(m.read().downloadBusy).toBeNull());
     expect(m.read().downloaded).toEqual(["WAV"]);
     expect(m.save).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), "Mi Beat.wav");
-    expect(m.notices).toEqual(["«Mi Beat.wav» descargado."]);
+    expect(m.notices).toEqual([successNotice("\"Mi Beat.wav\" downloaded.")]);
   });
 
   it("varias descargas seguidas acumulan downloaded; ALL guarda varios y avisa el total", async () => {
@@ -79,7 +80,7 @@ describe("estado de descargas de la Gallery", () => {
     await vi.waitFor(() => expect(m.read().downloadBusy).toBeNull());
     m.download("ALL"); await vi.waitFor(() => expect(m.read().downloaded).toEqual(["WAV", "ALL"]));
     await vi.waitFor(() => expect(m.read().downloadBusy).toBeNull());
-    expect(m.notices).toEqual(["«a.wav» descargado.", "3 archivos descargados."]);
+    expect(m.notices).toEqual([successNotice("\"a.wav\" downloaded."), successNotice("3 files downloaded.")]);
     expect(m.save).toHaveBeenCalledTimes(4);
   });
 
@@ -87,14 +88,14 @@ describe("estado de descargas de la Gallery", () => {
     const m = mount({ listBeatFiles: async () => [file("w", "WAV")] });
     m.open(beatA); await vi.waitFor(() => expect(m.read().cloudFiles).not.toBeNull());
     m.download("PROJECT"); await vi.waitFor(() => expect(m.read().downloadBusy).toBeNull());
-    expect(m.notices).toEqual(["Ese archivo no está disponible para este beat."]);
+    expect(m.notices).toEqual([errorNotice("That file isn't available for this beat.")]);
     expect(m.read().downloaded).toEqual([]);
   });
 
   it("error al descargar: aviso con el mensaje, libera ocupado, no cuenta", async () => {
     const m = mount({ listBeatFiles: async () => [file("w", "WAV")], downloadFile: async () => { throw new Error("hash"); } });
     m.open(beatA); await vi.waitFor(() => expect(m.read().cloudFiles).not.toBeNull());
-    m.download("WAV"); await vi.waitFor(() => expect(m.notices).toEqual(["No se pudo descargar: hash"]));
+    m.download("WAV"); await vi.waitFor(() => expect(m.notices).toEqual([errorNotice("Couldn't download: hash")]));
     await vi.waitFor(() => expect(m.read().downloadBusy).toBeNull());
     expect(m.read().downloaded).toEqual([]);
   });

@@ -34,7 +34,8 @@ interface Props {
   onEdit: (beat: Beat) => void;
   onDelete: (beat: Beat) => void;
   onAddToQueue: (beat: Beat) => void;
-  onUpload: (beat: Beat) => void;
+  /** Present only where publishing to YouTube is available: it adds the card menu entry. */
+  onUpload?: (beat: Beat) => void;
   onUploadTelegram: (beat: Beat) => void;
   onDownloadTelegram: (beat: Beat) => void;
   onUploadProjectTelegram: (beat: Beat) => void;
@@ -42,7 +43,7 @@ interface Props {
   onUpdateProject: (beat: Beat) => void;
   onCloudFiles: (beat: Beat) => void;
   onBulkEdit: () => void;
-  onBulkUpload: () => void;
+  onBulkUpload?: () => void;
   onBulkDelete: () => void;
   onToggleSelect: (beat: Beat, e: React.MouseEvent) => void;
   animDelay?: number;
@@ -56,12 +57,25 @@ interface Props {
   onRetryUpload: (beat: Beat) => void;
 }
 
+// Where nothing can hover (a phone), a tap would leave the card looking hovered until the next tap elsewhere.
+const cannotHover = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches;
+
+/** One entry of the card menus: a real button, so it takes focus and is announced as one; it looks as it always did. */
+function MenuEntry({ label, danger, onPick }: { label: string; danger?: boolean; onPick: () => void }) {
+  return <button type="button" role="menuitem" onClick={onPick}
+    style={{ display: "block", width: "100%", padding: "9px 16px", border: "none", background: "transparent", font: "inherit", fontSize: 13, lineHeight: "inherit", textAlign: "left", color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
+    onMouseEnter={e => { if (!cannotHover) e.currentTarget.style.background = "#242424"; }}
+    onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
+    {label}
+  </button>;
+}
+
 function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, telegramSynced, canOpenProject, onOpenProject, onUpdateProject, onCloudFiles, offlineAvailable, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, uploadFailed, onRetryUpload, onToggleOffline, onClose }: {
   x: number; y: number;
   onEdit: () => void; onDetail: () => void;
   onAddToQueue: () => void;
   onDelete: () => void;
-  onUpload: () => void;
+  onUpload?: () => void;
   onUploadTelegram: () => void;
   onDownloadTelegram: () => void;
   onUploadProjectTelegram: () => void;
@@ -107,7 +121,7 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload,
     <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 180, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
       {([
         ...(canUseLocalHelper && uploadFailed && networkOnline ? [["Retry upload", onRetryUpload] as [string, () => void]] : []),
-        ...(canUseLocalHelper ? [["Upload to YouTube", onUpload] as [string, () => void]] : []),
+        ...(onUpload ? [["Upload to YouTube", onUpload] as [string, () => void]] : []),
         ...(canOpenProject ? [["Open project", onOpenProject] as [string, () => void]] : []),
         ["Download", onCloudFiles],
         ...(canUseOfflinePackage && (offlineAvailable || networkOnline) && !offlineBusy
@@ -118,35 +132,31 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload,
         ["Add to queue", onAddToQueue],
         ["Remove from library", onDelete, true],
       ] as [string, () => void, boolean?][]).map(([label, fn, danger]) => (
-        <div key={label} onClick={() => { fn(); onClose(); }}
-          style={{ padding: "9px 16px", fontSize: 13, color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
-          onMouseEnter={e => (e.currentTarget.style.background = "#242424")}
-          onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-          {label}
-        </div>
+        <MenuEntry key={label} label={label} danger={danger} onPick={() => { fn(); onClose(); }} />
       ))}
     </div>,
     document.body
   );
 }
 
-function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, canUseLocalHelper, onClose }: {
+function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, onClose }: {
   x: number;
   y: number;
   onEditAll: () => void;
-  onUploadBulk: () => void;
+  onUploadBulk?: () => void;
   onRemoveAll: () => void;
-  canUseLocalHelper: boolean;
   onClose: () => void;
 }) {
   React.useEffect(() => {
     const close = () => onClose();
     const keydown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("beatcard:close-menus", onClose);
-    setTimeout(() => window.addEventListener("click", close), 10);
+    // The click that opened the menu must not close it; a menu closed before that never starts listening.
+    const listen = window.setTimeout(() => window.addEventListener("click", close), 10);
     window.addEventListener("contextmenu", close, true);
     window.addEventListener("keydown", keydown);
     return () => {
+      window.clearTimeout(listen);
       window.removeEventListener("beatcard:close-menus", onClose);
       window.removeEventListener("click", close);
       window.removeEventListener("contextmenu", close, true);
@@ -156,19 +166,14 @@ function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, canUseLoc
 
   const items: [string, () => void, boolean?][] = [
     ["Edit all", onEditAll],
-    ...(canUseLocalHelper ? [["Upload to YouTube (bulk)", onUploadBulk] as [string, () => void]] : []),
+    ...(onUploadBulk ? [["Upload to YouTube", onUploadBulk] as [string, () => void]] : []),
     ["Remove all", onRemoveAll, true],
   ];
 
   return ReactDOM.createPortal(
     <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 205, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
       {items.map(([label, fn, danger]) => (
-        <div key={label} onClick={() => { fn(); onClose(); }}
-          style={{ padding: "9px 16px", fontSize: 13, color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
-          onMouseEnter={e => (e.currentTarget.style.background = "#242424")}
-          onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-          {label}
-        </div>
+        <MenuEntry key={label} label={label} danger={danger} onPick={() => { fn(); onClose(); }} />
       ))}
     </div>,
     document.body
@@ -337,7 +342,7 @@ export default function BeatCard({
       className="lab-beat-tile lab-beat-tile--v2"
       data-beat-slot-id={beat.id}
       data-beat-card-id={visible ? beat.id : undefined}
-      onMouseEnter={() => setHovered(true)}
+      onMouseEnter={() => { if (!cannotHover) setHovered(true); }}
       onMouseLeave={() => setHovered(false)}
       onClick={e => { if (interactive && selectMode) onToggleSelect(beat, e); }}
       onContextMenu={handleContextMenu}
@@ -677,13 +682,12 @@ export default function BeatCard({
           onEditAll={onBulkEdit}
           onUploadBulk={onBulkUpload}
           onRemoveAll={onBulkDelete}
-          canUseLocalHelper={canUseLocalHelper}
           onClose={() => setMenu(null)}
         />
       ) : menu ? (
         <ContextMenu x={menu.x} y={menu.y}
           onEdit={() => onEdit(beat)} onDetail={() => onDetail(beat)} onAddToQueue={() => onAddToQueue(beat)} onDelete={() => onDelete(beat)}
-          onUpload={() => onUpload(beat)}
+          onUpload={onUpload && (() => onUpload(beat))}
           onUploadTelegram={() => onUploadTelegram(beat)}
           onDownloadTelegram={() => onDownloadTelegram(beat)}
           onUploadProjectTelegram={() => onUploadProjectTelegram(beat)}

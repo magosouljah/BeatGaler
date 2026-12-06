@@ -11,7 +11,7 @@ export default function WebGalleryWorkspace() {
       state={state}
       catalog={(c) => (services && accountId
         ? <CatalogGalleryWorkspace services={services} accountId={accountId} context={{ authority_era: c.resolution.context.authority_era, authority_epoch: c.resolution.context.authority_epoch, revision: c.resolution.context.revision }} />
-        : <main className="bg-product-gallery" data-catalog-mode="postgres" aria-busy="true" aria-label="Preparando el catálogo" />)}
+        : <main className="bg-product-gallery" data-catalog-mode="postgres" aria-busy="true" aria-label="Preparing your library" />)}
     />
   );
 }

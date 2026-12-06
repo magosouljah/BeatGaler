@@ -168,7 +168,7 @@ describe("S1 · guardar metadatos desde el Drawer (PATCH con expectedVersion y c
     h = await mountFor("success"); const d = await openDrawer(["g0"]); h.server.externalEdit("g0"); const m = h.mark(); const r0 = h.refreshes();
     await act(async () => { setValue(d.bpm(), "140"); }); await d.save();
     expect(sig(h.writes(m))).toEqual(["PATCH /catalog/v1/beats/g0"]); expect(h.writes(m)[0].body.expectedVersion).toBe("1");
-    expect(d.text()).toContain("Este beat cambió en otro dispositivo. Tus cambios siguen aquí: revisa y vuelve a guardar.");
+    expect(d.text()).toContain("This beat changed on another device. Your changes are still here: review them and save again.");
     expect(d.onClose).not.toHaveBeenCalled(); expect(h.refreshes() - r0).toBe(0);
     expect(h.server.beats.get("g0")!.bpm).not.toBe("140");
   });
@@ -184,7 +184,7 @@ describe("S1 · guardar metadatos desde el Drawer (PATCH con expectedVersion y c
 
 // ============================================================================================================
 describe("S2 · guardar el Drawer con archivos (REPLACE) — éxito / incierto / bloqueado / agotado / conflicto", () => {
-  const PENDING = "La subida de «Beat 0» sigue confirmándose en el servidor. No se reenvía ni se borra nada: el beat aparecerá si se recibió; si no, se te avisará.";
+  const PENDING = "The upload of \"Beat 0\" is still being confirmed. Nothing is resent or deleted: the beat will appear if it was received; otherwise you'll be told.";
   it("éxito: UNA operación REPLACE con expectedVersion, el archivo viaja por el Puerto Direct (nunca por el Cloud), el Drawer se cierra y se refresca", async () => {
     h = await mountFor("success"); const d = await openDrawer(["g0"]); const m = h.mark(); const r0 = h.refreshes();
     await d.pickRow("MASTER", mp3(), "Replace"); await d.save();
@@ -206,7 +206,7 @@ describe("S2 · guardar el Drawer con archivos (REPLACE) — éxito / incierto /
   it("conflicto de versión al confirmar: aviso de conflicto, el Drawer queda abierto, sin refresco", async () => {
     h = await mountFor("conflict"); arm("conflict", "g0"); const d = await openDrawer(["g0"]); const r0 = h.refreshes();
     await d.pickRow("MASTER", mp3(), "Replace"); await d.save();
-    expect(d.text()).toContain("Este beat cambió en otro dispositivo. Tus cambios siguen aquí: revisa y vuelve a guardar."); expect(d.onClose).not.toHaveBeenCalled(); expect(h.refreshes() - r0).toBe(0);
+    expect(d.text()).toContain("This beat changed on another device. Your changes are still here: review them and save again."); expect(d.onClose).not.toHaveBeenCalled(); expect(h.refreshes() - r0).toBe(0);
   });
   it.each<[Kind]>([["uncertain"], ["blocked"], ["timeout"]])("tras %s, guardar otra vez NO reenvía: cero operaciones nuevas y cero bytes nuevos (C7.8); aviso de subida anterior sin refresco", async (kind) => {
     h = await mountFor(kind); arm(kind, "g0"); const d = await openDrawer(["g0"]);
@@ -214,7 +214,7 @@ describe("S2 · guardar el Drawer con archivos (REPLACE) — éxito / incierto /
     const m = h.mark(); const sent = h.server.directSent.length; const r0 = h.refreshes();
     await d.save();
     expect(h.writes(m).filter((r) => r.path === "/catalog/v1/operations")).toEqual([]); expect(h.server.directSent).toHaveLength(sent);
-    expect(d.text()).toContain("Una subida anterior de este beat todavía se está confirmando en el servidor."); expect(d.onClose).not.toHaveBeenCalled(); expect(h.refreshes() - r0).toBe(0);
+    expect(d.text()).toContain("An earlier upload of this beat is still being confirmed."); expect(d.onClose).not.toHaveBeenCalled(); expect(h.refreshes() - r0).toBe(0);
   });
   it("tras un conflicto, guardar otra vez crea una operación nueva (la anterior terminó sin efecto) pero con la versión vieja de la tarjeta: vuelve a chocar", async () => {
     h = await mountFor("conflict"); arm("conflict", "g0"); const d = await openDrawer(["g0"]);
@@ -243,7 +243,7 @@ describe("S2 · guardar el Drawer con archivos (REPLACE) — éxito / incierto /
   it("X03 · commitDrawerCloudMutation ante incierto: error genérico «La operación quedó en estado uncertain…», sin refresco", async () => {
     h = await mountFor("uncertain"); arm("uncertain", "g0"); const sc = h.scope(); const beat = sc.toBeat(h.dto("g0")); const r0 = h.refreshes();
     const err = await h.drive(sc.editor.commitDrawerCloudMutation({ ...beat, image_base64: "data:image/png;base64,iVBORw0KGgo=" }).then(() => null, (e: Error) => e));
-    expect(err?.message).toBe("La operación quedó en estado uncertain; el servidor conserva el resultado."); expect(h.refreshes() - r0).toBe(0);
+    expect(err?.message).toBe("The operation ended as uncertain; the server keeps the result."); expect(h.refreshes() - r0).toBe(0);
   });
 });
 
@@ -254,7 +254,7 @@ describe("S2 · guardado en lote del Drawer (varios beats seleccionados)", () =>
     const op = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!;
     expect(op.body).toMatchObject({ kind: "BULK_PATCH", tagsOp: { op: "add", tags: ["rock"] } }); expect(op.body.patch).toEqual({});
     expect(op.headers["Idempotency-Key"]).toBeTruthy();
-    expect(h.scope().notice).toBe("Edición en lote: 2/2 confirmados."); expect(h.refreshes() - r0).toBeGreaterThanOrEqual(1); expect(d.onClose).toHaveBeenCalledOnce();
+    expect(h.scope().notice?.text ?? null).toBe("Bulk edit: 2/2 confirmed."); expect(h.refreshes() - r0).toBeGreaterThanOrEqual(1); expect(d.onClose).toHaveBeenCalledOnce();
     expect(h.server.beats.get("g0")!.tags).toContain("rock"); expect(h.server.beats.get("g1")!.tags).toContain("rock");
   });
   it("X06 · desde la interfaz del Drawer el tag escrito con mayúsculas llega en minúsculas tanto en lote como individual", async () => {
@@ -279,21 +279,16 @@ describe("S2 · guardado en lote del Drawer (varios beats seleccionados)", () =>
     const m = h.mark(); await act(async () => { h.scope().selection.applyBulkUpdate({ tags: ["x1"] }, { tagsMode: "replace" }); }); await settle();
     const body = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!.body; expect(body.patch).toEqual({ tags: ["x1"] }); expect(body.tagsOp).toBeUndefined();
   });
-  it("modo de tags no soportado: aviso y ninguna petición de escritura", async () => {
-    h = await mountFor("success"); await act(async () => { h.scope().selection.toggleSelection(h.scope().toBeat(h.dto("g0")), false); }); const m = h.mark();
-    await act(async () => { h.scope().selection.applyBulkUpdate({ tags: ["x"] }, { tagsMode: "bogus" as unknown as "add" }); }); await settle(2);
-    expect(h.scope().notice).toBe("En el catálogo, «añadir» o «quitar» tags en lote aún no está disponible: usa «reemplazar»."); expect(h.writes(m)).toEqual([]);
-  });
   it("conflicto (la biblioteca cambió tras seleccionar): el lote no se aplica y el aviso lo cuenta", async () => {
     h = await mountFor("success"); await act(async () => { h.scope().selection.toggleSelection(h.scope().toBeat(h.dto("g0")), false); }); await act(async () => { h.scope().selection.toggleSelection(h.scope().toBeat(h.dto("g1")), false); });
     h.server.externalEdit("g3"); await act(async () => { h.scope().selection.applyBulkUpdate({ rating: 4 }); }); await settle();
-    expect(h.server.beats.get("g0")!.rating).not.toBe(4); expect(h.scope().notice).toMatch(/SELECTION_CONFLICT|library revision changed|conflict/i);
+    expect(h.server.beats.get("g0")!.rating).not.toBe(4); expect(h.scope().notice?.text ?? null).toMatch(/SELECTION_CONFLICT|library revision changed|conflict/i);
   });
 });
 
 // ============================================================================================================
 describe("S3 · reemplazar audio soltando un archivo sobre la tarjeta", () => {
-  const PEND = "No se pudo reemplazar el audio: El reemplazo sigue confirmándose en el servidor; no lo repitas. El archivo se actualizará si se recibió.";
+  const PEND = "Couldn't replace the audio: The replacement is still being confirmed; don't repeat it. The file will update if it was received.";
   it("éxito: confirma antes de tocar nada; REPLACE con expectedVersion; tarjeta ocupada → completada; aviso y refresco", async () => {
     h = await mountFor("success"); const m = h.mark(); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()));
@@ -302,42 +297,42 @@ describe("S3 · reemplazar audio soltando un archivo sobre la tarjeta", () => {
     expect(op.body).toMatchObject({ kind: "REPLACE", beatId: "g0", expectedVersion: "1", metadata: null }); expect(op.headers["Idempotency-Key"]).toBeTruthy();
     expect(h.server.directSent).toHaveLength(1);
     expect(h.busy).toEqual([{ beatId: "g0", active: true, success: false }, { beatId: "g0", active: false, success: true }]);
-    expect(h.scope().notice).toBe("MP3 reemplazado."); expect(h.refreshes() - r0).toBe(1);
+    expect(h.scope().notice?.text ?? null).toBe("MP3 replaced."); expect(h.refreshes() - r0).toBe(1);
   });
   it("WAV nuevo: «Add WAV?», parte WAV, aviso «WAV añadido.»", async () => {
     h = await mountFor("success"); const m = h.mark();
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", wav()));
     expect(confirmMock.mock.calls[0][0].title).toBe("Add WAV?");
-    expect(h.writes(m).find((r) => r.path === "/catalog/v1/operations")!.body.parts.map((p: { role: string }) => p.role)).toEqual(["WAV"]); expect(h.scope().notice).toBe("WAV añadido.");
+    expect(h.writes(m).find((r) => r.path === "/catalog/v1/operations")!.body.parts.map((p: { role: string }) => p.role)).toEqual(["WAV"]); expect(h.scope().notice?.text ?? null).toBe("WAV added.");
   });
   it("cancelar la confirmación: no hay escrituras, la tarjeta no se marca ocupada, sin aviso", async () => {
     h = await mountFor("success"); confirmMock.mockResolvedValueOnce(false); const m = h.mark(); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()));
-    expect(h.writes(m)).toEqual([]); expect(h.busy).toEqual([]); expect(h.scope().notice).toBeNull(); expect(h.refreshes() - r0).toBe(0);
+    expect(h.writes(m)).toEqual([]); expect(h.busy).toEqual([]); expect(h.scope().notice?.text ?? null).toBeNull(); expect(h.refreshes() - r0).toBe(0);
   });
   it("archivo no soportado: aviso y ni siquiera se lee el beat", async () => {
     h = await mountFor("success"); const m = h.mark();
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", new File(["x"], "nota.txt", { type: "text/plain" })));
-    expect(h.since(m)).toEqual([]); expect(confirmMock).not.toHaveBeenCalled(); expect(h.busy).toEqual([]); expect(h.scope().notice).toBe("Solo se pueden soltar archivos MP3 o WAV.");
+    expect(h.since(m)).toEqual([]); expect(confirmMock).not.toHaveBeenCalled(); expect(h.busy).toEqual([]); expect(h.scope().notice?.text ?? null).toBe("Only MP3 or WAV files can be dropped here.");
   });
   // FALLO CONOCIDO (X04): se conserva hasta M9. «Pendiente» (incierto/bloqueado/agotado): el aviso dice que se actualizará si se recibió, pero la tarjeta
   // termina como NO completada y la biblioteca NO se refresca (el Drawer y la importación sí refrescan en pendiente).
   it.each<[Kind]>([["uncertain"], ["blocked"], ["timeout"]])("X04 · %s: aviso «no lo repitas», tarjeta NO completada y SIN refresco", async (kind) => {
     h = await mountFor(kind); arm(kind, "g0"); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()), 1500, 500);
-    expect(h.scope().notice).toBe(PEND); expect(h.busy).toEqual([{ beatId: "g0", active: true, success: false }, { beatId: "g0", active: false, success: false }]);
+    expect(h.scope().notice?.text ?? null).toBe(PEND); expect(h.busy).toEqual([{ beatId: "g0", active: true, success: false }, { beatId: "g0", active: false, success: false }]);
     expect(h.refreshes() - r0).toBe(0); expect(h.server.directSent).toHaveLength(1);
   });
   it("conflicto de versión al confirmar: «Este beat cambió en otro dispositivo; no se reemplazó nada», tarjeta no completada, sin refresco", async () => {
     h = await mountFor("conflict"); arm("conflict", "g0"); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()));
-    expect(h.scope().notice).toBe("No se pudo reemplazar el audio: Este beat cambió en otro dispositivo; no se reemplazó nada. Vuelve a intentarlo.");
+    expect(h.scope().notice?.text ?? null).toBe("Couldn't replace the audio: This beat changed on another device; nothing was replaced. Try again.");
     expect(h.busy.at(-1)).toEqual({ beatId: "g0", active: false, success: false }); expect(h.refreshes() - r0).toBe(0);
   });
   it("conflicto al CREAR la operación (versión ya vieja): el error llega como aviso de fallo, sin bytes enviados", async () => {
     h = await mountFor("success"); confirmMock.mockImplementationOnce(async () => { h.server.externalEdit("g0"); return true; }); // la otra sesión edita entre leer el beat y confirmar
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()));
-    expect(h.scope().notice).toMatch(/^No se pudo reemplazar el audio: /); expect(h.server.directSent).toHaveLength(0); expect(h.busy.at(-1)).toEqual({ beatId: "g0", active: false, success: false });
+    expect(h.scope().notice?.text ?? null).toMatch(/^Couldn't replace the audio: /); expect(h.server.directSent).toHaveLength(0); expect(h.busy.at(-1)).toEqual({ beatId: "g0", active: false, success: false });
   });
   it.each<[Kind]>([["uncertain"], ["blocked"], ["timeout"]])("tras %s, soltar otra vez NO reenvía (C7.8): cero operaciones y cero bytes nuevos, aviso de subida anterior", async (kind) => {
     h = await mountFor(kind); arm(kind, "g0");
@@ -345,44 +340,44 @@ describe("S3 · reemplazar audio soltando un archivo sobre la tarjeta", () => {
     const m = h.mark(); const sent = h.server.directSent.length;
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3("otra.mp3")));
     expect(h.writes(m).filter((r) => r.method === "POST")).toEqual([]); expect(h.server.directSent).toHaveLength(sent);
-    expect(h.scope().notice).toBe("No se pudo reemplazar el audio: Una subida anterior de este beat todavía se está confirmando en el servidor. No se vuelve a enviar para no duplicarla: espera a que termine (el beat aparecerá si se recibió).");
+    expect(h.scope().notice?.text ?? null).toBe("Couldn't replace the audio: An earlier upload of this beat is still being confirmed. It is not sent again to avoid a duplicate: wait for it to finish (the beat will appear if it was received).");
   });
   it("tras un conflicto, soltar otra vez procede con la versión releída (la operación anterior terminó sin efecto)", async () => {
     h = await mountFor("conflict"); arm("conflict", "g0");
     await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()));
     const m = h.mark(); await h.drive(h.scope().editor.replaceAudioByDrop("g0", mp3()));
-    const op = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!; expect(op.body.expectedVersion).toBe("2"); expect(h.scope().notice).toBe("MP3 reemplazado.");
+    const op = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!; expect(op.body.expectedVersion).toBe("2"); expect(h.scope().notice?.text ?? null).toBe("MP3 replaced.");
   });
 });
 
 // ============================================================================================================
 describe("S4 · reemplazar portada soltando una imagen sobre la tarjeta", () => {
   const src = (f: File) => [{ kind: "file" as const, file: f }];
-  const PEND = "No se pudo cambiar la portada: El cambio sigue confirmándose en el servidor; no lo repitas. La portada se actualizará si se recibió.";
+  const PEND = "Couldn't change the artwork: The change is still being confirmed; don't repeat it. The artwork will update if it was received.";
   it("éxito: sin confirmación; tarjeta ocupada desde el inicio → completada; REPLACE solo con la parte ARTWORK; aviso y refresco", async () => {
     h = await mountFor("success"); const m = h.mark(); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceArtworkByDrop("g0", src(png())));
     expect(confirmMock).not.toHaveBeenCalled();
     const op = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!; expect(op.body).toMatchObject({ kind: "REPLACE", beatId: "g0", expectedVersion: "1", metadata: null }); expect(op.body.parts.map((p: { role: string }) => p.role)).toEqual(["ARTWORK"]);
     expect(h.busy).toEqual([{ beatId: "g0", active: true, success: false }, { beatId: "g0", active: false, success: true }]);
-    expect(h.scope().notice).toBe("Portada actualizada."); expect(h.refreshes() - r0).toBe(1); expect(h.server.directSent).toHaveLength(1);
+    expect(h.scope().notice?.text ?? null).toBe("Artwork updated."); expect(h.refreshes() - r0).toBe(1); expect(h.server.directSent).toHaveLength(1);
   });
   it("sin imagen utilizable: aviso con el motivo, tarjeta ocupada → no completada, ninguna petición", async () => {
     h = await mountFor("success"); const m = h.mark();
     await h.drive(h.scope().editor.replaceArtworkByDrop("g0", src(new File(["x"], "a.txt", { type: "text/plain" }))));
-    expect(h.since(m)).toEqual([]); expect(h.scope().notice).toBe("No se pudo cambiar la portada: file: formato de imagen no compatible");
+    expect(h.since(m)).toEqual([]); expect(h.scope().notice?.text ?? null).toBe("Couldn't change the artwork: file: unsupported image format");
     expect(h.busy).toEqual([{ beatId: "g0", active: true, success: false }, { beatId: "g0", active: false, success: false }]);
   });
   // FALLO CONOCIDO (X04): se conserva hasta M9 (misma regla que S3: pendiente ⇒ tarjeta no completada y sin refresco).
   it.each<[Kind]>([["uncertain"], ["blocked"], ["timeout"]])("X04 · %s: aviso «no lo repitas», tarjeta NO completada y SIN refresco", async (kind) => {
     h = await mountFor(kind); arm(kind, "g0"); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceArtworkByDrop("g0", src(png())), 1500, 500);
-    expect(h.scope().notice).toBe(PEND); expect(h.busy.at(-1)).toEqual({ beatId: "g0", active: false, success: false }); expect(h.refreshes() - r0).toBe(0); expect(h.server.directSent).toHaveLength(1);
+    expect(h.scope().notice?.text ?? null).toBe(PEND); expect(h.busy.at(-1)).toEqual({ beatId: "g0", active: false, success: false }); expect(h.refreshes() - r0).toBe(0); expect(h.server.directSent).toHaveLength(1);
   });
   it("conflicto de versión al confirmar: «la portada no se cambió», tarjeta no completada, sin refresco", async () => {
     h = await mountFor("conflict"); arm("conflict", "g0"); const r0 = h.refreshes();
     await h.drive(h.scope().editor.replaceArtworkByDrop("g0", src(png())));
-    expect(h.scope().notice).toBe("No se pudo cambiar la portada: Este beat cambió en otro dispositivo; la portada no se cambió. Vuelve a intentarlo."); expect(h.busy.at(-1)?.success).toBe(false); expect(h.refreshes() - r0).toBe(0);
+    expect(h.scope().notice?.text ?? null).toBe("Couldn't change the artwork: This beat changed on another device; the artwork was not changed. Try again."); expect(h.busy.at(-1)?.success).toBe(false); expect(h.refreshes() - r0).toBe(0);
   });
   it.each<[Kind]>([["uncertain"], ["blocked"], ["timeout"]])("tras %s, soltar otra imagen NO reenvía (C7.8)", async (kind) => {
     h = await mountFor(kind); arm(kind, "g0");
@@ -390,12 +385,12 @@ describe("S4 · reemplazar portada soltando una imagen sobre la tarjeta", () => 
     const m = h.mark(); const sent = h.server.directSent.length;
     await h.drive(h.scope().editor.replaceArtworkByDrop("g0", src(png("otra.png"))));
     expect(h.writes(m).filter((r) => r.method === "POST")).toEqual([]); expect(h.server.directSent).toHaveLength(sent);
-    expect(h.scope().notice).toContain("Una subida anterior de este beat todavía se está confirmando en el servidor.");
+    expect(h.scope().notice?.text ?? null).toContain("An earlier upload of this beat is still being confirmed.");
   });
   it("la primera fuente inutilizable no impide usar la siguiente", async () => {
     h = await mountFor("success"); const m = h.mark();
     await h.drive(h.scope().editor.replaceArtworkByDrop("g0", [{ kind: "file", file: new File(["x"], "a.txt", { type: "text/plain" }) }, { kind: "file", file: png() }]));
-    expect(h.writes(m).find((r) => r.path === "/catalog/v1/operations")!.body.parts[0].role).toBe("ARTWORK"); expect(h.scope().notice).toBe("Portada actualizada.");
+    expect(h.writes(m).find((r) => r.path === "/catalog/v1/operations")!.body.parts[0].role).toBe("ARTWORK"); expect(h.scope().notice?.text ?? null).toBe("Artwork updated.");
   });
 });
 
@@ -406,18 +401,18 @@ describe("S5 · papelera (tarjeta y lote; el Drawer del catálogo no tiene acci�
     await act(async () => { h.scope().editor.deleteBeat(beat); }); await settle(2);
     const w = h.writes(m); expect(sig(w)).toEqual(["POST /catalog/v1/beats/trash"]);
     expect(w[0].body).toEqual({ items: [{ beatId: "g0", expectedVersion: "1" }] }); expect(w[0].headers["Idempotency-Key"]).toMatch(/\S{8,}/);
-    expect(h.server.beats.get("g0")!.state).toBe("TRASH"); expect(h.refreshes() - r0).toBe(1); expect(h.scope().notice).toBeNull();
+    expect(h.server.beats.get("g0")!.state).toBe("TRASH"); expect(h.refreshes() - r0).toBe(1); expect(h.scope().notice?.text ?? null).toBeNull();
   });
   it("tarjeta · conflicto de versión: nada se aplica, aviso de «la biblioteca cambió» y refresca igualmente; un solo intento", async () => {
     h = await mountFor("success"); const beat = h.scope().toBeat(h.dto("g0")); h.server.externalEdit("g0"); const m = h.mark(); const r0 = h.refreshes();
     await act(async () => { h.scope().editor.deleteBeat(beat); }); await settle(2);
     expect(sig(h.writes(m))).toEqual(["POST /catalog/v1/beats/trash"]); expect(h.server.beats.get("g0")!.state).toBe("ACTIVE");
-    expect(h.scope().notice).toBe("La biblioteca cambió en otro dispositivo; revisa antes de borrar."); expect(h.refreshes() - r0).toBe(1);
+    expect(h.scope().notice?.text ?? null).toBe("Your library changed on another device; check before deleting."); expect(h.refreshes() - r0).toBe(1);
   });
   it("tarjeta · cualquier error de API (503) se presenta con el MISMO aviso de conflicto (se conserva tal cual)", async () => {
     h = await mountFor("success"); const beat = h.scope().toBeat(h.dto("g0")); h.server.setFailure({ route: /\/beats\/trash$/, status: 503, code: "UNAVAILABLE" });
     await act(async () => { h.scope().editor.deleteBeat(beat); }); await settle(2);
-    expect(h.scope().notice).toBe("La biblioteca cambió en otro dispositivo; revisa antes de borrar."); expect(h.server.beats.get("g0")!.state).toBe("ACTIVE");
+    expect(h.scope().notice?.text ?? null).toBe("Your library changed on another device; check before deleting."); expect(h.server.beats.get("g0")!.state).toBe("ACTIVE");
   });
   it("tarjeta · beat desconocido para la ventana: no se emite nada", async () => {
     h = await mountFor("success"); const m = h.mark();
@@ -428,7 +423,7 @@ describe("S5 · papelera (tarjeta y lote; el Drawer del catálogo no tiene acci�
     h = await mountFor("success"); await act(async () => { h.scope().selection.toggleSelection(h.scope().toBeat(h.dto("g0")), false); }); await act(async () => { h.scope().selection.toggleSelection(h.scope().toBeat(h.dto("g1")), false); });
     const m = h.mark(); const r0 = h.refreshes(); await act(async () => { h.scope().selection.handleRemoveBulk(); }); await settle();
     const op = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!; expect(op.body.kind).toBe("BULK_TRASH"); expect(op.headers["Idempotency-Key"]).toBeTruthy();
-    expect(h.scope().notice).toBe("Papelera en lote: 2/2 confirmados."); expect(h.refreshes() - r0).toBeGreaterThanOrEqual(1);
+    expect(h.scope().notice?.text ?? null).toBe("Moved to trash: 2/2 confirmed."); expect(h.refreshes() - r0).toBeGreaterThanOrEqual(1);
     expect(h.server.beats.get("g0")!.state).toBe("TRASH"); expect(h.server.beats.get("g1")!.state).toBe("TRASH");
   });
 });

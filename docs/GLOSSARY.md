@@ -44,3 +44,8 @@ Cada término indica dónde vive hoy en el código. Decisiones de arquitectura: 
 - **Alta pendiente** — Registro de cuentas que se completa tras verificación y se monta siempre desde `server.js`; sustituye al alta clásica de `server-core.js`, que ya no se alcanza en producción (`cloud-server/pending-signup-boundary.js`, `cloud-server/pending-signup-service.js`).
 - **Contexto de arranque (cloud-boot)** — Traspaso explícito por instancia de `server.js` a `server-core.js`: guardas de rutas y servicios del catálogo, consumido una sola vez; en producción su ausencia o la de una de las 11 entradas exigidas detiene el arranque (`cloud-server/cloud-boot.js`; ADR-0003).
 - **Guarda de proceso único** — Advisory lock de PostgreSQL (clave `0x424753434c4f5544`) que impide dos procesos Cloud sobre la misma autoridad (`cloud-server/single-cloud-guard.js`; ADR-0004).
+
+## Planes
+
+- **Free / Producer / Studio** — Nombres comerciales que ve el usuario (`label` en `cloud-server/plan-definitions.js`). Sus identificadores internos son `free`, `paid_entry` y `highest_paid`. La política de facturación y sus pruebas llaman a los dos de pago «Paid Entry» y «Highest Paid»: es el nombre interno del nivel, no texto de pantalla.
+- **Tope de uso razonable** — Límite contra abusos que se aplica cuando la cuota comercial de un plan es `null` («Unlimited» en pantalla). Hoy: 5.000 beats (`FAIR_USE_MAX_BEATS`, aplicado en `cloud-server/catalog-assembly.js`).

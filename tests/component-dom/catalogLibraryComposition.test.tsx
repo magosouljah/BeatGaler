@@ -28,7 +28,7 @@ describe("LibraryCompositionGate", () => {
     expect(el1.querySelector("[data-catalog-mode='legacy-retired'][role='status']")).not.toBeNull(); expect(el1.querySelector("[data-catalog-tree]")).toBeNull(); expect(el1.querySelector("[data-library-composition]")?.getAttribute("data-library-composition")).toBe("legacy");
     const el2 = mount(<LibraryCompositionGate state={resolved({ mode: "catalog", resolution: { status: "ready", context: ctx, provisioned: false } })} catalog={() => <div data-catalog-tree="true" />} />);
     expect(el2.querySelector("[data-catalog-tree]")).not.toBeNull(); expect(el2.querySelector("[data-legacy-tree]")).toBeNull(); expect(el2.querySelector("[data-library-composition]")?.getAttribute("data-catalog-epoch")).toBe("7");
-    for (const [status, copy] of [["reset_required", "reinicio nativo"], ["quarantined", "cuarentena"], ["unauthenticated", "Sign in again"], ["offline", "Reconnect"], ["unavailable", "no está disponible"]] as const) {
+    for (const [status, copy] of [["reset_required", "needs a reset"], ["quarantined", "on hold"], ["unauthenticated", "Sign in again"], ["offline", "Reconnect"], ["unavailable", "isn't available"]] as const) {
       const el = mount(<LibraryCompositionGate state={resolved({ mode: "blocked", resolution: { status, error: new Error("x") } as never })} catalog={() => <div data-catalog-tree="true" />} />);
       expect(el.querySelector("[data-legacy-tree]")).toBeNull(); expect(el.querySelector("[data-catalog-tree]")).toBeNull();
       expect(el.querySelector("[data-library-composition]")?.getAttribute("data-blocked-status")).toBe(status); expect(el.textContent).toContain(copy);
@@ -182,7 +182,7 @@ describe("CatalogGalleryWorkspace (shell aprobado sobre servicios del catálogo)
     expect(el.querySelector(".bg-gallery-selection-actions")?.textContent).toContain("1 selected");
     // aviso condicional r4 al cambiar filtros
     await act(async () => { await services.interaction.onFiltersChanged({ filters: { state: "ACTIVE", q: "Beat 1", includeTags: [], excludeTags: [], includeMode: "any" }, sort: "rating", revision: server.revision() }); }); await flush(2);
-    expect(el.querySelector(".bg-catalog-notice")?.textContent).toContain("Selección borrada al cambiar los filtros");
+    expect(el.querySelector(".bg-catalog-notice")?.textContent).toContain("Selection cleared because the filters changed");
     // reproducción: la sesión decide y la tarjeta refleja el beat actual
     await act(async () => { await services.playback.play({ beatId: firstId, version: null, fileId: null }); }); await flush(6);
     expect(services.playback.getSnapshot().current?.beatId).toBe(firstId);

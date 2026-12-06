@@ -124,7 +124,7 @@ export function createCatalogMediaClient(options: CatalogMediaClientOptions) {
     } catch (error) {
       if (signal?.aborted) throw error;
       metrics.directFailures++;
-      throw new CatalogApiError(502, "MEDIA_UNAVAILABLE", "No se pudo leer el archivo desde Telegram. Inténtalo de nuevo.", { reason: "DIRECT_READ_FAILED" });
+      throw new CatalogApiError(502, "MEDIA_UNAVAILABLE", "Couldn't read the file from Telegram. Try again.", { reason: "DIRECT_READ_FAILED" });
     }
   }
   /** Bytes de una parte (opcionalmente un rango). */

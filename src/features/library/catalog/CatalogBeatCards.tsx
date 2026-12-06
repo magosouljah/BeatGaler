@@ -8,13 +8,13 @@ const noop = () => {};
 const INERT = {
   visible: true, openableProject: false, dragEnabled: false, offlineBusy: false,
   canUseOfflinePackage: false, canUseLocalHelper: false, canInspectNativeProject: false,
-  onToggleOffline: noop, onRetryUpload: noop, onBulkUpload: noop,
-  onUpload: noop, onUploadTelegram: noop, onDownloadTelegram: noop, onUploadProjectTelegram: noop, onOpenProject: noop, onUpdateProject: noop,
+  onToggleOffline: noop, onRetryUpload: noop,
+  onUploadTelegram: noop, onDownloadTelegram: noop, onUploadProjectTelegram: noop, onOpenProject: noop, onUpdateProject: noop,
   animDelay: 0,
 } satisfies Partial<CardProps>;
 
 type LiveKeys = "beat" | "playbackInteractive" | "tagFrequency" | "showIncompleteWarnings" | "playing" | "selected" | "selectedCount" | "selectMode" | "networkOnline"
-  | "onBulkEdit" | "onBulkDelete" | "onPlay" | "onWarm" | "onDetail" | "onEdit" | "onDelete" | "onAddToQueue" | "onCloudFiles" | "onToggleSelect";
+  | "onUpload" | "onBulkUpload" | "onBulkEdit" | "onBulkDelete" | "onPlay" | "onWarm" | "onDetail" | "onEdit" | "onDelete" | "onAddToQueue" | "onCloudFiles" | "onToggleSelect";
 
 /** BeatCard viva de la Gallery del catalogo (interactiva). */
 export function CatalogBeatCard(props: Pick<CardProps, LiveKeys>) {

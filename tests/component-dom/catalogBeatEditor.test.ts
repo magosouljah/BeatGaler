@@ -91,13 +91,13 @@ function setup({ blocked = false, timeout = false, readFailsAfterPatch = false }
 const confirm = async () => true;
 const audio = () => new File([new Uint8Array(16)], "new.mp3", { type: "audio/mpeg" });
 const cover = () => new File([new Uint8Array(12)], "cover.png", { type: "image/png" });
-const audioPending = "El reemplazo sigue confirmándose en el servidor; no lo repitas. El archivo se actualizará si se recibió.";
+const audioPending = "The replacement is still being confirmed; don't repeat it. The file will update if it was received.";
 
 describe("BeatEditor con catálogo y puerto Direct falsos", () => {
   it("audio confirmado: un REPLACE versionado del MASTER, con texto y un envío Direct", async () => {
     const h = setup();
     expect(await h.editor.replaceAudio("g0", audio(), { confirm })).toEqual({
-      reading: "success", status: "committed", artworkRemoved: false, kind: "MP3", replacedExisting: true, message: "MP3 reemplazado.",
+      reading: "success", status: "committed", artworkRemoved: false, kind: "MP3", replacedExisting: true, message: "MP3 replaced.",
     });
     expect(h.creates()).toEqual([expect.objectContaining({
       body: expect.objectContaining({
@@ -125,7 +125,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
     expect(h.server.directSent).toHaveLength(1);
     expect(await h.editor.replaceAudio("g0", audio(), { confirm })).toEqual({
       reading: "rejected", why: "error",
-      message: "Una subida anterior de este beat todavía se está confirmando en el servidor. No se vuelve a enviar para no duplicarla: espera a que termine (el beat aparecerá si se recibió).",
+      message: "An earlier upload of this beat is still being confirmed. It is not sent again to avoid a duplicate: wait for it to finish (the beat will appear if it was received).",
     });
     expect(h.creates()).toHaveLength(1);
     expect(h.server.directSent).toHaveLength(1);
@@ -137,7 +137,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
       const h = setup(options);
       expect(await h.editor.replaceArtwork("g0", [{ kind: "file", file: cover() }])).toEqual({
         reading: "pending", why,
-        message: "El cambio sigue confirmándose en el servidor; no lo repitas. La portada se actualizará si se recibió.",
+        message: "The change is still being confirmed; don't repeat it. The artwork will update if it was received.",
       });
       expect(h.creates()).toEqual([expect.objectContaining({
         body: expect.objectContaining({ kind: "REPLACE", beatId: "g0", expectedVersion: "1", parts: [expect.objectContaining({ role: "ARTWORK" })] }),
@@ -156,7 +156,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
     }]);
     expect(h.server.beats.get("g0")?.bpm).toBe("142");
     expect(await h.editor.saveDrawer(input)).toEqual({
-      reading: "rejected", why: "conflict", message: "Este beat cambió en otro dispositivo. Tus cambios siguen aquí: revisa y vuelve a guardar.",
+      reading: "rejected", why: "conflict", message: "This beat changed on another device. Your changes are still here: review them and save again.",
     });
     expect(h.creates()).toHaveLength(0);
     expect(h.server.directSent).toHaveLength(0);
@@ -170,7 +170,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
       original: shown, updated: { ...shown, bpm: "142", image_base64: null }, artworkRemoved: true, files: { MASTER: audio() },
     })).toEqual({
       reading: "pending", why: "uncertain", partial: true,
-      message: "La portada se quitó y los metadatos se guardaron, pero los archivos no: La subida de «Beat 0» sigue confirmándose en el servidor. No se reenvía ni se borra nada: el beat aparecerá si se recibió; si no, se te avisará.",
+      message: "The artwork was removed and the details were saved, but the files were not: The upload of \"Beat 0\" is still being confirmed. Nothing is resent or deleted: the beat will appear if it was received; otherwise you'll be told.",
     });
     expect(h.requests.slice(1, 4)).toEqual([
       { method: "PATCH", path: "/catalog/v1/beats/g0", body: { expectedVersion: "1", patch: { bpm: "142", artwork: null } } },
@@ -187,7 +187,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
       original: shown, updated: { ...shown, bpm: "142", image_base64: null }, artworkRemoved: true, files: { MASTER: audio() },
     });
     expect(result).toMatchObject({ reading: "rejected", partial: true });
-    expect((result as { message: string }).message).toMatch(/^La portada se quitó y los metadatos se guardaron, pero los archivos no: /);
+    expect((result as { message: string }).message).toMatch(/^The artwork was removed and the details were saved, but the files were not: /);
     expect(h.creates()).toHaveLength(0);
     expect(h.server.directSent).toHaveLength(0);
   });
@@ -197,7 +197,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
     const shown = await h.show();
     h.server.directState.faults.push("uncertain");
     expect(await h.editor.saveDrawer({ mode: "manual", updated: { ...shown, image_base64: "data:image/png;base64,iVBORw0KGgo=" } })).toEqual({
-      reading: "pending", why: "uncertain", message: "La operación quedó en estado uncertain; el servidor conserva el resultado.",
+      reading: "pending", why: "uncertain", message: "The operation ended as uncertain; the server keeps the result.",
     });
     expect(h.creates()).toEqual([expect.objectContaining({
       body: expect.objectContaining({ expectedVersion: "1", parts: [expect.objectContaining({ role: "ARTWORK" })] }),
@@ -209,7 +209,7 @@ describe("BeatEditor con catálogo y puerto Direct falsos", () => {
   it("papelera: POST versionado, conflicto con aviso y éxito tras solicitarlo con la versión vigente", async () => {
     const h = setup();
     expect(await h.editor.trash([{ beatId: "g0", expectedVersion: "0" }])).toEqual({
-      reading: "rejected", why: "conflict", message: "La biblioteca cambió en otro dispositivo; revisa antes de borrar.",
+      reading: "rejected", why: "conflict", message: "Your library changed on another device; check before deleting.",
     });
     expect(h.server.beats.get("g0")?.state).toBe("ACTIVE");
     expect(await h.editor.trash([{ beatId: "g0", expectedVersion: "1" }])).toEqual({ reading: "success", status: "ok", artworkRemoved: false });

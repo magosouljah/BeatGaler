@@ -1,5 +1,8 @@
-import { getBeatGalerAuthToken, resolveBeatGalerCloudApi } from "../features/auth/webSession";
-import { syncWebCsrfSessionFromCookie } from "../features/auth/webCsrfFetchCoordinator";
+import { getBeatGalerAuthToken, resolveBeatGalerCloudApi } from "../auth/webSession";
+import { syncWebCsrfSessionFromCookie } from "../auth/webCsrfFetchCoordinator";
+
+/** Únicos servidores de Polar a los que la Web abre o redirige. */
+export const POLAR_HOSTS = ["polar.sh", "sandbox.polar.sh"];
 
 async function portalRequest(path: string, method: "GET" | "POST"): Promise<any> {
   if (!getBeatGalerAuthToken()) throw new Error("Session expired. Sign in again.");
@@ -28,7 +31,7 @@ export async function openBeatGalerPortal(): Promise<string> {
   const value = result?.portal?.url;
   if (typeof value !== "string") throw new Error("Subscriber management is unavailable. Please try again later.");
   const url = new URL(value);
-  if (url.protocol !== "https:" || !["sandbox.polar.sh", "polar.sh"].includes(url.hostname) ||
+  if (url.protocol !== "https:" || !POLAR_HOSTS.includes(url.hostname) ||
       url.username || url.password || url.port || url.hash) {
     throw new Error("Subscriber management could not be opened securely.");
   }

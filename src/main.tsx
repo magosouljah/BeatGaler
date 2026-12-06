@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import WebExperience from "./app/WebExperience";
 import { installStartupTrace } from "./features/perf/startupTrace";
 import { installWebFetchBoundary } from "./features/auth/webFetchBoundary";
+import { reportError } from "./features/analytics/analytics";
 import { playTrace } from "./features/playback/playTrace";
 import { PlatformProvider } from "./platform/react";
 import "./styles/design-foundations.css";
@@ -12,6 +13,9 @@ import "./styles/library-ux.css";
 playTrace("APP_ENTRY_EXECUTE");
 installStartupTrace();
 installWebFetchBoundary();
+// Errores que nadie capturó (fuera del árbol de React o en promesas): se registran; la pantalla de error solo cubre los de render.
+window.addEventListener("error", (event) => reportError(event.error ?? event.message));
+window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
 
 function GlobalStyles() {
   return (
@@ -101,13 +105,14 @@ function GlobalStyles() {
 
 class ErrorBoundary extends React.Component<{children: React.ReactNode}, {error: string | null}> {
   constructor(props: any) { super(props); this.state = { error: null }; }
-  componentDidCatch(e: any) { this.setState({ error: String(e) }); }
+  componentDidCatch(e: any) { reportError(e); }
   static getDerivedStateFromError(e: any) { return { error: String(e) }; }
   render() {
     if (this.state.error) return (
-      <div style={{ padding: 40, color: "#f87171", fontFamily: "monospace", fontSize: 13, background: "#0c0c0c", height: "100vh" }}>
-        <div style={{ marginBottom: 12, color: "#fff", fontSize: 16 }}>BeatVault crashed</div>
+      <div role="alert" style={{ padding: 40, color: "#f87171", fontFamily: "monospace", fontSize: 13, background: "#0c0c0c", height: "100vh" }}>
+        <div style={{ marginBottom: 12, color: "#fff", fontSize: 16 }}>BeatGaler ran into a problem</div>
         <pre style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{this.state.error}</pre>
+        <button onClick={() => window.location.reload()} style={{ marginTop: 16, padding: "9px 14px", border: "1px solid #2b2b2b", borderRadius: 8, background: "#181818", color: "#ddd", cursor: "pointer", fontSize: 13 }}>Reload</button>
       </div>
     );
     return this.props.children;

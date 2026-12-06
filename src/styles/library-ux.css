@@ -358,3 +358,8 @@
     grid-template-columns: repeat(7, 160px);
   }
 }
+
+/* Touch screens: iPhone zooms the page into any field with text under 16px and does not zoom back. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { font-size: 16px !important; }
+}

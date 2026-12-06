@@ -312,7 +312,7 @@ describe("R-002 · orden y filtros diferidos de Gallery", () => {
         expect(scope.isSelected(beat.id)).toBe(true);
 
         await advance(1);
-        expect(scope.interaction.selection).toMatchObject({ count: 0, status: "none", notice: "Selección borrada al cambiar los filtros" });
+        expect(scope.interaction.selection).toMatchObject({ count: 0, status: "none", notice: { tone: "info", text: "Selection cleared because the filters changed" } });
         expect(scope.isSelected(beat.id)).toBe(false);
         await advance(350); // La URL también sobrevive al replace diferido del ancla.
 

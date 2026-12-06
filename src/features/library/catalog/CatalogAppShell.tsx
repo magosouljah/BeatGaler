@@ -2,7 +2,7 @@
 // `lab-gallery-main` como único scroller, BeatCard, botón «Add beat», Drawer, Player, menús de tags y TagPeek) con las filas
 // virtualizadas de V05 en lugar del grid plano. Ningún nodo nuevo visible: las clases y el orden de los bloques son los del AppShell;
 // el track virtual sustituye a `.lab-gallery-grid` usando las mismas variables de columnas/gaps de gallery.css.
-import { useEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import GalleryChrome, { type GalleryChromeScope } from "../../design/GALLERY/GalleryChrome";
 import { dismissBeatGalerStartupLoader } from "../../startup/startupLoader";
 import { BeatTagPeekLayer, useBeatTagPeek } from "../../design/shared/BeatTagPeek";
@@ -24,11 +24,19 @@ import type { CatalogServices } from "./catalogLibraryProvider";
 import { useCatalogGalleryScope } from "./useCatalogGalleryScope";
 import { useState } from "react";
 import { appAlert } from "../../../lib/dialog";
-import FloatingNotice from "../../../components/FloatingNotice";
+import { FloatingNotice } from "../../../components/FloatingNotice";
 import { useCatalogFileDrop } from "./useCatalogFileDrop";
+import { CatalogDropHint } from "./CatalogDropHint";
 import { routeDrop } from "./catalogDropRouting";
 import { createCatalogTrashSource } from "./catalogTrashSource";
 import CloudFilesModal from "../../downloads/components/CloudFilesModal";
+import { canUpgrade } from "../../billing/billingPresentation";
+import { publisherDevEnabled, publisherFitsScreen, PUBLISHER_NEEDS_COMPUTER } from "../../publishing/publisherSwitch";
+
+// P-1: the Publisher is loaded only in a development build with its switch on; production never includes it. The
+// development check is repeated here on purpose: written in this file, the production build does not even read the
+// Publisher's files (otherwise its video worker would be left in the output, unused).
+const PublisherPanel = import.meta.env.DEV && publisherDevEnabled ? lazy(() => import("../../publishing/PublisherPanel")) : null;
 
 export interface CatalogAppShellProps {
   services: CatalogServices;
@@ -46,6 +54,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   useEffect(() => { void platform.preferences.load().then((p) => setIncompleteWarnings(p.incomplete_warnings_enabled ?? true)).catch(() => {}); }, []);
   const trashSource = useMemo(() => createCatalogTrashSource({ api: services.api, mutations: services.mutations }), [services]);
   const [tagColorMenu, setTagColorMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
+  const [publishing, setPublishing] = useState<Beat[] | null>(null);
+  const publish = (beats: Beat[]) => { if (publisherFitsScreen()) setPublishing(beats); else void appAlert(PUBLISHER_NEEDS_COMPUTER); };
   const { snapshot, interaction, playback, audio, currentBeat, notice } = scope;
   const { selectMode, selectedCount } = scope.selection;
   const { drawer, setDrawer } = scope.editor;
@@ -78,6 +88,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
     finishSelection: scope.selection.finishSelection, toggleSelection: (b: Beat | null) => scope.selection.toggleSelection(b, false),
     rejectOfflineMutation: scope.rejectOfflineMutation, setShowAdd: scope.imports.setShowAdd, reloadLibrary: scope.reloadLibrary, loading: scope.loading, libraryRefreshing: false,
     setShowSettings: scope.settings.setShowSettings, handleDisconnectTelegramAccount: scope.settings.handleDisconnectTelegramAccount,
+    openUpgrade: canUpgrade(scope.settings.plans.current) ? () => scope.settings.openPlans("upgrade_button") : undefined,
   };
   const renderCard = (item: CatalogBeatDto, ordinal: number) => {
     scope.noteOrdinal(item.id, ordinal);
@@ -90,6 +101,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         onPlay={scope.transport.handlePlay} onWarm={scope.transport.handleWarm}
         onDetail={(b) => setDrawer({ beat: b, mode: "detail" })} onEdit={(b) => { if (!scope.rejectOfflineMutation("Editing metadata")) setDrawer({ beat: b, mode: "edit" }); }}
         onDelete={scope.editor.deleteBeat} onAddToQueue={scope.transport.addToQueue} onCloudFiles={scope.downloads.open}
+        onUpload={PublisherPanel ? (b) => publish([b]) : undefined}
+        onBulkUpload={PublisherPanel ? () => { if (scope.selection.selectedBeats.length) publish(scope.selection.selectedBeats); } : undefined}
         onToggleSelect={(b, e) => scope.selection.toggleSelection(b, e.shiftKey)}
       />
     );
@@ -98,7 +111,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
     // Copia local aún no revalidada con PostgreSQL: misma presentación, pero sin interacción (inert) hasta que llegue el primer bloque vigente.
     <div className="bg-design lab-gallery-page bg-product-gallery" data-catalog-mode="postgres" data-account={accountId}
       data-catalog-provisional={snapshot.provisional ? "true" : undefined} aria-busy={snapshot.provisional || undefined} {...(snapshot.provisional ? { inert: "" } : {})}
-      style={{ height: "100vh", display: "flex", flexDirection: "column", background: "#0c0c0c", overflow: "hidden" }}>
+      style={{ height: "100dvh", display: "flex", flexDirection: "column", background: "#0c0c0c", overflow: "hidden" }}>
       {scope.connectionState === "offline" && (
         <div style={{ position: "fixed", top: 62, left: "50%", transform: "translateX(-50%)", zIndex: 20200, maxWidth: "min(620px, calc(100vw - 36px))", padding: "10px 14px", borderRadius: 10, border: "1px solid #7a6525", background: "#302913", color: "#f0d77d", boxShadow: "0 12px 34px rgba(0,0,0,.4)", fontSize: 11.5, lineHeight: 1.4, textAlign: "center" }}>
           Reconnect to verify your Galer Cloud library.
@@ -147,18 +160,14 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           </button>
         </div>
       )}
-      {dropActive && !dropTargetId && (
-        <div data-testid="catalog-drop-overlay" aria-hidden style={{ position: "fixed", left: "50%", bottom: currentBeat ? 86 : 24, transform: "translateX(-50%)", zIndex: 10000, pointerEvents: "none", width: "min(620px, calc(100vw - 48px))" }}>
-          <div style={{ padding: "13px 18px", borderRadius: 12, border: "2px dashed #f5a623", background: "rgba(17,17,17,0.94)", textAlign: "center", boxShadow: "0 10px 32px rgba(0,0,0,0.42)" }}>
-            <div style={{ fontSize: 13, color: "#eee", fontWeight: 600 }}>Suelta aquí para agregar como beat aparte</div>
-            <div style={{ fontSize: 10, color: "#777", marginTop: 4, lineHeight: 1.45 }}>O arrástralo encima de un beat para agregarlo a ese beat.</div>
-          </div>
-        </div>
-      )}
+      {dropActive && !dropTargetId && <CatalogDropHint bottom={currentBeat ? 86 : 24} onBeats />}
       {scope.downloads.cloudFiles && (
         <CloudFilesModal beat={scope.downloads.cloudFiles.beat}
           files={scope.downloads.cloudFiles.files.map((f) => ({ file_type: f.role }))}
           busyId={scope.downloads.busyId} downloadedIds={scope.downloads.downloaded} onDownload={scope.downloads.download} onClose={scope.downloads.close} />
+      )}
+      {PublisherPanel && publishing && (
+        <Suspense fallback={null}><PublisherPanel beats={publishing} accountId={accountId} catalog={services} hidden={Boolean(scope.settings.entry)} onSeePlans={() => scope.settings.openPlans("video_limit")} onClose={() => setPublishing(null)} /></Suspense>
       )}
       {scope.imports.showAdd && <AddBeatModal key={droppedFile ? "drop" : "pick"} initialFile={droppedFile ?? undefined} onClose={closeAdd} onAdd={scope.imports.addBeatsAndReview} existingBeats={[]} />}
       {scope.imports.review && !drawer && (
@@ -166,8 +175,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           onClose={scope.imports.cancelReview} onSkipCurrent={scope.imports.cancelReview} onSkipAll={scope.imports.cancelImport} isReviewNameTaken={() => false}
           mutationAllowed={scope.connectionState === "online"} maxNameChars={BEAT_NAME_MAX} onWebSave={scope.editor.saveWebDrawer} onReleaseAudio={() => {}} />
       )}
-      {scope.settings.showSettings && (
-        <SettingsPanel currentFolder={null} showIncompleteWarnings={incompleteWarnings} onIncompleteWarningsChanged={setIncompleteWarnings} customCursorEnabled onCustomCursorChanged={() => {}}
+      {scope.settings.entry && (
+        <SettingsPanel key={scope.settings.entry.plans?.source ?? "settings"} plans={scope.settings.plans} plansEntry={scope.settings.entry.plans} onTrashEmptied={scope.settings.onCapacityChanged} currentFolder={null} showIncompleteWarnings={incompleteWarnings} onIncompleteWarningsChanged={setIncompleteWarnings} customCursorEnabled onCustomCursorChanged={() => {}}
           telegramConnected={false} networkOnline={scope.connectionState === "online"} telegramUsername={null} onDisconnectTelegram={scope.settings.handleDisconnectTelegramAccount}
           onClose={() => scope.settings.setShowSettings(false)} onFolderChanged={() => {}} hideCustomCursor trashSource={trashSource} localCaches={services.localCaches} onBeatRestored={() => { void scope.reloadLibrary(); }} />
       )}
@@ -192,4 +201,3 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
     </div>
   );
 }
-export default CatalogAppShell;

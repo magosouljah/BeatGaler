@@ -69,6 +69,13 @@ test('validateIntent: IMPORT exige MASTER y name, REPLACE exige beatId + expecte
   bad({ kind: 'IMPORT', parts: Array.from({ length: 65 }, (_, i) => ({ slotKey: `FILES:${i}`, role: 'WAV', size: 1 })) }, 'PARTS_TOO_MANY');
   bad({ kind: 'IMPORT', parts: [{ slotKey: 'ARTWORK', role: 'ARTWORK', size: 1 }], metadata: { name: 'x' } }, 'IMPORT_REQUIRES_MASTER');
   bad({ kind: 'IMPORT', parts: [master] }, 'IMPORT_REQUIRES_NAME');
+  // T5: la marca de invitado solo vale en un IMPORT y solo viaja cuando es cierta.
+  const named = { kind: 'IMPORT', parts: [master], metadata: { name: 'Guest beat' } };
+  assert.equal(ops.validateIntent({ ...named, guest: true }).guest, true);
+  assert.equal('guest' in ops.validateIntent({ ...named, guest: false }), false);
+  assert.equal('guest' in ops.validateIntent(named), false);
+  bad({ ...named, guest: 'yes' }, 'GUEST');
+  bad({ kind: 'REPLACE', parts: [master], beatId: 'b1', expectedVersion: 3, guest: true }, 'GUEST');
   bad({ kind: 'IMPORT', parts: [master], metadata: { name: 'x', tags: ['Bad;'] } }, 'METADATA');
   bad({ kind: 'IMPORT', parts: [master, { ...master }], metadata: { name: 'x' } }, 'PART_KEY_DUPLICATE');
   bad({ kind: 'IMPORT', parts: [master, { slotKey: 'MASTER', role: 'MASTER', partIndex: 0, size: 5, partKey: 'other' }], metadata: { name: 'x' } }, 'PART_SLOT_DUPLICATE');

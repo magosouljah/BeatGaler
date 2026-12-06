@@ -116,13 +116,13 @@ describe("§6.1-4 Vaciar papelera", () => {
   const api = { listBeats: vi.fn(async () => ({ items: [], nextCursor: null })) };
   it("purga aún pendiente al agotar el sondeo → nunca se informa como «borrado»", async () => {
     const src = createCatalogTrashSource({ api: api as never, mutations: fakeMutations("pending") as never, sleep: async () => {}, pollMax: 3 });
-    await expect(src.purgeBeats()).rejects.toThrow(/pendiente|todavía|still/i);
+    await expect(src.purgeBeats()).rejects.toThrow(/still running/i);
   });
   it("purga BLOCKED/PARTIAL (beats que siguen en la papelera) → mensaje veraz, sin «puedes reintentarla» que no resolvería nada", async () => {
     for (const final of ["blocked", "partial"] as const) {
       const src = createCatalogTrashSource({ api: api as never, mutations: fakeMutations(final) as never, sleep: async () => {}, pollMax: 3 });
       const err = await src.purgeBeats().then(() => null, (e: Error) => e);
-      expect(err).not.toBeNull(); expect(String(err?.message)).not.toMatch(/reintentarla/); expect(String(err?.message)).toMatch(/no se eliminó|no se borró/i);
+      expect(err).not.toBeNull(); expect(String(err?.message)).not.toMatch(/try again|retry/i); expect(String(err?.message)).toMatch(/nothing (of theirs )?was deleted/i);
     }
   });
   it("purga PURGED → éxito", async () => {
@@ -229,7 +229,7 @@ describe("saveDrawerChanges (Drawer → catálogo)", () => {
   it("portada quitada con conflicto de versión → error, sin éxito; con error del servidor → error", async () => {
     const dto = { id: "b3", version: "7", name: "X", bpm: "90", key: "", tags: [], rating: 0, color: null, color2: null, playback: null, artwork: { fileId: "fa", revision: "1" }, hasWav: false, hasProject: false, hasStems: false, hasArtwork: true, fileCount: 1, state: "ACTIVE" } as never;
     const shown = beatFromCatalogDetail(dto, "blob:cover");
-    for (const [res, re] of [[{ status: "conflict", currentVersion: "8", expectedVersion: "7", error: new CatalogApiError(409, "VERSION_CONFLICT", "x", {}) }, /cambió en otro dispositivo/], [{ status: "error", error: new Error("catálogo no disponible") }, /catálogo no disponible/]] as const) {
+    for (const [res, re] of [[{ status: "conflict", currentVersion: "8", expectedVersion: "7", error: new CatalogApiError(409, "VERSION_CONFLICT", "x", {}) }, /changed on another device/], [{ status: "error", error: new Error("catálogo no disponible") }, /catálogo no disponible/]] as const) {
       const deps = { mutations: { patchBeat: vi.fn(async () => res), replaceBeat: vi.fn(), getBeat: vi.fn(async () => dto) } as never, knownDto: () => dto, loadProject: async () => null, dataUrlToFile: () => null, errorMessage: (e: unknown) => String((e as Error)?.message ?? e) };
       await expect(saveDrawerChanges(deps, { original: shown, updated: { ...shown, image_base64: null }, files: {}, artworkRemoved: true })).rejects.toThrow(re);
     }
@@ -249,7 +249,7 @@ describe("saveDrawerChanges (Drawer → catálogo)", () => {
     const e1 = await saveDrawerChanges(deps, { original: shown, updated: shown, files: { WAV: new File([new Uint8Array(4)], "a.wav", { type: "audio/wav" }) }, artworkRemoved: false }).then(() => null, (e) => e);
     expect((e1 as { pending?: boolean }).pending).toBe(true);
     const e2 = await saveDrawerChanges(deps, { original: shown, updated: shown, files: { WAV: new File([new Uint8Array(4)], "a.wav", { type: "audio/wav" }) }, artworkRemoved: false }).then(() => null, (e) => e);
-    expect(String((e2 as Error).message)).toMatch(/todavía se está confirmando/); expect(transfer.created()).toBe(1);
+    expect(String((e2 as Error).message)).toMatch(/still being confirmed/); expect(transfer.created()).toBe(1);
   });
 });
 
@@ -257,13 +257,15 @@ describe("§6.1-5 summarizePendingTransfers (subidas interrumpidas al arrancar)"
   const ref = (id: string, label: string) => ({ operationId: id, kind: "IMPORT" as const, beatId: null, createdAt: 0, label });
   it("confirmada → aviso y recarga; terminada sin efecto → aviso y se olvida; abierta → aviso sin reenvío; sin respuesta → nada", () => {
     const r = summarizePendingTransfers([
-      { ref: ref("a", "Importar «A»"), operation: { status: "COMMITTED" } as never, terminal: true },
-      { ref: ref("b", "Importar «B»"), operation: { status: "FAILED" } as never, terminal: true },
-      { ref: ref("c", "Importar «C»"), operation: { status: "RECONCILE" } as never, terminal: false },
-      { ref: ref("d", "Importar «D»"), operation: null, terminal: false },
+      { ref: ref("a", "A"), operation: { status: "COMMITTED" } as never, terminal: true },
+      { ref: ref("b", "B"), operation: { status: "FAILED" } as never, terminal: true },
+      { ref: ref("c", "C"), operation: { status: "RECONCILE" } as never, terminal: false },
+      { ref: ref("d", "D"), operation: null, terminal: false },
     ]);
     expect(r.refresh).toBe(true); expect(r.forget).toEqual(["b"]);
-    expect(r.notice).toContain("Subida completada: «A»"); expect(r.notice).toContain("no completada (no se guardó nada; vuelve a añadirlo): «B»"); expect(r.notice).toContain("confirmándose en el servidor (no la repitas): «C»"); expect(r.notice).not.toContain("«D»");
+    expect(r.notice).toEqual({ tone: "error", text: "Upload finished: \"A\". Upload not finished (nothing was saved; add it again): \"B\". Upload still being confirmed (don't repeat it): \"C\"." });
+    expect(summarizePendingTransfers([{ ref: ref("a", "A"), operation: { status: "COMMITTED" } as never, terminal: true }]).notice).toEqual({ tone: "success", text: "Upload finished: \"A\"." });
+    expect(summarizePendingTransfers([{ ref: ref("c", "C"), operation: { status: "RECONCILE" } as never, terminal: false }]).notice?.tone).toBe("info");
     expect(summarizePendingTransfers([]).notice).toBeNull();
   });
   it("resolvePendingTransfers ya no trata RECONCILE como terminal", async () => {

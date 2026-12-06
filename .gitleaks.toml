@@ -57,3 +57,11 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''^cloud-server[\/]tests[\/]account-projection\.test\.cjs$''']
 regexes = ['''^\s*pendingMfaSecret: 'KRSXG5CTMVRXEZLU', accessToken: 'secret-access-token-0003', refreshToken: 'secret-refresh-token-0004',\s*$''']
+
+[[allowlists]]
+description = "PostHog project key: public by design (it ships in the browser bundle and can only send events)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^(src[\/]features[\/]analytics[\/]analytics\.ts|cloud-server[\/]billing-purchase-analytics\.js)$''']
+regexes = ['''^\s*const PROJECT_KEY = ['"]phc_[A-Za-z0-9]{40,50}['"];\s*$''']

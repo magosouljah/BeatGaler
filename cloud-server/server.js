@@ -29,6 +29,7 @@ const webCheckoutRuntime = require("./billing-web-checkout-runtime");
 const webPortalRuntime = require("./billing-web-portal-runtime");
 const webhookRuntime = require("./billing-webhook-runtime");
 const lifecycleRuntime = require("./billing-lifecycle-runtime");
+const { createPurchaseReporter } = require("./billing-purchase-analytics");
 const reconciliationRuntime = require("./billing-reconciliation-runtime");
 const { installRuntimeOperability, configureRuntimeDependencies } = require("./runtime-operability");
 const { operationsRuntime } = require('./operations-runtime');
@@ -157,11 +158,16 @@ async function start(boot) {
       pool, externalWaitPool, adapter: billing.ready ? webBillingRuntime.provider() : null, env,
     });
     console.log(`[billing] webhook inbox=${webhook.ready ? 'ready' : 'unavailable'} code=${webhook.failureCode || 'OK'}`);
+    const purchaseReporter = createPurchaseReporter({
+      enabled: env.BEATGALER_DEPLOYMENT_ENV === 'production',
+      onError: (code) => console.error(`[billing] purchase analytics code=${code}`),
+    });
     const lifecycle = lifecycleRuntime.configure({
       pool,
       adapter: billing.ready && webhook.ready ? webBillingRuntime.provider() : null,
       inbox: webhook.ready ? webhookRuntime.current() : null,
       onError: (area, code) => console.error(`[billing] lifecycle ${area} code=${code}`),
+      onProcessed: (event) => { void purchaseReporter.report(event); },
     });
     console.log(`[billing] lifecycle=${lifecycle.ready ? 'ready' : 'unavailable'} code=${lifecycle.failureCode || 'OK'}`);
     const reconciliation = reconciliationRuntime.configure({

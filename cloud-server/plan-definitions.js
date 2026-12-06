@@ -31,7 +31,7 @@ const PLAN_DEFINITIONS = Object.freeze({
   }),
   paid_entry: definePlan({
     id: 'paid_entry',
-    label: 'Paid Entry',
+    label: 'Producer',
     rank: 1,
     capabilities: {
       upload_project: true,
@@ -48,7 +48,7 @@ const PLAN_DEFINITIONS = Object.freeze({
   }),
   highest_paid: definePlan({
     id: 'highest_paid',
-    label: 'Highest Paid',
+    label: 'Studio',
     rank: 2,
     capabilities: {
       upload_project: true,
@@ -56,7 +56,7 @@ const PLAN_DEFINITIONS = Object.freeze({
       early_access: true,
     },
     quotas: {
-      // null significa sin límite comercial. Puede haber topes anti-abuso aparte.
+      // null significa sin límite comercial (la Web lo anuncia como ilimitado). El tope contra abusos es FAIR_USE_MAX_BEATS.
       max_beats: null,
       max_project_zip_bytes: 1_900_000_000,
       youtube_uploads_per_day: null,
@@ -70,4 +70,10 @@ const BILLING_V1_ACCESS_CATALOG = Object.freeze(Object.fromEntries(
   Object.entries(PLAN_DEFINITIONS).map(([id, { jsonQuotas, ...plan }]) => [id, Object.freeze(plan)]),
 ));
 
-module.exports = { PLAN_DEFINITIONS, BILLING_V1_ACCESS_CATALOG };
+// Tope de uso razonable para una cuota comercial sin límite: ningún productor real lo alcanza y evita usar una cuenta como almacén masivo.
+const FAIR_USE_MAX_BEATS = 5000;
+// Lo mismo para los vídeos del plan sin límite comercial (D11).
+const FAIR_USE_YOUTUBE_PER_DAY = 30;
+const FAIR_USE_YOUTUBE_PER_MONTH = 300;
+
+module.exports = { PLAN_DEFINITIONS, BILLING_V1_ACCESS_CATALOG, FAIR_USE_MAX_BEATS, FAIR_USE_YOUTUBE_PER_DAY, FAIR_USE_YOUTUBE_PER_MONTH };

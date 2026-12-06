@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebExperience from "../../src/app/WebExperience";
 
-const renders = vi.hoisted(() => ({ auth: vi.fn() }));
-vi.mock("../../src/features/design/LANDING/LandingPage", () => ({ default: () => <main data-landing>Public landing</main> }));
+const renders = vi.hoisted(() => ({ auth: vi.fn(), landing: vi.fn() }));
+vi.mock("../../src/features/design/LANDING/LandingPage", () => ({ default: () => { renders.landing(); return <main data-landing>Public landing</main>; } }));
+vi.mock("../../src/features/guest/GuestGallery", () => ({ default: () => <main data-guest>Guest gallery</main> }));
 vi.mock("../../src/app/WebGalleryEntry", () => ({ default: (props: {initialPhase:string}) => { renders.auth(props); return <main data-auth={props.initialPhase}>Auth gate</main>; } }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -15,7 +16,8 @@ async function open(url: string) {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => { root.render(<WebExperience />); await new Promise(resolve => setTimeout(resolve, 0)); });
 }
-afterEach(async () => { if (root) await act(async () => root.unmount()); host?.remove(); renders.auth.mockClear(); });
+const rememberSession = () => window.localStorage.setItem("beatgaler:web-session-present:v1", "1");
+afterEach(async () => { if (root) await act(async () => root.unmount()); host?.remove(); renders.auth.mockClear(); renders.landing.mockClear(); window.localStorage.clear(); });
 describe("public and authenticated entry routes", () => {
   it("renders the public root without mounting authentication", async () => {
     await open("/"); expect(host.querySelector("[data-landing]")).not.toBeNull(); expect(renders.auth).not.toHaveBeenCalled();
@@ -29,17 +31,45 @@ describe("public and authenticated entry routes", () => {
   });
   it("preserves old root library bookmarks", async () => {
     await open("/?bgPage=80"); expect(window.location.pathname).toBe("/gallery"); expect(window.location.search).toBe("?bgPage=80");
+    expect(renders.landing).not.toHaveBeenCalled();
+  });
+  it("opens the guest gallery at /create without the session gate; with a remembered session it goes to the Gallery", async () => {
+    await open("/create"); expect(host.querySelector("[data-guest]")).not.toBeNull(); expect(renders.auth).not.toHaveBeenCalled();
+    await act(async () => root.unmount()); host.remove();
+    rememberSession();
+    await open("/create"); expect(host.querySelector("[data-guest]")).toBeNull(); expect(host.querySelector("[data-auth]")).not.toBeNull(); expect(window.location.pathname).toBe("/gallery");
+  });
+  it("takes a remembered session from the root straight to the Gallery without painting the Landing", async () => {
+    rememberSession(); const entries = window.history.length;
+    await open("/?utm_source=instagram");
+    expect(host.querySelector("[data-auth]")?.getAttribute("data-auth")).toBe("login"); expect(renders.landing).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe("/gallery"); expect(window.location.search).toBe("?utm_source=instagram");
+    // replaceState: Back leaves the site instead of returning to the Landing.
+    expect(window.history.length).toBe(entries);
+  });
+  it("keeps a remembered session out of the Landing on back navigation and on a page-cache restore", async () => {
+    rememberSession(); await open("/gallery");
+    await act(async () => { window.history.replaceState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
+    expect(window.location.pathname).toBe("/gallery"); expect(host.querySelector("[data-landing]")).toBeNull();
+    await act(async () => { window.history.replaceState(null, "", "/"); window.dispatchEvent(new Event("pageshow")); });
+    expect(window.location.pathname).toBe("/gallery"); expect(host.querySelector("[data-landing]")).toBeNull();
+  });
+  it("leaves the legal pages alone for a remembered session", async () => {
+    rememberSession(); await open("/privacy");
+    expect(window.location.pathname).toBe("/privacy"); expect(renders.auth).not.toHaveBeenCalled();
   });
   it("handles browser back navigation to the public Landing", async () => {
     await open("/gallery");
     await act(async () => { window.history.replaceState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
     expect(host.querySelector("[data-landing]")).not.toBeNull();
   });
-  it.each([["/privacy", "Privacy Policy"], ["/terms", "Terms of Service"]])("renders %s without authentication", async (path, title) => {
+  it.each([["/privacy", "Privacy Policy", ["Polar", "PostHog"]], ["/terms", "Terms of Service", ["Polar"]]] as const)("renders %s without authentication and names the providers it relies on", async (path, title, providers) => {
     // LegalPage is the real lazy module (not mocked): its import resolves after more than one tick.
     await open(path);
     for (let i = 0; i < 200 && !host.querySelector("h1"); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     expect(host.querySelector("h1")?.textContent).toBe(title);
+    for (const provider of providers) expect(host.textContent).toContain(provider);
+    expect(host.textContent).not.toMatch(/third-party (payment )?providers/i);
     expect(host.querySelector('a[href="mailto:support@beatgaler.com"]')).not.toBeNull();
     expect(renders.auth).not.toHaveBeenCalled();
   });

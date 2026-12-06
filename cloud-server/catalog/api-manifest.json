@@ -1,7 +1,7 @@
 {
   "schema": "beatgaler.catalog-api-manifest",
-  "version": 12,
-  "task": "T06/T07/T09/T10/T12/T14/T15/T16/T17/E70/E75/E77",
+  "version": 14,
+  "task": "T06/T07/T09/T10/T12/T14/T15/T16/T17/E70/E75/E77/P-4b",
   "date": "2026-11-09",
   "note": "Manifiesto tipado de /catalog/v1 (CONTRATO C5 + C12-r4 + NATIVO r2.1 §3.3 + V02-A). status: delivered = implementado y probado en T06; contract = forma fijada aquí, implementación adscrita a la tarea indicada (responde 501 NOT_IMPLEMENTED hasta entonces, nunca un éxito ficticio). Ningún endpoint de metadata toca Telegram; en T12 los bytes de una parte pasan por el gateway del servidor (§8.6) mediante una capacidad opaca: el cliente nunca recibe chat, message_id, random_id ni credenciales. Encargo T12 con fakes: T11 sigue NO PASS y G2 NOT_PROVEN. E70 (Direct B Web): el plano de datos del navegador va directo a Telegram (BEATGALER_CATALOG_DIRECT_ENABLED, apagado por defecto); el cliente Web recibe chat/message_id/random_id SOLO por estas rutas, nunca bot_token/api_hash/clave permanente. G2 sigue NOT_PROVEN.",
   "prefix": "/catalog/v1",
@@ -403,7 +403,7 @@
       "path": "/operations",
       "status": "delivered",
       "task": "T07 (BULK_*|TAG_RENAME) + T09 (IMPORT|REPLACE) + T15 (PURGE → 202 purge durable)",
-      "body": "bulk: {kind, selectionId, selectionVersion, patch?|rename?} | transfer: {kind: IMPORT|REPLACE, parts:[{partKey?, slotKey MASTER|ARTWORK|PROJECT|FILES:n, role, partIndex, size, sha256?, filename?, mime?}] ≤64, metadata? (IMPORT exige name y MASTER), beatId+expectedVersion (REPLACE)} | purge: {kind: PURGE, scope ALL_TRASH | beatIds[] ≤240}",
+      "body": "bulk: {kind, selectionId, selectionVersion, patch?|rename?} | transfer: {kind: IMPORT|REPLACE, parts:[{partKey?, slotKey MASTER|ARTWORK|PROJECT|FILES:n, role, partIndex, size, sha256?, filename?, mime?}] ≤64, metadata? (IMPORT exige name y MASTER), guest?: true (solo IMPORT: el beat que trae un invitado entra hasta un beat por encima del límite), beatId+expectedVersion (REPLACE)} | purge: {kind: PURGE, scope ALL_TRASH | beatIds[] ≤240}",
       "response": "201|200 operation; transfer: {operationId top-…, kind, status PREPARED, beatId (servidor), parts[{partKey, dispatchState, declaredSize…}], reservation{expiresAt, maxUntil}, progress} | purge: 202 {operationId op-purge-…, status ENUMERATING, scope, baseRevision, progress{total, purged, blocked, pending, objects}, items[], durable true}",
       "errors": [
         "409 QUOTA_EXCEEDED (active+trash+purging+pending ≥ max_beats)",
@@ -844,6 +844,54 @@
         "400 INPUT_INVALID"
       ],
       "notes": "Body {code?}. Solo cuando el constructor sabe que NO hubo efecto; libera la construccion en curso. Tras un envio incierto no se cancela: caduca sola."
+    },
+    {
+      "status": "delivered",
+      "task": "P-4b (presets del Publisher)",
+      "method": "GET",
+      "path": "/publisher/presets",
+      "headers": "Bearer",
+      "response": "200 {presets{<nombre>: {title, description, tags}}, version}",
+      "errors": [],
+      "notes": "Un documento por biblioteca. Sin presets guardados: {} y version 0. No es catalogo: no toca beats ni la revision."
+    },
+    {
+      "status": "delivered",
+      "task": "P-4b (presets del Publisher)",
+      "method": "PUT",
+      "path": "/publisher/presets",
+      "headers": "X-Catalog-Era, X-Catalog-Epoch",
+      "response": "200 {presets, version}",
+      "errors": [
+        "400 INPUT_INVALID (forma o limites: 50 presets; nombre 80, titulo 500, descripcion 5000, etiquetas 500)",
+        "409 VERSION_CONFLICT (otro dispositivo guardo antes: no se pisa)",
+        "428 PRECONDITION_REQUIRED"
+      ],
+      "notes": "Body {presets, expectedVersion}. Sustituye el documento entero si expectedVersion es la version vigente."
+    },
+    {
+      "status": "delivered",
+      "task": "P-6/P-7 (permisos de publicacion)",
+      "method": "GET",
+      "path": "/publisher/permits",
+      "headers": "Bearer",
+      "response": "200 {published{<beatId>: fecha}, used{day, month}, limits{day, month}}",
+      "errors": [],
+      "notes": "Que beats se mandaron a publicar y cuando, y el uso frente a los limites del plan (ultimas 24 horas y 30 dias). Sin datos de Google."
+    },
+    {
+      "status": "delivered",
+      "task": "P-6/P-7 (permisos de publicacion)",
+      "method": "POST",
+      "path": "/publisher/permits",
+      "headers": "X-Catalog-Era, X-Catalog-Epoch",
+      "response": "200 {published, used, limits}",
+      "errors": [
+        "400 INPUT_INVALID (1 a 100 ids de beat distintos)",
+        "409 PUBLISH_LIMIT (detail: window day|month, limit, used, requested, retry_at)",
+        "428 PRECONDITION_REQUIRED"
+      ],
+      "notes": "Body {beatIds}. Concede el lote entero o nada. El permiso se gasta al concederse."
     }
   ],
   "v02a_decisions": {

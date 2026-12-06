@@ -76,7 +76,7 @@ export default function AddBeatModal({ onClose, onAdd, onCandidateHydrated, maxN
     const trimmed = pending.draft.trim();
     const length = beatNameLength(trimmed);
     const valid = nameOk(pending.draft);
-    const hint = !trimmed ? "Escribe un nombre." : length > maxNameChars ? `Máximo ${maxNameChars} caracteres (tiene ${length}).` : "";
+    const hint = !trimmed ? "Enter a name." : length > maxNameChars ? `Maximum ${maxNameChars} characters (this one has ${length}).` : "";
     const originalFile = platform.importer.fileForBeat(pending.candidate.beat.id)?.name ?? pending.candidate.beat.name;
     const confirm = () => { if (valid) finishCandidate(pending.candidate, { ...pending.candidate.beat, name: trimmed }); };
     return (

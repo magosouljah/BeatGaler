@@ -1,6 +1,7 @@
 'use strict';
 
 const accessRuntime = require('./access-runtime');
+const { FAIR_USE_MAX_BEATS, FAIR_USE_YOUTUBE_PER_DAY, FAIR_USE_YOUTUBE_PER_MONTH } = require('./plan-definitions');
 const { createCatalogAuthority } = require('./catalog/authority');
 const catalogQueries = require('./catalog/queries');
 const catalogCommands = require('./catalog/commands');
@@ -10,16 +11,20 @@ const { createFileDeletionJournal } = require('./catalog-deletion-journal');
 const catalogGateway = require('./catalog-gateway-runtime');
 const { getCatalogTelegramTransport } = require('./catalog-telegram-transport');
 
+// Una cuota comercial sin límite (null) se admite hasta el tope de uso razonable; el catálogo nunca queda sin techo.
 async function resolveCatalogAccess(userId) {
   const access = await accessRuntime.resolveUserAccess({ id: userId });
-  const max = access && access.quotas ? access.quotas.max_beats : null;
-  return { maxBeats: max === undefined ? null : max };
+  return {
+    maxBeats: access?.quotas?.max_beats ?? FAIR_USE_MAX_BEATS,
+    youtubePerDay: access?.quotas?.youtube_uploads_per_day ?? FAIR_USE_YOUTUBE_PER_DAY,
+    youtubePerMonth: access?.quotas?.youtube_uploads_per_month ?? FAIR_USE_YOUTUBE_PER_MONTH,
+  };
 }
 
 function configureCatalogServices(config, catalogConfig) {
   const queries = catalogQueries.buildCatalogQueries(config ? { ...config, catalogConfig } : null);
   const commands = catalogCommands.buildCatalogCommands(config);
-  // T09: la cuota usa Access (quotas.max_beats; null = sin límite).
+  // T09: la cuota usa Access (quotas.max_beats; null = sin límite comercial, con tope de uso razonable).
   const operations = catalogOperations.buildCatalogOperations(config ? { ...config, resolveAccess: resolveCatalogAccess } : null);
   return { queries, commands, operations };
 }
@@ -41,6 +46,8 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
   const catalogDirect = require('./catalog/direct');
   const catalogNativeTransport = require('./catalog/native-transport-provisioning');
   const catalogPrefixPacks = require('./catalog/prefix-packs');
+  const catalogPublisherPresets = require('./catalog/publisher-presets');
+  const catalogPublishPermits = require('./catalog/publish-permits');
 
   // T05-N: la autoridad solo se monta con el plano PostgreSQL.
   const authority = cutover.authority === 'postgres' && pool
@@ -77,6 +84,8 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
   const prefixPacks = catalogPrefixPacks.buildPrefixPacks(catalogConfig.prefixPacksEnabled && authority ? {
     pool, authority, gateway: mediaGateway, directReads: directFlag, log: console.warn,
   } : null);
+  const publisherPresets = catalogPublisherPresets.buildPublisherPresets(authority ? { pool, authority } : null);
+  const publishPermits = catalogPublishPermits.buildPublishPermits(authority ? { pool, authority, resolveAccess: resolveCatalogAccess } : null);
   const direct = catalogDirect.buildCatalogDirect(directFlag && authority && operations ? {
     pool, authority, operations,
     resolveProjectAccess: catalogDirect.createProjectAccessResolver({ resolveUserAccess: (u) => accessRuntime.resolveUserAccess(u) }),
@@ -96,7 +105,7 @@ async function assembleServerCatalog({ ctx, env, cutover, onGatewayConfigured })
     if (typeof timer.unref === 'function') timer.unref();
   }
   console.log(`[catalog] native=${authority ? (authority.config.nativeEnabled ? 'enabled' : 'flag-off') : 'not-mounted'} cursor-keys=${queries ? queries.keySource : 'n/a'} gateway=${mediaGateway ? 'bot-router(lazy)' : 'none'} journal=${journalDir ? 'file' : 'none'}`);
-  return { authority, queries, commands, operations, playback, media, purge, prefixPacks, direct, transportProvisioner };
+  return { authority, queries, commands, operations, playback, media, purge, prefixPacks, publisherPresets, publishPermits, direct, transportProvisioner };
 }
 
 // E5 · P10: the worker never migrates, never reads or decrypts accounts. catalog-worker.js checks the authority, the exact

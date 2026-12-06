@@ -33,6 +33,7 @@ const VARIANTS = {
   direct: { mutate: mutation, unavailable: 'sqlstate' },
   playback: { mutate: { ...mutation, rejectFrozen: false }, read: snapshot },
   prefixPacks: { mutate: { ...mutation, timeoutMs: 5000 }, read: { timeoutMs: 5000, quarantine: true, onError: 'commitFlag' }, unavailable: 'sqlstate' },
+  publisherPresets: { mutate: { ...mutation, rejectFrozen: false }, read: { quarantine: true, onError: 'commitFlag' } },
   media: { read: { ...snapshot, quarantine: true } },
   queries: {
     read: { ...snapshot, checkPool: true, quarantine: true, queryContext: true, deadlineMs: API_TIMEOUT_MS },

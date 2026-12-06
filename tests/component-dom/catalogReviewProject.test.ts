@@ -4,7 +4,7 @@ import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
 import { PROJECT_LOAD_FAILED, prepareProjectForBeat } from "../../src/features/library/catalog/catalogProjectMerge";
 import { resolveImportPlan } from "../../src/features/library/catalog/catalogImportPlan";
-import { importFailureMessage } from "../../src/features/library/catalog/useCatalogGalleryScope";
+import { importFailureMessage } from "../../src/features/library/catalog/catalogImportSession";
 import { createBeatEditor } from "../../src/features/library/catalog/catalogBeatEditor";
 import type { Beat } from "../../src/types";
 
@@ -61,17 +61,17 @@ describe("resolveImportPlan con PROJECT y mensajes", () => {
     expect(plan.beat.tags).toEqual(["lofi"]);
   });
   it("importFailureMessage: cuota del plan, transporte, PROJECT grande; el resto conserva su texto", () => {
-    expect(importFailureMessage({ code: "QUOTA_EXCEEDED", detail: { used: 20, max: 20 } })).toMatch(/límite de beats \(20 de 20\).*Settings → Plan/);
-    expect(importFailureMessage({ code: "TRANSFER_UNAVAILABLE" })).toMatch(/no se guardó/); expect(importFailureMessage({ code: "PROJECT_TOO_LARGE" })).toMatch(/tamaño máximo/);
+    expect(importFailureMessage({ code: "QUOTA_EXCEEDED", detail: { used: 20, max: 20 } })).toBe("You've reached your plan's beat limit (20 of 20).");
+    expect(importFailureMessage({ code: "TRANSFER_UNAVAILABLE" })).toMatch(/was not saved/); expect(importFailureMessage({ code: "PROJECT_TOO_LARGE" })).toMatch(/larger than your plan allows/);
     expect(importFailureMessage(new Error("otra cosa"))).toBe("otra cosa");
   });
 });
 
 describe("Nombres duplicados: mensajes comprensibles", () => {
   it("NAME_TAKEN en importación/edición y en restaurar", async () => {
-    expect(importFailureMessage({ code: "NAME_TAKEN", detail: { name: "Mi beat" } })).toBe("Ya existe un beat llamado «Mi beat». Cambia el nombre para continuar.");
+    expect(importFailureMessage({ code: "NAME_TAKEN", detail: { name: "Mi beat" } })).toBe("A beat named \"Mi beat\" already exists. Change the name to continue.");
     const { createCatalogTrashSource } = await import("../../src/features/library/catalog/catalogTrashSource");
     const src = createCatalogTrashSource({ api: { listBeats: async () => ({ items: [{ id: "b1", name: "Repetido", version: "2" }] }) } as never, mutations: { restoreBeats: async () => ({ status: "CONFLICT", conflict: { error: { code: "NAME_TAKEN" } } }), purgeTrash: vi.fn(), purgeState: vi.fn() } as never, sleep: async () => {} });
-    await src.listBeats(); await expect(src.restoreBeat("b1")).rejects.toThrow(/No se puede restaurar «Repetido».*nombre/);
+    await src.listBeats(); await expect(src.restoreBeat("b1")).rejects.toThrow(/Can't restore "Repetido".*name/);
   });
 });

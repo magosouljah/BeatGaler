@@ -1,5 +1,5 @@
 // Composición del AppShell PostgreSQL. La sesión del catálogo decide qué suena y useAudio reproduce la URL arrendada.
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Beat } from "../../../types";
 import type { WebDrawerSave } from "../../../components/Drawer";
 import { useGalleryAudio } from "./useGalleryAudio";
@@ -17,20 +17,17 @@ import { createGalleryDownloadsStore, saveBlobWithBrowser, type GalleryDownloads
 import { setBeatCloudUpdateBusy } from "../../cloud/beatCloudUpdateBusy";
 import { createGalleryQuerySession } from "./catalogQuerySession";
 import { useAppShortcuts } from "../../../app/useAppShortcuts";
+import { errorNotice } from "../../../lib/notice";
+import { useGalleryPlans } from "./useGalleryPlans";
 
 import { createImportSession, importFailureMessage, importLandsAtTop, projectPendingCards } from "./catalogImportSession";
 
-export { IMPORT_NO_FILE_NOTICE, importFailureMessage } from "./catalogImportSession";
-
-export { BULK_TAGS_MODE_NOTICE } from "./catalogInteractionStore";
-export { SEARCH_DEBOUNCE_MS } from "./catalogQuerySession";
-export { KNOWN_BEATS_MAX } from "./catalogGalleryCards";
 export interface CatalogGalleryScopeOptions {
   services: CatalogServices;
   accountId: string;
   context: { authority_era: string; authority_epoch: string; revision: string };
 }
-export interface CatalogTagRename { oldTag: string; newTag: string; stage: "name" | "confirm" }
+interface CatalogTagRename { oldTag: string; newTag: string; stage: "name" | "confirm" }
 
 const handleWarm = () => {};
 
@@ -49,6 +46,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [artworkUrls, setArtworkUrls] = useState<Record<string, string>>({});
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const { refreshAfterMutation, reloadLibrary } = querySession;
+  const { plans, entry: settingsEntry, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, importEvents, guestCards } = useGalleryPlans(accountId, { ready: !snapshot.provisional, importBeat: mutations.importBeat, refresh: refreshAfterMutation });
   const importPorts = useRef({ mutations, refreshLibrary: refreshAfterMutation });
   importPorts.current = { mutations, refreshLibrary: refreshAfterMutation };
   const [importSession] = useState(() => createImportSession({
@@ -59,6 +57,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
     landsProbe: () => importLandsAtTop(snapshotRef.current,
       typeof document === "undefined" ? null : document.querySelector<HTMLElement>('[data-library-scroll="true"]')?.scrollTop),
     setBusy: setBeatCloudUpdateBusy,
+    ...importEvents,
     alert: appAlert,
   }));
   const { setNotice } = importSession;
@@ -104,7 +103,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
       audioPaused: isAudioPaused,
     });
     link.setSession(session);
-    link.onEngineState(audio, (error) => reportPlaybackFailure(setNotice, "No se pudo continuar con el siguiente beat", error));
+    link.onEngineState(audio, (error) => reportPlaybackFailure(setNotice, "Couldn't continue to the next beat", error));
   });
   const { handlePlay, addToQueue, handleNext, handlePrev, toggleShuffle, cycleRepeat, playQueueIndex } = useMemo(() => createGalleryPlaybackCommands({
     session, knownDto, playingId: audio.playingId, togglePause, setNotice,
@@ -142,14 +141,13 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [showAdd, setShowAdd] = useState(false);
   const { open: addBeatsAndReview, cancelReview, cancelImport, save: saveReview } = importSession;
   useEffect(() => { importSession.advanceReview(); }, [importSession, review]);
-  const { residentIds, pendingCards } = useMemo(() => projectPendingCards(pendingImports, snapshot.blocks),
-    [pendingImports, snapshot.blocks]);
+  const { residentIds, pendingCards } = useMemo(() => projectPendingCards([...guestCards, ...pendingImports], snapshot.blocks),
+    [guestCards, pendingImports, snapshot.blocks]);
   useEffect(() => { importSession.noteResident(residentIds); }, [importSession, residentIds]);
   useEffect(() => { services.mainPack?.setBatchOpen(batchOpen); }, [services.mainPack, batchOpen, review, uploads.length]);
   useEffect(() => { if (!snapshot.provisional) void importSession.resumePending(); }, [importSession, snapshot.provisional]);
 
-  // ---- sesión / ajustes ----
-  const [showSettings, setShowSettings] = useState(false);
+  // ---- sesión ----
   // Atajos aprobados (Escape cierra Drawer/menús/selección, Space pausa): el mismo hook que el AppShell legacy.
   const togglePauseRef = useRef(togglePause);
   useEffect(() => { togglePauseRef.current = togglePause; }, [togglePause]);
@@ -158,7 +156,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const connectionState: "online" | "offline" | "poor" = snapshot.status === "offline" ? "offline" : "online";
   const cloudSessionVerified = !["idle", "resolving", "loading", "unauthenticated", "unavailable"].includes(snapshot.status);
   const loading = snapshot.status === "loading" || snapshot.status === "resolving";
-  const rejectOfflineMutation = useCallback((_action: string) => { if (connectionState !== "online") { setNotice("Reconnect to verify your Galer Cloud library."); return true; } return false; }, [connectionState, setNotice]);
+  const rejectOfflineMutation = useCallback((_action: string) => { if (connectionState !== "online") { setNotice(errorNotice("Reconnect to verify your Galer Cloud library.")); return true; } return false; }, [connectionState, setNotice]);
   // ---- «Download» de una BeatCard: MP3 / WAV / PROJECT / todo, por el cliente de medios del catálogo (verifica tamaño y hash) ----
   const downloadPorts = useRef<GalleryDownloadsPorts>({ mutations, media, rejectOfflineMutation, setNotice, save: saveBlobWithBrowser });
   downloadPorts.current = { mutations, media, rejectOfflineMutation, setNotice, save: saveBlobWithBrowser };
@@ -170,7 +168,11 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
 
   // ---- X4: grupos por responsabilidad. Son literales (sin hooks): ningún consumidor memoiza sobre el grupo, solo sobre sus miembros, que conservan su identidad. ----
   const selectedCount = interaction.selection.count;
-  const saveWebDrawer = ((request) => dispatchWebDrawerSave(request, { review: saveReview, edit: saveDrawerToCatalog, bulk: applyBulkUpdate })) as WebDrawerSave;
+  retryBlocked.current = importSession.retryBlocked;
+  const saveWebDrawer = ((request) => {
+    requireProjectUpload(request.kind === "edit" ? request.files.PROJECT : request.kind === "review" && review ? platform.importer.slotFilesForBeat(review.beat.id).PROJECT : undefined);
+    return dispatchWebDrawerSave(request, { review: saveReview, edit: saveDrawerToCatalog, bulk: applyBulkUpdate });
+  }) as WebDrawerSave;
   return {
     snapshot, interaction, playback, audio, toBeat, noteOrdinal, onMountCard, onUnmountCard, isSelected, currentBeat,
     filters: { query, search, setSearch, sortBy, setSortBy: querySession.setSort, includedTags, excludedTags, handleTagClick, clearTagFilters, allTags: facets.tags, tagFrequency: facets.freq as ReadonlyMap<string, number>, tagSuggestions: facets.tags, tagColors, },
@@ -181,9 +183,8 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
     downloads: { cloudFiles, busyId: downloadBusy, downloaded, open: openDownloads, close: closeDownloads, download: downloadKind },
     imports: { showAdd, setShowAdd, addBeatsAndReview, review, cancelReview, cancelImport, saveReview, uploads, pendingCards },
     editor: { drawer, setDrawer, saveWebDrawer, saveDrawerToCatalog, commitDrawerCloudMutation, deleteBeat, replaceAudioByDrop, replaceArtworkByDrop },
-    settings: { showSettings, setShowSettings, handleDisconnectTelegramAccount },
+    settings: { entry: settingsEntry, setShowSettings, openPlans, plans, onCapacityChanged, handleDisconnectTelegramAccount },
     connectionState, cloudSessionVerified, loading, rejectOfflineMutation, reloadLibrary, notice: notice ?? uploadNotice ?? interaction.selection.notice ?? null, dismissNotice,
   };
 }
 export type CatalogGalleryScope = ReturnType<typeof useCatalogGalleryScope>;
-export type { React };

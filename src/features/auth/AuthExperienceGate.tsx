@@ -20,6 +20,7 @@ import { sanitizeUserVisibleText } from "../../lib/userVisibleError";
 import { platform } from "../../platform";
 import { setActiveWebAccountId } from "./activeWebAccount";
 import { formatSignupVerificationCode } from "./signupVerificationCode";
+import { forgetAccount, identifyAccount, track } from "../analytics/analytics";
 
 type Phase = "login" | "register" | "signup-verify" | "mfa" | "reset-request" | "reset-complete" | "offline";
 type OAuthState = "idle" | "opening" | "polling" | "blocked" | "cancelled" | "error";
@@ -154,6 +155,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       const detail = (event as CustomEvent<{ notice?: string; email?: string } | null>).detail;
       authRunRef.current += 1;
       setActiveWebAccountId(null);
+      forgetAccount();
       flushSync(() => setAccount(null));
       setChecking(false);
       setPhase("login");
@@ -205,6 +207,8 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
   }, [phase]);
 
   useEffect(() => { if (account?.id) onAuthenticated?.(); }, [account?.id, onAuthenticated]);
+  // Medición: solo viaja el identificador de la cuenta. Enlaza lo que el visitante hizo antes de entrar en esta misma carga de página.
+  useEffect(() => { if (account?.id) identifyAccount(account.id); }, [account?.id]);
 
   if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;
   if (checking) return <main className="bg-auth-shell" aria-busy="true"><div className="bg-auth-card bg-auth-card--loading"><UiSpinner label="Loading account"/><span>Loading your account…</span></div></main>;
@@ -223,6 +227,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     setBusy(true); setError(null); setNotice(null);
     try {
       const user = await loginBeatGalerAccount(identifier, password, "");
+      track("login_completed", { method: "email" });
       setAccount(user);
     } catch (errorValue: any) {
       if (errorValue?.mfa_required) {
@@ -242,6 +247,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     setBusy(true); setError(null);
     try {
       const user = await loginBeatGalerAccount(identifier, password, mfaCode.trim());
+      track("login_completed", { method: "email" });
       setAccount(user);
     } catch (errorValue) {
       setError(humanError(errorValue));
@@ -253,6 +259,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     if (busy) return;
     if (password !== confirmPassword) { setError("Passwords do not match."); return; }
     setBusy(true); setError(null); setNotice(null);
+    track("signup_started", { method: "email" });
     try {
       const result = await registerBeatGalerAccount(usernameBase, email, password);
       if ('signup_pending' in result) {
@@ -268,7 +275,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
           setPhase("login");
           setNotice("If this address is eligible, verification instructions will arrive shortly.");
         }
-      } else setAccount(result);
+      } else { track("signup_completed", { method: "email" }); setAccount(result); }
     } catch (errorValue) {
       setError(humanError(errorValue));
     } finally { setBusy(false); }
@@ -290,10 +297,10 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     try {
       const result = await verifyBeatGalerSignup(signupId, submittedCode);
       if ('signup_pending' in result) {
-        if (result.status === "ACTIVE") { setPhase("login"); setNotice("Your account is ready. Sign in with your email."); }
+        if (result.status === "ACTIVE") { track("signup_completed", { method: "email" }); setPhase("login"); setNotice("Your account is ready. Sign in with your email."); }
         else setNotice("Account setup is still in progress. Retry status shortly.");
       }
-      else setAccount(result);
+      else { track("signup_completed", { method: "email" }); setAccount(result); }
     } catch (errorValue) { setError(humanError(errorValue)); }
     finally { setBusy(false); }
   };
@@ -358,6 +365,9 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     if (busy) return;
     setBusy(true); setError(null); setNotice(null); setOauthProvider(provider); setOauthState("opening"); setOauthUrl("");
     oauthCancelled.current = false;
+    // Medición: con un proveedor externo, registro o inicio de sesión se distinguen por la pantalla desde la que se pulsó.
+    const signingUp = phase === "register";
+    if (signingUp) track("signup_started", { method: provider });
     try {
       const started = await startWebOAuth(provider);
       if (!started.authorizationUrl || !started.flowId) throw new Error("Could not start provider sign-in. Try again.");
@@ -387,6 +397,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
         if (result?.pending) continue;
         const user = await storeWebCookieSession(result);
         popup.close();
+        track(signingUp ? "signup_completed" : "login_completed", { method: provider });
         setAccount(user);
         return;
       }

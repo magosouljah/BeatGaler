@@ -59,9 +59,9 @@ describe("Add beat: nombre ≤ 50 caracteres", () => {
     expect(q("[data-testid='add-beat-original-file']")!.textContent).toBe("Mi beat larguísimo de prueba v2 con un título aún más extenso para superar el límite.mp3");
     expect((q("#add-beat-name") as HTMLInputElement).value).toBe("Mi beat larguísimo de prueba v2 con un título aún más extenso para superar el límite"); // prellenado, sin recortar
     expect(confirmBtn().disabled).toBe(true);
-    expect(q("[data-testid='add-beat-name-hint']")!.textContent).toMatch(/Máximo 50 caracteres \(tiene 84\)/);
+    expect(q("[data-testid='add-beat-name-hint']")!.textContent).toMatch(/Maximum 50 characters \(this one has 84\)/);
     type("ñ".repeat(51)); expect(confirmBtn().disabled).toBe(true); expect(q("[data-testid='add-beat-name-count']")!.textContent).toBe("51 / 50");
-    type("   "); expect(confirmBtn().disabled).toBe(true); expect(q("[data-testid='add-beat-name-hint']")!.textContent).toMatch(/Escribe un nombre/);
+    type("   "); expect(confirmBtn().disabled).toBe(true); expect(q("[data-testid='add-beat-name-hint']")!.textContent).toMatch(/Enter a name/);
     type("  " + "ñ".repeat(50) + " "); expect(confirmBtn().disabled).toBe(false); expect(q("[data-testid='add-beat-name-count']")!.textContent).toBe("50 / 50");
     await act(async () => { confirmBtn().click(); }); await flush();
     expect(onAdd).toHaveBeenCalledTimes(1);
@@ -106,10 +106,10 @@ describe("Add beat: nombre ≤ 50 caracteres", () => {
   });
 });
 
-import { importFailureMessage } from "../../src/features/library/catalog/useCatalogGalleryScope";
+import { importFailureMessage } from "../../src/features/library/catalog/catalogImportSession";
 describe("Add beat: aviso de fallo de importación", () => {
   it("sin transporte configurado (TRANSFER_UNAVAILABLE) lo dice claro y confirma que no se guardó; otros errores conservan su mensaje", () => {
-    expect(importFailureMessage({ code: "TRANSFER_UNAVAILABLE", message: "no transfer gateway is configured" })).toMatch(/no está disponible.*no se guardó/s);
+    expect(importFailureMessage({ code: "TRANSFER_UNAVAILABLE", message: "no transfer gateway is configured" })).toMatch(/isn't available.*was not saved/s);
     expect(importFailureMessage(new Error("El nombre admite como máximo 50 caracteres"))).toBe("El nombre admite como máximo 50 caracteres");
   });
 });

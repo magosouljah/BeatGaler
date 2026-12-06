@@ -233,3 +233,94 @@ test('E5 (PD): sin actor de la sesión, o con otro usuario, toda ruta del catál
     } finally { await s.close(); }
   }
 });
+
+test('P-4b: presets del Publisher. El usuario sale de la sesión, guardar exige era y época (428) y pasa la versión leída; el conflicto es 409; sin el servicio no hay ruta', async () => {
+  const { normalizePresets, PRESET_LIMITS } = require('../../catalog/publisher-presets.js');
+  const calls = [];
+  const stored = { presets: { Trap: { title: '{{title}}', description: 'd', tags: 'trap' } }, version: '3' };
+  const publisherPresets = {
+    async get(a) { calls.push(['presets-get', a]); return stored; },
+    async put(a) {
+      calls.push(['presets-put', a]);
+      if (a.expectedVersion !== stored.version) throw new CatalogQueryError('VERSION_CONFLICT', 409, 'changed', { current_version: stored.version, expected_version: a.expectedVersion });
+      return { presets: normalizePresets(a.presets), version: '4' };
+    },
+  };
+  const router = (services) => createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: fakeAuthority(calls), queries: fakeQueries(calls), authenticate, ...services });
+  const s = await serve(router({ publisherPresets }));
+  const E = { 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
+  const callH = async (server, method, p, headers, body) => {
+    const res = await fetch(`http://127.0.0.1:${server.port}${p}`, { method, headers: { authorization: 'Bearer tok-a', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  try {
+    const read = await callH(s, 'GET', '/catalog/v1/publisher/presets?userId=ub', {});
+    assert.deepEqual([read.status, read.body], [200, stored]);
+    assert.deepEqual(calls.at(-1), ['presets-get', { userId: 'ua' }], 'el usuario es el de la sesión, no el de la consulta');
+
+    const next = { Trap: { title: 't', description: '', tags: '' } };
+    assert.equal((await callH(s, 'PUT', '/catalog/v1/publisher/presets', {}, { presets: next, expectedVersion: '3' })).status, 428);
+    assert.ok(!calls.some((c) => c[0] === 'presets-put'), 'sin era y época no se guarda');
+    const saved = await callH(s, 'PUT', '/catalog/v1/publisher/presets', E, { presets: next, expectedVersion: '3', userId: 'ub' });
+    assert.deepEqual([saved.status, saved.body], [200, { presets: next, version: '4' }]);
+    assert.deepEqual(calls.at(-1), ['presets-put', { userId: 'ua', era: 'era-1', epoch: '1', presets: next, expectedVersion: '3' }]);
+    const conflict = await callH(s, 'PUT', '/catalog/v1/publisher/presets', E, { presets: next, expectedVersion: '2' });
+    assert.deepEqual([conflict.status, conflict.body.code, conflict.body.detail.current_version], [409, 'VERSION_CONFLICT', '3']);
+  } finally { await s.close(); }
+
+  const without = await serve(router({}));
+  try { assert.equal((await callH(without, 'GET', '/catalog/v1/publisher/presets', {})).status, 501); } finally { await without.close(); }
+
+  // Reglas del documento: solo título, descripción y etiquetas, con límites.
+  assert.deepEqual(normalizePresets({ A: { title: 't', description: 'd', tags: 'x, y', preset: 'A', extra: 1 } }), { A: { title: 't', description: 'd', tags: 'x, y' } });
+  const reason = (input) => { try { normalizePresets(input); return null; } catch (error) { return [error.status, error.code, error.detail.reason]; } };
+  assert.deepEqual(reason([]), [400, 'INPUT_INVALID', 'PRESETS_SHAPE']);
+  assert.deepEqual(reason(null), [400, 'INPUT_INVALID', 'PRESETS_SHAPE']);
+  assert.deepEqual(reason({ ' A': { title: '', description: '', tags: '' } }), [400, 'INPUT_INVALID', 'PRESET_NAME']);
+  assert.deepEqual(reason({ ['n'.repeat(PRESET_LIMITS.name + 1)]: { title: '', description: '', tags: '' } }), [400, 'INPUT_INVALID', 'PRESET_NAME']);
+  assert.deepEqual(reason(JSON.parse('{"__proto__":{"title":"","description":"","tags":""}}')), [400, 'INPUT_INVALID', 'PRESET_NAME']);
+  assert.deepEqual(reason({ A: 'x' }), [400, 'INPUT_INVALID', 'PRESET_SHAPE']);
+  assert.deepEqual(reason({ A: { title: 1, description: '', tags: '' } }), [400, 'INPUT_INVALID', 'PRESET_TITLE']);
+  assert.deepEqual(reason({ A: { title: '', description: 'd'.repeat(PRESET_LIMITS.description + 1), tags: '' } }), [400, 'INPUT_INVALID', 'PRESET_DESCRIPTION']);
+  assert.deepEqual(reason({ A: { title: '', description: '' } }), [400, 'INPUT_INVALID', 'PRESET_TAGS']);
+  assert.deepEqual(reason(Object.fromEntries(Array.from({ length: PRESET_LIMITS.presets + 1 }, (_, i) => [`p${i}`, { title: '', description: '', tags: '' }]))), [400, 'INPUT_INVALID', 'TOO_MANY_PRESETS']);
+});
+
+test('P-6/P-7: permisos de publicación. El usuario sale de la sesión, conceder exige era y época (428), el límite del plan es 409 con su detalle; sin el servicio no hay ruta', async () => {
+  const calls = [];
+  const state = { published: { b1: '2026-12-01T10:00:00.000Z' }, used: { day: 1, month: 4 }, limits: { day: 3, month: 31 } };
+  const publishPermits = {
+    async status(a) { calls.push(['permits-status', a]); return state; },
+    async grant(a) {
+      calls.push(['permits-grant', a]);
+      if (a.beatIds.length > 2) throw new CatalogQueryError('PUBLISH_LIMIT', 409, 'limit', { window: 'day', limit: 3, used: 1, requested: a.beatIds.length, retry_at: '2026-12-06T10:00:00.000Z' });
+      return state;
+    },
+  };
+  const router = (services) => createCatalogRouter({ getActor: (_req, user) => ({ userId: String(user.id), sessionHash: 'a'.repeat(64) }), authority: fakeAuthority(calls), queries: fakeQueries(calls), authenticate, ...services });
+  const s = await serve(router({ publishPermits }));
+  const E = { 'x-catalog-era': 'era-1', 'x-catalog-epoch': '1' };
+  const callH = async (server, method, p, headers, body) => {
+    const res = await fetch(`http://127.0.0.1:${server.port}${p}`, { method, headers: { authorization: 'Bearer tok-a', 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  try {
+    const read = await callH(s, 'GET', '/catalog/v1/publisher/permits?userId=ub', {});
+    assert.deepEqual([read.status, read.body], [200, state]);
+    assert.deepEqual(calls.at(-1), ['permits-status', { userId: 'ua' }], 'el usuario es el de la sesión, no el de la consulta');
+
+    assert.equal((await callH(s, 'POST', '/catalog/v1/publisher/permits', {}, { beatIds: ['b2'] })).status, 428);
+    const granted = await callH(s, 'POST', '/catalog/v1/publisher/permits', E, { beatIds: ['b2', 'b3'], userId: 'ub' });
+    assert.equal(granted.status, 200);
+    assert.deepEqual(calls.at(-1), ['permits-grant', { userId: 'ua', era: 'era-1', epoch: '1', beatIds: ['b2', 'b3'] }]);
+
+    const limit = await callH(s, 'POST', '/catalog/v1/publisher/permits', E, { beatIds: ['b2', 'b3', 'b4'] });
+    assert.deepEqual([limit.status, limit.body.code, limit.body.detail.window, limit.body.detail.retry_at], [409, 'PUBLISH_LIMIT', 'day', '2026-12-06T10:00:00.000Z']);
+  } finally { await s.close(); }
+
+  const off = await serve(router({}));
+  try {
+    assert.equal((await callH(off, 'GET', '/catalog/v1/publisher/permits', {})).status, 501);
+    assert.equal((await callH(off, 'POST', '/catalog/v1/publisher/permits', E, { beatIds: ['b2'] })).status, 501);
+  } finally { await off.close(); }
+});

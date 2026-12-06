@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openInApp } from "../../../app/inAppNavigation";
+import { campaignProps, track } from "../../analytics/analytics";
 import "../shared/tokens.css";
 import "./landing.css";
 import { SiteFooter } from "./SiteFooter";
@@ -154,6 +156,7 @@ function Orbit({ stopped }: { stopped: boolean }) {
 
 export default function LandingPage() {
   const [stopped, setStopped] = useState(false);
+  useEffect(() => { track("landing_viewed", campaignProps(window.location.search, document.referrer)); }, []);
   return <div className="bg-design lab-landing-page" data-public-page-ready="true">
     <header className="lab-landing-header">
       <a className="lab-brand-link" href="/" aria-label="BeatGaler home">beat galer</a>
@@ -165,10 +168,10 @@ export default function LandingPage() {
       <section className="lab-landing-center" aria-labelledby="lab-hero-title">
         <h1 id="lab-hero-title">BeatGaler</h1>
         <p>A gallery for your music.</p>
-        <a className="lab-button lab-button--primary lab-button--hero lab-button--pill lab-create" href="/signup">
+        <a className="lab-button lab-button--primary lab-button--hero lab-button--pill lab-create" href="/create" onClick={(event) => { track("create_gallery_clicked"); openInApp(event); }}>
           <span className="lab-button__content"><span className="lab-button__label">Create Galer</span><span className="lab-button__icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></span></span>
         </a>
-        <a className="lab-login" href="/gallery">Log in</a>
+        <a className="lab-login" href="/gallery" onClick={(event) => { track("login_clicked"); openInApp(event); }}>Log in</a>
       </section>
       <button className="lab-orbit-pause" type="button" aria-pressed={stopped} onClick={() => setStopped(value => !value)}>{stopped ? "Resume motion" : "Pause motion"}</button>
         <a className="lab-landing-scroll" href="#about" aria-label="Learn about BeatGaler"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></a>
@@ -179,7 +182,7 @@ export default function LandingPage() {
         <div className="lab-about-features">
           <section><h3>Keep your beats together.</h3><p>Upload your music, organize it with tags and metadata, and find the right beat in your gallery.</p></section>
           <section><h3>Share your own gallery.</h3><p>Keep a personal gallery of your music, with cover art and playback. Public profiles and sharing are in development.</p></section>
-          <section><h3>Publish to YouTube.</h3><p>We are developing optional YouTube publishing so producers can authorize access to their channel and publish beats as videos. Google sign-in lets you access your BeatGaler account today.</p><p>The YouTube publishing feature is not yet publicly available. It will require your permission. Read our <a href="/privacy">Privacy Policy</a> for how Google and YouTube data is used.</p></section>
+          <section><h3>Publish to YouTube.</h3><p>We are developing optional YouTube publishing so producers can authorize access to their channel and publish beats as videos.</p><p>The YouTube publishing feature is not yet publicly available. It will require your permission. Read our <a href="/privacy">Privacy Policy</a> for how Google and YouTube data is used.</p></section>
         </div>
       </section>
 

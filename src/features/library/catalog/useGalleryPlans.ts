@@ -1,0 +1,36 @@
+// Ajustes y planes del AppShell: la pantalla de planes es la sección «Plan» de Settings; también la abren el límite de beats, el bloqueo de
+// PROJECT y la vuelta del pago. También trae a la cuenta los beats que este navegador guarda de la galería de invitado: si el plan no admite
+// más, se quedan allí y se muestran los planes; cuando vuelve a haber sitio se reintenta, como el beat rechazado.
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PlansEntry, PlansSource } from "../../billing/checkout";
+import { usePlans } from "../../billing/usePlans";
+import { track } from "../../analytics/analytics";
+import type { GuestMigrationPorts } from "../../guest/guestMigration";
+import { useGuestMigration } from "../../guest/useGuestMigration";
+
+export function useGalleryPlans(accountId: string, guest: { /** La galería ya muestra lo que el servidor confirma. */ ready: boolean; importBeat: GuestMigrationPorts["importBeat"]; refresh: () => unknown }) {
+  const plans = usePlans(accountId);
+  const [entry, setEntry] = useState<{ plans?: PlansEntry } | null>(plans.returnEntry && { plans: plans.returnEntry });
+  const setShowSettings = useCallback((show: boolean) => setEntry(show ? {} : null), []);
+  const openPlans = useCallback((source: PlansSource) => setEntry({ plans: { source } }), []);
+  // Qué reintentar cuando vuelve a haber sitio; lo fija quien importa.
+  const retryBlocked = useRef<() => void>(() => {});
+  // Lo que la importación cuenta: un beat guardado, o que el plan no admite más.
+  const importEvents = { onImported: () => track("beat_added"), onBeatLimit: () => { track("beat_limit_reached"); openPlans("beat_limit"); } };
+  const guestBeats = useGuestMigration({ accountId, ready: guest.ready, importBeat: guest.importBeat, onImported: () => { importEvents.onImported(); void guest.refresh(); }, onLimit: importEvents.onBeatLimit });
+  const retryGuestBeats = useRef(guestBeats.again); retryGuestBeats.current = guestBeats.again;
+  // Vuelve a haber sitio (plan de pago confirmado o papelera vacía): la pantalla de planes que se abrió sola se cierra y el beat rechazado se guarda.
+  const onCapacityChanged = useCallback(() => {
+    setEntry((current) => current?.plans && ["beat_limit", "project_locked"].includes(current.plans.source) ? null : current);
+    retryBlocked.current();
+    retryGuestBeats.current();
+  }, []);
+  useEffect(() => { if (plans.payment === "active") onCapacityChanged(); }, [plans.payment, onCapacityChanged]);
+  /** El plan se comprueba antes de subir nada. Si aún no se conoce, decide el servidor. */
+  const requireProjectUpload = (project: unknown) => {
+    if (!project || !plans.current || plans.current.entitlements.upload_project) return;
+    openPlans("project_locked");
+    throw new Error("PROJECT uploads aren't included in your plan.");
+  };
+  return { plans, entry, importEvents, setShowSettings, openPlans, onCapacityChanged, retryBlocked, requireProjectUpload, guestCards: guestBeats.cards };
+}

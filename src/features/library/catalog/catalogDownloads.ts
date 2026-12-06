@@ -1,5 +1,6 @@
 import type { Beat } from "../../../types";
 import type { CatalogMutations } from "./catalogMutations";
+import { errorNotice, successNotice, type Notice } from "../../../lib/notice";
 // «Download» de una BeatCard de la Gallery POSTGRES (MP3 / WAV / PROJECT / todo): lista los archivos actuales del beat y los baja por el
 // cliente de medios del catálogo (concesión + partes + verificación de tamaño/hash) guardándolos con el navegador. Copias independientes.
 import type { CatalogBeatFile } from "./catalogCommandsApi";
@@ -57,7 +58,7 @@ export function saveBlobWithBrowser(blob: Blob, filename: string): void {
 }
 
 
-export interface GalleryDownloadFiles {
+interface GalleryDownloadFiles {
   beat: Beat;
   files: CatalogBeatFile[];
 }
@@ -72,7 +73,7 @@ export interface GalleryDownloadsPorts {
   mutations: Pick<CatalogMutations, "listBeatFiles">;
   media: { downloadFile(fileId: string): Promise<{ blob: Blob }> };
   rejectOfflineMutation(action: string): boolean;
-  setNotice(value: string | null): void;
+  setNotice(value: Notice | null): void;
   save: typeof saveBlobWithBrowser;
 }
 
@@ -89,7 +90,7 @@ export function createGalleryDownloadsStore(ports: () => GalleryDownloadsPorts) 
     set({ downloaded: new Set() });
     const token = ++openToken;
     void mutations.listBeatFiles(beat.id).then((files) => { if (token === openToken) set({ cloudFiles: { beat, files } }); }).catch((error) =>
-      token === openToken && setNotice(`No se pudo leer los archivos del beat: ${String((error as { message?: unknown })?.message ?? error)}`));
+      token === openToken && setNotice(errorNotice(`Couldn't read the beat's files: ${String((error as { message?: unknown })?.message ?? error)}`)));
   }
 
   function downloadKind(kind: DownloadKind) {
@@ -109,9 +110,9 @@ export function createGalleryDownloadsStore(ports: () => GalleryDownloadsPorts) 
     void downloadBeatFiles({ files, kind, beatName: name, download: (id) => media.downloadFile(id), save, mp3Tags }).then((result) => {
       if (result.status === "done") {
         set({ downloaded: new Set(snap.downloaded).add(kind) });
-        setNotice(result.saved.length > 1 ? `${result.saved.length} archivos descargados.` : `«${result.saved[0]}» descargado.`);
-      } else if (result.status === "empty") setNotice("Ese archivo no está disponible para este beat.");
-      else setNotice(`No se pudo descargar: ${result.message}`);
+        setNotice(successNotice(result.saved.length > 1 ? `${result.saved.length} files downloaded.` : `"${result.saved[0]}" downloaded.`));
+      } else if (result.status === "empty") setNotice(errorNotice("That file isn't available for this beat."));
+      else setNotice(errorNotice(`Couldn't download: ${result.message}`));
     }).finally(() => set({ downloadBusy: null }));
   }
 
@@ -123,4 +124,4 @@ export function createGalleryDownloadsStore(ports: () => GalleryDownloadsPorts) 
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
 }
-export type GalleryDownloadsStore = ReturnType<typeof createGalleryDownloadsStore>;
+type GalleryDownloadsStore = ReturnType<typeof createGalleryDownloadsStore>;

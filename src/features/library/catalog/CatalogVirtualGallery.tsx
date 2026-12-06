@@ -7,6 +7,7 @@ import type { CatalogQueryStore, CatalogStoreSnapshot } from "./catalogQueryStor
 import { ordinalsOfRow, rowPitch, rowTop, type RowGeometry } from "./catalogRowGeometry";
 import { useCatalogVirtualRows, type VirtualRowsMeasure } from "./useCatalogVirtualRows";
 import { LEGACY_GO_TO_START_ACTION, LEGACY_UNRESOLVABLE_COPY } from "./catalogNavigation";
+import { LIBRARY_BLOCKED_COPY } from "./catalogComposition";
 
 export interface CatalogVirtualGalleryProps {
   store: CatalogQueryStore;
@@ -24,21 +25,16 @@ export interface CatalogVirtualGalleryProps {
   onClearFilters?: () => void;
   onMountCard?: (id: string, ordinal: number) => void;
   onUnmountCard?: (id: string) => void;
-  statusCopy?: Partial<Record<CatalogStoreSnapshot["status"], string>>;
   /** Atributos estables (data-*) sobre la celda de cada tarjeta, para pruebas DOM/e2e sin añadir nodos visibles (T16/V08). */
   cardAttributes?: (item: CatalogBeatDto, ordinal: number) => Record<string, string>;
 }
 
-const DEFAULT_COPY: Record<string, string> = {
+const STATUS_COPY: Record<string, string> = {
+  ...LIBRARY_BLOCKED_COPY,
   empty: "Empty Gallery",
   "no-results": "No beats match your search",
-  offline: "Reconnect to verify your Galer Cloud library.",
-  unavailable: "El catálogo no está disponible en este momento.",
-  unauthenticated: "Session expired. Sign in again.",
-  reset_required: "Esta biblioteca requiere un reinicio nativo antes de usarse.",
-  quarantined: "Esta biblioteca está en cuarentena temporal. Inténtalo más tarde.",
-  integrity: "Se detectó una inconsistencia en el catálogo. Recarga la Gallery.",
-  error: "No se pudo cargar la Gallery.",
+  integrity: "Something in your library is inconsistent. Reload the Gallery.",
+  error: "Couldn't load the Gallery.",
 };
 
 // `mediaKey` = referencia de la portada vigente: con la actualización en el sitio (E79) una tarjeta sigue montada cuando PostgreSQL confirma
@@ -77,20 +73,19 @@ export function CatalogVirtualGallery(props: CatalogVirtualGalleryProps) {
   const rowOffset = before ? P : 0; // placeholder anterior ocupa una fila física
   const topOf = (globalRow: number) => rowTop(globalRow, originRow, geometry) + rowOffset;
   const total = snapshot.totalMatched;
-  const copy = { ...DEFAULT_COPY, ...(props.statusCopy ?? {}) };
   const statusLike = !["ready", "loading", "resolving", "idle"].includes(snapshot.status) && !(lead > 0 && snapshot.status === "empty");
   const error = snapshot.edgeError;
 
   return (
     <>
     {/* Avisos de recarga/enlace antiguo fuera del track (V09: dentro se superponían a las filas absolutas). */}
-    {snapshot.staleReset && <div role="status" className="bg-catalog-status bg-catalog-track-notice" data-catalog-stale-reset="true">La biblioteca cambió; se recargó el inicio con tus filtros.</div>}
-    {snapshot.legacy && snapshot.legacy.resolution === "last" && <div role="status" className="bg-catalog-status bg-catalog-track-notice" data-catalog-legacy="last">La posición del enlace antiguo ya no existe; se abrió el último bloque.</div>}
+    {snapshot.staleReset && <div role="status" className="bg-catalog-status bg-catalog-track-notice" data-catalog-stale-reset="true">Your library changed; the start was reloaded with your filters.</div>}
+    {snapshot.legacy && snapshot.legacy.resolution === "last" && <div role="status" className="bg-catalog-status bg-catalog-track-notice" data-catalog-legacy="last">The position in the old link no longer exists; the last block was opened.</div>}
     <div ref={trackRef} className="bg-catalog-track" role="feed" aria-busy={snapshot.status === "loading" || snapshot.status === "resolving" || snapshot.loadingForward || snapshot.loadingBackward}
       data-catalog-generation={snapshot.queryGeneration} data-catalog-revision={snapshot.revision ?? ""} data-resident-rows={residentRows} style={{ height: statusLike ? undefined : height }}>
       {statusLike && (
         <div className="bg-catalog-status" role="status" data-catalog-state={snapshot.status}>
-          <div>{snapshot.status === "error" && error?.code === "LEGACY_OFFSET_UNRESOLVABLE" ? LEGACY_UNRESOLVABLE_COPY : copy[snapshot.status] ?? copy.error}</div>
+          <div>{snapshot.status === "error" && error?.code === "LEGACY_OFFSET_UNRESOLVABLE" ? LEGACY_UNRESOLVABLE_COPY : STATUS_COPY[snapshot.status] ?? STATUS_COPY.error}</div>
           {snapshot.status === "empty" && props.onAddBeat && <div><div style={{ marginTop: 7, fontSize: 12, color: "#888" }}>Add a beat to start your library.</div><button type="button" className="bg-button bg-button--secondary" onClick={() => props.onAddBeat?.()}>Add beat</button></div>}
           {snapshot.status === "no-results" && props.onClearFilters && <div><button type="button" className="bg-button bg-button--ghost" onClick={() => props.onClearFilters?.()}>Clear filters</button></div>}
           {(snapshot.status === "error" || snapshot.status === "offline" || snapshot.status === "unavailable") && (
@@ -137,4 +132,3 @@ export function CatalogVirtualGallery(props: CatalogVirtualGalleryProps) {
     </>
   );
 }
-export default CatalogVirtualGallery;

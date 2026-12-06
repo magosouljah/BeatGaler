@@ -95,7 +95,10 @@ function validateIntent(input) {
     if (!/^[1-9][0-9]{0,17}$/.test(String(input.expectedVersion ?? ''))) throw inputInvalid('EXPECTED_VERSION');
     expectedVersion = String(input.expectedVersion);
   }
-  const intent = { kind, parts, metadata, beatId, expectedVersion };
+  // T5 (límite + 1): el beat que un invitado trae al crear su cuenta entra aunque la biblioteca esté llena, hasta un beat por encima del límite y
+  // nunca más. La marca viaja en el intent (y en su hash) solo cuando es cierta, así que un import corriente no cambia.
+  if (input.guest !== undefined && (typeof input.guest !== 'boolean' || kind !== 'IMPORT')) throw inputInvalid('GUEST');
+  const intent = { kind, parts, metadata, beatId, expectedVersion, ...(input.guest === true ? { guest: true } : {}) };
   if (Buffer.byteLength(JSON.stringify(intent), 'utf8') > INTENT_MAX_BYTES) throw new CatalogQueryError('PAYLOAD_TOO_LARGE', 413, 'intent exceeds 64 KiB', { max_bytes: INTENT_MAX_BYTES });
   return intent;
 }
@@ -138,12 +141,14 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
     return r.operation_id;
   }
   // Cuota C1.10: active + trash + purging + pending contra Access (max_beats; null = sin límite). Nunca lee library_beats ni INDEX.
-  async function assertQuota(client, uid, ctx) {
+  // `intent.guest` (T5) admite un beat por encima del límite.
+  const quotaExtra = (intent) => (intent && intent.guest === true ? 1 : 0);
+  async function assertQuota(client, uid, intent) {
     const access = await resolveAccess(uid);
     const max = access && access.maxBeats !== undefined ? access.maxBeats : null;
     const c = (await client.query('SELECT active_count::int AS a, trash_count::int AS t, purging_count::int AS p, pending_count::int AS n FROM catalog_libraries WHERE user_id = $1', [uid])).rows[0];
     const used = c.a + c.t + c.p + c.n;
-    if (max !== null && used >= max) throw new CatalogQueryError('QUOTA_EXCEEDED', 409, 'library quota is exhausted', { used, max, counts: { active: c.a, trash: c.t, purging: c.p, pending: c.n } });
+    if (max !== null && used >= max + quotaExtra(intent)) throw new CatalogQueryError('QUOTA_EXCEEDED', 409, 'library quota is exhausted', { used, max, counts: { active: c.a, trash: c.t, purging: c.p, pending: c.n } });
     return { used, max };
   }
   async function senderFor(client, uid, ctx) {
@@ -156,14 +161,14 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
   // ---------- POST /catalog/v1/operations (IMPORT | REPLACE) ----------
   async function createOperation({ userId, era, epoch, idempotencyKey, intent } = {}) {
     const v = validateIntent(intent);
-    const hash = sha256Hex(canonicalJson({ kind: v.kind, parts: v.parts, metadata: v.metadata, beatId: v.beatId, expectedVersion: v.expectedVersion }));
+    const hash = sha256Hex(canonicalJson({ kind: v.kind, parts: v.parts, metadata: v.metadata, beatId: v.beatId, expectedVersion: v.expectedVersion, ...(v.guest ? { guest: true } : {}) }));
     return libraryTx.mutate(userId, { era, epoch }, async ({ client, ctx, uid }) => {
       const replay = await idempotent(client, uid, idempotencyKey, hash);
       if (replay) return opDto(client, uid, replay, { replay: true, created: false });
       const gen = ctx.generation_id;
       let beatId = v.beatId;
       if (v.kind === 'IMPORT') {
-        await assertQuota(client, uid, ctx);
+        await assertQuota(client, uid, v);
         await assertNameFree(client, uid, gen, v.metadata.name); // pronto: antes de reservar y de subir bytes (el commit lo revalida bajo el lock)
         beatId = `b-${randomUUID()}`; // servidor, dentro de ^[A-Za-z0-9._:@+-]{1,192}$ (NATIVO §7)
         const tomb = await client.query('SELECT 1 FROM catalog_tombstones WHERE user_id = $1 AND generation_id = $2 AND beat_id = $3', [uid, gen, beatId]);
@@ -344,7 +349,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         if (res.expired) throw new CatalogQueryError('RESERVATION_EXPIRED', 409, 'reservation expired; request readmission', {});
         const access = await resolveAccess(uid);
         const c = (await client.query('SELECT active_count::int AS a, trash_count::int AS t, purging_count::int AS p, pending_count::int AS n FROM catalog_libraries WHERE user_id = $1', [uid])).rows[0];
-        if (access && access.maxBeats !== null && access.maxBeats !== undefined && c.a + c.t + c.p + (c.n - 1) >= access.maxBeats) {
+        if (access && access.maxBeats !== null && access.maxBeats !== undefined && c.a + c.t + c.p + (c.n - 1) >= access.maxBeats + quotaExtra(intent)) {
           throw new CatalogQueryError('QUOTA_EXCEEDED', 409, 'library quota no longer admits this import', { used: c.a + c.t + c.p + c.n - 1, max: access.maxBeats });
         }
       }
@@ -474,7 +479,7 @@ function createCatalogOperations({ pool = null, authority = null, resolveAccess 
         await client.query("UPDATE catalog_reservations SET state = 'EXPIRED', resolved_at = now() WHERE user_id = $1 AND reservation_id = $2", [uid, res.reservation_id]);
         await client.query('UPDATE catalog_libraries SET pending_count = pending_count - 1, updated_at = now() WHERE user_id = $1', [uid]);
       }
-      await assertQuota(client, uid, ctx);
+      await assertQuota(client, uid, JSON.parse(o.intent_json));
       const reservationId = `res-${randomUUID()}`;
       await client.query('DELETE FROM catalog_reservations WHERE user_id = $1 AND operation_id = $2', [uid, operationId]);
       await client.query(`INSERT INTO catalog_reservations(user_id, reservation_id, operation_id, kind, state, expires_at, max_until) VALUES ($1, $2, $3, 'BEAT_SLOT', 'HELD', now() + make_interval(secs => $4), now() + make_interval(secs => $5))`, [uid, reservationId, operationId, RESERVATION_TTL_MS / 1000, RESERVATION_MAX_MS / 1000]);
