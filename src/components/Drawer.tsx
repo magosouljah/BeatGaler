@@ -1,11 +1,23 @@
+// The beat object of the approved design (Studio: Visual.tsx → BeatObject and Metadata), on the real beat:
+//  - one beat, `detail`: cover with its tint, title, stars, BPM and key, tags, files;
+//  - one beat, `edit` (also the review of an import): the same object with its fields open;
+//  - several selected beats: "Edit N beats" (tags only; no BPM, key or rating in bulk — owner's decision).
+// The name stays `Drawer` because the Gallery shells mount it under that name.
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import type { ReactNode } from "react";
 import type { Beat } from "../types";
-import { Artwork, Stars, TagEditor, TagPill } from "./ui";
+import { Artwork } from "./ui";
 import ImageCropModal from "./ImageCropModal";
+import { ObjectLayer } from "./ObjectLayer";
+import { TagField } from "./TagField";
+import { Button, Chip, GlassObject, List, PriceField, Row, Segmented, Stars } from "../design-system/components";
+import { Soon } from "../features/library/shell/comingSoon";
+import "../features/library/shell/shell.css";
 import { sanitizeUserVisibleText } from "../lib/userVisibleError";
 import { platform } from "../platform";
 import type { PlatformCloudCommitProgress, PlatformBeatEditFiles, PlatformBeatEditSlotKind, PlatformImportSlotKind } from "../platform/contracts";
-import { cleanTags, validateBpm, validateMusicKey } from "../lib/metadataValidation";
+import { cleanTags, normalizeTag, validateBpm, validateMusicKey, validateTag } from "../lib/metadataValidation";
+import { useTagColors } from "../lib/tagColors";
 import { getReviewFooterState, reviewHeaderLabel } from "../features/components/componentLogic";
 
 type TagsMode = "add" | "replace" | "remove";
@@ -41,10 +53,43 @@ interface Props {
     options: { syncMetadata: boolean; reason: string },
   ) => Promise<void>;
   onWebSave?: WebDrawerSave;
+  /** Detail mode: the object's own actions. Each one is switched off while its handler is not given. */
+  playing?: boolean;
+  onPlay?: (beat: Beat) => void;
+  onDownload?: (beat: Beat) => void;
+  onPublish?: (beat: Beat) => void;
 }
 
-export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSaved, selectedBeats, selectedCount, onBulkSaved, reviewInfo, closeAfterSave = true, onSkipCurrent, onSkipAll, onSaveAll, isReviewNameTaken, mutationAllowed = true, onCloudMutationCommit, onWebSave, maxNameChars }: Props) {
+// Features the approved object shows that the product does not have yet: drawn in their place, switched off, "Coming soon".
+// To turn one on, set it to false and wire its control where `soon("<feature>", …)` draws it.
+const SOON = { visibility: true, price: true, link: true };
+const INERT = { inert: "" } as Record<string, string>;
+const Off = ({ children }: { children: ReactNode }) => <Soon><span className="bgo-off" {...INERT}>{children}</span></Soon>;
+const soon = (feature: keyof typeof SOON, control: ReactNode) => (SOON[feature] ? <Off>{control}</Off> : control);
+const nothing = () => {};
+
+const TAGS_MODES: readonly { value: TagsMode; label: string }[] = [{ value: "add", label: "Add" }, { value: "replace", label: "Replace" }, { value: "remove", label: "Remove" }];
+const TAGS_MODE_TITLE: Record<TagsMode, string> = { add: "Add tags", replace: "Replace tags", remove: "Remove tags" };
+const FILE_SLOTS: readonly { kind: PlatformBeatEditSlotKind & PlatformImportSlotKind; title: string }[] = [{ kind: "MASTER", title: "MP3" }, { kind: "WAV", title: "WAV" }, { kind: "PROJECT", title: "Project" }];
+const STAR_PATH = "M12 3.2l2.7 5.6 6.1.8-4.4 4.3 1.1 6.1L12 17.1 6.5 20l1.1-6.1-4.4-4.3 6.1-.8z";
+
+/** The system's stars, one button each, for the fields where the rating is set. */
+function StarsInput({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const shown = hover ?? value;
+  return (
+    <span className="bgo-stars" role="group" aria-label="Rating" onMouseLeave={() => setHover(null)}>
+      {[1, 2, 3, 4, 5].map((star) => (
+        <button type="button" key={star} aria-label={`${star} of 5 stars`} aria-pressed={star <= value} data-star-filled={star <= shown ? "true" : "false"}
+          onMouseEnter={() => setHover(star)} onClick={() => onChange(star)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={STAR_PATH} /></svg></button>
+      ))}
+    </span>
+  );
+}
+
+export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSaved, selectedBeats, selectedCount, onBulkSaved, reviewInfo, closeAfterSave = true, onSkipCurrent, onSkipAll, onSaveAll, isReviewNameTaken, mutationAllowed = true, onCloudMutationCommit, onWebSave, maxNameChars, playing = false, onPlay, onDownload, onPublish }: Props) {
   const [data, setData] = useState<Beat>({ ...beat });
+  const [tagText, setTagText] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveProgress, setSaveProgress] = useState<PlatformCloudCommitProgress | null>(null);
   const [reviewSlotNames, setReviewSlotNames] = useState<Partial<Record<PlatformImportSlotKind, string>>>(() => {
@@ -53,9 +98,8 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
   });
   const [error, setError] = useState<string | null>(null);
   const [duplicateNameError, setDuplicateNameError] = useState(false);
-  const [bulkFields, setBulkFields] = useState<Set<string>>(new Set());
-  const [bulkTagsMode, setBulkTagsMode] = useState<"add" | "replace" | "remove">("add");
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [bulkTagsMode, setBulkTagsMode] = useState<TagsMode>("add");
+  const [artworkDrop, setArtworkDrop] = useState(false);
   const [cropSrc, setCropSrc] = useState<string | null>(null);
   const isEdit = mode === "edit";
   const bulkCount = selectedCount ?? selectedBeats?.length ?? 0;
@@ -64,12 +108,14 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
   const displayedBeatIdRef = useRef(beat.id);
   const ratingEditedRef = useRef(false); // E86: el usuario ya eligió estrellas a mano (la hidratación del ID3 no las pisa)
   const [pendingWebEdit, setPendingWebEdit] = useState<PlatformBeatEditFiles>({});
+  const tagColors = useTagColors();
   const bpmValidation = validateBpm(data.bpm);
   const keyValidation = validateMusicKey(data.key);
+  const setTags = useCallback((tags: string[]) => setData(d => ({ ...d, tags })), []);
 
   const commonTags = useMemo(() => {
     // Con selección parcialmente residente no se conocen las etiquetas comunes del total.
-    if (!isBulk || !selectedBeats?.length || selectedBeats.length < bulkCount) return [];
+    if (!isBulk || !selectedBeats?.length || selectedBeats.length < bulkCount) return null;
     const first = Array.from(new Set(selectedBeats[0].tags.map(t => t.trim().toLowerCase()).filter(Boolean)));
     return first.filter(tag => selectedBeats.slice(1).every(b =>
       b.tags.some(t => t.trim().toLowerCase() === tag)
@@ -103,12 +149,10 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
     displayedBeatIdRef.current = beat.id;
     ratingEditedRef.current = false;
     setData({ ...beat });
+    setTagText("");
     setPendingWebEdit({});
     setDuplicateNameError(false);
   }, [beat, isBulk]);
-
-  const toggleBulkField = (f: string) =>
-    setBulkFields(s => { const n = new Set(s); n.has(f) ? n.delete(f) : n.add(f); return n; });
 
   const handleReviewSlotPick = useCallback(async (kind: PlatformImportSlotKind) => {
     if (saving) return;
@@ -135,6 +179,40 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
       setError("Connect to the internet before saving changes. Offline mode is read-only.");
       return;
     }
+    // A tag that was written but not confirmed with Enter is saved too.
+    let tags = data.tags;
+    if (tagText.trim()) {
+      const typed = validateTag(tagText);
+      if (typed.valid === false) {
+        setError(`Invalid tag — ${typed.reason}`);
+        return;
+      }
+      if (!tags.map(normalizeTag).includes(typed.normalized)) tags = [...tags, typed.normalized];
+    }
+    const cleanedTags = cleanTags(tags);
+
+    if (isBulk) {
+      if (!onWebSave && !onBulkSaved) return;
+      const tagsInput = Array.from(new Set(cleanedTags.tags.map(t => t.trim().toLowerCase()).filter(Boolean)));
+      if (!tagsInput.length) return;
+      const updates: Partial<Beat> = { tags: tagsInput };
+      const options = { tagsMode: bulkTagsMode };
+      setData(d => ({ ...d, tags: cleanedTags.tags }));
+      setTagText("");
+      setSaving(true);
+      setError(null);
+      try {
+        if (onWebSave) await onWebSave({ kind: "bulk", updates, options });
+        else onBulkSaved?.(updates, options);
+        onClose();
+      } catch (e: any) {
+        setError(String(e));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const requestedName = data.name.trim();
     if (maxNameChars !== undefined && Array.from(requestedName).length > maxNameChars) {
       setError(`Maximum ${maxNameChars} characters in the name (this one has ${Array.from(requestedName).length}).`);
@@ -146,7 +224,6 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
       return;
     }
 
-    const cleanedTags = cleanTags(data.tags);
     const bpmCheck = validateBpm(data.bpm);
     const keyCheck = validateMusicKey(data.key);
     if (bpmCheck.valid === false) {
@@ -164,11 +241,12 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
       key: keyCheck.normalized,
     };
     setData(validatedData);
+    setTagText("");
     setSaving(true);
     setSaveProgress(null);
     setError(null);
     try {
-      if (platform.capabilities.reviewBeatCloudCommit && reviewInfo && !isBulk) {
+      if (platform.capabilities.reviewBeatCloudCommit && reviewInfo) {
         const updated = { ...validatedData, cloud_status: "PENDING_UPLOAD" };
         if (reviewAction === "all" && onSaveAll) await onSaveAll(updated);
         else {
@@ -178,14 +256,14 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
         }
         return;
       }
-      if (onWebSave && !reviewInfo && !isBulk) {
+      if (onWebSave && !reviewInfo) {
         await onWebSave({ kind: "edit", original: beat, updated: validatedData, files: pendingWebEdit, artworkRemoved: Boolean(beat.image_base64) && !validatedData.image_base64, onProgress: setSaveProgress });
         setPendingWebEdit({});
         await onSaved?.(validatedData);
         if (closeAfterSave) onClose();
         return;
       }
-      if (platform.capabilities.browserCloudEditing && !reviewInfo && !isBulk && !onCloudMutationCommit) {
+      if (platform.capabilities.browserCloudEditing && !reviewInfo && !onCloudMutationCommit) {
         const committed = await platform.editor.commit(
           beat,
           validatedData,
@@ -197,25 +275,7 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
         if (closeAfterSave) onClose();
         return;
       }
-      if (isBulk && (onWebSave || onBulkSaved)) {
-        const updates: Partial<Beat> = {};
-        const tagsInput = Array.from(new Set(validatedData.tags.map(t => t.trim().toLowerCase()).filter(Boolean)));
-        if (bulkFields.has("tags")) updates.tags = tagsInput;
-        if (bulkFields.has("rating")) updates.rating = validatedData.rating;
-        if (bulkFields.has("bpm")) updates.bpm = validatedData.bpm;
-        if (bulkFields.has("key")) updates.key = validatedData.key;
-        const options = bulkFields.has("tags") ? { tagsMode: bulkTagsMode } : undefined;
-        if (onWebSave) {
-          await onWebSave({ kind: "bulk", updates, options });
-          onClose();
-          return;
-        }
-        onBulkSaved?.(updates, options);
-        onClose();
-        return;
-      }
 
-      if (isBulk) return;
       const finalUpdated = { ...validatedData, playback_path: validatedData.mp3_path || validatedData.playback_path, other_files: [] };
       const metadataChanged =
         finalUpdated.name !== beat.name ||
@@ -235,7 +295,7 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
       setSaving(false);
       setSaveProgress(null);
     }
-  }, [beat, data, pendingWebEdit, isBulk, bulkFields, bulkTagsMode, onBulkSaved, onSaved, onClose, closeAfterSave, reviewInfo, onSaveAll, isReviewNameTaken, mutationAllowed, onCloudMutationCommit, onWebSave]);
+  }, [beat, data, tagText, pendingWebEdit, isBulk, bulkTagsMode, onBulkSaved, onSaved, onClose, closeAfterSave, reviewInfo, onSaveAll, isReviewNameTaken, mutationAllowed, maxNameChars, onCloudMutationCommit, onWebSave]);
 
   useEffect(() => {
     if (!isEdit && !isBulk) return;
@@ -272,170 +332,172 @@ export default function Drawer({ beat, mode, tagSuggestions = [], onClose, onSav
     reader.readAsDataURL(file);
   };
 
-  const handlePickArtwork = () => imgRef.current?.click();
-
-  const changeBulkTagsMode = (mode: "add" | "replace" | "remove") => {
-    setBulkTagsMode(mode);
+  const changeBulkTagsMode = (next: TagsMode) => {
+    setBulkTagsMode(next);
     setData(d => ({ ...d, tags: [] }));
+    setTagText("");
   };
 
-  const BulkCheck = ({ field, label }: { field: string; label: string }) => isBulk ? (
-    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginBottom: 6 }}>
-      <input type="checkbox" checked={bulkFields.has(field)} onChange={() => toggleBulkField(field)}
-        style={{ width: 13, height: 13, accentColor: "#fff", cursor: "pointer" }} />
-      <span style={{ fontSize: 11, color: "#888", letterSpacing: 0.8 }}>{label}</span>
-    </label>
-  ) : <div style={{ fontSize: 12, color: "#aaa", letterSpacing: 1, marginBottom: 6, fontWeight: 600 }}>{label}</div>;
+  const typedTagCounts = tagText.trim() !== "" && validateTag(tagText).valid;
+  const tagsCount = data.tags.length + (typedTagCounts ? 1 : 0);
+  const footer = getReviewFooterState({
+    mutationAllowed, saving, isBulk, bulkFieldCount: isBulk && tagsCount > 0 ? 1 : 0, bulkTagsMode, tagsCount,
+    selectedBeatsCount: bulkCount, bpmValid: bpmValidation.valid, keyValid: keyValidation.valid,
+    bulkHasBpm: false, bulkHasKey: false, bulkHasTags: isBulk,
+    reviewCurrent: reviewInfo?.current, reviewTotal: reviewInfo?.total, hasOnSaveAll: !!onSaveAll,
+    pendingFileCount: Object.keys(pendingWebEdit).length,
+  });
+  const saveLabel = saving && saveProgress ? `Saving ${Math.round((saveProgress.uploadedBytes / Math.max(1, saveProgress.totalBytes)) * 100)}%…`
+    : isBulk && mutationAllowed && !saving ? "Save" : footer.label;
+  const errorLine = error && <p className="bgo-error" role="alert">{sanitizeUserVisibleText(error)}</p>;
+
+  if (isBulk) {
+    return (
+      <ObjectLayer kind="meta" onClose={onClose}>
+        <GlassObject size="small" onClose={onClose}>
+          <div className="bgo-meta">
+            <h2>{reviewHeaderLabel({ isBulk, selectedBeatsCount: bulkCount, isEdit })}</h2>
+            <List>
+              {/* Coming soon: visibility */}
+              <Row hover={false} title="Visibility" end={soon("visibility", <Segmented size={36} label="Visibility" options={["Keep", "Private", "Public"]} value="Keep" onChange={nothing} />)} />
+              <div className="bgo-meta-tags">
+                <header><span>{TAGS_MODE_TITLE[bulkTagsMode]}</span><Segmented size={36} label="What to do with the tags" options={TAGS_MODES} value={bulkTagsMode} onChange={changeBulkTagsMode} /></header>
+                {/* Removing suggests the tags every selected beat has, when the whole selection is known; otherwise the library's. */}
+                <TagField autoFocus tags={data.tags} onChange={setTags} text={tagText} onText={setTagText} suggestions={bulkTagsMode === "remove" && commonTags ? commonTags : tagSuggestions} />
+              </div>
+            </List>
+            {errorLine}
+            <Button className="bgo-wide" variant="primary" size={48} disabled={footer.disabled} onClick={() => void handleSave("next")}>{saveLabel}</Button>
+          </div>
+        </GlassObject>
+      </ObjectLayer>
+    );
+  }
+
+  const cover = data.image_preview_base64 || data.image_base64 || null;
+  const fileRow = (title: string, note: ReactNode, has: boolean, pick: () => void) => (
+    <Row key={title} hover={false} title={title} note={note}
+      end={!isEdit ? undefined : has ? <Button variant="ghost" disabled={saving} onClick={pick}>Replace</Button> : <Button size={36} icon="plus" disabled={saving} onClick={pick}>Add file</Button>} />
+  );
 
   return (
     <>
-      <div onClick={reviewInfo ? undefined : onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 300, backdropFilter: "blur(4px)" }} />
-      <div style={{ position: "fixed", right: 0, top: 0, bottom: 0, width: 340, background: "#0f0f0f", borderLeft: "1px solid #1a1a1a", zIndex: 310, display: "flex", flexDirection: "column", animation: "drawerIn 0.22s ease" }}>
-        <div style={{ padding: "18px 22px", borderBottom: "1px solid #1a1a1a", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div>
-            <span style={{ fontWeight: 500, fontSize: 14, color: "#e0e0e0" }}>
-              {reviewHeaderLabel({ reviewCurrent: reviewInfo?.current, reviewTotal: reviewInfo?.total, isBulk, selectedBeatsCount: bulkCount, isEdit })}
-            </span>
-            {isBulk && <div style={{ fontSize: 11, color: "#777", marginTop: 2 }}>Check fields to apply to all</div>}
-          </div>
-          {reviewInfo ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <button onClick={onSkipCurrent ?? onClose} title="Skip only this beat" style={{ background: "none", border: "none", color: "#aaa", fontSize: 12, cursor: "pointer" }}>Skip beat</button>
-              <button onClick={onSkipAll ?? onClose} title="Cancel the remaining import" style={{ background: "none", border: "none", color: "#666", fontSize: 12, cursor: "pointer" }}>Cancel import</button>
-            </div>
-          ) : <button onClick={onClose} title="Close" aria-label="Close" style={{ background: "none", border: "none", color: "#777", fontSize: 22, lineHeight: 1, padding: "6px 10px", margin: "-6px -10px", cursor: "pointer" }}>×</button>}
-        </div>
-
-        <div style={{ flex: 1, overflowY: "auto", padding: 22 }}>
-          {!isBulk && (
-            <>
-              <div data-beatgaler-drop-owner="local" data-artwork-drop
-                onDragOver={e => { e.preventDefault(); e.stopPropagation(); setDropTarget("artwork"); }}
-                onDragLeave={e => { e.preventDefault(); setDropTarget(null); }}
+      <ObjectLayer kind="beat" onClose={onClose} dismissable={!reviewInfo}>
+        <GlassObject size="large" tint={cover} onClose={reviewInfo ? undefined : onClose}>
+          <div className="bgo-beat" data-beat-object={beat.id} data-mode={mode} data-review={reviewInfo ? "" : undefined}>
+            <div>
+              <div className="bgo-beat-cover" data-beatgaler-drop-owner="local" data-artwork-drop data-drop={artworkDrop ? "" : undefined}
+                onDragOver={e => { e.preventDefault(); e.stopPropagation(); setArtworkDrop(true); }}
+                onDragLeave={e => { e.preventDefault(); setArtworkDrop(false); }}
                 onDrop={e => {
-                  e.preventDefault(); e.stopPropagation(); setDropTarget(null);
+                  e.preventDefault(); e.stopPropagation(); setArtworkDrop(false);
                   const file = e.dataTransfer.files?.[0];
                   if (file) handleImageFile(file);
                   else {
                     setError("The image drop reached BeatGaler, but macOS provided no readable file. Use Add cover to select it.");
                   }
-                }}
-                style={{ borderRadius: 10, outline: dropTarget === "artwork" ? "1px solid #666" : "1px solid transparent", outlineOffset: 3 }}>
-                <Artwork beat={data} size={296} playing={false} />
+                }}>
+                <Artwork beat={data} size={300} playing={false} />
               </div>
-              {isEdit && (
-                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                  <button onClick={() => void handlePickArtwork()} style={{ flex: 1, padding: "7px 12px", background: "#1a1a1a", border: "1px solid #252525", borderRadius: 7, color: "#ccc", fontSize: 12, cursor: "pointer" }}>{data.image_base64 ? "Change cover" : "Add cover"}</button>
+              {isEdit ? (
+                <div className="bgo-acts">
+                  <Button size={36} onClick={() => imgRef.current?.click()}>{data.image_base64 ? "Change cover" : "Add cover"}</Button>
                   {data.image_base64 && <>
-                    <button onClick={() => setCropSrc(data.image_base64 || null)} style={{ padding: "7px 12px", background: "#1a1a1a", border: "1px solid #2a2a2a", borderRadius: 7, color: "#ffd66b", fontSize: 12, cursor: "pointer" }}>Recortar</button>
-                    <button onClick={() => setData(d => ({ ...d, image_base64: null, image_preview_base64: null, image_crop: null }))} style={{ padding: "7px 12px", background: "#1a1a1a", border: "1px solid #2a1a1a", borderRadius: 7, color: "#f87171", fontSize: 12, cursor: "pointer" }}>Remove</button>
+                    <Button size={36} onClick={() => setCropSrc(data.image_base64 || null)}>Crop</Button>
+                    <Button size={36} variant="danger" onClick={() => setData(d => ({ ...d, image_base64: null, image_preview_base64: null, image_crop: null }))}>Remove</Button>
                   </>}
                 </div>
-              )}
-              <input ref={imgRef} type="file" accept="image/jpeg,image/png,image/webp,image/bmp,image/gif,image/avif" style={{ display: "none" }} onChange={e => { const file = e.target.files?.[0]; if (file) handleImageFile(file); e.currentTarget.value = ""; }} />
-            </>
-          )}
-
-          {!isBulk && <div style={{ marginTop: 16 }}>
-            {isEdit ? <div>
-              <input value={data.name} onChange={e => { setData(d => ({ ...d, name: e.target.value })); if (duplicateNameError) { setDuplicateNameError(false); setError(null); } }} aria-invalid={duplicateNameError}
-                style={{ background: "#181818", border: duplicateNameError ? "1px solid #ef4444" : "1px solid #252525", boxShadow: duplicateNameError ? "0 0 0 2px rgba(239,68,68,0.14)" : "none", borderRadius: 8, padding: "8px 12px", color: "#fff", fontSize: 17, fontWeight: 500, width: "100%", outline: "none" }} />
-              {duplicateNameError && <div style={{ marginTop: 6, color: "#ef6464", fontSize: 11 }}>A beat with this name already exists. Change the name to continue.</div>}
-            </div> : <div style={{ fontWeight: 500, fontSize: 19, color: "#fff" }}>{data.name}</div>}
-          </div>}
-
-          <div style={{ marginTop: 14 }}><BulkCheck field="rating" label="RATING" /><Stars n={data.rating} onChange={(isEdit || isBulk) ? v => { ratingEditedRef.current = true; setData(d => ({ ...d, rating: v })); } : undefined} /></div>
-
-          <div style={{ marginTop: 14, background: "#161616", borderRadius: 8, padding: "14px", border: "1px solid #1e1e1e" }}>
-            <BulkCheck field="tags" label={isBulk ? `TAGS (${bulkTagsMode.toUpperCase()})` : "TAGS"} />
-            {isBulk && bulkFields.has("tags") && <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-              {(["add", "replace", "remove"] as const).map(mode => <button key={mode} onClick={() => changeBulkTagsMode(mode)} style={{ padding: "4px 10px", borderRadius: 999, border: `1px solid ${bulkTagsMode === mode ? "#4a2a2a" : "#242424"}`, background: bulkTagsMode === mode ? "#2a1717" : "transparent", color: bulkTagsMode === mode ? "#ef9a9a" : "#666", fontSize: 10, cursor: "pointer" }}>{mode === "add" ? "Add tags" : mode === "replace" ? "Replace tags" : "Remove tags"}</button>)}
-            </div>}
-            {isBulk && bulkFields.has("tags") && bulkTagsMode === "remove" ? (
-              <div data-prevent-enter-save="true">
-                <div style={{ fontSize: 10, color: commonTags.length ? "#888" : "#f59e0b", marginBottom: 9, lineHeight: 1.5 }}>{commonTags.length ? "Click the common tags you want to delete. Red and crossed-out tags will be removed from every selected beat." : "These beats do not have any tags in common."}</div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {commonTags.map(tag => {
-                    const normalized = tag.trim().toLowerCase();
-                    const marked = data.tags.some(t => t.trim().toLowerCase() === normalized);
-                    return <button key={normalized} type="button" aria-pressed={marked} onClick={() => setData(d => ({ ...d, tags: marked ? d.tags.filter(t => t.trim().toLowerCase() !== normalized) : [...d.tags, normalized] }))}
-                      style={{ padding: "4px 10px", borderRadius: 999, border: `1px solid ${marked ? "#7f1d1d" : "#2a2a2a"}`, background: marked ? "rgba(248,113,113,0.14)" : "transparent", color: marked ? "#f87171" : "#aaa", textDecoration: marked ? "line-through" : "none", fontSize: 11, cursor: "pointer" }}>{tag}</button>;
-                  })}
+              ) : (
+                <div className="bgo-acts">
+                  <Button variant="primary" icon={playing ? "pause" : "play"} disabled={!onPlay} onClick={() => onPlay?.(beat)}>{playing ? "Pause" : "Play"}</Button>
+                  <Button float icon="download" label="Download" disabled={!onDownload} onClick={() => onDownload?.(beat)} />
+                  {/* Coming soon: link */}
+                  {soon("link", <Button float icon="link" label="Copy link" />)}
+                  {/* Publishing to YouTube exists only where the Publisher is mounted; elsewhere it is "Coming soon". */}
+                  {onPublish ? <Button float icon="youtube" tone="youtube" label="Publish to YouTube" onClick={() => onPublish(beat)} />
+                    : <Off><Button float icon="youtube" tone="youtube" label="Publish to YouTube" /></Off>}
                 </div>
-              </div>
-            ) : (isEdit || isBulk) ? <TagEditor tags={data.tags} suggestions={tagSuggestions} onChange={tags => setData(d => ({ ...d, tags }))} /> : <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>{data.tags.length ? data.tags.map(t => <TagPill key={t} label={t} />) : <span style={{ fontSize: 12, color: "#444" }}>No tags</span>}</div>}
+              )}
+              <input ref={imgRef} type="file" hidden accept="image/jpeg,image/png,image/webp,image/bmp,image/gif,image/avif" onChange={e => { const file = e.target.files?.[0]; if (file) handleImageFile(file); e.currentTarget.value = ""; }} />
+            </div>
+
+            <div>
+              {reviewInfo && <p className="bgo-kicker">{reviewHeaderLabel({ reviewCurrent: reviewInfo.current, reviewTotal: reviewInfo.total, isBulk, selectedBeatsCount: bulkCount, isEdit })}</p>}
+              {isEdit ? <>
+                <label className="bg-field bgo-name" data-invalid={duplicateNameError ? "" : undefined}>
+                  <input value={data.name} aria-label="Beat name" aria-invalid={duplicateNameError} onChange={e => { setData(d => ({ ...d, name: e.target.value })); if (duplicateNameError) { setDuplicateNameError(false); setError(null); } }} />
+                </label>
+                <StarsInput value={data.rating} onChange={v => { ratingEditedRef.current = true; setData(d => ({ ...d, rating: v })); }} />
+                <div className="bgo-facts" data-edit="">
+                  <label>
+                    <small>BPM</small>
+                    <span className="bg-field bgo-fact-field" data-invalid={bpmValidation.valid ? undefined : ""}>
+                      <input value={data.bpm} inputMode="decimal" aria-invalid={!bpmValidation.valid} onChange={e => setData(d => ({ ...d, bpm: e.target.value }))} onBlur={() => { const checked = validateBpm(data.bpm); if (checked.valid) setData(d => ({ ...d, bpm: checked.normalized })); }} />
+                    </span>
+                    {bpmValidation.valid === false ? <em className="bgo-hint" data-tone="error">{bpmValidation.reason}</em> : <em className="bgo-hint">60–300</em>}
+                  </label>
+                  <label>
+                    <small>Key</small>
+                    <span className="bg-field bgo-fact-field" data-invalid={keyValidation.valid ? undefined : ""}>
+                      <input value={data.key} aria-invalid={!keyValidation.valid} onChange={e => setData(d => ({ ...d, key: e.target.value }))} onBlur={() => { const checked = validateMusicKey(data.key); if (checked.valid) setData(d => ({ ...d, key: checked.normalized })); }} />
+                    </span>
+                    {keyValidation.valid === false ? <em className="bgo-hint" data-tone="error">{keyValidation.reason}</em> : <em className="bgo-hint">Major: C, C#, Cb · Minor: cm, c#m, cbm</em>}
+                  </label>
+                </div>
+                <TagField tags={data.tags} onChange={setTags} text={tagText} onText={setTagText} suggestions={tagSuggestions} />
+              </> : <>
+                <h2>{data.name}</h2>
+                <Stars value={data.rating} />
+                <div className="bgo-facts"><div><small>BPM</small><b>{data.bpm || "—"}</b></div><div><small>Key</small><b>{data.key || "—"}</b></div></div>
+                <div className="bgo-chips">{data.tags.length ? data.tags.map(tag => <Chip key={tag} color={tagColors[normalizeTag(tag)]}>{tag.toLowerCase()}</Chip>) : <small>No tags</small>}</div>
+              </>}
+
+              {!reviewInfo && (
+                <div className="bgo-line">
+                  {/* Coming soon: visibility, price */}
+                  {soon("visibility", <Segmented label="Visibility" options={[{ value: "private", label: "Private" }, { value: "public", label: "Public" }]} value="private" onChange={nothing} />)}
+                  {soon("price", <PriceField value={0} onChange={nothing} />)}
+                </div>
+              )}
+
+              {reviewInfo && platform.capabilities.reviewBeatCloudCommit && <>
+                <List>
+                  {FILE_SLOTS.map(({ kind, title }) => {
+                    const filename = reviewSlotNames[kind];
+                    return fileRow(title, filename || (kind === "MASTER" ? <span className="bgo-pending" data-tone="error">Required MP3</span> : "Optional"), !!filename, () => void handleReviewSlotPick(kind));
+                  })}
+                </List>
+                <p className="bgo-note">Each file is stored as one Cloud file. Nothing is uploaded until you save.</p>
+              </>}
+
+              {!reviewInfo && platform.capabilities.browserCloudEditing && <>
+                <List>
+                  {FILE_SLOTS.map(({ kind, title }) => {
+                    const queued = pendingWebEdit[kind];
+                    const current = kind === "MASTER" ? data.assets?.master : kind === "WAV" ? data.assets?.wav : data.assets?.project;
+                    return fileRow(title, queued ? <span className="bgo-pending">Pending: {queued.name}</span> : current?.filename || (kind === "MASTER" ? "Cloud MASTER" : "Not added"), !!(current || queued), () => void handleWebEditFilePick(kind));
+                  })}
+                </List>
+                {isEdit && <p className="bgo-note">Files stay pending until you save. Metadata, cover and replacements are then published together.</p>}
+              </>}
+
+              {errorLine}
+
+              {isEdit && (
+                <div className="bgo-foot">
+                  {reviewInfo && <>
+                    <Button variant="bare" title="Skip only this beat" onClick={onSkipCurrent ?? onClose}>Skip beat</Button>
+                    <Button variant="bare" title="Cancel the remaining import" onClick={onSkipAll ?? onClose}>Cancel import</Button>
+                    <i />
+                  </>}
+                  {footer.canSaveAll && <Button size={48} disabled={footer.disabled} onClick={() => void handleSave("all")}>Save all</Button>}
+                  <Button variant="primary" size={48} disabled={footer.disabled} onClick={() => void handleSave("next")}>{saveLabel}</Button>
+                </div>
+              )}
+            </div>
           </div>
-
-          <div style={{ marginTop: 10, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <div style={{ background: "#161616", borderRadius: 8, padding: "12px 14px", border: `1px solid ${bpmValidation.valid ? "#1e1e1e" : "#7f1d1d"}` }}>
-              <BulkCheck field="bpm" label="BPM" />
-              {(isEdit || isBulk) ? <input value={data.bpm} inputMode="decimal" aria-invalid={!bpmValidation.valid} onChange={e => setData(d => ({ ...d, bpm: e.target.value }))} onBlur={() => { const checked = validateBpm(data.bpm); if (checked.valid) setData(d => ({ ...d, bpm: checked.normalized })); }} style={{ background: "none", border: "none", outline: "none", color: bpmValidation.valid ? "#fff" : "#fca5a5", fontSize: 16, fontWeight: 500, width: "100%", marginTop: 2 }} /> : <div style={{ fontSize: 16, fontWeight: 500, color: "#fff", marginTop: 2 }}>{data.bpm || "—"}</div>}
-              {bpmValidation.valid === false && <div style={{ color: "#f87171", fontSize: 9, lineHeight: 1.4, marginTop: 5 }}>{bpmValidation.reason}</div>}
-              {bpmValidation.valid && (isEdit || isBulk) && <div style={{ color: "#4d4d4d", fontSize: 9, marginTop: 5 }}>60–300</div>}
-            </div>
-            <div style={{ background: "#161616", borderRadius: 8, padding: "12px 14px", border: `1px solid ${keyValidation.valid ? "#1e1e1e" : "#7f1d1d"}` }}>
-              <BulkCheck field="key" label="KEY" />
-              {(isEdit || isBulk) ? <input value={data.key} aria-invalid={!keyValidation.valid} onChange={e => setData(d => ({ ...d, key: e.target.value }))} onBlur={() => { const checked = validateMusicKey(data.key); if (checked.valid) setData(d => ({ ...d, key: checked.normalized })); }} style={{ background: "none", border: "none", outline: "none", color: keyValidation.valid ? "#fff" : "#fca5a5", fontSize: 16, fontWeight: 500, width: "100%", marginTop: 2 }} /> : <div style={{ fontSize: 16, fontWeight: 500, color: "#fff", marginTop: 2 }}>{data.key || "—"}</div>}
-              {keyValidation.valid === false && <div style={{ color: "#f87171", fontSize: 9, lineHeight: 1.4, marginTop: 5 }}>{keyValidation.reason}</div>}
-              {keyValidation.valid && (isEdit || isBulk) && <div style={{ color: "#4d4d4d", fontSize: 9, marginTop: 5 }}>Major: C, C#, Cb · Minor: cm, c#m, cbm</div>}
-            </div>
-          </div>
-
-          {!isBulk && reviewInfo && platform.capabilities.reviewBeatCloudCommit && (
-            <div style={{ marginTop: 10, background: "#161616", borderRadius: 8, padding: "14px", border: "1px solid #1e1e1e" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}><div style={{ fontSize: 12, color: "#aaa", letterSpacing: 1, fontWeight: 600 }}>FILES</div><span style={{ fontSize: 10, color: "#4ade80" }}>GALER CLOUD</span></div>
-              {(["MASTER", "WAV", "PROJECT"] as PlatformImportSlotKind[]).map(kind => {
-                const filename = reviewSlotNames[kind];
-                const required = kind === "MASTER";
-                return <div key={kind} style={{ padding: "7px 0", borderTop: "1px solid #222", display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ width: 62, fontSize: 10, color: kind === "MASTER" ? "#60a5fa" : kind === "WAV" ? "#34d399" : "#c084fc", fontWeight: 700 }}>{kind}</span>
-                  <span title={filename} style={{ flex: 1, minWidth: 0, color: filename ? "#aaa" : required ? "#f87171" : "#555", fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{filename || (required ? "Required MP3" : "Optional")}</span>
-                  <button disabled={saving} onClick={() => void handleReviewSlotPick(kind)} style={{ padding: "4px 8px", background: "#1a1a1a", border: "1px solid #303030", borderRadius: 5, color: "#bbb", fontSize: 9, cursor: saving ? "default" : "pointer" }}>{filename ? "Replace" : `+ ${kind}`}</button>
-                </div>;
-              })}
-              <div style={{ marginTop: 9, color: "#777", fontSize: 9, lineHeight: 1.55 }}>Each selected slot is stored as one Cloud file. Nothing is uploaded until Save.</div>
-            </div>
-          )}
-
-          {!isBulk && !reviewInfo && platform.capabilities.browserCloudEditing && (
-            <div style={{ marginTop: 10, background: "#161616", borderRadius: 8, padding: "14px", border: "1px solid #1e1e1e" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}><div style={{ fontSize: 12, color: "#aaa", letterSpacing: 1, fontWeight: 600 }}>FILES</div><span style={{ fontSize: 10, color: "#4ade80" }}>GALER CLOUD</span></div>
-              {(["MASTER", "WAV", "PROJECT"] as PlatformBeatEditSlotKind[]).map(kind => {
-                const queued = pendingWebEdit[kind];
-                const current = kind === "MASTER" ? data.assets?.master : kind === "WAV" ? data.assets?.wav : data.assets?.project;
-                const filename = queued?.name || current?.filename;
-                return <div key={kind} style={{ padding: "7px 0", borderTop: "1px solid #222", display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ width: 62, fontSize: 10, color: kind === "MASTER" ? "#60a5fa" : kind === "WAV" ? "#34d399" : "#c084fc", fontWeight: 700 }}>{kind}</span>
-                  <span title={filename || undefined} style={{ flex: 1, minWidth: 0, color: queued ? "#fb923c" : current ? "#aaa" : "#555", fontSize: 10, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{queued ? `Pending: ${queued.name}` : filename || (kind === "MASTER" ? "Cloud MASTER" : "Not added")}</span>
-                  <button disabled={saving} onClick={() => void handleWebEditFilePick(kind)} style={{ padding: "4px 8px", background: queued ? "#2a1a00" : "#1a1a1a", border: `1px solid ${queued ? "#4a2e00" : "#303030"}`, borderRadius: 5, color: queued ? "#fb923c" : "#bbb", fontSize: 9, cursor: saving ? "default" : "pointer" }}>{current || queued ? "Replace" : `+ ${kind}`}</button>
-                </div>;
-              })}
-              <div style={{ marginTop: 9, color: "#777", fontSize: 9, lineHeight: 1.55 }}>Files stay pending until Save Changes. Metadata, artwork, and replacements are then published together.</div>
-            </div>
-          )}
-
-          {error && <div style={{ marginTop: 12, padding: "10px 14px", background: "#3d0000", border: "1px solid #7f1d1d", borderRadius: 8, fontSize: 12, color: "#fca5a5", lineHeight: 1.5 }}>{sanitizeUserVisibleText(error)}</div>}
-        </div>
-
-        {(isEdit || isBulk) && <div style={{ padding: "14px 22px", borderTop: "1px solid #1a1a1a" }}>
-          {(() => {
-            const footerState = getReviewFooterState({
-              mutationAllowed, saving, isBulk, bulkFieldCount: bulkFields.size, bulkTagsMode, tagsCount: data.tags.length,
-              selectedBeatsCount: bulkCount, bpmValid: bpmValidation.valid, keyValid: keyValidation.valid,
-              bulkHasBpm: bulkFields.has("bpm"), bulkHasKey: bulkFields.has("key"), bulkHasTags: bulkFields.has("tags"),
-              reviewCurrent: reviewInfo?.current, reviewTotal: reviewInfo?.total, hasOnSaveAll: !!onSaveAll,
-              pendingFileCount: Object.keys(pendingWebEdit).length,
-            });
-            const { disabled, label, canSaveAll } = footerState;
-            return <div style={{ display: "flex", gap: canSaveAll ? 8 : 0 }}>
-              <button onClick={() => void handleSave("next")} disabled={disabled} style={{ flex: 1, width: "100%", padding: "10px", background: disabled ? "#1e1e1e" : "#fff", border: "none", borderRadius: 8, color: disabled ? "#3a3a3a" : "#000", fontWeight: 500, fontSize: 14, cursor: disabled ? "default" : "pointer" }}>
-                {saving && saveProgress ? `Saving ${Math.round((saveProgress.uploadedBytes / Math.max(1, saveProgress.totalBytes)) * 100)}%…` : label}
-              </button>
-              {canSaveAll && <button onClick={() => void handleSave("all")} disabled={disabled} style={{ flex: 1, padding: "10px", background: disabled ? "#1e1e1e" : "#171717", border: `1px solid ${disabled ? "#222" : "#353535"}`, borderRadius: 8, color: disabled ? "#3a3a3a" : "#e7e7e7", fontWeight: 500, fontSize: 14, cursor: disabled ? "default" : "pointer" }}>Save all</button>}
-            </div>;
-          })()}
-        </div>}
-      </div>
+        </GlassObject>
+      </ObjectLayer>
 
       {cropSrc && <ImageCropModal imageSrc={cropSrc} onCancel={() => setCropSrc(null)} onConfirm={(croppedDataUrl, crop) => {
         setData(d => ({ ...d, image_base64: croppedDataUrl, image_preview_base64: croppedDataUrl, image_crop: crop }));

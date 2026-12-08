@@ -24,7 +24,7 @@ async function setup() {
   const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); cleanup = async () => act(async () => root.unmount());
   const render = (b: Beat) => act(async () => { root.render(<Drawer beat={b} mode="edit" reviewInfo={{ current: 1, total: 1 }} closeAfterSave={false} mutationAllowed onClose={() => undefined} onSaved={onSaved} onReleaseAudio={() => undefined} />); });
   await render(beat());
-  const stars = () => [...host.querySelectorAll("[data-star-filled]")].map((x) => x.textContent).join("");
+  const stars = () => [...host.querySelectorAll("[data-star-filled]")].map((x) => (x.getAttribute("data-star-filled") === "true" ? "★" : "☆")).join("");
   const star = (n: number) => act(async () => { (host.querySelectorAll("[data-star-filled]")[n - 1] as HTMLElement).click(); });
   const save = () => act(async () => { (Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Save and finish") as HTMLButtonElement).click(); });
   return { host, onSaved, render, stars, star, save };

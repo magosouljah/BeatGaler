@@ -49,13 +49,13 @@ async function mountDrawer(beat: Beat, { catalogSave }: { catalogSave: CatalogSa
 }
 
 describe("§6.1-1 Drawer: reemplazo de MASTER / WAV / PROJECT", () => {
-  for (const [slot, label, file] of [["MASTER", "Replace", new File([new Uint8Array(8)], "new.mp3", { type: "audio/mpeg" })], ["WAV", "+ WAV", new File([new Uint8Array(8)], "hq.wav", { type: "audio/wav" })], ["PROJECT", "+ PROJECT", new File([new Uint8Array(8)], "p.zip", { type: "application/zip" })]] as const) {
+  for (const [slot, title, label, file] of [["MASTER", "MP3", "Replace", new File([new Uint8Array(8)], "new.mp3", { type: "audio/mpeg" })], ["WAV", "WAV", "Add file", new File([new Uint8Array(8)], "hq.wav", { type: "audio/wav" })], ["PROJECT", "Project", "Add file", new File([new Uint8Array(8)], "p.zip", { type: "application/zip" })]] as const) {
     it(`${slot}: el archivo elegido llega al guardado del catálogo; nunca se cierra con éxito sin subirlo`, async () => {
       const catalogSave = vi.fn<CatalogSave>(async () => {});
       pickFile.mockResolvedValueOnce(file);
       const d = await mountDrawer(catalogBeat(), { catalogSave });
-      const rows = Array.from(d.host.querySelectorAll("button")).filter((b) => (b.textContent?.trim() === label || b.textContent?.trim() === "Replace"));
-      const row = rows.find((b) => b.parentElement?.textContent?.startsWith(slot))!;
+      const rows = Array.from(d.host.querySelectorAll("button")).filter((b) => b.textContent?.trim() === label);
+      const row = rows.find((b) => b.parentElement?.textContent?.startsWith(title))!;
       await act(async () => { row.click(); });
       expect(d.host.textContent).toContain(`Pending: ${file.name}`);
       await d.save();
@@ -68,7 +68,7 @@ describe("§6.1-1 Drawer: reemplazo de MASTER / WAV / PROJECT", () => {
     const catalogSave = vi.fn<CatalogSave>(async () => { throw new Error("La subida no se pudo confirmar"); });
     pickFile.mockResolvedValueOnce(new File([new Uint8Array(8)], "hq.wav", { type: "audio/wav" }));
     const d = await mountDrawer(catalogBeat(), { catalogSave });
-    await act(async () => { d.button("+ WAV")[0].click(); });
+    await act(async () => { d.button("Add file").find((b) => b.parentElement?.textContent?.startsWith("WAV"))!.click(); });
     await d.save();
     expect(d.onClose).not.toHaveBeenCalled(); expect(d.onSaved).not.toHaveBeenCalled();
     expect(d.host.textContent).toContain("Pending: hq.wav"); expect(d.host.textContent).toContain("La subida no se pudo confirmar");

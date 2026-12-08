@@ -1,0 +1,109 @@
+/* Objects that open over the Gallery: the beat object, "Edit N beats", add beat, download, rename tag, alert/confirm and
+   the drop hint. Ported from Studio's visual.css (.vx-beat*, .vx-meta*, .vx-acts, .vx-facts, .vx-chips, .vx-line, .vx-note,
+   .vx-wide, .vx-foot, .vx-addbox); every value comes from the design system's tokens. */
+
+/* Layer: the system's scrim, stacked per kind, and able to scroll when an object is taller than the window. */
+.bgo-layer > .bg-scrim { z-index: 300; overflow-y: auto; padding: 24px 0; place-items: safe center; }
+.bgo-layer[data-kind="add"] > .bg-scrim { z-index: 400; }
+.bgo-layer[data-kind="rename"] > .bg-scrim { z-index: 10020; }
+.bgo-layer[data-kind="dialog"] > .bg-scrim { z-index: 20000; }
+.bgo-layer[data-kind="download"] > .bg-scrim { z-index: 20060; }
+.bgo-layer[data-kind="beat"] .bg-object { width: 860px; }
+
+/* Beat object. */
+.bgo-beat { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 32px; padding: 16px; }
+.bgo-beat-cover { width: 300px; height: 300px; border-radius: var(--bg-r-24); overflow: hidden; box-shadow: 0 40px 60px -30px #000; background: #161617; transition: box-shadow var(--bg-fast) var(--bg-ease); }
+.bgo-beat-cover[data-drop] { box-shadow: 0 40px 60px -30px #000, 0 0 0 2px var(--bg-green); }
+.bgo-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.bgo-beat h2 { font-size: 34px; font-weight: 600; letter-spacing: -.8px; margin: 4px 60px 2px 0; line-height: 1.15; overflow-wrap: anywhere; }
+.bgo-kicker { margin: 4px 60px 10px 0; font-size: 12px; color: var(--bg-text-3); }
+.bgo-name { display: flex; width: calc(100% - 60px); height: var(--bg-h-56); margin: 0 0 12px; }
+.bgo-beat[data-review] .bgo-name { width: 100%; }
+.bgo-name > input { font-size: 26px; font-weight: 600; letter-spacing: -.4px; }
+.bgo-name[data-invalid], .bgo-fact-field[data-invalid] { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px var(--bg-red); }
+.bgo-facts { display: flex; gap: 32px; margin: 22px 0 18px; }
+.bgo-facts > div > small, .bgo-facts > label > small { display: block; font-size: 12px; color: var(--bg-text-3); }
+.bgo-facts > div > b { font-size: 20px; font-weight: 600; }
+.bgo-facts[data-edit] { gap: 12px; }
+.bgo-facts[data-edit] > label { flex: 1; min-width: 0; display: grid; gap: 6px; align-content: start; }
+.bgo-fact-field { display: flex; }
+.bgo-fact-field > input { font-size: 20px; font-weight: 600; }
+.bgo-hint { font-style: normal; font-size: 11px; line-height: 1.4; color: var(--bg-text-3); }
+.bgo-hint[data-tone="error"], .bgo-error { color: var(--bg-red); }
+.bgo-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 22px; }
+.bgo-chips > small { font-size: 12px; color: var(--bg-text-3); }
+.bgo-line { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.bgo-off { display: inline-flex; opacity: .5; pointer-events: none; }
+.bgo-beat .bg-list { margin-bottom: 8px; }
+.bgo-pending { color: var(--bg-yellow); }
+.bgo-pending[data-tone="error"] { color: var(--bg-red); }
+.bgo-error { margin: 12px 4px 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.bgo-note { font-size: 12px; color: var(--bg-text-3); text-align: center; margin: 14px 0 6px; }
+.bgo-note[data-align="left"] { text-align: left; margin: 0 12px 14px; line-height: 1.5; }
+.bgo-wide { width: 100%; margin-top: 12px; }
+.bgo-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 16px; }
+.bgo-foot > i { flex: 1; }
+
+/* Stars that can be set: the system's stars, one button each. */
+.bgo-stars { display: inline-flex; align-items: center; gap: 2px; color: #fff; }
+.bgo-stars > button { width: 20px; height: 24px; padding: 0; border: 0; background: none; border-radius: var(--bg-r-8); color: inherit; cursor: pointer; display: grid; place-items: center; }
+.bgo-stars > button > svg { width: 16px; height: 16px; fill: currentColor; stroke: currentColor; stroke-width: 3; stroke-linejoin: round; opacity: .18; transition: opacity var(--bg-fast) var(--bg-ease); }
+.bgo-stars > button[data-star-filled="true"] > svg { opacity: .88; }
+.bgo-stars > button:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: -2px; }
+:root[data-theme="light"] .bgo-stars { color: #16161a; }
+:root[data-theme="light"] .bgo-stars > button:focus-visible { outline-color: #16161a; }
+:root[data-theme="light"] .bgo-beat-cover { box-shadow: 0 30px 50px -30px rgba(40, 50, 80, .45); }
+
+/* Tags are written: a sunk box with the chosen tags and the text being typed, and a few suggestions below. */
+.bgo-tags { display: grid; gap: 12px; }
+.bgo-tags-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 48px; padding: 10px 12px; border-radius: var(--bg-r-16); background: var(--bg-well); box-shadow: var(--bg-sunk); cursor: text; transition: box-shadow var(--bg-fast) var(--bg-ease); }
+.bgo-tags-box:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(255, 255, 255, .3); }
+:root[data-theme="light"] .bgo-tags-box:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(22, 22, 26, .35); }
+.bgo-tags-box[data-invalid] { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px var(--bg-red); }
+.bgo-tags-box > input { flex: 1; min-width: 140px; height: 28px; padding: 0 4px; background: none; border: 0; outline: 0; color: var(--bg-text-1); font: inherit; }
+.bgo-tags-box > input::placeholder { color: var(--bg-text-3); }
+.bgo-tags .bg-chip { border: 0; font-family: inherit; cursor: pointer; gap: 6px; }
+.bgo-tags .bg-chip > .bg-icon { width: 10px; height: 10px; opacity: .6; }
+.bgo-tags-ideas { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px; }
+.bgo-tags-ideas > .bg-chip { background: var(--bg-fill-1); color: var(--bg-text-3); transition: color var(--bg-fast) var(--bg-ease), background-color var(--bg-fast) var(--bg-ease); }
+.bgo-tags-ideas > .bg-chip:hover { background: var(--bg-fill-2); color: var(--bg-text-1); }
+.bgo-beat .bgo-tags { margin-bottom: 22px; }
+
+/* Edit several beats. */
+.bgo-meta { padding: 8px; }
+.bgo-meta > .bg-list { margin-bottom: 16px; }
+.bgo-meta > h2 { font-size: 26px; font-weight: 600; letter-spacing: -.4px; margin: 4px 60px 18px 8px; }
+.bgo-meta-tags { display: grid; gap: 12px; padding: 14px 8px 8px; }
+.bgo-meta-tags > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bgo-meta-tags > header > span { font-size: 14px; font-weight: 600; color: var(--bg-text-1); }
+.bgo-meta > .bgo-wide { margin-top: 0; }
+.bgo-meta > .bgo-error { margin: 0 8px 16px; }
+
+/* Small objects: text, a row that is a button, a field with its hint. */
+.bgo-text { margin: 0 12px 14px; font-size: 13px; line-height: 1.5; color: var(--bg-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bgo-text > b { color: var(--bg-text-1); font-weight: 600; }
+.bgo-text[data-tone="warn"] { color: var(--bg-yellow); }
+.bgo-block { padding: 10px 12px; font-size: 13px; line-height: 1.6; color: var(--bg-text-2); }
+.bgo-block > p { margin: 0; }
+.bgo-block > p + p { margin-top: 8px; }
+.bgo-block b { color: var(--bg-text-1); font-weight: 600; }
+button.bg-row { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+button.bg-row:disabled { cursor: default; }
+button.bg-row:disabled:not([data-busy]) > .bg-row-text { opacity: .45; }
+button.bg-row:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: -2px; }
+:root[data-theme="light"] button.bg-row:focus-visible { outline-color: #16161a; }
+.bg-row-meta[data-tone="done"] { color: var(--bg-green); font-weight: 600; }
+.bgo-addbox { width: 56px; height: 56px; border-radius: var(--bg-r-12); background: var(--bg-fill-1); display: grid; place-items: center; flex: none; }
+.bgo-field { display: flex; width: 100%; }
+.bgo-field[data-invalid] { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px var(--bg-red); }
+.bgo-field-label { display: block; margin: 14px 12px 6px; font-size: 12px; color: var(--bg-text-3); }
+.bgo-field-hint { display: flex; justify-content: space-between; gap: 12px; margin: 6px 12px 0; font-size: 12px; color: var(--bg-text-3); min-height: 17px; }
+.bgo-field-hint[data-invalid] { color: var(--bg-red); }
+
+/* Drop hint: floats over the gallery while a file is dragged. */
+.bgo-drop { position: fixed; z-index: 10000; left: 50%; transform: translateX(-50%); pointer-events: none; max-width: calc(100vw - 48px); padding: 12px 22px; border-radius: var(--bg-r-24); display: flex; align-items: center; gap: 12px; background: var(--bg-glass-menu); backdrop-filter: var(--bg-glass-menu-blur); -webkit-backdrop-filter: var(--bg-glass-menu-blur); box-shadow: var(--bg-edge), var(--bg-shadow-menu); animation: bgo-rise var(--bg-slow) var(--bg-ease) backwards; }
+.bgo-drop > .bg-icon { color: var(--bg-green); }
+.bgo-drop b { display: block; font-size: 13px; font-weight: 600; }
+.bgo-drop small { display: block; font-size: 12px; font-weight: 500; color: var(--bg-text-3); }
+@keyframes bgo-rise { from { opacity: 0; transform: translateX(-50%) translateY(10px); } }
+button.bg-row[data-size="large"] .bg-row-text > small { white-space: normal; }
