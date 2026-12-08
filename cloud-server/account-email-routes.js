@@ -1,6 +1,8 @@
 'use strict';
 
+const { randomBytes } = require('node:crypto');
 const { validEmailAsProvided } = require('./auth-helpers');
+const { hashPassword, PASSWORD_HASH_ALGORITHM } = require('./password-kdf');
 const { addRoute, actorWithPermit, failure, permitBody, permitHeader, recentReauth,
   sendError, textInput,
 } = require('./account-sensitive-http');
@@ -8,6 +10,7 @@ const { addRoute, actorWithPermit, failure, permitBody, permitHeader, recentReau
 const invalidEmail = [400, 'EMAIL_INVALID', 'Enter a valid email address.'];
 const invalidVerification = [400, 'EMAIL_VERIFICATION_INVALID', 'Verification link is invalid or expired.'];
 const invalidChange = [400, 'EMAIL_CHANGE_INVALID', 'Email-change code is invalid or expired.'];
+const passwordPolicy = [400, 'PASSWORD_POLICY', 'Password must be 8-200 characters.'];
 const noDelivery = [503, 'EMAIL_CHANGE_DELIVERY_UNAVAILABLE', 'Email delivery is temporarily unavailable.'];
 const emailConflict = [409, 'EMAIL_CHANGE_CONFLICT', 'That email is already attached to another BeatGaler account.'];
 const changeErrors = {
@@ -16,6 +19,7 @@ const changeErrors = {
   EMAIL_CHANGE_PROVIDER_REAUTH_REQUIRED: [400, 'EMAIL_CHANGE_PROVIDER_REAUTH_REQUIRED', 'Confirm with a connected provider before adding a sign-in email.'],
   EMAIL_CHANGE_SAME_EMAIL: [400, 'EMAIL_CHANGE_SAME_EMAIL', 'The new email must be different from the current email.'],
   EMAIL_CHANGE_CONFLICT: emailConflict, IDENTITY_CONFLICT: emailConflict,
+  EMAIL_CHANGE_PASSWORD_REQUIRED: [400, 'EMAIL_CHANGE_PASSWORD_REQUIRED', 'Create a password to finish adding your email.'],
   EMAIL_CHANGE_NOT_PENDING: [400, 'EMAIL_CHANGE_NOT_PENDING', 'No email change is waiting for confirmation.'],
   EMAIL_CHANGE_EXPIRED: [400, 'EMAIL_CHANGE_EXPIRED', 'This email-change request expired. Start again.'],
   EMAIL_CHANGE_INVALID: invalidChange,
@@ -35,7 +39,7 @@ function emailInput(optional) {
 
 function createAccountEmailRoutes(deps) {
   const { express, accounts, deliveryConfigured, publicDelivery, requestVerificationWithinBudget,
-    notifyRevoked, clearSession } = deps;
+    notifyRevoked, clearSession, derivePassword = hashPassword } = deps;
   const router = express.Router();
   const route = (path, spec, handler) => addRoute(router, deps, { path, ...spec }, handler);
   const token = textInput(req => req.body?.token, 'token', 512, { optional: true });
@@ -75,13 +79,21 @@ function createAccountEmailRoutes(deps) {
       return res.status(202).json(await accounts.resendEmailChange({ actor: req.accountActor }));
     });
   route('/auth/email/change/confirm', { session: 'required', errors: changeErrors, invalid: invalidChange,
-    body: { token, code: textInput(req => req.body?.code, 'code', 512, { optional: true }) },
+    body: { token, code: textInput(req => req.body?.code, 'code', 512, { optional: true }),
+      password: textInput(req => req.body?.password, 'password', 200, { optional: true }) },
   }, async (req, res) => {
     const actor = req.accountActor;
-    const { token: input, code } = req.accountInput;
+    const { token: input, code, password: first } = req.accountInput;
+    // The first password of an account that had none (provider sign-in): used only by such an account.
+    if (first !== undefined && first.length < 8) return sendError(res, passwordPolicy);
+    let password = null;
+    if (first !== undefined) {
+      const salt = randomBytes(16).toString('hex');
+      password = { hash: await derivePassword(first, salt), salt, algorithm: PASSWORD_HASH_ALGORITHM };
+    }
     let result;
     try {
-      result = await accounts.confirmEmailChange({ actor, token: input || code || '' });
+      result = await accounts.confirmEmailChange({ actor, token: input || code || '', password });
     } catch (error) {
       if (error?.code === 'IDENTITY_COMMIT_INDETERMINATE') notifyRevoked(actor.userId);
       throw error;

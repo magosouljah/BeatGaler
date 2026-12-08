@@ -250,7 +250,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     expectSessionStorage();
   });
 
-  it("usa reautenticación de proveedor para las dos mutaciones de una cuenta sin contraseña", async () => {
+  it("usa reautenticación de proveedor para las dos mutaciones de una cuenta sin contraseña, y su primer correo llega con su primera contraseña", async () => {
     currentAccount = { ...account, has_password: false, providers: { x: { connected: true }, google: { connected: true } } };
     const authorizationUrl = "https://provider.example.test/reauth";
     const open = vi.spyOn(window, "open").mockReturnValue(null);
@@ -292,6 +292,20 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     expect(calls("/auth/reauth")).toHaveLength(0);
     status("Your current email remains active until confirmation.");
     expectSessionStorage();
+
+    // No password yet: an email alone could not sign in, so it is confirmed together with the first password.
+    routes["/auth/email/change/confirm"] = () => reply({ ok: true, email: newEmail });
+    await fill("Email confirmation code", "135790");
+    await click("Confirm new email");
+    status("Password must be at least 8 characters.");
+    await fill("New password", nextPassword);
+    await fill("Confirm new password", nextPassword + "x");
+    await click("Confirm new email");
+    status("Passwords do not match.");
+    expect(calls("/auth/email/change/confirm")).toHaveLength(0);
+    await fill("Confirm new password", nextPassword);
+    await click("Confirm new email");
+    expect(payloads("/auth/email/change/confirm")).toEqual([{ code: "135790", password: nextPassword }]);
   });
   // E1/E4: every account form says why it does not go ahead, inside the form itself (not at the bottom of the page).
   it("muestra junto a cada formulario por qué no avanza", async () => {

@@ -109,8 +109,12 @@ export function useAccountSettings() {
   });
   const confirmEmailChange = () => run("email", async () => {
     if (!emailChangeCode.trim()) throw new Error("Enter the email confirmation code.");
-    await confirmBeatGalerEmailChange(emailChangeCode.trim());
-    setEmailChangePending(false); setEmailChangeCode(""); setEmail(""); setConfirmEmail("");
+    // An account that signs in with a provider has no password: its email comes with one, or it could not sign in with it.
+    const first = !account?.has_password;
+    if (first && newPassword.length < 8) throw new Error("Password must be at least 8 characters.");
+    if (first && newPassword !== confirmPassword) throw new Error("Passwords do not match.");
+    await confirmBeatGalerEmailChange(emailChangeCode.trim(), first ? newPassword : "");
+    setEmailChangePending(false); setEmailChangeCode(""); setEmail(""); setConfirmEmail(""); setNewPassword(""); setConfirmPassword("");
     setAccount(null);
     return "Email updated. Sign in again with the new address.";
   });
@@ -210,6 +214,11 @@ export function AccountPane({ model, plans, onViewPlans, onLogOut }: {
           </> : <>
             <FormNote>Enter the code sent to {m.email}.</FormNote>
             <SettingsField placeholder="Email confirmation code" value={m.emailChangeCode} onChange={value => m.setEmailChangeCode(value.trim())} autoComplete="one-time-code" />
+            {account && !account.has_password && <>
+              <FormNote>Create a password to sign in with this email.</FormNote>
+              <SettingsField type="password" placeholder="New password" value={m.newPassword} onChange={m.setNewPassword} autoComplete="new-password" />
+              <SettingsField type="password" placeholder="Confirm new password" value={m.confirmPassword} onChange={m.setConfirmPassword} autoComplete="new-password" />
+            </>}
             <FormActions>
               <Button size={36} variant="primary" disabled={busy} onClick={() => void m.confirmEmailChange()}>Confirm new email</Button>
               <Button size={36} disabled={busy} onClick={() => void m.resendEmailChange()}>Resend code</Button>

@@ -453,7 +453,7 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
       requestId, tokenHash, delivery, count: row.delivery_count + 1 });
   }
 
-  async function confirmEmailChange(tx, { actor, prior, tokenHash, oldEmailNotice }) {
+  async function confirmEmailChange(tx, { actor, prior, tokenHash, oldEmailNotice, password = null }) {
     const { userId } = actor;
     if (!prior?.new_email) throw failure('EMAIL_CHANGE_INVALID');
     await lockEmail(tx, prior.new_email);
@@ -471,6 +471,10 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     if (!await emailAvailable(tx, userId, row.new_email)) {
       return rejectChallenge(tx, userId, row, 'EMAIL_CHANGE_CONFLICT', 'CONFLICT');
     }
+    // An account that signs in with a provider has no password: its email comes with one, or it could not sign in with it.
+    const { rows: [{ has_password: hasPassword }] } = await tx.query(
+      'SELECT password_hash IS NOT NULL AS has_password FROM users WHERE id = $1', [userId]);
+    if (!hasPassword && !password) throw failure('EMAIL_CHANGE_PASSWORD_REQUIRED');
 
     requireRowCount(await tx.query(`UPDATE auth_email_changes SET state = 'CONFIRMED',
       confirmed_at = statement_timestamp(), updated_at = statement_timestamp() WHERE user_id = $1`, [userId]), 1);
@@ -483,6 +487,7 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     requireRowCount(await tx.query('UPDATE users SET email = $2, updated_at = statement_timestamp() WHERE id = $1',
       [userId, row.new_email]), 1);
     await writeVerification(tx, userId, row.new_email);
+    if (!hasPassword) await writePassword(tx, userId, password);
     await tx.query("DELETE FROM account_tokens WHERE user_id = $1 AND kind IN ('password_reset', 'email_verification')", [userId]);
     await revokeAllForUser(tx, userId, 'email_change');
     return { ok: true, email: row.new_email, sessions_revoked: true, old_email_notified: false,

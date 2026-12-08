@@ -284,7 +284,7 @@ test('email confirmation keeps the pending request confirmed and queues an immut
   assert.equal(invalid.code, 'EMAIL_CHANGE_INVALID');
   assert.equal(invalid.evidence.attempts, 1);
   const result = await f.run([...base, [/^SELECT email FROM users/, [{ email }]], [/^SELECT 1 FROM users WHERE id <>/, []],
-    [/SET state = 'CONFIRMED'/, 1], expiry, clearPermits, bump, [/^UPDATE users SET email/, 1, [userId, nextEmail]],
+    [/^SELECT password_hash IS NOT NULL AS has_password/, [{ has_password: true }], [userId]], [/SET state = 'CONFIRMED'/, 1], expiry, clearPermits, bump, [/^UPDATE users SET email/, 1, [userId, nextEmail]],
     [/^INSERT INTO user_email_verifications/, 1, [userId, sha256String(nextEmail)]],
     [/^DELETE FROM account_tokens .*kind IN/, 2], clearPermits, deleteSessions, revoke],
   tx => f.auth.confirmEmailChange(tx, { actor, prior: pending, tokenHash, oldEmailNotice }));
@@ -453,4 +453,27 @@ test('an account without an email (provider sign-in) can start adding its first 
   await assert.rejects(f.run([lockUser, readSession, [/^SELECT email FROM users/, [{ email }], [userId]]], tx =>
     f.auth.startEmailChange(tx, { actor, oldEmail: null, newEmail: nextEmail, requestId, tokenHash, delivery })),
   { code: 'EMAIL_CHANGE_STALE' });
+});
+
+test('the first email of an account without a password is confirmed together with its first password', async () => {
+  const first = { ...pending, old_email: null };
+  const password = { hash: 'a'.repeat(64), salt: 'b'.repeat(32), algorithm: 'test-kdf' };
+  const read = [/FROM auth_email_changes WHERE user_id = \$1 FOR UPDATE/, [first]];
+  const base = [[/lock_email/, [], [nextEmail]], [/^SELECT id FROM users .* FOR UPDATE$/, 1], readSession, read, readSession,
+    [/^SELECT email FROM users/, [{ email: null }]], [/^SELECT 1 FROM users WHERE id <>/, []],
+    [/^SELECT password_hash IS NOT NULL AS has_password/, [{ has_password: false }], [userId]]];
+  // An email alone could not sign in: without the password nothing is confirmed.
+  const bare = fixture();
+  await assert.rejects(bare.run(base, tx => bare.auth.confirmEmailChange(tx, { actor, prior: first, tokenHash, oldEmailNotice: null })),
+    { code: 'EMAIL_CHANGE_PASSWORD_REQUIRED' });
+  const f = fixture();
+  await f.mail.transact(tx => f.mail.enqueue(tx, f.prepare('email_change_confirmation', requestId, nextEmail)));
+  const result = await f.run([...base, [/SET state = 'CONFIRMED'/, 1], expiry, clearPermits, bump,
+    [/^UPDATE users SET email/, 1, [userId, nextEmail]],
+    [/^INSERT INTO user_email_verifications/, 1, [userId, sha256String(nextEmail)]],
+    [/^UPDATE users SET password_hash = \$2, password_salt = \$3/, 1, [userId, password.hash, password.salt, password.algorithm]],
+    [/^DELETE FROM account_tokens .*kind IN/, 2], clearPermits, deleteSessions, revoke],
+  tx => f.auth.confirmEmailChange(tx, { actor, prior: first, tokenHash, oldEmailNotice: null, password }));
+  assert.equal(result.email, nextEmail);
+  assert.deepEqual(f.mail.snapshot().map(row => [row.kind, row.state]), [['email_change_confirmation', 'CANCELLED']]);
 });
