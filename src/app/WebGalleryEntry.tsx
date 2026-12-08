@@ -11,8 +11,13 @@ function accountReady() {
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
 }
+// Closing the entry object (X, Escape, a click outside) shows the Landing it floats over.
+function backToLanding() {
+  window.history.pushState(null, "", "/");
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
 export default function WebGalleryEntry({initialPhase}: {initialPhase:"login"|"register"}) {
-  return <AuthExperienceGate initialPhase={initialPhase} onAuthenticated={accountReady}>
+  return <AuthExperienceGate initialPhase={initialPhase} onAuthenticated={accountReady} onClose={backToLanding}>
     <Suspense fallback={<main aria-busy="true" aria-label="Loading Gallery" />}><Workspace /></Suspense>
   </AuthExperienceGate>;
 }

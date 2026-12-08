@@ -44,7 +44,7 @@ describe("Issue #97 definitive Web startup + playback architecture", () => {
     expect(main).not.toContain("prewarmDirectRuntime");
     expect(main).not.toContain("platform.cloudAuth.syncSession(null, \"\")");
     expect(experience).toContain('path === "/" ? <LandingPage />');
-    expect(galleryEntry).toContain('<AuthExperienceGate initialPhase={initialPhase} onAuthenticated={accountReady}>');
+    expect(galleryEntry).toContain('<AuthExperienceGate initialPhase={initialPhase} onAuthenticated={accountReady} onClose={backToLanding}>');
     expect(authGate).toContain('if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;');
     expect(workspace).not.toContain("preconnectRememberedWebDirect");
     expect(workspace).not.toContain("prewarmDirectRuntime");

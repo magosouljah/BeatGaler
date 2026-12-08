@@ -3,6 +3,9 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AuthExperienceGate from "../../src/features/auth/AuthExperienceGate";
 
+// The entry floats over the Landing; here the Landing is a marker (its ring needs a real browser).
+vi.mock("../../src/features/design/LANDING/LandingPage", () => ({ default: (props: { behind?: boolean }) => <div data-landing={props.behind ? "behind" : "page"} /> }));
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const API_KEY = "beatgaler:cloud-api:v1";
@@ -23,6 +26,26 @@ function button(host: HTMLElement, label: string) {
   return Array.from(host.querySelectorAll("button")).find(node => node.textContent?.trim() === label);
 }
 
+function setValue(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+async function submit(host: HTMLElement) {
+  await act(async () => {
+    host.querySelector("form.bg-auth-form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+}
+
+/** The first step of log in and create account: "Continue with email" becomes the field, and continuing reveals the rest of the form. */
+async function continueWithEmail(host: HTMLElement, field: string, email: string) {
+  await act(async () => button(host, "Continue with email")?.click());
+  expect(host.querySelector('button[type="submit"][aria-label="Continue"]')).not.toBeNull();
+  await act(async () => setValue(host.querySelector<HTMLInputElement>(field)!, email));
+  await submit(host);
+}
+
 describe("F2 11.2 complete Auth UI", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -34,10 +57,18 @@ describe("F2 11.2 complete Auth UI", () => {
   it("exposes login, signup OTP and password recovery without the legacy verification flow", async () => {
     const { host, root } = await renderGate();
     const forbiddenPlanControl = /simulat|dev[- ]?switch|switch (to|plan)|plan_id/i;
-    expect(host.querySelector("main.bg-auth-shell .bg-auth-card form")).not.toBeNull();
-    expect(host.querySelector("button.bg-button--primary")).not.toBeNull();
+    expect(host.querySelector('main.bg-auth-shell [role="dialog"] form.bg-auth-form')).not.toBeNull();
+    expect(host.querySelector('button.bg-btn[data-variant="primary"]')?.textContent).toBe("Continue with X");
     expect(host.textContent).not.toMatch(forbiddenPlanControl);
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Welcome back");
+    // The form is revealed in steps: nothing but the two ways in at first, then the email, then the password.
+    expect(host.querySelector("#auth-login-identifier")).toBeNull();
+    await act(async () => button(host, "Continue with email")?.click());
+    expect(host.querySelector("#auth-login-password")).toBeNull();
+    await submit(host);
+    expect(host.querySelector("#auth-login-password")).toBeNull();
+    await act(async () => setValue(host.querySelector<HTMLInputElement>("#auth-login-identifier")!, "producer@example.test"));
+    await submit(host);
     expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.autocomplete).toBe("email");
     expect(host.querySelector<HTMLInputElement>("#auth-login-password")?.autocomplete).toBe("current-password");
     expect(host.querySelector('label[for="auth-login-identifier"]')?.textContent).toBe("Email");
@@ -49,9 +80,12 @@ describe("F2 11.2 complete Auth UI", () => {
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Reset your password");
     expect(host.querySelector<HTMLInputElement>("#auth-reset-email")?.type).toBe("email");
 
-    await act(async () => button(host, "Back to sign in")?.click());
-    await act(async () => button(host, "New to BeatGaler? Create account")?.click());
-    expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Create your account");
+    await act(async () => button(host, "Back to log in")?.click());
+    expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.value).toBe("producer@example.test");
+    await act(async () => button(host, "Create Galer")?.click());
+    expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Create your Galer");
+    expect(host.querySelector("#auth-register-email")).toBeNull();
+    await continueWithEmail(host, "#auth-register-email", "producer@example.test");
     expect(host.querySelector<HTMLInputElement>("#auth-register-email")?.autocomplete).toBe("email");
     expect(host.querySelector<HTMLInputElement>("#auth-register-password")?.autocomplete).toBe("new-password");
     expect(host.querySelector<HTMLInputElement>("#auth-register-confirm")?.autocomplete).toBe("new-password");
@@ -66,7 +100,7 @@ describe("F2 11.2 complete Auth UI", () => {
   it("opens the Landing signup destination directly without exposing the private application", async () => {
     const onAuthenticated = vi.fn();
     const { host, root } = await renderGate({initialPhase: "register", onAuthenticated});
-    expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Create your account");
+    expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Create your Galer");
     expect(host.querySelector('[data-testid="app"]')).toBeNull();
     expect(onAuthenticated).not.toHaveBeenCalled();
     await act(async () => root.unmount()); host.remove();
@@ -88,11 +122,10 @@ describe("F2 11.2 complete Auth UI", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { host, root } = await renderGate();
-    await act(async () => button(host, "New to BeatGaler? Create account")?.click());
-    await act(async () => {
-      host.querySelector("form.bg-auth-form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
+    await act(async () => button(host, "Create Galer")?.click());
+    await continueWithEmail(host, "#auth-register-email", "producer@example.test");
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === `${SAME_ORIGIN_API}/auth/register`)).toHaveLength(0);
+    await submit(host);
 
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Check your email");
     expect(host.querySelector<HTMLInputElement>("#auth-signup-code")?.autocomplete).toBe("one-time-code");
@@ -136,15 +169,10 @@ describe("F2 11.2 complete Auth UI", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { host, root } = await renderGate();
-    const identifier = host.querySelector<HTMLInputElement>("#auth-login-identifier")!;
-    const password = host.querySelector<HTMLInputElement>("#auth-login-password")!;
-    await act(async () => {
-      identifier.value = "producer@example.test";
-      identifier.dispatchEvent(new Event("input", { bubbles: true }));
-      password.value = "password-123";
-      password.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => button(host, "Sign in")?.click());
+    await continueWithEmail(host, "#auth-login-identifier", "producer@example.test");
+    await act(async () => setValue(host.querySelector<HTMLInputElement>("#auth-login-password")!, "password-123"));
+    expect(button(host, "Log in")?.getAttribute("type")).toBe("submit");
+    await act(async () => button(host, "Log in")?.click());
 
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Two-step verification");
     expect(host.querySelector<HTMLInputElement>("#auth-login-mfa")?.inputMode).toBe("numeric");
@@ -256,8 +284,9 @@ describe("F2 11.2 complete Auth UI", () => {
 
     expect(host.querySelector('[data-testid="app"]')).toBeNull();
     expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("Welcome back");
+    expect(host.querySelector("#auth-login-identifier, #auth-login-password")).toBeNull();
+    await act(async () => button(host, "Continue with email")?.click());
     expect(host.querySelector<HTMLInputElement>("#auth-login-identifier")?.value).toBe("");
-    expect(host.querySelector<HTMLInputElement>("#auth-login-password")?.value).toBe("");
 
     await act(async () => root.unmount());
     host.remove();
@@ -286,11 +315,8 @@ describe("F2 11.2 complete Auth UI", () => {
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const setValue = (input: HTMLInputElement, value: string) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
     const { host, root } = await renderGate();
+    await act(async () => button(host, "Continue with email")?.click());
     await act(async () => button(host, "Forgot password?")?.click());
     await act(async () => setValue(host.querySelector<HTMLInputElement>("#auth-reset-email")!, "producer@example.test"));
     await act(async () => {
@@ -329,5 +355,31 @@ describe("F2 11.2 complete Auth UI", () => {
     await act(async () => root.unmount());
     host.remove();
     Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+  });
+
+  it("floats over the Landing and closes with the X, Escape or a click outside, but only where closing leads somewhere", async () => {
+    const onClose = vi.fn();
+    const { host, root } = await renderGate({ onClose });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(host.querySelector('.bg-auth-entry > [data-landing="behind"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Close"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    await act(async () => host.querySelector(".bg-scrim")!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(onClose).toHaveBeenCalledTimes(3);
+
+    // Offline the saved session is kept: there is nowhere to close to.
+    await act(async () => window.dispatchEvent(new Event("offline")));
+    expect(host.querySelector("#beatgaler-auth-title")?.textContent).toBe("BeatGaler Cloud is unavailable");
+    expect(host.querySelector('button[aria-label="Close"]')).toBeNull();
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(onClose).toHaveBeenCalledTimes(3);
+    await act(async () => root.unmount());
+    host.remove();
+
+    const alone = await renderGate();
+    expect(alone.host.querySelector('button[aria-label="Close"]')).toBeNull();
+    await act(async () => alone.root.unmount());
+    alone.host.remove();
   });
 });

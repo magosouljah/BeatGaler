@@ -21,6 +21,9 @@ vi.mock("../../src/features/library/catalog/catalogDirectPort", () => ({
   discardPrewarmedDirectRuntime: vi.fn(async () => {}),
 }));
 
+// The entry floats over the Landing; here the Landing is a marker (its ring needs a real browser).
+vi.mock("../../src/features/design/LANDING/LandingPage", () => ({ default: (props: { behind?: boolean }) => <div data-landing={props.behind ? "behind" : "page"} /> }));
+
 import AuthExperienceGate from "../../src/features/auth/AuthExperienceGate";
 import { getActiveWebAccountId, setActiveWebAccountId } from "../../src/features/auth/activeWebAccount";
 

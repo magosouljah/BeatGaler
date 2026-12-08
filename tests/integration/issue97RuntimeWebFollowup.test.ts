@@ -18,7 +18,7 @@ describe("Issue #97 production runtime follow-up", () => {
 
     expect(experienceGate).not.toContain("optimisticRememberedSession");
     expect(experienceGate.indexOf("if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;")).toBeLessThan(
-      experienceGate.indexOf('if (checking) return <main className="bg-auth-shell"'),
+      experienceGate.indexOf('if (checking) return <main className="bg-auth-shell bg-root bg-dark"'),
     );
     expect(experienceGate).toContain("setActiveWebAccountId(null);");
 
@@ -50,7 +50,7 @@ describe("Issue #97 production runtime follow-up", () => {
     expect(main).not.toContain("new WebGalerCloudTransport");
 
     expect(experience).toContain('path === "/" ? <LandingPage />');
-    expect(galleryEntry).toContain('<AuthExperienceGate initialPhase={initialPhase} onAuthenticated={accountReady}>');
+    expect(galleryEntry).toContain('<AuthExperienceGate initialPhase={initialPhase} onAuthenticated={accountReady} onClose={backToLanding}>');
     expect(experienceGate).toContain('if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;');
     // T25: la Gallery no monta App ni esta preconexión (comportamiento en webGalleryWorkspaceComposition.behavior.test.tsx).
     expect(galleryWorkspace).not.toContain("preconnectRememberedWebDirect");

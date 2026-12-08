@@ -20,6 +20,8 @@ import { createWebDirectPort, discardPrewarmedDirectRuntime, prewarmDirectRuntim
 import { webAdapter } from "../../src/platform/webAdapter";
 
 const { prepareTempAuth } = vi.hoisted(() => ({ prepareTempAuth: vi.fn(async () => { throw new Error("unexpected MTProto handshake"); }) }));
+// The entry floats over the Landing; here the Landing is a marker (its ring needs a real browser).
+vi.mock("../../src/features/design/LANDING/LandingPage", () => ({ default: () => <div data-landing="behind" /> }));
 vi.mock("../../src/features/cloud/webTempAuth", () => ({ prepareWebTempAuth: prepareTempAuth }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -136,9 +138,13 @@ function setValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 async function submitLoginForm() {
-  setValue(host!.querySelector<HTMLInputElement>("#auth-login-identifier")!, "owner@example.test");
-  setValue(host!.querySelector<HTMLInputElement>("#auth-login-password")!, "correct horse battery");
-  await act(async () => { host!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  const submit = () => act(async () => { host!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  // The entry reveals the form in steps: "Continue with email", the address, then the password.
+  await act(async () => Array.from(host!.querySelectorAll("button")).find(node => node.textContent === "Continue with email")!.click());
+  await act(async () => setValue(host!.querySelector<HTMLInputElement>("#auth-login-identifier")!, "owner@example.test"));
+  await submit();
+  await act(async () => setValue(host!.querySelector<HTMLInputElement>("#auth-login-password")!, "correct horse battery"));
+  await submit();
 }
 
 function serialize(value: unknown): string {

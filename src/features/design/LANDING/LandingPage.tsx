@@ -31,6 +31,9 @@ import cover24 from "./covers/cover-24.avif";
 const COVER_ART = [cover1, cover2, cover3, cover4, cover5, cover6, cover7, cover8, cover9, cover10, cover11, cover12, cover13, cover14, cover15, cover16, cover17, cover18, cover19, cover20, cover21, cover22, cover23, cover24];
 const ORBIT_IDS = Array.from({ length: 24 }, (_, i) => "landing-orbit-" + String(i + 1).padStart(2, "0"));
 
+// The ring's turn outlives the component: the Landing behind the entry object (log in / create account) continues where the Landing left it.
+let orbitAngle = 0;
+
 function Orbit({ stopped }: { stopped: boolean }) {
   const stage = useRef<HTMLDivElement>(null);
   const cards = useRef<Array<HTMLDivElement | null>>([]);
@@ -44,7 +47,7 @@ function Orbit({ stopped }: { stopped: boolean }) {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let paused = reduced.matches || pausedByUser.current || document.hidden;
     let frame = 0;
-    let angle = 0;
+    let angle = orbitAngle;
     let last: number | null = null;
     let pointer: { x: number; y: number } | null = null;
     let initialized = false;
@@ -65,7 +68,7 @@ function Orbit({ stopped }: { stopped: boolean }) {
       if (last === null) last = time;
       const elapsed = Math.min(time - last, 45);
       last = time;
-      if (!paused) angle += elapsed * 0.000075;
+      if (!paused) orbitAngle = angle += elapsed * 0.000075;
       const w = element.clientWidth;
       const h = element.clientHeight;
       const mobile = w <= 720;
@@ -154,10 +157,15 @@ function Orbit({ stopped }: { stopped: boolean }) {
 }
 
 
-export default function LandingPage() {
+const PUBLIC = { "data-public-page-ready": "true" };
+// React 18 does not know the `inert` prop: the attribute is written as text.
+const BEHIND = { inert: "", "aria-hidden": true };
+
+/** `behind`: the Landing as the still backdrop of the entry object; it is not a visit to the Landing and nothing in it can be reached. */
+export default function LandingPage({ behind = false }: { behind?: boolean }) {
   const [stopped, setStopped] = useState(false);
-  useEffect(() => { track("landing_viewed", campaignProps(window.location.search, document.referrer)); }, []);
-  return <div className="bg-design lab-landing-page" data-public-page-ready="true">
+  useEffect(() => { if (!behind) track("landing_viewed", campaignProps(window.location.search, document.referrer)); }, [behind]);
+  return <div className="bg-design lab-landing-page" {...(behind ? BEHIND : PUBLIC)}>
     <header className="lab-landing-header">
       <a className="lab-brand-link" href="/" aria-label="BeatGaler home">beat galer</a>
     </header>

@@ -4,7 +4,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const gate = vi.hoisted(() => ({ signedIn: false, props: [] as Array<{ initialPhase: string; onAuthenticated?: () => void }> }));
+const gate = vi.hoisted(() => ({ signedIn: false, props: [] as Array<{ initialPhase: string; onAuthenticated?: () => void; onClose?: () => void }> }));
 const calls = vi.hoisted(() => ({ trace: vi.fn(), fetchBoundary: vi.fn(), workspace: vi.fn() }));
 
 vi.mock("../../src/features/auth/AuthExperienceGate", () => ({
@@ -43,6 +43,14 @@ describe("Web entry wiring", () => {
     expect(host.querySelector("[data-gate=closed]")).not.toBeNull();
     expect(host.querySelector("[data-workspace]")).toBeNull();
     expect(calls.workspace).not.toHaveBeenCalled();
+
+    // Closing the entry object leads to the Landing, as a navigation that Back undoes.
+    const entries = window.history.length;
+    await act(async () => gate.props.at(-1)!.onClose!());
+    expect(window.location.pathname).toBe("/");
+    expect(window.history.length).toBe(entries + 1);
+    expect(popstate).toHaveBeenCalledTimes(1);
+    window.history.replaceState(null, "", "/login");
 
     gate.signedIn = true;
     await act(async () => root.render(createElement(Entry, { initialPhase: "register" })));
