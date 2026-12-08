@@ -451,10 +451,11 @@ export async function resendBeatGalerEmailChange(): Promise<void> {
   await authRequest("/auth/email/change/resend", {}, token);
 }
 
-export async function confirmBeatGalerEmailChange(code: string): Promise<void> {
+/** `password`: the first password of an account that had none (it signed in with a provider), set with its first email. */
+export async function confirmBeatGalerEmailChange(code: string, password = ""): Promise<void> {
   const token = getBeatGalerAuthToken();
   if (!token) throw new Error("Session expired. Sign in again.");
-  const result = await authRequest("/auth/email/change/confirm", { code }, token);
+  const result = await authRequest("/auth/email/change/confirm", password ? { code, password } : { code }, token);
   clearLocalSessionState();
   try { await platform.cloudAuth.syncSession(null, getResolvedCloudApiBase()); } catch {}
   // E3: the contract (E5 §2, confirm) closes every session of the account, this one included. Say so on the sign-in page.

@@ -1067,7 +1067,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       return settle(await command(actor.userId, { evidence: changeEvidence(actor.userId, requestId) },
         tx => accountAuth.resendEmailChange(tx, { actor, prior, requestId, tokenHash, delivery }), actor));
     },
-    async confirmEmailChange({ actor, token }) {
+    async confirmEmailChange({ actor, token, password = null }) {
       const prior = await pendingChange(actor);
       const oldEmailNotice = prior.old_email ? prepareMail({ kind: 'email_changed_notice', userId: actor.userId,
         subjectRef: prior.request_id, email: prior.old_email, now: await clock() }) : null;
@@ -1075,7 +1075,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
       const code = typedCode(token);
       const tokenHash = codeHash('email-change-code', actor.userId, prior.request_id, code ?? `\0invalid:${randomUUID()}`);
       return settle(await command(actor.userId, { evidence: changeEvidence(actor.userId, prior.request_id) },
-        tx => accountAuth.confirmEmailChange(tx, { actor, prior, tokenHash, oldEmailNotice }), actor));
+        tx => accountAuth.confirmEmailChange(tx, { actor, prior, tokenHash, oldEmailNotice, password }), actor));
     },
 
     issueReauth: ({ actor, proof, epoch }) => command(actor?.userId, {
