@@ -1,0 +1,93 @@
+/* BeatGaler — bases of the unified design system (experimental, lives in Studio until approved).
+   One scale for everything: radii 8/12/16/24/32/40/pill · heights 28/36/44/48/56 · type 11/12/13/14/20/26/34 · weights 500/600.
+   Shape and scale come from the Publisher; the glass is the transparent one chosen by the owner on 2026-12-07.
+   Decisions: E:\777\app\estudio-diseno\DECISIONES.md → «Fase Design System». */
+:root, .bg-dark {
+  /* Page: the same black everywhere, the header veil included. */
+  --bg-page: #0b0b0c;
+  --bg-page-rgb: 11, 11, 12;
+
+  /* Glass. Three materials: what floats over the gallery, what opens (objects), and menus. */
+  /* What floats is the study's transparent glass: the covers show through it. */
+  --bg-glass-float: rgba(70, 70, 74, .38);
+  --bg-glass-float-hover: rgba(96, 96, 100, .46);
+  --bg-glass-float-blur: blur(26px) saturate(1.7);
+  --bg-glass-object: rgba(24, 24, 26, .5);
+  --bg-glass-object-blur: blur(46px) saturate(1.5);
+  --bg-glass-menu: rgba(32, 32, 34, .82);
+  --bg-glass-menu-blur: blur(40px) saturate(1.4);
+  --bg-edge: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px rgba(255, 255, 255, .05);
+  --bg-edge-object: inset 0 1px 0 rgba(255, 255, 255, .16), inset 0 0 0 1px rgba(255, 255, 255, .08);
+  --bg-shadow-float: 0 6px 22px rgba(0, 0, 0, .2);
+  --bg-shadow-menu: 0 30px 80px -20px #000;
+  --bg-shadow-object: 0 60px 120px -30px #000;
+  --bg-scrim: rgba(0, 0, 0, .34);
+
+  /* Sunk: only where something slides, toggles or is typed. Light between 9 and 12 o'clock, no dark outline. */
+  --bg-well: rgba(0, 0, 0, .30);
+  --bg-well-soft: rgba(0, 0, 0, .16);
+  --bg-sunk: inset 3px 4px 8px -3px rgba(0, 0, 0, .62), inset -1px -1px 0 rgba(255, 255, 255, .045);
+
+  /* Fills and text. */
+  --bg-fill-1: rgba(255, 255, 255, .08);
+  --bg-fill-2: rgba(255, 255, 255, .13);
+  --bg-fill-3: rgba(255, 255, 255, .18);
+  --bg-fill-4: rgba(255, 255, 255, .23);
+  --bg-text-1: rgba(255, 255, 255, .96);
+  --bg-text-2: rgba(255, 255, 255, .72);
+  --bg-text-3: rgba(255, 255, 255, .50);
+  --bg-text-off: rgba(255, 255, 255, .40);
+  --bg-primary: #ececec;
+  --bg-primary-hover: #fff;
+  --bg-on-primary: #101010;
+
+  /* Colour with meaning. Light is scarce: nothing else is coloured. */
+  --bg-green: #5fd08a;   /* price, public, image */
+  --bg-yellow: #f2c94c;  /* Quick Pack link, shared, replace audio */
+  --bg-red: #ff6b61;     /* destructive text */
+  --bg-red-solid: #ff453a; /* Save confirmation */
+  --bg-youtube: #ff3b30;
+  --bg-blue: #6db4ff;    /* unread */
+
+  /* Shape. */
+  --bg-r-8: 8px; --bg-r-12: 12px; --bg-r-16: 16px; --bg-r-24: 24px; --bg-r-32: 32px; --bg-r-40: 40px; --bg-r-pill: 999px;
+  --bg-h-28: 28px; --bg-h-36: 36px; --bg-h-44: 44px; --bg-h-48: 48px; --bg-h-56: 56px;
+
+  /* Motion: a single ease-in-out curve. */
+  --bg-ease: cubic-bezier(.45, 0, .25, 1);
+  --bg-fast: 140ms; --bg-normal: 200ms; --bg-slow: 280ms;
+
+  --bg-font: "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+}
+
+/* Light, as in the study: a cool, quiet white with ink for text. Only the values change; no component is redrawn. */
+:root[data-theme="light"] {
+  --bg-page: #eceef2;
+  --bg-page-rgb: 236, 238, 242;
+  --bg-glass-float: rgba(255, 255, 255, .55);
+  --bg-glass-float-hover: rgba(255, 255, 255, .8);
+  --bg-glass-float-blur: blur(26px) saturate(1.7);
+  --bg-glass-object: rgba(250, 250, 252, .72);
+  --bg-glass-menu: rgba(255, 255, 255, .75);
+  --bg-edge: inset 0 1px 0 #fff, inset 0 0 0 1px rgba(255, 255, 255, .6);
+  --bg-edge-object: inset 0 1px 0 #fff, inset 0 0 0 1px rgba(255, 255, 255, .7);
+  --bg-shadow-float: 0 10px 30px -12px rgba(40, 50, 80, .35);
+  --bg-shadow-menu: 0 30px 80px -20px rgba(40, 50, 80, .4);
+  --bg-shadow-object: 0 60px 120px -40px rgba(40, 50, 80, .5);
+  --bg-scrim: rgba(236, 238, 242, .45);
+  --bg-well: rgba(22, 22, 26, .07);
+  --bg-well-soft: rgba(22, 22, 26, .05);
+  --bg-sunk: inset 2px 3px 6px -3px rgba(40, 50, 80, .3), inset -1px -1px 0 rgba(255, 255, 255, .7);
+  --bg-fill-1: rgba(22, 22, 26, .07);
+  --bg-fill-2: rgba(22, 22, 26, .1);
+  --bg-fill-3: rgba(22, 22, 26, .14);
+  --bg-fill-4: rgba(22, 22, 26, .19);
+  --bg-text-1: #16161a;
+  --bg-text-2: rgba(22, 22, 26, .72);
+  --bg-text-3: rgba(22, 22, 26, .5);
+  --bg-text-off: rgba(22, 22, 26, .38);
+  --bg-primary: #16161a;
+  --bg-primary-hover: #000;
+  --bg-on-primary: #fff;
+  --bg-green: #1f9d57;
+}
