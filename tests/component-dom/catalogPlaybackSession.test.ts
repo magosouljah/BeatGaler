@@ -21,14 +21,14 @@ function harness(opts: Parameters<typeof createCatalogFakeCommands>[0] = {}) {
     async nextInRound(input) { const r = await fetchImpl(`https://cloud.invalid/api/catalog/v1/playback/rounds/${input.roundId}/next`, { method: "POST", headers: { "X-Catalog-Era": "e", "X-Catalog-Epoch": "1", "Content-Type": "application/json" }, body: JSON.stringify(input) }); const b = await r.json(); if (!r.ok) { const { CatalogApiError } = await import("../../src/features/library/catalog/catalogApi"); throw new CatalogApiError(r.status, b.code, b.error, b.detail ?? {}); } return b; },
     async consumeInRound(input) { const r = await fetchImpl(`https://cloud.invalid/api/catalog/v1/playback/rounds/${input.roundId}/consume`, { method: "POST", headers: { "X-Catalog-Era": "e", "X-Catalog-Epoch": "1", "Content-Type": "application/json" }, body: JSON.stringify(input) }); const b = await r.json(); if (!r.ok) { const { CatalogApiError } = await import("../../src/features/library/catalog/catalogApi"); throw new CatalogApiError(r.status, b.code, b.error, b.detail ?? {}); } return b; },
     async releaseRound(roundId) { await fetchImpl(`https://cloud.invalid/api/catalog/v1/playback/rounds/${roundId}/release`, { method: "POST", headers: { "X-Catalog-Era": "e", "X-Catalog-Epoch": "1", "Content-Type": "application/json" }, body: "{}" }); },
-    async neighbor(input) { const p = new URLSearchParams({ direction: input.direction, sort: input.sort }); if (input.beatId) p.set("beatId", input.beatId); const r = await fetchImpl(`https://cloud.invalid/api/catalog/v1/query-sets/${input.setId}/neighbor?${p}`, { method: "GET", headers: {} }); return r.json(); },
+    async neighbor(input) { const p = new URLSearchParams({ direction: input.direction, sort: input.sort, order: input.order }); if (input.beatId) p.set("beatId", input.beatId); const r = await fetchImpl(`https://cloud.invalid/api/catalog/v1/query-sets/${input.setId}/neighbor?${p}`, { method: "GET", headers: {} }); return r.json(); },
   };
   const media = createCatalogMediaClient({ ...common, direct: server.directPort, accountId: () => "acc-1", createObjectURL: () => `blob:${Math.random()}`, revokeObjectURL: () => {} });
   const sets = new Map<string, Promise<{ setId: string; memberCount: number }>>();
   const resolveSet = (q: PlaybackQuery) => { const k = JSON.stringify([q.filters, q.revision]); if (!sets.has(k)) sets.set(k, (async () => { const r = await fetchImpl("https://cloud.invalid/api/catalog/v1/query-sets", { method: "POST", headers: { "X-Catalog-Era": "e", "X-Catalog-Epoch": "1", "Content-Type": "application/json" }, body: JSON.stringify({ query: { ...q.filters, sort: q.sort }, consumer: { id: "p", kind: "SHUFFLE" } }) }); const b = await r.json(); return { setId: b.setId, memberCount: b.memberCount }; })()); return sets.get(k)!; };
   let account = "acc-1"; const released: string[] = [];
   const session = createCatalogPlaybackSession({ api, resolveSet, resolveFile: async (beatId) => (server.beats.has(beatId) ? { fileId: `f-${beatId}`, version: String(server.beats.get(beatId)!.version) } : null), acquireSource: async (fileId) => { const l = await media.acquire(fileId, "player"); return { ...l, release() { released.push(fileId); l.release(); } }; }, accountId: () => account, consumerId: "p", idempotencyKey: () => `k-${Math.random().toString(36).slice(2)}` });
-  const query = (over: Partial<CatalogQueryFilters> = {}, sort: PlaybackQuery["sort"] = "manual"): PlaybackQuery => ({ filters: { state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any", ...over }, sort, revision: server.revision() });
+  const query = (over: Partial<CatalogQueryFilters> = {}, sort: PlaybackQuery["sort"] = "manual", order: PlaybackQuery["order"] = "asc"): PlaybackQuery => ({ filters: { state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any", ...over }, sort, order, revision: server.revision() });
   return { server, session, media, query, released, setFetchFail: (v: boolean) => { fetchFail = v; }, fetchCalls: () => fetchCalls, setAccount: (a: string) => { account = a; } };
 }
 
@@ -54,6 +54,35 @@ describe("catalogPlaybackSession (V06)", () => {
     // query vacío no interrumpe la canción actual ni inventa resultados
     await h.session.setQuery(h.query({ q: "zzz-no-match" }));
     expect(await h.session.next()).toBeNull(); expect(h.session.getSnapshot().current?.beatId).toBe("g0");
+  });
+
+  it("dirección del orden: Next/Previous siguen la secuencia que muestra la Gallery (desc = espejo); fuera del query → primero/último mostrados; bordes y repeat-all; cambiar la dirección no toca la canción", async () => {
+    const h = harness();
+    await h.session.setQuery(h.query({}, "manual", "desc"));
+    await h.session.play({ beatId: "g3", version: "1", fileId: null });
+    expect((await h.session.next())?.beatId).toBe("g2"); expect((await h.session.next())?.beatId).toBe("g1");
+    expect((await h.session.previous())?.beatId).toBe("g2");
+    // de vuelta al orden propio con la misma canción: el siguiente comando usa la secuencia vigente
+    await h.session.setQuery(h.query({}, "manual", "asc"));
+    expect(h.session.getSnapshot().current?.beatId).toBe("g2");
+    expect((await h.session.next())?.beatId).toBe("g3");
+    // bordes en la secuencia mostrada: en desc el último mostrado es g0 y el primero g11
+    await h.session.setQuery(h.query({}, "manual", "desc"));
+    await h.session.play({ beatId: "g0", version: "1", fileId: null });
+    expect(await h.session.next({ reason: "ended" })).toBeNull(); expect(h.session.getSnapshot().status).toBe("ended");
+    h.session.setRepeat("all"); expect((await h.session.next({ reason: "ended" }))?.beatId).toBe("g11");
+    h.session.setRepeat("off");
+    // canción fuera del query: Next empieza por el primero mostrado y Previous por el último
+    await h.session.setQuery(h.query({ includeTags: ["even"] }, "manual", "desc"));
+    await h.session.play({ beatId: "g1", version: "1", fileId: null });
+    expect((await h.session.next())?.beatId).toBe("g10");
+    await h.session.play({ beatId: "g1", version: "1", fileId: null });
+    expect((await h.session.previous())?.beatId).toBe("g0");
+    // un sort no manual también se recorre en espejo
+    const byRating = [...h.server.beats.values()].sort((a, b) => b.rating - a.rating || a.rank - b.rank).map((b) => b.id);
+    await h.session.setQuery(h.query({}, "rating", "desc"));
+    await h.session.play({ beatId: byRating[5], version: "1", fileId: null });
+    expect((await h.session.next())?.beatId).toBe(byRating[4]); expect((await h.session.previous())?.beatId).toBe(byRating[5]);
   });
 
   it("Shuffle: ronda del servidor sin repetición hasta completar; sort no cambia la ronda; filtros → ronda nueva; ronda completa: repeat-off detiene por ended, repeat-all abre otra; retry tras fallo de transporte repite el mismo comando", async () => {

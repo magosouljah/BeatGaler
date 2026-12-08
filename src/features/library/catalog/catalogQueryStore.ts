@@ -7,7 +7,7 @@
 //    startOrdinal y continuidad de ordinales; un ID distinto para el mismo ordinal/revisión es STOP-INTEGRITY.
 //  - 409 CURSOR_STALE → una recuperación automática por generación (recarga del primer bloque conservando filtros).
 //  - Snapshots inmutables estables para useSyncExternalStore. Nunca toda la biblioteca; nunca re-sort/filtro local.
-import type { CatalogApi, CatalogBeatDto, CatalogContext, CatalogContextResolution, CatalogLegacyPage, CatalogPage, CatalogQueryFilters, CatalogSort } from "./catalogApi";
+import type { CatalogApi, CatalogBeatDto, CatalogContext, CatalogContextResolution, CatalogLegacyPage, CatalogOrder, CatalogPage, CatalogQueryFilters, CatalogSort } from "./catalogApi";
 import { DEFAULT_FILTERS, filtersKey, isCatalogApiError } from "./catalogApi";
 
 export const BLOCK_SIZE = 240;
@@ -42,6 +42,7 @@ export interface CatalogStoreSnapshot {
   context: CatalogContext | null;
   filters: CatalogQueryFilters;
   sort: CatalogSort;
+  order: CatalogOrder;
   queryKey: string;
   queryGeneration: number;
   revision: string | null;
@@ -73,13 +74,14 @@ export interface CatalogQueryStoreOptions {
   maxBytes?: number;
   onIntegrity?: (detail: Record<string, unknown>) => void;
   /** Primer bloque (ordinal 0) recibido de PostgreSQL para la consulta vigente: permite guardar la copia local de arranque. */
-  onFirstPage?: (page: CatalogPage, query: { filters: CatalogQueryFilters; sort: CatalogSort; queryKey: string }) => void;
+  onFirstPage?: (page: CatalogPage, query: { filters: CatalogQueryFilters; sort: CatalogSort; order: CatalogOrder; queryKey: string }) => void;
 }
 
 /** Copia local del primer bloque ya validada contra la identidad (cuenta/vault/era/época/generación) y la consulta. */
 export interface CatalogSeed {
   filters: CatalogQueryFilters;
   sort: CatalogSort;
+  order: CatalogOrder;
   revision: string;
   totalMatched: number | null;
   totalLibrary: number;
@@ -105,12 +107,12 @@ export function createCatalogQueryStore(options: CatalogQueryStoreOptions) {
   let destroyed = false;
   const metrics: CatalogStoreMetrics = { residentBlocks: 0, residentItems: 0, residentBytes: 0, maxResidentBlocks: 0, maxResidentItems: 0, maxResidentBytes: 0, inflight: 0, maxInflight: 0, requests: 0, discardedLate: 0, evictions: 0, staleRecoveries: 0, integrityStops: 0 };
 
-  const base = (filters: CatalogQueryFilters, sort: CatalogSort): CatalogStoreSnapshot => ({
-    status: "idle", accountId, context: null, filters, sort, queryKey: filtersKey(filters, sort), queryGeneration: generation, revision: null, totalMatched: null, totalLibrary: null,
+  const base = (filters: CatalogQueryFilters, sort: CatalogSort, order: CatalogOrder): CatalogStoreSnapshot => ({
+    status: "idle", accountId, context: null, filters, sort, order, queryKey: filtersKey(filters, sort, order), queryGeneration: generation, revision: null, totalMatched: null, totalLibrary: null,
     blocks: [], firstOrdinal: 0, endOrdinal: 0, hasBefore: false, hasAfter: false, loadingForward: false, loadingBackward: false, edgeError: null, staleReset: false, resumeCursor: null, legacy: null, provisional: false,
     metrics: { ...metrics },
   });
-  let snapshot: CatalogStoreSnapshot = base(options.initialFilters ?? DEFAULT_FILTERS, options.initialSort ?? "rating");
+  let snapshot: CatalogStoreSnapshot = base(options.initialFilters ?? DEFAULT_FILTERS, options.initialSort ?? "rating", "asc");
 
   function publish(patch: Partial<CatalogStoreSnapshot>): void {
     if (destroyed) return;
@@ -236,10 +238,10 @@ export function createCatalogQueryStore(options: CatalogQueryStoreOptions) {
     const blocks = evict([page, ...following].map(toBlock));
     const status: CatalogStoreStatus = page.items.length === 0 ? (page.totalLibrary === 0 ? "empty" : "no-results") : "ready";
     publish({ status, blocks, revision: page.revision, totalMatched: page.totalMatched, totalLibrary: page.totalLibrary, edgeError: null, legacy, provisional: false });
-    if (cacheable && page.startOrdinal === 0) { try { options.onFirstPage?.(page, { filters: snapshot.filters, sort: snapshot.sort, queryKey: snapshot.queryKey }); } catch { /* la copia local nunca rompe la Gallery */ } }
+    if (cacheable && page.startOrdinal === 0) { try { options.onFirstPage?.(page, { filters: snapshot.filters, sort: snapshot.sort, order: snapshot.order, queryKey: snapshot.queryKey }); } catch { /* la copia local nunca rompe la Gallery */ } }
   }
   function listRequest(extra: { cursor?: string | null; edge?: "last" | null; includeTotal?: boolean }) {
-    return { ...snapshot.filters, sort: snapshot.sort, limit: blockSize, includeTotal: extra.includeTotal ?? true, cursor: extra.cursor ?? null, edge: extra.edge ?? null };
+    return { ...snapshot.filters, sort: snapshot.sort, order: snapshot.order, limit: blockSize, includeTotal: extra.includeTotal ?? true, cursor: extra.cursor ?? null, edge: extra.edge ?? null };
   }
 
   // ---------- API pública ----------
@@ -262,7 +264,7 @@ export function createCatalogQueryStore(options: CatalogQueryStoreOptions) {
   function seedFirst(seed: CatalogSeed): boolean {
     if (destroyed || snapshot.blocks.length || (snapshot.status !== "idle" && snapshot.status !== "loading") || seed.page.startOrdinal !== 0 || seed.page.items.length === 0 || seed.page.items.length > blockSize) return false;
     const block: CatalogBlock = { startOrdinal: 0, items: Object.freeze(seed.page.items.slice()), nextCursor: seed.page.nextCursor, previousCursor: seed.page.previousCursor, resumeCursor: seed.page.resumeCursor, bytes: bytesOf(seed.page.items) };
-    publish({ status: "ready", filters: seed.filters, sort: seed.sort, queryKey: filtersKey(seed.filters, seed.sort), blocks: [block], revision: seed.revision, totalMatched: seed.totalMatched, totalLibrary: seed.totalLibrary, edgeError: null, legacy: null, provisional: true });
+    publish({ status: "ready", filters: seed.filters, sort: seed.sort, order: seed.order, queryKey: filtersKey(seed.filters, seed.sort, seed.order), blocks: [block], revision: seed.revision, totalMatched: seed.totalMatched, totalLibrary: seed.totalLibrary, edgeError: null, legacy: null, provisional: true });
     return true;
   }
   // Revalida el bloque provisional con PostgreSQL SIN vaciar la Gallery: éxito → bloque vigente (cambie o no); error → se retira la copia y
@@ -297,11 +299,11 @@ export function createCatalogQueryStore(options: CatalogQueryStoreOptions) {
     publish({ status: "loading", blocks: [], revision: null, totalMatched: null, legacy: null });
     return run("first", gen, (signal) => api.listBeats(listRequest({ cursor }), signal), (page) => applyFirst(page));
   }
-  // bgPage legacy → resolver §5.2 → bloque + ancla (una sola resolución por llegada).
+  // bgPage legacy → resolver §5.2 → bloque + ancla (una sola resolución por llegada). El resolver solo conoce el orden propio de cada sort ("asc").
   async function loadLegacy(offset: number): Promise<void> {
     newGeneration();
     const gen = generation;
-    publish({ status: "loading", blocks: [], revision: null, totalMatched: null, filters: DEFAULT_FILTERS, queryKey: filtersKey(DEFAULT_FILTERS, snapshot.sort) });
+    publish({ status: "loading", blocks: [], revision: null, totalMatched: null, filters: DEFAULT_FILTERS, order: "asc", queryKey: filtersKey(DEFAULT_FILTERS, snapshot.sort) });
     return run("first", gen, (signal) => api.legacyNavigation(offset, snapshot.sort, signal), (page) => {
       const lp = page as CatalogLegacyPage;
       applyFirst(lp, { requestedOffset: lp.requestedOffset, resolution: lp.resolution, resolvedOffset: lp.resolvedOffset });
@@ -351,13 +353,14 @@ export function createCatalogQueryStore(options: CatalogQueryStoreOptions) {
     if (snapshot.hasAfter && input.lastOrdinal + lead >= snapshot.endOrdinal) void loadNext();
     if (snapshot.hasBefore && input.firstOrdinal - lead < snapshot.firstOrdinal) void loadPrevious();
   }
-  function setQuery(filters: CatalogQueryFilters, sort: CatalogSort = snapshot.sort): Promise<void> {
-    const key = filtersKey(filters, sort);
+  function setQuery(filters: CatalogQueryFilters, sort: CatalogSort = snapshot.sort, order: CatalogOrder = snapshot.order): Promise<void> {
+    const key = filtersKey(filters, sort, order);
     if (key === snapshot.queryKey && snapshot.blocks.length) return Promise.resolve();
-    publish({ filters, sort, queryKey: key });
+    publish({ filters, sort, order, queryKey: key });
     return loadFirst();
   }
-  function setSort(sort: CatalogSort): Promise<void> { return setQuery(snapshot.filters, sort); }
+  /** Each sort starts in its own order; `order` flips it. */
+  function setSort(sort: CatalogSort, order: CatalogOrder = "asc"): Promise<void> { return setQuery(snapshot.filters, sort, order); }
   function newGeneration(): void {
     generation++;
     staleRecoveredInGeneration = false;
@@ -405,7 +408,7 @@ export function createCatalogQueryStore(options: CatalogQueryStoreOptions) {
   }
   function teardown(): void {
     controller?.abort(); controller = null; inflight = {};
-    snapshot = { ...base(snapshot.filters, snapshot.sort), status: "idle", metrics: { ...metrics } };
+    snapshot = { ...base(snapshot.filters, snapshot.sort, snapshot.order), status: "idle", metrics: { ...metrics } };
     for (const l of listeners) l(); // los consumidores ven el estado vacío antes de soltar las suscripciones
     destroyed = true;
     listeners.clear();

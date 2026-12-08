@@ -227,6 +227,14 @@ test('vecino de orden (I2): siguiente/anterior por slot del conjunto; fuera del 
   // sort no manual: rating descendente (b0004 rating 4 primero … b0000 rating 0 último) con desempate por manual_rank
   const byRating = (beatId, direction) => playback.neighbor({ userId: lib.userId, setId: set.setId, beatId, direction, sort: 'rating' });
   assert.deepEqual([(await byRating(null, 'next')).beatId, (await byRating('b0004', 'next')).beatId, (await byRating('b0000', 'next')).edge, (await byRating(null, 'previous')).beatId, (await byRating('b0002', 'previous')).beatId], ['b0004', 'b0003', 'end', 'b0000', 'b0003']);
+  // order=desc: siguiente/anterior siguen la secuencia mostrada (espejo); los bordes se nombran en esa misma secuencia
+  const down = (beatId, direction, sort) => playback.neighbor({ userId: lib.userId, setId: set.setId, beatId, direction, sort, order: 'desc' });
+  assert.deepEqual([(await down('b0001', 'next', 'manual')).beatId, (await down('b0001', 'previous', 'manual')).beatId], ['b0000', 'b0002']);
+  assert.deepEqual([(await down('b0000', 'next', 'manual')).edge, (await down('b0004', 'previous', 'manual')).edge, (await down('zzz', 'next', 'manual')).beatId, (await down('zzz', 'previous', 'manual')).beatId], ['end', 'start', 'b0004', 'b0000']);
+  assert.deepEqual([(await down(null, 'next', 'rating')).beatId, (await down('b0000', 'next', 'rating')).beatId, (await down('b0004', 'next', 'rating')).edge, (await down(null, 'previous', 'rating')).beatId, (await down('b0002', 'previous', 'rating')).beatId, (await down('b0000', 'previous', 'rating')).edge],
+    ['b0000', 'b0001', 'end', 'b0004', 'b0001', 'start']);
+  assert.equal((await down('b0001', 'next', 'rating')).order, 'desc');
+  await rejects(playback.neighbor({ userId: lib.userId, setId: set.setId, beatId: 'b0001', direction: 'next', order: 'down' }), 'INPUT_INVALID');
 }));
 
 test('C9: confirmación sin hash declarado conserva la evidencia del proveedor', () => withDb(async (pool) => {

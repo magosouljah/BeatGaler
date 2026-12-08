@@ -26,6 +26,12 @@ describe("identidades de consulta del catálogo", () => {
     expect(playbackFiltersKey(base)).not.toBe(playbackFiltersKey(lower));
     expect(playbackFiltersIdentity(base)).not.toBe(playbackFiltersIdentity(lower));
   });
+  it("dirección: solo cambia la normalizada, y solo cuando es desc (las claves de siempre siguen valiendo)", () => {
+    expect(filtersKey(base, "rating", "asc")).toBe(filtersKey(base, "rating"));
+    expect(filtersKey(base, "rating", "desc")).toBe('{"state":"ACTIVE","q":"trap","includeMode":"any","include":["a","b"],"exclude":["z"],"sort":"rating","order":"desc"}');
+    // el conjunto de reproducción es el mismo en ambos sentidos
+    expect(playbackSetKey({ filters: base, sort: "rating", order: "desc", revision: "r1" } as Parameters<typeof playbackSetKey>[0])).toBe(playbackSetKey({ filters: base, sort: "rating", revision: "r1" }));
+  });
   it("sort solo entra en normalizada y conjunto", () => {
     expect(filtersKey(base, "name")).not.toBe(filtersKey(base, "rating"));
     expect(playbackFiltersKey(base)).toBe("Trap|b,a,b|z|ACTIVE|any");

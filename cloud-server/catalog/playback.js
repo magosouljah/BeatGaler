@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const { canonicalJson } = require('./authority');
 const { CatalogQueryError } = require('./cursor');
 const { createLibraryTx } = require('./library-tx');
-const { TUPLES, SORTS } = require('./queries');
+const { TUPLES, SORTS, ORDERS } = require('./queries');
 
 const REBUILD_BATCH = 240;
 const REBUILD_MAX_LOOPS = 64;
@@ -240,35 +240,38 @@ function createCatalogPlayback({ pool = null, authority = null, randomBytes = cr
     });
   }
   // ---------- GET /query-sets/:id/neighbor?beatId&direction (I2: Next/Previous globales sobre el orden del conjunto) ----------
-  async function neighbor({ userId, setId, beatId, direction, sort = 'manual' } = {}) {
+  async function neighbor({ userId, setId, beatId, direction, sort = 'manual', order = 'asc' } = {}) {
     if (typeof setId !== 'string' || !ID_RE.test(setId)) throw inputInvalid('SET_ID');
     if (!['next', 'previous'].includes(direction)) throw inputInvalid('DIRECTION');
     if (!SORTS.includes(sort)) throw inputInvalid('SORT');
+    if (!ORDERS.includes(order)) throw inputInvalid('ORDER');
     return libraryTx.read(userId, async ({ client, uid }) => {
       const s = (await client.query('SELECT status, generation_id, member_count::text AS n, base_revision::text AS base_revision FROM catalog_query_sets WHERE user_id = $1 AND set_id = $2', [uid, setId])).rows[0];
       if (!s) throw notFound('query set');
       if (s.status !== 'READY') throw new CatalogQueryError('CURSOR_STALE', 409, `query set is ${s.status}`, { status: s.status });
       const n = Number(s.n);
-      if (n === 0) return { setId, beatId: null, version: null, slot: null, member: false, total: 0, revision: s.base_revision, sort };
+      if (n === 0) return { setId, beatId: null, version: null, slot: null, member: false, total: 0, revision: s.base_revision, sort, order };
       const cur = typeof beatId === 'string' && beatId ? await slotOfBeat(client, uid, setId, beatId) : null;
-      const fwd = direction === 'next';
+      // `direction` va en la secuencia mostrada (bordes incluidos); `ascending` es el sentido sobre la tupla: order=desc lo invierte.
+      const ascending = (direction === 'next') !== (order === 'desc');
+      const atEdge = { setId, beatId: null, version: null, slot: null, member: Boolean(cur), total: n, revision: s.base_revision, sort, order, edge: direction === 'next' ? 'end' : 'start' };
       let row;
       if (sort === 'manual') {
         // el conjunto se construye en orden manual: slot ± 1; fuera del query → primero/último (r4 I2)
-        const target = cur ? cur.slot + (fwd ? 1 : -1) : fwd ? 0 : n - 1;
-        if (target < 0 || target >= n) return { setId, beatId: null, version: null, slot: null, member: Boolean(cur), total: n, revision: s.base_revision, sort, edge: fwd ? 'end' : 'start' };
+        const target = cur ? cur.slot + (ascending ? 1 : -1) : ascending ? 0 : n - 1;
+        if (target < 0 || target >= n) return atEdge;
         const m = await memberAtSlot(client, uid, setId, target); row = m;
       } else {
         // otros sorts: keyset sobre miembros ∪ beats con la misma tupla de orden que la Gallery (T06), sin cargar el conjunto
         const tuple = `ROW(${TUPLES[sort].join(', ')})`;
         const base = `FROM catalog_query_members m JOIN catalog_beats b ON b.user_id = m.user_id AND b.generation_id = m.generation_id AND b.beat_id = m.beat_id WHERE m.user_id = $1 AND m.set_id = $2`;
-        const order = TUPLES[sort].map((c) => `${c}${fwd ? '' : ' DESC'}`).join(', ');
-        const where = cur ? ` AND ${tuple} ${fwd ? '>' : '<'} (SELECT ${TUPLES[sort].join(', ')} FROM catalog_beats b WHERE b.user_id = $1 AND b.generation_id = $3 AND b.beat_id = $4)` : '';
-        const r = (await client.query(`SELECT m.beat_id, m.expected_version::text AS version, m.slot::text AS slot ${base}${where} ORDER BY ${order} LIMIT 1`, cur ? [uid, setId, s.generation_id, beatId] : [uid, setId])).rows[0];
-        if (!r) return { setId, beatId: null, version: null, slot: null, member: Boolean(cur), total: n, revision: s.base_revision, sort, edge: fwd ? 'end' : 'start' };
+        const orderBy = TUPLES[sort].map((c) => `${c}${ascending ? '' : ' DESC'}`).join(', ');
+        const where = cur ? ` AND ${tuple} ${ascending ? '>' : '<'} (SELECT ${TUPLES[sort].join(', ')} FROM catalog_beats b WHERE b.user_id = $1 AND b.generation_id = $3 AND b.beat_id = $4)` : '';
+        const r = (await client.query(`SELECT m.beat_id, m.expected_version::text AS version, m.slot::text AS slot ${base}${where} ORDER BY ${orderBy} LIMIT 1`, cur ? [uid, setId, s.generation_id, beatId] : [uid, setId])).rows[0];
+        if (!r) return atEdge;
         row = { beatId: r.beat_id, version: r.version, slot: Number(r.slot) };
       }
-      return { setId, beatId: row.beatId, version: row.version, slot: row.slot, member: Boolean(cur), total: n, revision: s.base_revision, sort };
+      return { setId, beatId: row.beatId, version: row.version, slot: row.slot, member: Boolean(cur), total: n, revision: s.base_revision, sort, order };
     });
   }
 

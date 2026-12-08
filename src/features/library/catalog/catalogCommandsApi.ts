@@ -136,7 +136,7 @@ export function createCatalogCommandsApi(options: CatalogCommandsOptions) {
     consumeInRound: async (input: Parameters<PlaybackApi["consumeInRound"]>[0]) => (await request<Awaited<ReturnType<PlaybackApi["consumeInRound"]>>>("POST", `/catalog/v1/playback/rounds/${enc(input.roundId)}/consume`, { body: input })).body,
     releaseRound: async (roundId: string) => (await request<unknown>("POST", `/catalog/v1/playback/rounds/${enc(roundId)}/release`, { body: {} })).body,
     neighbor: async (input: Parameters<PlaybackApi["neighbor"]>[0]) => {
-      const p = new URLSearchParams({ direction: input.direction, sort: input.sort }); if (input.beatId) p.set("beatId", input.beatId);
+      const p = new URLSearchParams({ direction: input.direction, sort: input.sort }); if (input.order === "desc") p.set("order", "desc"); if (input.beatId) p.set("beatId", input.beatId);
       return (await request<Awaited<ReturnType<PlaybackApi["neighbor"]>>>("GET", `/catalog/v1/query-sets/${enc(input.setId)}/neighbor?${p}`)).body;
     },
   });

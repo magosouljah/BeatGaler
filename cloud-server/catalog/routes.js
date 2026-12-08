@@ -210,7 +210,7 @@ function createCatalogRouter({ authority = null, queries = null, commands = null
     router.post(`${CATALOG_PREFIX}/playback/rounds/:id/consume`, handle(async (req, _res, userId) => { const b = body(req); return { body: await playback.consumeInRound({ userId, ...eraHeaders(req), roundId: req.params.id, beatId: b.beatId, sequence: b.sequence, idempotencyKey: b.idempotencyKey ?? req.get('idempotency-key') }) }; }));
     router.post(`${CATALOG_PREFIX}/playback/rounds/:id/rebuild`, handle(async (req, _res, userId) => ({ body: await playback.rebuildRound({ userId, ...eraHeaders(req), roundId: req.params.id }) })));
     router.post(`${CATALOG_PREFIX}/playback/rounds/:id/release`, handle(async (req, _res, userId) => ({ body: await playback.releaseRound({ userId, ...eraHeaders(req), roundId: req.params.id }) })));
-    router.get(`${CATALOG_PREFIX}/query-sets/:id/neighbor`, handle(async (req, _res, userId) => ({ body: await playback.neighbor({ userId, setId: req.params.id, beatId: typeof req.query.beatId === 'string' ? req.query.beatId : null, direction: req.query.direction, sort: typeof req.query.sort === 'string' ? req.query.sort : 'manual' }) })));
+    router.get(`${CATALOG_PREFIX}/query-sets/:id/neighbor`, handle(async (req, _res, userId) => ({ body: await playback.neighbor({ userId, setId: req.params.id, beatId: typeof req.query.beatId === 'string' ? req.query.beatId : null, direction: req.query.direction, sort: typeof req.query.sort === 'string' ? req.query.sort : 'manual', order: typeof req.query.order === 'string' ? req.query.order : 'asc' }) })));
   }
   if (purge) {
     // T15 — restore_hold se libera solo con el journal externo reconciliado y cleanup aprobado (§7).

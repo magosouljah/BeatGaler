@@ -69,6 +69,9 @@ describe("catalogApi", () => {
     const u = new URL(f.calls[0].url);
     expect(u.searchParams.getAll("includeTag")).toEqual(["Trap", "Dark"]);
     expect([u.searchParams.get("state"), u.searchParams.get("sort"), u.searchParams.get("q"), u.searchParams.get("excludeTag"), u.searchParams.get("includeMode"), u.searchParams.get("limit"), u.searchParams.get("includeTotal"), u.searchParams.get("edge")]).toEqual(["TRASH", "name", "tr ap", "demo", "all", "240", "true", "last"]);
+    expect(u.searchParams.has("order")).toBe(false); // each sort's own order is the server default: not sent
+    await api.listBeats({ sort: "name", order: "asc" }); await api.listBeats({ sort: "name", order: "desc" });
+    expect(f.calls.slice(1, 3).map((c) => new URL(c.url).searchParams.get("order"))).toEqual([null, "desc"]);
     await expect(api.listBeats({ cursor: "stale" })).rejects.toMatchObject({ status: 409, code: "CURSOR_STALE", detail: { current_revision: "9" } });
     await expect(api.listBeats({ cursor: "stale" })).rejects.toBeInstanceOf(CatalogApiError);
     for (const bad of [-1, 2 ** 53, 1.5]) {

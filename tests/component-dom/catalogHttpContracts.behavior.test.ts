@@ -14,7 +14,7 @@ import { createWebCsrfCoordinatedFetch } from "../../src/features/auth/webCsrfFe
 import { WEB_CSRF_SESSION_KEY } from "../../src/features/auth/webSessionBootstrap";
 
 const BASE = "/beatgaler-api";
-const QUERY = { filters: { state: "ACTIVE" as const, q: "", includeTags: [], excludeTags: [], includeMode: "any" as const }, sort: "manual" as const, revision: "10" };
+const QUERY = { filters: { state: "ACTIVE" as const, q: "", includeTags: [], excludeTags: [], includeMode: "any" as const }, sort: "manual" as const, order: "asc" as const, revision: "10" };
 
 type Seen = { method: string; url: string; headers: Record<string, string>; body: string | undefined; credentials: RequestCredentials | undefined; hasSignal: boolean };
 type Handler = (req: Seen, init: RequestInit | undefined) => Promise<Response> | Response;
@@ -62,6 +62,7 @@ describe("comandos de reproducción (createCatalogServices → sesión)", () => 
     expect(n.method).toBe("GET");
     expect(new URL(n.url, "http://x").searchParams.get("direction")).toBe("next");
     expect(new URL(n.url, "http://x").searchParams.get("sort")).toBe("manual");
+    expect(new URL(n.url, "http://x").searchParams.has("order")).toBe(false); // the sort's own order is the server default
     expect(n.url.startsWith(`${BASE}/catalog/v1/query-sets/set-1/neighbor?`)).toBe(true);
     expect(n.headers).toMatchObject({ accept: "application/json", authorization: "Bearer tok-1" });
     expect(n.headers["x-beatgaler-csrf"]).toBeUndefined();
@@ -69,6 +70,9 @@ describe("comandos de reproducción (createCatalogServices → sesión)", () => 
     expect(n.headers["content-type"]).toBeUndefined();
     expect(n.credentials).toBe("include");
     expect(n.body).toBeUndefined();
+    await s.playback.setQuery({ ...QUERY, order: "desc" });
+    await s.playback.next();
+    expect(new URL(r.seen.filter((x) => x.url.includes("/neighbor")).at(-1)!.url, "http://x").searchParams.get("order")).toBe("desc");
   });
 
   it("ronda Shuffle: POST con el cuerpo exacto, idempotencia EN EL CUERPO (sin cabecera), CSRF y era/época", async () => {

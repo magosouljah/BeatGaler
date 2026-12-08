@@ -4,6 +4,8 @@
 import { CatalogApiError, catalogHttpError, createCatalogHttp, readCatalogJson } from "./catalogHttp";
 
 export type CatalogSort = "manual" | "rating" | "name" | "bpm";
+/** Direction of a sort: "asc" is each sort's own order (Stars: best first); "desc" is its exact mirror. */
+export type CatalogOrder = "asc" | "desc";
 export type CatalogState = "ACTIVE" | "TRASH";
 export type CatalogIncludeMode = "any" | "all";
 
@@ -79,6 +81,7 @@ export interface CatalogQueryFilters {
 }
 export interface CatalogListRequest extends Partial<CatalogQueryFilters> {
   sort?: CatalogSort;
+  order?: CatalogOrder;
   limit?: number;
   includeTotal?: boolean;
   cursor?: string | null;
@@ -111,6 +114,7 @@ function buildQuery(req: CatalogListRequest): string {
   const p = new URLSearchParams();
   if (req.state) p.set("state", req.state);
   if (req.sort) p.set("sort", req.sort);
+  if (req.order === "desc") p.set("order", "desc");
   if (req.q) p.set("q", req.q);
   for (const t of req.includeTags ?? []) p.append("includeTag", t);
   for (const t of req.excludeTags ?? []) p.append("excludeTag", t);

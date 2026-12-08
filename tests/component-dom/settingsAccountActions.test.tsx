@@ -29,7 +29,7 @@ const props = {
 };
 const account = { id: "user", username: "user", storage_ready: true, email: "before@example.test", has_password: true, mfa_enabled: true };
 const session = (id: string, current: boolean) => ({ id, current, created_at: "2026-12-01T10:00:00.000Z",
-  expires_at: "2026-12-31T10:00:00.000Z", last_seen_at: "2026-12-03T10:00:00.000Z", client_kind: "web", installation_id: null });
+  expires_at: "2026-12-31T10:00:00.000Z", last_seen_at: "2026-12-03T10:00:00.000Z", client_name: id === "s-current" ? "Chrome on Windows" : id === "s-other-1" ? "Safari on iOS" : null });
 const reply = (body: object, status = 200) => Response.json(body, { status });
 
 describe("SettingsPanel Web · sesiones, exportación, códigos y borrado de cuenta", () => {
@@ -128,7 +128,6 @@ describe("SettingsPanel Web · sesiones, exportación, códigos y borrado de cue
       sessions = sessions.filter(item => item.id !== "s-other-1");
       return reply({ ok: true, revoked_session_id: "s-other-1", current_revoked: false });
     };
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
     await mount();
     const list = scope("sessions");
     // The list is not part of the main view: it is asked for, and drawn, when the user opens it.
@@ -136,11 +135,12 @@ describe("SettingsPanel Web · sesiones, exportación, códigos y borrado de cue
     expect(payloads("/auth/sessions")).toHaveLength(0);
     await click("Manage sessions");
     expect(list.querySelectorAll("[data-session-id]")).toHaveLength(3);
-    // The server only tells the kind of client; this browser names itself.
+    // The server names each session after its browser; one that has not opened the app since stays unnamed.
     expect(list.querySelector('[data-session-id="s-current"]')!.textContent).toContain("Chrome on Windows");
     expect(list.querySelector('[data-session-id="s-current"]')!.textContent).toContain("This device");
-    expect(list.querySelector('[data-session-id="s-other-1"]')!.textContent).toContain("Web browser");
+    expect(list.querySelector('[data-session-id="s-other-1"]')!.textContent).toContain("Safari on iOS");
     expect(list.querySelector('[data-session-id="s-other-1"]')!.textContent).not.toContain("This device");
+    expect(list.querySelector('[data-session-id="s-other-2"]')!.textContent).toContain("Web browser");
 
     await click("Sign out", list.querySelector('[data-session-id="s-other-1"]')!);
     expect(payloads("/auth/sessions/revoke")).toEqual([{ session_id: "s-other-1" }]);

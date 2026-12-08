@@ -33,12 +33,13 @@ if (new URLSearchParams(window.location.search).has("noWebgl")) {
 }
 function GalleryFixture() {
   const filter=useTagFilters(); const tagColors=useTagColors();
-  const [search,setSearch]=useState("");const [sortBy,setSortBy]=useState<SortKey>("manual");
+  const [search,setSearch]=useState("");const [sortBy,setSortBy]=useState<SortKey>("manual");const [sortOrder,setSortOrder]=useState<"asc"|"desc">("asc");
   const [selectMode,setSelectMode]=useState(false);const [selectedIds,setSelected]=useState(new Set<string>());
   const [currentBeat,setCurrentBeat]=useState<Beat|null>(beats[0]);const [playing,setPlaying]=useState(false);
   const [progress,setProgress]=useState(1/6);const [volume,setVolume]=useState(.7);
   const [notice,setNotice]=useState("");
-  const filtered=selectFilteredAndSortedBeats(beats,search,filter.includedTags,filter.excludedTags,sortBy,"any");
+  const sorted=selectFilteredAndSortedBeats(beats,search,filter.includedTags,filter.excludedTags,sortBy,"any");
+  const filtered=sortOrder==="desc"?[...sorted].reverse():sorted;
   const finishSelection = () => { setSelectMode(false); setSelected(new Set()); };
   const showNotice = (message: string) => setNotice(message);
   const play = (beat: Beat) => {
@@ -65,7 +66,7 @@ function GalleryFixture() {
   return (
     <div className="bg-root bg-design lab-gallery-page bg-product-gallery bgs-page">
       <GalleryChrome scope={{
-        ...filter, tagColors, allTags: tags, search, setSearch, sortBy, setSortBy,
+        ...filter, tagColors, allTags: tags, search, setSearch, sortBy, sortOrder, setSortBy: (sort, order) => { setSortBy(sort); setSortOrder(order); },
         displayedBeats: filtered, selectMode, finishSelection, toggleSelection: select,
         handleTagClick: (tag, event) => filter.toggleTagFilter(tag, event.altKey ? "exclude" : "include"),
         openTagRename: () => showNotice("Rename handler invoked (fixture only)"),

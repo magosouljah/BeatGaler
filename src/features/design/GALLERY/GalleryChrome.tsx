@@ -6,6 +6,7 @@ import TagNavigation from "./TagNavigation";
 import { GalleryTools } from "../../library/shell/GalleryTools";
 import { AccountMenu, PlacesMenu } from "../../library/shell/HeaderMenus";
 import type { SortKey } from "../../library/librarySelectors";
+import type { CatalogOrder } from "../../library/catalog/catalogApi";
 import type { Beat } from "../../../types";
 import "../shared/tokens.css";
 import "./gallery.css";
@@ -25,7 +26,8 @@ export interface GalleryChromeScope {
   search: string;
   setSearch: (search: string) => void;
   sortBy: SortKey;
-  setSortBy: (sort: SortKey) => void;
+  sortOrder: CatalogOrder;
+  setSortBy: (sort: SortKey, order: CatalogOrder) => void;
   selectMode: boolean;
   finishSelection: () => void;
   toggleSelection: (beat: Beat | null, shiftKey: boolean, displayedBeats: Beat[]) => void;
@@ -76,7 +78,7 @@ export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
     <PlacesMenu />
     <TagNavigation tags={allTags} filters={filters} onCycleTag={(tag, altKey) => handleTagClick(tag, {altKey})}
       onClear={clearTagFilters} tagColors={tagColors} onRename={openTagRename} />
-    <GalleryTools search={scope.search} onSearchChange={scope.setSearch} sort={scope.sortBy} onSortChange={scope.setSortBy} selecting={scope.selectMode}
+    <GalleryTools search={scope.search} onSearchChange={scope.setSearch} sort={scope.sortBy} order={scope.sortOrder} onSortChange={scope.setSortBy} selecting={scope.selectMode}
       onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)} />
     <AccountMenu canUpgrade={Boolean(scope.openUpgrade)} onAction={action => {
       if (action === "upgrade") scope.openUpgrade?.();

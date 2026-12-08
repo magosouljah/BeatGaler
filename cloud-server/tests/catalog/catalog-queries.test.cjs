@@ -55,9 +55,10 @@ test('LIST conserva la forma y el orden del beat en la respuesta', async (t) => 
 
 test('parseListRequest: defaults C12 §4.1, enums/limit estrictos, escalares repetidos, cursor+edge, q canónico y conjuntos de tags por bytes', () => {
   const d = queries.parseListRequest({});
-  assert.deepEqual([d.state, d.sort, d.includeMode, d.limit, d.includeTotal, d.q, d.includeTags, d.excludeTags, d.cursor, d.edge], ['ACTIVE', 'rating', 'any', 100, false, '', [], [], null, null]);
+  assert.deepEqual([d.state, d.sort, d.order, d.includeMode, d.limit, d.includeTotal, d.q, d.includeTags, d.excludeTags, d.cursor, d.edge], ['ACTIVE', 'rating', 'asc', 'any', 100, false, '', [], [], null, null]);
+  assert.equal(queries.parseListRequest({ order: 'desc' }).order, 'desc');
   const bad = (q, reason) => assert.throws(() => queries.parseListRequest(q), (e) => e.code === 'INPUT_INVALID' && e.status === 400 && e.detail.reason === reason, JSON.stringify(q));
-  bad({ state: 'PURGED' }, 'ENUM'); bad({ sort: 'id' }, 'ENUM'); bad({ includeMode: 'ANY' }, 'ENUM'); bad({ includeTotal: '1' }, 'ENUM'); bad({ edge: 'first' }, 'ENUM');
+  bad({ state: 'PURGED' }, 'ENUM'); bad({ sort: 'id' }, 'ENUM'); bad({ order: 'DESC' }, 'ENUM'); bad({ order: '' }, 'ENUM'); bad({ order: ['asc', 'desc'] }, 'REPEATED_SCALAR'); bad({ includeMode: 'ANY' }, 'ENUM'); bad({ includeTotal: '1' }, 'ENUM'); bad({ edge: 'first' }, 'ENUM');
   for (const l of ['0', '241', '1e2', '100.0', '-1', ' 100', '0100']) bad({ limit: l }, 'LIMIT');
   assert.equal(queries.parseListRequest({ limit: '240' }).limit, 240); assert.equal(queries.parseListRequest({ limit: '1' }).limit, 1);
   bad({ q: ['a', 'b'] }, 'REPEATED_SCALAR'); bad({ sort: ['rating', 'name'] }, 'REPEATED_SCALAR');
@@ -139,6 +140,76 @@ test('cursor ajeno/incongruente → 400 CURSOR_INVALID; propio con revisión/ép
   assert.deepEqual([last.startOrdinal, last.nextCursor], [1, null]);
   assert.ok(last.previousCursor, 'hay filas antes');
   await assert.rejects(q.listBeats({ userId: 'u1', query: { edge: 'last', cursor: first.nextCursor } }), (e) => e.code === 'INPUT_INVALID');
+});
+
+// Pool que EJECUTA la consulta de lista sobre filas en memoria (tupla de rating: k0 = 255 - rating, k1 = manual_rank, k2 = id): interpreta el
+// operador del keyset, la dirección del ORDER BY y el LIMIT del SQL generado, así que mide el recorrido y no el texto.
+function orderedPool(n) {
+  const all = Array.from({ length: n }, (_, i) => ROW(i, { k0: String(255 - (i % 3)), rating: i % 3 }));
+  const key = (r) => [Number(r.k0), Number(r.k1), r.k2];
+  const cmp = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; };
+  all.sort((a, b) => cmp(key(a), key(b)));
+  const rows = (sql, params) => {
+    const op = (sql.match(/\) (>=|<=|>|<) ROW\(\$4/) || [])[1];
+    const b = op ? [Number(params[3]), Number(params[4]), params[5]] : null;
+    const keep = { '>': (c) => c > 0, '>=': (c) => c >= 0, '<': (c) => c < 0, '<=': (c) => c <= 0 }[op] || (() => true);
+    const hit = all.filter((r) => keep(cmp(key(r), b || key(r))));
+    if (/ DESC LIMIT/.test(sql)) hit.reverse();
+    return hit.slice(0, Number(sql.match(/LIMIT (\d+)$/)[1]));
+  };
+  return { pool: fakePool({ lib: { ...LIB, active_count: String(n) }, rows }), ascending: all.map((r) => r.id) };
+}
+
+test('order=desc: espejo exacto de la tupla completa; adelante/atrás/resume/edge=last, ordinales y totales en la secuencia mostrada', async () => {
+  const { pool, ascending } = orderedPool(11);
+  const q = make(pool);
+  const mirror = [...ascending].reverse();
+  const list = (query) => q.listBeats({ userId: 'u1', query: { sort: 'rating', limit: '4', ...query } });
+  const idsOf = (p) => p.items.map((i) => i.id);
+  for (const [order, shown] of [['asc', ascending], ['desc', mirror]]) {
+    const a = await list({ order });
+    const b = await list({ order, cursor: a.nextCursor });
+    const c = await list({ order, cursor: b.nextCursor });
+    assert.deepEqual([...idsOf(a), ...idsOf(b), ...idsOf(c)], shown, `${order}: recorrido completo hacia delante`);
+    assert.deepEqual([a.startOrdinal, b.startOrdinal, c.startOrdinal, a.previousCursor, c.nextCursor, c.totalMatched], [0, 4, 8, null, null, 11], order);
+    const bBack = await list({ order, cursor: c.previousCursor });
+    assert.deepEqual([idsOf(bBack), bBack.startOrdinal], [idsOf(b), 4], `${order}: atrás desde el último bloque`);
+    const aBack = await list({ order, cursor: bBack.previousCursor });
+    assert.deepEqual([idsOf(aBack), aBack.startOrdinal, aBack.previousCursor], [idsOf(a), 0, null], `${order}: atrás hasta el ordinal 0`);
+    assert.deepEqual(idsOf(await list({ order, cursor: aBack.nextCursor })), idsOf(b), `${order}: adelante tras volver atrás`);
+    const resumed = await list({ order, cursor: b.resumeCursor });
+    assert.deepEqual([idsOf(resumed), resumed.startOrdinal], [idsOf(b), 4], `${order}: resume inclusivo`);
+    const last = await list({ order, edge: 'last' });
+    assert.deepEqual([idsOf(last), last.startOrdinal, last.nextCursor], [shown.slice(7), 7, null], `${order}: edge=last`);
+    const beforeLast = await list({ order, cursor: last.previousCursor });
+    assert.deepEqual([idsOf(beforeLast), beforeLast.startOrdinal], [shown.slice(3, 7), 3], `${order}: atrás desde edge=last`);
+    assert.equal(q.signer.verify(a.nextCursor).payload.order, order, 'el cursor lleva la dirección');
+  }
+  // SQL: mismo predicado y misma tupla; solo cambian el operador del keyset y la dirección del ORDER BY
+  pool.statements.length = 0;
+  const first = await list({ order: 'desc' });
+  await list({ order: 'desc', cursor: first.nextCursor });
+  const [s1, s2] = pool.statements.filter((s) => /FROM catalog_beats b WHERE/.test(s.sql)).map((s) => s.sql);
+  assert.match(s1, /ORDER BY \(255 - b\.rating_display\) DESC, b\.manual_rank DESC, b\.beat_id COLLATE "C" DESC LIMIT 5$/);
+  assert.match(s2, /ROW\(\(255 - b\.rating_display\), b\.manual_rank, b\.beat_id COLLATE "C"\) < ROW\(\$4::int, \$5::numeric, \$6::text COLLATE "C"\)/);
+});
+
+test('cursor y order: dirección distinta → 400 CURSOR_INVALID/REQUEST_MISMATCH; un cursor sin order (anterior al cambio) vale como asc', async () => {
+  const { pool, ascending } = orderedPool(6);
+  const q = make(pool);
+  const list = (query) => q.listBeats({ userId: 'u1', query: { sort: 'rating', limit: '2', ...query } });
+  const mismatch = (query) => assert.rejects(list(query), (e) => e.code === 'CURSOR_INVALID' && e.status === 400 && e.detail.reason === 'REQUEST_MISMATCH');
+  const asc = await list({});
+  const desc = await list({ order: 'desc' });
+  await mismatch({ order: 'desc', cursor: asc.nextCursor });
+  await mismatch({ cursor: desc.nextCursor });
+  await mismatch({ order: 'asc', cursor: desc.resumeCursor });
+  const { order: _order, v: _v, kid: _kid, ...old } = q.signer.verify(asc.nextCursor).payload;
+  const oldToken = q.signer.sign(old);
+  assert.equal('order' in q.signer.verify(oldToken).payload, false);
+  assert.deepEqual((await list({ cursor: oldToken })).items.map((i) => i.id), ascending.slice(2, 4), 'sigue paginando en el orden de siempre');
+  assert.deepEqual((await list({ order: 'asc', cursor: oldToken })).items.map((i) => i.id), ascending.slice(2, 4));
+  await mismatch({ order: 'desc', cursor: oldToken });
 });
 
 test('sin biblioteca POSTGRES delega en resolveContext (404/409), error SQL → 503, timeout SQL → 503 CATALOG_QUERY_TIMEOUT, página > 2 MiB → 413, cuarentena → 409', async () => {

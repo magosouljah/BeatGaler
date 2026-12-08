@@ -12,10 +12,10 @@
 //  - Startup ≤14 referencias (prefetch acotado por el llamador). Teardown explícito en logout/cambio de cuenta.
 import { useSyncExternalStore } from "react";
 import { playbackFiltersIdentity } from "./catalogQueryIdentity";
-import { CatalogApiError, type CatalogQueryFilters, type CatalogSort } from "./catalogApi";
+import { CatalogApiError, type CatalogOrder, type CatalogQueryFilters, type CatalogSort } from "./catalogApi";
 import type { MediaLease } from "./catalogMediaClient";
 
-export interface PlaybackQuery { filters: CatalogQueryFilters; sort: CatalogSort; revision: string }
+export interface PlaybackQuery { filters: CatalogQueryFilters; sort: CatalogSort; order: CatalogOrder; revision: string }
 export interface PlaybackTarget { beatId: string; version: string | null; fileId: string | null }
 export type RepeatMode = "off" | "all" | "one";
 export interface RoundState { roundId: string; setId: string; remaining: number; sequence: string; complete: boolean; stale: boolean }
@@ -38,7 +38,7 @@ export interface PlaybackApi {
   nextInRound(input: { roundId: string; sequence: string; idempotencyKey: string }): Promise<{ beatId: string | null; version: string | null; remaining: number; sequence: string; roundComplete: boolean; replay?: boolean }>;
   consumeInRound(input: { roundId: string; beatId: string; sequence: string; idempotencyKey: string }): Promise<{ consumed: boolean; remaining: number; sequence: string; roundComplete: boolean }>;
   releaseRound(roundId: string): Promise<unknown>;
-  neighbor(input: { setId: string; beatId: string | null; direction: "next" | "previous"; sort: CatalogSort }): Promise<{ beatId: string | null; version: string | null; member: boolean; total: number; edge?: string }>;
+  neighbor(input: { setId: string; beatId: string | null; direction: "next" | "previous"; sort: CatalogSort; order: CatalogOrder }): Promise<{ beatId: string | null; version: string | null; member: boolean; total: number; edge?: string }>;
 }
 export interface PlaybackSessionOptions {
   api: PlaybackApi;
@@ -155,9 +155,9 @@ export function createCatalogPlaybackSession(options: PlaybackSessionOptions) {
     const q = snapshot.query; if (!q) return null;
     return withFreshSet(q, g, async (setInfo) => {
       if (setInfo.memberCount === 0) return null; // query vacío: no inventa resultados ni interrumpe la canción
-      const n = await api.neighbor({ setId: setInfo.setId, beatId: snapshot.current?.beatId ?? null, direction, sort: q.sort }); assertGen(g);
+      const n = await api.neighbor({ setId: setInfo.setId, beatId: snapshot.current?.beatId ?? null, direction, sort: q.sort, order: q.order }); assertGen(g);
       if (n.beatId === null) {
-        if (snapshot.repeat === "all") { const wrap = await api.neighbor({ setId: setInfo.setId, beatId: null, direction, sort: q.sort }); assertGen(g); return wrap.beatId ? { beatId: wrap.beatId, version: wrap.version, fileId: null } : null; }
+        if (snapshot.repeat === "all") { const wrap = await api.neighbor({ setId: setInfo.setId, beatId: null, direction, sort: q.sort, order: q.order }); assertGen(g); return wrap.beatId ? { beatId: wrap.beatId, version: wrap.version, fileId: null } : null; }
         return null;
       }
       return { beatId: n.beatId, version: n.version, fileId: null };
@@ -232,7 +232,7 @@ export function createCatalogPlaybackSession(options: PlaybackSessionOptions) {
     set({ shuffle: on });
     if (!on && snapshot.round) { const r = snapshot.round; set({ round: null }); pendingNext = null; await api.releaseRound(r.roundId).catch(() => {}); }
   }
-  /** Filtros nuevos → ronda nueva (el audio actual sigue). Sort → misma ronda (Shuffle no depende del orden). Revisión → ronda stale (reconstruida al siguiente sorteo). */
+  /** Filtros nuevos → ronda nueva (el audio actual sigue). Sort o dirección → misma ronda (Shuffle no depende del orden). Revisión → ronda stale (reconstruida al siguiente sorteo). */
   async function setQuery(query: PlaybackQuery): Promise<void> {
     const prev = snapshot.query;
     const filtersChanged = !prev || playbackFiltersIdentity(prev.filters) !== playbackFiltersIdentity(query.filters);

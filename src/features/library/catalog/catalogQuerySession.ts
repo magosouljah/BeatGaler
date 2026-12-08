@@ -1,9 +1,9 @@
-import type { CatalogQueryFilters, CatalogSort } from "./catalogApi";
+import type { CatalogOrder, CatalogQueryFilters, CatalogSort } from "./catalogApi";
 import type { CatalogInteractionStore, InteractionQuery, SelectionStatus } from "./catalogInteractionStore";
 import { LEGACY_UNRESOLVABLE_COPY, createHistoryWriter, parseLegacyBgPage, readNavigationState } from "./catalogNavigation";
 import { playbackFiltersKey } from "./catalogQueryIdentity";
 import { infoNotice, type Notice } from "../../../lib/notice";
-import type { CatalogPlaybackSession } from "./catalogPlaybackSession";
+import type { CatalogPlaybackSession, PlaybackQuery } from "./catalogPlaybackSession";
 import type { CatalogQueryStore, CatalogStoreSnapshot } from "./catalogQueryStore";
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -22,7 +22,7 @@ interface QueryFacets {
 
 interface QuerySessionPorts {
   store: Pick<CatalogQueryStore, "startedFromSeed" | "revalidate" | "loadFirst" | "loadLegacy" | "loadResume" | "setQuery" | "setSort" | "notifyLibraryChanged"> & {
-    getSnapshot: () => Pick<CatalogStoreSnapshot, "filters" | "sort" | "revision">;
+    getSnapshot: () => Pick<CatalogStoreSnapshot, "filters" | "sort" | "order" | "revision">;
   };
   interaction: Pick<CatalogInteractionStore, "onFiltersChanged" | "onSortChanged" | "onRevisionChanged" | "loadFacets" | "invalidateFacets" | "refreshFlags"> & {
     getSnapshot: () => { selection: { status: SelectionStatus } };
@@ -34,7 +34,7 @@ interface QuerySessionPorts {
 
 export function createCatalogQuerySession({ store, interaction, playback, history, schedule }: QuerySessionPorts) {
   function start({ snapshot, readSearch, readHistoryState, setDraft, setNotice }: {
-    snapshot: Pick<CatalogStoreSnapshot, "filters" | "sort">;
+    snapshot: Pick<CatalogStoreSnapshot, "filters" | "sort" | "order">;
     readSearch: () => string;
     readHistoryState: () => unknown;
     setDraft: (filters: CatalogQueryFilters) => void;
@@ -47,9 +47,9 @@ export function createCatalogQuerySession({ store, interaction, playback, histor
     if (legacy.kind === "offset") { void store.loadLegacy(legacy.offset); return; }
     if (legacy.kind === "invalid") { setNotice(infoNotice(LEGACY_UNRESOLVABLE_COPY)); void store.loadFirst(); return; }
     const nav = readNavigationState(search, readHistoryState());
-    if (nav.filters.q || nav.filters.includeTags.length || nav.filters.excludeTags.length || nav.sort !== snapshot.sort || nav.filters.state !== snapshot.filters.state) {
+    if (nav.filters.q || nav.filters.includeTags.length || nav.filters.excludeTags.length || nav.sort !== snapshot.sort || nav.order !== snapshot.order || nav.filters.state !== snapshot.filters.state) {
       setDraft(nav.filters);
-      void store.setQuery(nav.filters, nav.sort);
+      void store.setQuery(nav.filters, nav.sort, nav.order);
       return;
     }
     if (nav.anchor) { void store.loadResume(nav.anchor); return; }
@@ -65,16 +65,17 @@ export function createCatalogQuerySession({ store, interaction, playback, histor
       const same = filters.q === current.filters.q && filters.includeTags.join(",") === current.filters.includeTags.join(",") && filters.excludeTags.join(",") === current.filters.excludeTags.join(",");
       if (same) return;
       void interaction.onFiltersChanged({ filters, sort: current.sort, revision: current.revision ?? fallbackRevision });
-      void store.setQuery(filters, current.sort);
+      void store.setQuery(filters, current.sort, current.order);
     }, SEARCH_DEBOUNCE_MS);
   }
 
-  function setSort(sort: CatalogSort): void {
+  // A flip of direction also shows another sequence: the Shift anchor starts again, like with another sort.
+  function setSort(sort: CatalogSort, order: CatalogOrder): void {
     interaction.onSortChanged(sort);
-    void store.setSort(sort);
+    void store.setSort(sort, order);
   }
 
-  function syncPlayback(query: InteractionQuery): void {
+  function syncPlayback(query: PlaybackQuery): void {
     void playback.setQuery(query);
   }
 
@@ -85,14 +86,14 @@ export function createCatalogQuerySession({ store, interaction, playback, histor
   function syncQueryHistory(snapshot: CatalogStoreSnapshot, lastKey: string | null): string | null {
     if (snapshot.status === "idle" || snapshot.status === "resolving") return lastKey;
     const key = snapshot.queryKey;
-    if (lastKey !== null && lastKey !== key) history.pushQuery({ filters: snapshot.filters, sort: snapshot.sort, anchor: null });
+    if (lastKey !== null && lastKey !== key) history.pushQuery({ filters: snapshot.filters, sort: snapshot.sort, order: snapshot.order, anchor: null });
     return key;
   }
 
   function syncAnchor(snapshot: CatalogStoreSnapshot): void {
     if (!snapshot.resumeCursor || snapshot.status !== "ready" || snapshot.legacy) return;
     // En el primer bloque, una recarga puede usar la copia local (E66).
-    history.replaceAnchor({ filters: snapshot.filters, sort: snapshot.sort, anchor: snapshot.firstOrdinal > 0 ? snapshot.resumeCursor : null });
+    history.replaceAnchor({ filters: snapshot.filters, sort: snapshot.sort, order: snapshot.order, anchor: snapshot.firstOrdinal > 0 ? snapshot.resumeCursor : null });
   }
 
   function loadFacets(snapshot: CatalogStoreSnapshot, receive: (facets: QueryFacets) => void): (() => void) | undefined {
@@ -238,7 +239,7 @@ export function createGalleryQuerySession(initialFilters: CatalogQueryFilters) {
         cancelFilters?.();
         cancelFilters = query.deferFilters(draft, fallbackRevision);
       }
-      if (before?.filtersKey !== filtersKey || old?.sort !== catalog.sort || before.revision !== revision) query.syncPlayback(publishedQuery);
+      if (before?.filtersKey !== filtersKey || old?.sort !== catalog.sort || old.order !== catalog.order || before.revision !== revision) query.syncPlayback({ ...publishedQuery, order: catalog.order });
       if (serviceChanged || old?.revision !== catalog.revision) query.syncRevision(catalog.revision);
       if (serviceChanged || old?.revision !== catalog.revision || old.status !== catalog.status || old.provisional !== catalog.provisional) {
         cancelFacets?.();

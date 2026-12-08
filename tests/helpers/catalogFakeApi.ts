@@ -51,10 +51,11 @@ export function createCatalogFakeApi(options: FakeCatalogOptions = {}) {
   function matches(req: CatalogListRequest) {
     const q = (req.q ?? "").trim().toLowerCase();
     const inc = req.includeTags ?? []; const exc = req.excludeTags ?? []; const mode = req.includeMode ?? "any"; const state = req.state ?? "ACTIVE";
-    return beats.filter((b) => b.state === state && (!q || b.name.toLowerCase().includes(q) || b.tags.some((t) => t.toLowerCase().includes(q)) || b.key.toLowerCase().includes(q) || String(b.bpm).includes(q))
+    const rows = beats.filter((b) => b.state === state && (!q || b.name.toLowerCase().includes(q) || b.tags.some((t) => t.toLowerCase().includes(q)) || b.key.toLowerCase().includes(q) || String(b.bpm).includes(q))
       && (inc.length === 0 || (mode === "any" ? inc.some((t) => b.tags.includes(t)) : inc.every((t) => b.tags.includes(t)))) && !exc.some((t) => b.tags.includes(t))).sort(comparator(req.sort ?? "rating"));
+    return req.order === "desc" ? rows.reverse() : rows; // exact mirror of the whole order, ties included
   }
-  const filterHash = (req: CatalogListRequest) => JSON.stringify({ s: req.state ?? "ACTIVE", q: (req.q ?? "").trim().toLowerCase(), m: req.includeMode ?? "any", i: [...(req.includeTags ?? [])].sort(), e: [...(req.excludeTags ?? [])].sort(), sort: req.sort ?? "rating", limit: req.limit ?? 100 });
+  const filterHash = (req: CatalogListRequest) => JSON.stringify({ s: req.state ?? "ACTIVE", q: (req.q ?? "").trim().toLowerCase(), m: req.includeMode ?? "any", i: [...(req.includeTags ?? [])].sort(), e: [...(req.excludeTags ?? [])].sort(), sort: req.sort ?? "rating", order: req.order ?? "asc", limit: req.limit ?? 100 });
   const sign = (payload: Record<string, unknown>) => `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.fakesig`;
   const verify = (token: string, tenantId: string): Record<string, unknown> => {
     const [p, s] = token.split(".");

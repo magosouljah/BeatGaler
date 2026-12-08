@@ -10,17 +10,8 @@ import type { AccountSettings } from "./SettingsAccount";
 import { FormActions, FormBlock, FormNote, IdentityFields, PlaceStatus, SettingsField } from "./settingsParts";
 
 const when = (iso?: string | null) => iso ? new Date(iso).toLocaleString() : "never";
-// The server only says what kind of client a session is; this browser can name itself.
-function thisBrowser(): string {
-  const agent = navigator.userAgent;
-  const browser = /Edg\//.test(agent) ? "Edge" : /OPR\//.test(agent) ? "Opera" : /Firefox\//.test(agent) ? "Firefox"
-    : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "Web browser";
-  const system = /Windows/.test(agent) ? "Windows" : /Android/.test(agent) ? "Android" : /iPhone|iPad/.test(agent) ? "iOS"
-    : /Mac OS X/.test(agent) ? "macOS" : /Linux/.test(agent) ? "Linux" : "";
-  return system ? `${browser} on ${system}` : browser;
-}
-const sessionName = (session: BeatGalerSessionInfo) =>
-  session.client_kind === "web" ? (session.current ? thisBrowser() : "Web browser") : session.client_kind === "desktop" ? "Desktop app" : "Unknown device";
+// The server names each session after its browser once that browser has opened the app.
+const sessionName = (session: BeatGalerSessionInfo) => session.client_name ?? "Web browser";
 
 // The rows of Account that act on the whole account: sessions (listed on demand), recovery codes, data export and deletion
 // (immediate, see accountDeletionPolicy.ts). Each asks for the identity check inside its own form.

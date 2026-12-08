@@ -5,6 +5,7 @@ const { randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { normalizeEmail, sha256String, validEmailAsProvided } = require('./auth-helpers');
+const { sessionClientName } = require('./session-client-name');
 const { createAccountRouteGuards } = require('./account-request-adapter');
 const { actorFromRequest, requestSession } = require('./session-authority');
 const { parseCookies, SESSION_COOKIE, CSRF_COOKIE, clearBrowserCookies, isWebClient } = require('./session-security');
@@ -247,7 +248,7 @@ function createAccountEntryRoutes({ sessions, security, durable, memory, ensureV
       const vault = await ensureVault({ userId: actor.userId, admission: { kind: 'account', proof: { sessionHash: actor.sessionHash } } });
       if (!vault) return res.status(503).json({ error: 'Private cloud storage is not ready.' });
       if (res.destroyed) return;
-      await sessions.link({ actor, installationId });
+      await sessions.link({ actor, installationId, clientName: sessionClientName(req.get('user-agent')) });
       return await renderSession(req, res, actor.userId, requestSession(req).presentedToken);
     } catch (error) {
       return security.respondAuthorityError(req, res, error);

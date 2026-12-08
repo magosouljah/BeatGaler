@@ -457,7 +457,10 @@ covers(['link', 'unlink', 'revoke', 'resolve'], 'link and unlink the actor insta
   const { email } = await account(f, 'linkage');
   const actor = await signIn(f.port, email);
   const installationId = id('install-link');
+  assert.equal(await f.port.sessions.link({ actor, installationId, clientName: 'Chrome on Windows' }), true);
+  assert.equal((await f.port.sessions.list(actor.userId))[0].client_name, 'Chrome on Windows', 'the session takes its browser name');
   assert.equal(await f.port.sessions.link({ actor, installationId }), true);
+  assert.equal((await f.port.sessions.list(actor.userId))[0].client_name, 'Chrome on Windows', 'a request without a name keeps it');
   const linked = await f.port.sessions.resolve(actor.sessionHash);
   assert.equal(linked.installation_id, installationId);
   assert.ok(linked.installation_linked_at);
