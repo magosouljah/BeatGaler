@@ -15,10 +15,6 @@ Object.defineProperty(globalThis, "IntersectionObserver", { configurable: true, 
 
 vi.mock("../../src/components/ui", () => ({
   Artwork: ({ beat }: { beat: Beat }) => <div data-testid="artwork">{beat.name}</div>,
-  TagPill: ({ label }: { label: string }) => <span>{label}</span>,
-  PulsingBars: () => <span data-testid="pulsing-bars" />,
-  Stars: () => <div data-testid="stars" />,
-  TagEditor: ({ tags }: { tags: string[] }) => <div data-testid="tag-editor">{tags.join(",")}</div>,
 }));
 
 vi.mock("../../src/components/ImageCropModal", () => ({

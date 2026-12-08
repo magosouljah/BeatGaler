@@ -6,7 +6,7 @@ import "../design-system/system.css";
 import "../features/design/shared/beatCard.css";
 import { isBeatCloudUpdateBusy } from "../features/cloud/beatCloudUpdateBusy";
 import { cardTags } from "../features/design/shared/beatCardTags";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom";
 import type { Beat } from "../types";
 import { Artwork } from "./ui";
@@ -16,7 +16,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useTagColors } from "../lib/tagColors";
 import { beatCardPlaybackBlocked } from "../features/components/componentLogic";
 import { playTrace } from "../features/playback/playTrace";
-import { COMING_SOON, SOON_NOTE } from "../features/library/shell/comingSoon";
+import { soonItem, type SoonFeature } from "../features/comingSoon";
 import { Chip, Icon, Menu, Stars, shortKey, type IconName, type MenuItem } from "../design-system/components";
 
 interface Props {
@@ -62,23 +62,20 @@ interface Props {
 }
 
 /**
- * Features the approved design shows on the card that the product does not have yet: their menu entries appear switched
- * off with the "Coming soon" note. Folders, Quick Packs and bulk download share the Gallery's switches (comingSoon.tsx).
- * Visibility (private / shared / public) is switched here: it covers "Make public" and the dot beside the name, which
- * is left out until beats carry a visibility. To launch a feature: turn its switch off and give its entries a `run`.
+ * An entry of the card menus. `soon` names a feature the approved design shows and the product does not have yet
+ * (switches in features/comingSoon.tsx): while it is off the entry appears switched off with the "Coming soon" note.
+ * To launch a feature: turn its switch off and give its entries a `run`. The dot of visibility beside the name is
+ * left out until beats carry a visibility.
  */
-const VISIBILITY_COMING_SOON = true;
-
 type MenuEntry =
   | { kind: "separator"; id: string }
-  | { kind?: undefined; id: string; label: string; icon: IconName; danger?: boolean; soon?: boolean; run?: () => void };
+  | { kind?: undefined; id: string; label: string; icon: IconName; danger?: boolean; soon?: SoonFeature; run?: () => void };
 
 const MENU_WIDTH = 240;
 const menuHeight = (entries: readonly MenuEntry[]) => 16 + entries.reduce((sum, entry) => sum + (entry.kind === "separator" ? 9 : 44), 0);
 
 /** The system's Menu at a point of the screen. It closes on a choice, a click or right click elsewhere, Escape, or when another card opens its menu. */
-function CardMenu({ x, y, label, entries, onClose }: { x: number; y: number; label: string; entries: readonly MenuEntry[]; onClose: () => void }) {
-  const host = useRef<HTMLDivElement | null>(null);
+function CardMenu({ x, y, keyboard, label, entries, onClose }: { x: number; y: number; /** Opened with the keyboard: the first entry takes the focus. */ keyboard: boolean; label: string; entries: readonly MenuEntry[]; onClose: () => void }) {
   useEffect(() => {
     const close = () => onClose();
     const keydown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -97,25 +94,23 @@ function CardMenu({ x, y, label, entries, onClose }: { x: number; y: number; lab
       window.removeEventListener("keydown", keydown);
     };
   }, [onClose]);
-  // The system's Menu has no "off" item yet: the entries that are coming soon are marked here, on its own buttons.
-  useLayoutEffect(() => {
-    const nodes = host.current?.querySelectorAll<HTMLElement>(".bg-menu > *");
-    entries.forEach((entry, index) => { if (entry.kind !== "separator" && entry.soon) nodes?.[index]?.setAttribute("aria-disabled", "true"); });
-  }, [entries]);
 
-  const items: MenuItem[] = entries.map((entry) => entry.kind === "separator" ? entry
-    : { id: entry.id, label: entry.label, icon: entry.icon, danger: entry.danger, trail: entry.soon ? <span className="bgs-soon-note">{SOON_NOTE}</span> : undefined });
+  const items: MenuItem[] = entries.map((entry) => {
+    if (entry.kind === "separator") return entry;
+    const item = { id: entry.id, label: entry.label, icon: entry.icon, danger: entry.danger };
+    return entry.soon ? soonItem(entry.soon, item) : item;
+  });
   const pick = (id: string) => {
     const entry = entries.find((candidate) => candidate.id === id);
-    if (!entry || entry.kind === "separator" || entry.soon || !entry.run) return;
+    if (!entry || entry.kind === "separator" || !entry.run) return;
     entry.run();
     onClose();
   };
   const left = Math.max(8, Math.min(x, window.innerWidth - MENU_WIDTH - 8));
   const top = Math.max(8, Math.min(y, window.innerHeight - menuHeight(entries) - 8));
   return ReactDOM.createPortal(
-    <div ref={host} className="bg-root bg-card-menu" style={{ left, top }} onClick={e => e.stopPropagation()}>
-      <Menu pop label={label} items={items} onPick={pick} />
+    <div className="bg-root bg-card-menu" style={{ left, top }} onClick={e => e.stopPropagation()}>
+      <Menu pop autoFocus={keyboard} label={label} items={items} onPick={pick} />
     </div>,
     document.body,
   );
@@ -127,7 +122,7 @@ export default function BeatCard({
   onBulkEdit, onBulkUpload, onBulkDelete, onToggleSelect,
   dragEnabled, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, canInspectNativeProject, onToggleOffline, onRetryUpload
 }: Props) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; keyboard?: boolean } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const [imageDragOver, setImageDragOver] = useState(false);
   const [folderUpdateDragOver, setFolderUpdateDragOver] = useState(false);
@@ -259,7 +254,7 @@ export default function BeatCard({
     window.dispatchEvent(new Event("beatcard:close-menus"));
     const rect = dotsRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setMenu({ x: rect.left, y: rect.bottom + 6 });
+    setMenu({ x: rect.left, y: rect.bottom + 6, keyboard: e.detail === 0 });
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -276,18 +271,18 @@ export default function BeatCard({
 
   const bulkMenu = selectMode && selected && selectedCount > 1;
   const menuEntries: MenuEntry[] = !menu ? [] : bulkMenu ? [
-    { id: "folder", label: "Add to folder", icon: "folder", soon: COMING_SOON.folders },
-    { id: "pack", label: "Quick Pack", icon: "pack", soon: COMING_SOON.quickPacks },
+    { id: "folder", label: "Add to folder", icon: "folder", soon: "folders" },
+    { id: "pack", label: "Quick Pack", icon: "pack", soon: "quickPacks" },
     { id: "edit", label: "Edit all", icon: "edit", run: onBulkEdit },
     ...(onBulkUpload ? [{ id: "youtube", label: "Upload to YouTube", icon: "youtube", run: onBulkUpload } as const] : []),
-    { id: "download", label: "Download", icon: "download", soon: COMING_SOON.bulkDownload },
+    { id: "download", label: "Download", icon: "download", soon: "bulkDownload" },
     { kind: "separator", id: "s" },
     { id: "remove", label: "Remove all", icon: "trash", danger: true, run: onBulkDelete },
   ] : [
     { id: "detail", label: "View detail", icon: "grid", run: () => onDetail(beat) },
-    { id: "pack", label: "Quick Pack", icon: "pack", soon: COMING_SOON.quickPacks },
-    { id: "folder", label: "Add to folder", icon: "folder", soon: COMING_SOON.folders },
-    { id: "public", label: "Make public", icon: "globe", soon: VISIBILITY_COMING_SOON },
+    { id: "pack", label: "Quick Pack", icon: "pack", soon: "quickPacks" },
+    { id: "folder", label: "Add to folder", icon: "folder", soon: "folders" },
+    { id: "public", label: "Make public", icon: "globe", soon: "visibility" },
     ...(canUseLocalHelper && cloudUploadError && networkOnline ? [{ id: "retry", label: "Retry upload", icon: "out", run: () => onRetryUpload(beat) } as const] : []),
     ...(onUpload ? [{ id: "youtube", label: "Upload to YouTube", icon: "youtube", run: () => onUpload(beat) } as const] : []),
     ...(canInspectNativeProject && openableProject ? [{ id: "project", label: "Open project", icon: "folder", run: () => onOpenProject(beat) } as const] : []),
@@ -409,7 +404,7 @@ export default function BeatCard({
         {tags.dots.map(color => <i className="bg-tagdot" key={color} style={{ background: color }} />)}
       </div>
 
-      {menu && <CardMenu x={menu.x} y={menu.y} label={bulkMenu ? "Selected beats actions" : "Beat actions"} entries={menuEntries} onClose={closeMenu} />}
+      {menu && <CardMenu x={menu.x} y={menu.y} keyboard={Boolean(menu.keyboard)} label={bulkMenu ? "Selected beats actions" : "Beat actions"} entries={menuEntries} onClose={closeMenu} />}
     </div>
   );
 }

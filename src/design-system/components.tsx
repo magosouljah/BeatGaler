@@ -1,7 +1,7 @@
 // BeatGaler — base components of the unified design system (experimental; they live in Studio until approved).
 // One component per function. Looks come from system.css; here is only structure and behaviour.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from "react";
+import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 
 /* Symbols: one set, 20×20, same stroke. `play` is filled and shifted left so its weight sits in the centre. */
 const ICONS = {
@@ -45,7 +45,8 @@ export function Icon({ name }: { name: IconName }) {
 
 /* Button. The press always completes, even on a very fast click; leaving with the pointer down cancels it. */
 const PRESS_MS = 150;
-type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & {
+/* `type` defaults to "button"; a form passes `type="submit"`. */
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "normal" | "primary" | "danger" | "confirm" | "ghost" | "bare";
   size?: 36 | 44 | 48;
   icon?: IconName;
@@ -94,16 +95,32 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
   return <button type="button" className="bg-switch" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />;
 }
 
-/* Menu. Items always carry a symbol. `current` marks the chosen one; `trail` is a count or a direction arrow at the end. */
+/* Menu. Items always carry a symbol. `current` marks the chosen one; `trail` is a count or a direction arrow at the end.
+   `disabled` draws the item switched off: it cannot be chosen and the arrow keys skip it. */
 export type MenuItem =
-  | { kind?: "item"; id: string; label: string; icon?: IconName; danger?: boolean; current?: boolean; trail?: ReactNode; trailTone?: "new"; flip?: boolean }
+  | { kind?: "item"; id: string; label: string; icon?: IconName; danger?: boolean; current?: boolean; disabled?: boolean; trail?: ReactNode; trailTone?: "new"; flip?: boolean }
   | { kind: "separator"; id: string }
   | { kind: "header"; id: string; label: string };
-export function Menu({ items, onPick, label, pop, style }: { items: readonly MenuItem[]; onPick?: (id: string) => void; label: string; pop?: boolean; style?: CSSProperties }) {
+/** `autoFocus`: the menu was opened with the keyboard, so its first item takes the focus. Arrows, Home and End move between items. */
+export function Menu({ items, onPick, label, pop, style, autoFocus }: { items: readonly MenuItem[]; onPick?: (id: string) => void; label: string; pop?: boolean; style?: CSSProperties; autoFocus?: boolean }) {
+  const host = useRef<HTMLDivElement>(null);
+  const enabled = () => Array.from(host.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
+  useEffect(() => { if (autoFocus) enabled()[0]?.focus(); }, [autoFocus]);
+  const move = (event: ReactKeyboardEvent) => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    const all = enabled();
+    if (!all.length) return;
+    event.preventDefault();
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? all.length - 1 : at < 0 ? (step > 0 ? 0 : all.length - 1) : (at + step + all.length) % all.length;
+    all[next].focus();
+  };
   return (
-    <div className="bg-menu" role="menu" aria-label={label} data-pop={pop ? "" : undefined} style={style}>
+    <div ref={host} className="bg-menu" role="menu" aria-label={label} data-pop={pop ? "" : undefined} style={style} onKeyDown={move}>
       {items.map((item) => item.kind === "separator" ? <hr key={item.id} /> : item.kind === "header" ? <h5 key={item.id}>{item.label}</h5> : (
-        <button type="button" role="menuitem" key={item.id} data-danger={item.danger ? "" : undefined} aria-current={item.current ? "true" : undefined} onClick={() => onPick?.(item.id)}>
+        <button type="button" role="menuitem" key={item.id} data-danger={item.danger ? "" : undefined} aria-current={item.current ? "true" : undefined}
+          disabled={item.disabled} aria-disabled={item.disabled ? "true" : undefined} onClick={() => onPick?.(item.id)}>
           {item.icon && <Icon name={item.icon} />}{item.label}
           {item.trail !== undefined && <em data-tone={item.trailTone} data-flip={item.flip ? "" : undefined}>{item.trail}</em>}
         </button>
@@ -117,28 +134,36 @@ export function MenuButton({ items, onPick, label, align = "left", children }: {
 }) {
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLSpanElement>(null);
+  // Opened with the keyboard (Enter, Space or an arrow on the button), not with the pointer.
+  const byKeyboard = useRef(false);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!host.current?.contains(event.target as Node)) setOpen(false); };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Escape gives the focus back to the button when it was inside the menu.
+      if (host.current?.contains(document.activeElement)) host.current.querySelector<HTMLElement>("button")?.focus();
+      setOpen(false);
+    };
     window.addEventListener("pointerdown", outside); window.addEventListener("keydown", key);
     return () => { window.removeEventListener("pointerdown", outside); window.removeEventListener("keydown", key); };
   }, [open]);
   return (
-    <span ref={host} style={{ position: "relative", display: "inline-flex" }}>
+    <span ref={host} style={{ position: "relative", display: "inline-flex" }} onPointerDownCapture={() => { byKeyboard.current = false; }} onKeyDownCapture={() => { byKeyboard.current = true; }}>
       {children(open, () => setOpen((now) => !now))}
-      {open && <Menu pop label={label} items={items} onPick={(id) => { setOpen(false); onPick?.(id); }}
+      {open && <Menu pop autoFocus={byKeyboard.current} label={label} items={items} onPick={(id) => { setOpen(false); onPick?.(id); }}
         style={{ top: "calc(100% + 8px)", [align]: 0, "--origin": `top ${align}` } as CSSProperties} />}
     </span>
   );
 }
 
 /* Glass object: everything that opens. Three widths; an optional veil of the cover's colour (never in the Publisher). */
-export function GlassObject({ size = "medium", title, tint, onClose, children, style }: {
-  size?: "small" | "medium" | "large"; title?: string; tint?: string | null; onClose?: () => void; children: ReactNode; style?: CSSProperties;
+export function GlassObject({ size = "medium", title, labelledBy, tint, onClose, children, style }: {
+  size?: "small" | "medium" | "large"; title?: string; /** Id of the heading that names the object, when it draws its own instead of `title`. */ labelledBy?: string;
+  tint?: string | null; onClose?: () => void; children: ReactNode; style?: CSSProperties;
 }) {
   return (
-    <div className="bg-object" data-size={size} role="dialog" aria-label={title} style={style}>
+    <div className="bg-object" data-size={size} role="dialog" aria-label={title} aria-labelledby={title ? undefined : labelledBy} style={style}>
       {tint && <div className="bg-object-tint" aria-hidden="true"><i style={{ backgroundImage: `url("${tint}")` }} /></div>}
       {onClose && <Close className="bg-object-close" size={36} onClick={onClose} />}
       {title && <h2 className="bg-object-title">{title}</h2>}
@@ -174,15 +199,17 @@ export function Row({ image, round, title, note, meta, metaTone, end, unread, la
   );
 }
 
-/* Field: sunk inside an object, glass when it floats. */
-export function Field({ value, onChange, placeholder, icon, pill, float, clearable, label, style, autoFocus }: {
-  value: string; onChange: (value: string) => void; placeholder?: string; icon?: IconName; pill?: boolean; float?: boolean; clearable?: boolean; label: string; style?: CSSProperties; autoFocus?: boolean;
+/* Field: sunk inside an object, glass when it floats. Any other attribute of an input (id, type, autoComplete, inputMode,
+   name, required…) goes to the input; `children` sit at the end of the field (a button that continues). */
+export function Field({ value, onChange, placeholder, icon, pill, float, clearable, label, style, children, ...input }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "className" | "style" | "children"> & {
+  value: string; onChange: (value: string) => void; icon?: IconName; pill?: boolean; float?: boolean; clearable?: boolean; label: string; style?: CSSProperties; children?: ReactNode;
 }) {
   return (
     <label className="bg-field" data-pill={pill ? "" : undefined} data-float={float ? "" : undefined} style={style}>
       {icon && <Icon name={icon} />}
-      <input value={value} placeholder={placeholder} aria-label={label} autoFocus={autoFocus} onChange={(event) => onChange(event.target.value)} />
+      <input {...input} value={value} placeholder={placeholder} aria-label={label} onChange={(event) => onChange(event.target.value)} />
       {clearable && value && <Close variant="bare" size={36} label="Clear" onClick={() => onChange("")} />}
+      {children}
     </label>
   );
 }

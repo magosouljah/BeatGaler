@@ -2,7 +2,8 @@
 // el menú de perfil, el límite de beats, el bloqueo de PROJECT y la vuelta del pago.
 import React, { useEffect } from "react";
 import { Button, Icon, List, Row, Segmented } from "../../design-system/components";
-import { Pane, SETTINGS_SOON, SoonControl } from "../../components/settingsParts";
+import { Pane, SoonControl } from "../../components/settingsParts";
+import { COMING_SOON } from "../comingSoon";
 import { track } from "../analytics/analytics";
 import { planFeatures, planIsBest, planLine, planPrice, planPriceParts, planStatus } from "./billingPresentation";
 import type { PlansEntry } from "./checkout";
@@ -30,7 +31,7 @@ export default function PlansView({ plans, entry, reason }: Props) {
   return (
     <Pane title="Make more room for your music"
       // Yearly billing: only monthly prices exist today. When it exists, this control chooses the interval the cards show.
-      action={SETTINGS_SOON.yearlyBilling && <SoonControl><Segmented size={36} label="Billing" options={["Monthly", "Yearly"]} value="Monthly" onChange={() => {}} /></SoonControl>}>
+      action={COMING_SOON.yearlyBilling && <SoonControl><Segmented size={36} label="Billing" options={["Monthly", "Yearly"]} value="Monthly" onChange={() => {}} /></SoonControl>}>
       {payment === "confirming" && notice("Payment received. Confirming your plan…")}
       {payment === "active" && current && notice(`${current.label} is active.`)}
       {payment === "delayed" && notice("Your payment is still being confirmed. Your plan updates as soon as it is.",

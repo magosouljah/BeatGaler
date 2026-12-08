@@ -25,7 +25,6 @@ vi.mock("../../src/platform/react", () => ({ PlatformProvider: (p: { children: R
 vi.mock("../../src/features/playback/playTrace", () => ({ playTrace: vi.fn() }));
 vi.mock("../../src/styles/design-foundations.css", () => ({}));
 vi.mock("../../src/styles/auth-ui.css", () => ({}));
-vi.mock("../../src/styles/library-ux.css", () => ({}));
 
 describe("Web entry wiring", () => {
   beforeEach(() => { gate.signedIn = false; gate.props = []; calls.workspace.mockClear(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });

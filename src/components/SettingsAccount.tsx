@@ -10,7 +10,7 @@ import {
 } from "../features/auth/webSession";
 import { planStatus } from "../features/billing/billingPresentation";
 import type { Plans } from "../features/billing/usePlans";
-import { COMING_SOON } from "../features/library/shell/comingSoon";
+import { COMING_SOON } from "../features/comingSoon";
 import AccountSecurityActions from "./AccountSecurityActions";
 import MfaRecoveryCodes from "./MfaRecoveryCodes";
 import { FormActions, FormBlock, FormNote, FormStatus, Pane, SettingsField, SoonControl } from "./settingsParts";

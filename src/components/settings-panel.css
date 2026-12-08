@@ -37,13 +37,13 @@
 .bgst .bg-row > .bg-btn, .bgst .bg-row > .bgst-soon { flex: none; }
 .bgst-tag { font-style: normal; font-size: 11px; font-weight: 600; color: var(--bg-text-2); background: var(--bg-fill-1); border-radius: var(--bg-r-pill); padding: 2px 8px; flex: none; }
 
-/* A form that opens under its row. The old product sheet (styles/design-foundations.css) has its own `.bg-field`; its box is taken back to the system's here. */
+/* A form that opens under its row. */
 .bgst-form { display: grid; gap: 8px; padding: 4px 8px 12px; }
 .bgst-form > b { font-weight: 600; }
 .bgst-form-note { margin: 0; font-size: 12px; color: var(--bg-text-3); line-height: 1.5; }
 .bgst-form-note[data-tone="warn"] { color: var(--bg-red); }
 .bgst-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.bgst .bg-field { display: flex; width: auto; min-height: 0; margin: 0; padding: 0 14px; border: 0; font-size: inherit; line-height: inherit; cursor: text; }
+.bgst .bg-field { display: flex; }
 .bgst-secret, .bgst-codes > ol { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; color: var(--bg-text-1); background: var(--bg-well); box-shadow: var(--bg-sunk); border-radius: var(--bg-r-16); user-select: text; -webkit-user-select: text; }
 .bgst-secret { padding: 12px 14px; word-break: break-all; }
 .bgst-codes > ol { margin: 0; padding: 12px 14px 12px 40px; line-height: 1.7; }

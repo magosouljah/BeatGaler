@@ -28,10 +28,12 @@
 .bg-btn[data-variant="ghost"]:hover:not(:disabled) { background: var(--bg-fill-1); color: var(--bg-text-1); }
 .bg-btn[data-variant="bare"] { background: transparent; color: var(--bg-text-2); }
 .bg-btn[data-variant="bare"]:hover:not(:disabled) { background: var(--bg-fill-2); color: var(--bg-text-1); }
+.bg-btn:is([data-variant="bare"], [data-variant="ghost"], [data-variant="danger"]):disabled { color: var(--bg-text-off); }
 .bg-btn[data-float] { background: var(--bg-glass-float); backdrop-filter: var(--bg-glass-float-blur); -webkit-backdrop-filter: var(--bg-glass-float-blur); box-shadow: var(--bg-edge), var(--bg-shadow-float); }
 .bg-btn[data-float]:hover:not(:disabled) { background: var(--bg-glass-float-hover); }
 .bg-btn[data-float][data-variant="primary"] { background: var(--bg-primary); backdrop-filter: none; }
 .bg-btn[data-tone="youtube"] { color: var(--bg-youtube); }
+a.bg-btn { text-decoration: none; }
 
 /* Sliding pill: a sunk channel and a grey piece that slides. Equal columns, so the piece never has to be measured. */
 .bg-seg { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: var(--bg-h-44); padding: 4px; border-radius: var(--bg-r-pill); background: var(--bg-well); box-shadow: var(--bg-sunk); user-select: none; }
@@ -60,7 +62,9 @@
 .bg-menu > h5 { margin: 0; padding: 8px 12px 6px; font-size: 12px; font-weight: 500; color: var(--bg-text-3); }
 .bg-menu > button { width: 100%; height: 44px; border: 0; border-radius: var(--bg-r-16); background: transparent; display: flex; align-items: center; gap: 12px; padding: 0 14px; font: inherit; font-weight: 600; color: var(--bg-text-1); text-align: left; cursor: pointer; transition: background-color 120ms var(--bg-ease); }
 .bg-menu > button > .bg-icon { width: 18px; height: 18px; color: var(--bg-text-2); }
-.bg-menu > button:hover, .bg-menu > button:focus-visible { background: var(--bg-fill-2); outline: none; }
+.bg-menu > button:hover:not(:disabled), .bg-menu > button:focus-visible { background: var(--bg-fill-2); outline: none; }
+.bg-menu > button:disabled, .bg-menu > button:disabled > .bg-icon { color: var(--bg-text-off); cursor: default; }
+.bg-menu > button:disabled > em { font-size: 11px; white-space: nowrap; }
 .bg-menu > button[aria-current="true"] { background: var(--bg-fill-3); }
 .bg-menu > button > em { margin-left: auto; font-style: normal; font-size: 12px; font-weight: 500; color: var(--bg-text-3); display: inline-flex; }
 .bg-menu > button > em[data-tone="new"] { color: var(--bg-blue); }
@@ -105,6 +109,8 @@
 .bg-field { height: var(--bg-h-44); border-radius: var(--bg-r-16); background: var(--bg-well); box-shadow: var(--bg-sunk); display: inline-flex; align-items: center; gap: 10px; padding: 0 14px; color: var(--bg-text-3); min-width: 0; transition: box-shadow var(--bg-fast) var(--bg-ease); }
 .bg-field > input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--bg-text-1); font: inherit; padding: 0; }
 .bg-field > input::placeholder { color: var(--bg-text-3); }
+/* A field the browser filled in keeps the field's look instead of the browser's own background. */
+.bg-field > input:-webkit-autofill { -webkit-text-fill-color: var(--bg-text-1); caret-color: var(--bg-text-1); transition: background-color 100000s; }
 .bg-field:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(255, 255, 255, .3); }
 .bg-field[data-pill] { border-radius: var(--bg-r-pill); }
 .bg-field[data-float] { background: var(--bg-glass-float); backdrop-filter: var(--bg-glass-float-blur); -webkit-backdrop-filter: var(--bg-glass-float-blur); box-shadow: var(--bg-edge), var(--bg-shadow-float); }

@@ -1,7 +1,7 @@
 // Header tools of the Gallery: search (a button that turns into the field), sort and Select / Done.
 import { useEffect, useRef, useState } from "react";
 import { Button, Field, MenuButton } from "../../../design-system/components";
-import type { SortKey } from "../components/SortMenu";
+import type { SortKey } from "../librarySelectors";
 
 const SORTS: readonly (readonly [SortKey, string])[] = [["manual", "Manual"], ["name", "Name"], ["bpm", "BPM"], ["rating", "Stars"]];
 

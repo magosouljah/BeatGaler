@@ -7,7 +7,7 @@ import { Icon } from "../design-system/components";
 import { cleanTags, normalizeTag, validateTag } from "../lib/metadataValidation";
 import { useTagColors } from "../lib/tagColors";
 
-export const MAX_TAGS = 30;
+const MAX_TAGS = 30;
 const MAX_IDEAS = 6;
 
 export function TagField({ tags, onChange, text, onText, suggestions = [], autoFocus }: {

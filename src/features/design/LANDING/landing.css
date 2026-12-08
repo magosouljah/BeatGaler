@@ -94,14 +94,15 @@
 .lab-landing-center .lab-create { width:min(240px,100%); }
 .bg-design .lab-login { color:#c4c4c4; border:0; background:transparent; padding:0 12px; min-height:44px; margin-top:6px; font-size:14px; font-weight:500; text-decoration:underline; text-underline-offset:4px; display:inline-flex; align-items:center; }
 .bg-design .lab-login:hover { color:#fff; }
-.lab-legal-page { min-height:100svh; height:100svh; overflow:auto; background:#0c0c0c; }
+/* Legal texts: the page and text colours are the design system's (they follow the theme); the layout is the Landing's. */
+.lab-legal-page { min-height:100svh; height:100svh; overflow:auto; background:var(--bg-page); --lab-ink:var(--bg-text-1); --lab-secondary:var(--bg-text-2); --lab-muted:var(--bg-text-3); --lab-hairline:var(--bg-fill-2); }
 .bg-design .lab-legal-content h1 { margin:12px 0; }
 .bg-design .lab-legal-content .lab-legal-updated { margin:0 0 32px; }
 .bg-design .lab-about-features a,.bg-design .lab-legal-content a { text-decoration:underline; }
 .bg-design .lab-about-features p { margin-top:14px; }
 .bg-design .lab-about-intro { margin-top:20px; }
 .bg-design .lab-legal-content p+p { margin-top:14px; }
-.bg-design :is(a,button):focus-visible { outline:2px solid #f2f2f2; outline-offset:4px; }
+.bg-design :is(a,button):focus-visible { outline:2px solid var(--focus-ring); outline-offset:4px; }
 @media(max-width:720px) {
   .lab-landing-center,.lab-center-scrim { top:46%; }
   .bg-design .lab-landing-center h1 { font-size:clamp(37px,8.5vw,47px); }

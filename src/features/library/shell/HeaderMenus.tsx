@@ -1,7 +1,7 @@
 // The two menus at the ends of the Gallery header: Places (left) and the account (right).
 import { Button, MenuButton } from "../../../design-system/components";
 import type { MenuItem } from "../../../design-system/components";
-import { soonItem } from "./comingSoon";
+import { soonItem } from "../../comingSoon";
 
 /** Places: where the product can take you. Only the Gallery exists today. */
 export function PlacesMenu() {

@@ -8,7 +8,7 @@ import { CatalogVirtualGallery } from "../../src/features/library/catalog/Catalo
 import { createCatalogQueryStore, type CatalogQueryStore } from "../../src/features/library/catalog/catalogQueryStore";
 import type { CatalogBeatDto } from "../../src/features/library/catalog/catalogApi";
 import { captureAnchor, scrollTopForAnchor } from "../../src/features/library/catalog/catalogRowGeometry";
-import { Stars } from "../../src/components/ui";
+import { Stars } from "../../src/design-system/components";
 import { createCatalogFakeApi } from "../helpers/catalogFakeApi";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -69,14 +69,13 @@ describe("E83 rejilla con tarjeta provisional", () => {
 });
 
 describe("E83 estrellas", () => {
-  it("las cinco siempre visibles: llenas ★ = rating real, vacías ☆; sin rating, las cinco vacías", () => {
+  // Las estrellas de la tarjeta son las del sistema de diseño: cinco siempre; las vacías se atenúan (`data-off`, system.css) en vez de desaparecer.
+  it("las cinco siempre visibles: llenas = rating real, vacías atenuadas; sin rating, las cinco vacías", () => {
     const host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); roots.push(root);
-    const text = () => [...host.querySelectorAll("[data-star-filled]")].map((x) => x.textContent).join("");
-    act(() => { root.render(<Stars n={3} />); }); expect(text()).toBe("★★★☆☆");
-    act(() => { root.render(<Stars n={0} />); }); expect(text()).toBe("☆☆☆☆☆");
-    act(() => { root.render(<Stars n={5} />); }); expect(text()).toBe("★★★★★");
-    const emptyColor = (host.querySelectorAll("[data-star-filled=false]")[0] as HTMLElement | undefined);
-    act(() => { root.render(<Stars n={1} />); });
-    expect((host.querySelectorAll('[data-star-filled="false"]')[0] as HTMLElement).style.color).toBe("rgb(110, 110, 110)"); void emptyColor;
+    const text = () => [...host.querySelectorAll(".bg-stars > svg")].map((x) => (x.hasAttribute("data-off") ? "☆" : "★")).join("");
+    act(() => { root.render(<Stars value={3} />); }); expect(text()).toBe("★★★☆☆");
+    expect(host.querySelector(".bg-stars")?.getAttribute("aria-label")).toBe("3 of 5 stars");
+    act(() => { root.render(<Stars value={0} />); }); expect(text()).toBe("☆☆☆☆☆");
+    act(() => { root.render(<Stars value={5} />); }); expect(text()).toBe("★★★★★");
   });
 });

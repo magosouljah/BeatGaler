@@ -12,10 +12,8 @@ import { CatalogBeatCard, ProvisionalBeatCard } from "./CatalogBeatCards";
 import Drawer from "../../../components/Drawer";
 import Player from "../../../components/Player";
 import SettingsPanel from "../../../components/SettingsPanel";
-import TagColorMenu from "../../tags/components/TagColorMenu";
 import TagRenameDialog from "../../tags/components/TagRenameDialog";
 import { SelectionDock } from "../shell/SelectionDock";
-import { setTagColor } from "../../../lib/tagColors";
 import { platform } from "../../../platform";
 import type { Beat } from "../../../types";
 import type { CatalogBeatDto } from "./catalogApi";
@@ -53,7 +51,6 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   const [incompleteWarnings, setIncompleteWarnings] = useState(true);
   useEffect(() => { void platform.preferences.load().then((p) => setIncompleteWarnings(p.incomplete_warnings_enabled ?? true)).catch(() => {}); }, []);
   const trashSource = useMemo(() => createCatalogTrashSource({ api: services.api, mutations: services.mutations }), [services]);
-  const [tagColorMenu, setTagColorMenu] = useState<{ tag: string; x: number; y: number } | null>(null);
   const [publishing, setPublishing] = useState<Beat[] | null>(null);
   const publish = (beats: Beat[]) => { if (publisherFitsScreen()) setPublishing(beats); else void appAlert(PUBLISHER_NEEDS_COMPUTER); };
   const { snapshot, interaction, playback, audio, currentBeat, notice } = scope;
@@ -117,10 +114,6 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         <SelectionDock count={selectedCount} status={interaction.selection.status} onSelectAll={scope.selection.toggleSelectAll}
           onEdit={scope.selection.handleEditBulk} onTrash={scope.selection.handleRemoveBulk} />
       )}
-      {tagColorMenu && (
-        <TagColorMenu x={tagColorMenu.x} y={tagColorMenu.y} current={scope.filters.tagColors[tagColorMenu.tag.trim().toLowerCase()] ?? null}
-          onSelect={(hex) => { setTagColor(tagColorMenu.tag, hex); setTagColorMenu(null); }} onRename={() => { scope.rename.open(tagColorMenu.tag); setTagColorMenu(null); }} onClose={() => setTagColorMenu(null)} />
-      )}
       {scope.rename.tagRename && (
         <TagRenameDialog rename={scope.rename.tagRename} busy={scope.rename.busy} error={scope.rename.error} affectedCount={scope.rename.affectedCount} mp3Count={0} wavCount={0}
           onNewTagChange={scope.rename.setNewTag} onContinue={scope.rename.onContinue} onBack={scope.rename.back} onCancel={scope.rename.cancel} onConfirm={scope.rename.confirm} />
@@ -165,7 +158,10 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           onReleaseAudio={() => { if (audio.playingId === drawer.beat.id) scope.transport.releaseFile(); }}
           selectedBeats={scope.selection.selectedCount > 1 ? scope.selection.selectedBeats : undefined}
           selectedCount={scope.selection.selectedCount > 1 ? scope.selection.selectedCount : undefined}
-          mutationAllowed={scope.connectionState === "online"} onWebSave={scope.editor.saveWebDrawer} />
+          mutationAllowed={scope.connectionState === "online"} onWebSave={scope.editor.saveWebDrawer}
+          // The object's own actions (detail): a beat without a playable file cannot be played; the Publisher opens in place of the object.
+          playing={audio.playingId === drawer.beat.id && audio.isPlaying} onPlay={drawer.beat.telegram_file_id ? scope.transport.handlePlay : undefined}
+          onDownload={scope.downloads.open} onPublish={PublisherPanel ? (b) => { setDrawer(null); publish([b]); } : undefined} />
       )}
       {currentBeat && (
         <Player beat={currentBeat} playing={audio.isPlaying} progress={audio.progress} duration={audio.duration} volume={audio.volume} queue={scope.queue.queuedBeats} currentIndex={-1}

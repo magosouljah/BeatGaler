@@ -16,8 +16,6 @@ function apply(theme: AppTheme): void {
   current = theme;
   if (typeof document === "undefined") return;
   document.documentElement.dataset.theme = theme;
-  // Pieces that measure with the theme's values (as the approved prototype does) measure again.
-  window.dispatchEvent(new Event("resize"));
 }
 
 export function getAppTheme(): AppTheme { return current; }
@@ -25,6 +23,8 @@ export function getAppTheme(): AppTheme { return current; }
 export function setAppTheme(theme: AppTheme): void {
   try { localStorage.setItem(STORAGE_KEY, theme); } catch { /* private mode: the choice lasts for this visit */ }
   apply(theme);
+  // Pieces that measure with the theme's values (as the approved prototype does) measure again.
+  window.dispatchEvent(new Event("resize"));
   listeners.forEach(listener => listener());
 }
 

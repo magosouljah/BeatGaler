@@ -502,7 +502,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     <Suspense fallback={null}><LandingBackdrop behind /></Suspense>
     <main className="bg-auth-shell bg-root bg-dark" aria-labelledby="beatgaler-auth-title">
       <Overlay onClose={close ?? stay}>
-        <GlassObject size="small" onClose={close}>
+        <GlassObject size="small" labelledBy="beatgaler-auth-title" onClose={close}>
           <div className="bg-auth-body">
             <h1 ref={headingRef} tabIndex={-1} id="beatgaler-auth-title" className="bg-auth-title">{title}</h1>
             <p className="bg-auth-subtitle">
@@ -526,17 +526,17 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
               {emailStep === "start"
                 ? <Button size={48} onClick={() => setEmailStep("typing")}>Continue with email</Button>
                 : registering
-                  ? <AuthField id="auth-register-email" label="Email" placeholder="you@email.com" type="email" autoFocus={emailStep === "typing"} value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required
+                  ? <AuthField id="auth-register-email" label="Email" placeholder="you@email.com" type="email" autoFocus={emailStep === "typing"} value={email} onChange={setEmail} autoComplete="email" autoCapitalize="none" autoCorrect="off" required
                       end={emailStep === "typing" && <SubmitButton variant="primary" size={36} icon="back" label="Continue" />} />
-                  : <AuthField id="auth-login-identifier" label="Email" placeholder="you@email.com" type="email" autoFocus={emailStep === "typing"} value={identifier} onChange={event => setIdentifier(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required
+                  : <AuthField id="auth-login-identifier" label="Email" placeholder="you@email.com" type="email" autoFocus={emailStep === "typing"} value={identifier} onChange={setIdentifier} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required
                       end={emailStep === "typing" && <SubmitButton variant="primary" size={36} icon="back" label="Continue" />} />}
               {emailStep === "rest" && (registering ? <>
-                <AuthField id="auth-register-username" label="Username" autoFocus value={usernameBase} onChange={event => setUsernameBase(event.target.value.toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20))} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required hint="BeatGaler adds four random numbers to normal usernames." />
-                <AuthField id="auth-register-password" label="Password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
-                <AuthField id="auth-register-confirm" label="Confirm password" type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
+                <AuthField id="auth-register-username" label="Username" autoFocus value={usernameBase} onChange={value => setUsernameBase(value.toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20))} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required hint="BeatGaler adds four random numbers to normal usernames." />
+                <AuthField id="auth-register-password" label="Password" type="password" value={password} onChange={setPassword} autoComplete="new-password" minLength={8} required />
+                <AuthField id="auth-register-confirm" label="Confirm password" type="password" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" minLength={8} required />
                 <SubmitButton variant="primary" size={48} busy={busy}>Create Galer</SubmitButton>
               </> : <>
-                <AuthField id="auth-login-password" label="Password" type="password" autoFocus value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required />
+                <AuthField id="auth-login-password" label="Password" type="password" autoFocus value={password} onChange={setPassword} autoComplete="current-password" required />
                 <SubmitButton variant="primary" size={48} busy={busy}>Log in</SubmitButton>
               </>)}
               {registering
@@ -548,7 +548,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
             </form>}
 
             {phase === "signup-verify" && <form className="bg-auth-form" onSubmit={confirmSignup}>
-              <AuthField id="auth-signup-code" name="code" label="Verification code" autoFocus value={signupCode} onChange={event => setSignupCode(formatSignupVerificationCode(event.target.value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
+              <AuthField id="auth-signup-code" name="code" label="Verification code" autoFocus value={signupCode} onChange={value => setSignupCode(formatSignupVerificationCode(value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
               <SubmitButton variant="primary" size={48} busy={busy}>Verify and create account</SubmitButton>
               <Button size={48} disabled={busy} onClick={() => void resendSignup()}>Resend code</Button>
               <small className="bg-auth-links">
@@ -563,7 +563,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
                 label={useRecoveryCode ? "Recovery code" : "Authenticator code"}
                 autoFocus
                 value={mfaCode}
-                onChange={event => setMfaCode(useRecoveryCode ? event.target.value.trim() : event.target.value.replace(/\D/g, "").slice(0, 6))}
+                onChange={value => setMfaCode(useRecoveryCode ? value.trim() : value.replace(/\D/g, "").slice(0, 6))}
                 inputMode={useRecoveryCode ? "text" : "numeric"}
                 autoComplete="one-time-code"
                 maxLength={useRecoveryCode ? 40 : 6}
@@ -577,16 +577,16 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
             </form>}
 
             {phase === "reset-request" && <form className="bg-auth-form" onSubmit={requestReset}>
-              <AuthField id="auth-reset-email" label="Email" placeholder="you@email.com" type="email" autoFocus value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
+              <AuthField id="auth-reset-email" label="Email" placeholder="you@email.com" type="email" autoFocus value={email} onChange={setEmail} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
               <SubmitButton variant="primary" size={48} busy={busy}>Send reset instructions</SubmitButton>
               <small className="bg-auth-links"><button type="button" onClick={() => go("login")}>Back to log in</button></small>
             </form>}
 
             {phase === "reset-complete" && <form className="bg-auth-form" onSubmit={completeReset}>
-              <AuthField id="auth-reset-email-confirm" label="Email" placeholder="you@email.com" type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
-              <AuthField id="auth-reset-token" name="code" label="Reset code" autoFocus value={resetToken} onChange={event => setResetToken(formatSignupVerificationCode(event.target.value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="Reset code · 123-123" required />
-              <AuthField id="auth-reset-new-password" label="New password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
-              <AuthField id="auth-reset-confirm-password" label="Confirm new password" type="password" value={confirmNewPassword} onChange={event => setConfirmNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
+              <AuthField id="auth-reset-email-confirm" label="Email" placeholder="you@email.com" type="email" value={email} onChange={setEmail} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
+              <AuthField id="auth-reset-token" name="code" label="Reset code" autoFocus value={resetToken} onChange={value => setResetToken(formatSignupVerificationCode(value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="Reset code · 123-123" required />
+              <AuthField id="auth-reset-new-password" label="New password" type="password" value={newPassword} onChange={setNewPassword} autoComplete="new-password" minLength={8} required />
+              <AuthField id="auth-reset-confirm-password" label="Confirm new password" type="password" value={confirmNewPassword} onChange={setConfirmNewPassword} autoComplete="new-password" minLength={8} required />
               <SubmitButton variant="primary" size={48} busy={busy}>Reset password</SubmitButton>
               <small className="bg-auth-links"><button type="button" onClick={() => go("reset-request")}>Send a new reset code</button></small>
             </form>}

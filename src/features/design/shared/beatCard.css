@@ -22,6 +22,10 @@
 .bg-card:has(:focus-visible) .bg-card-meta, .bg-card:has(:focus-visible) .bg-card-tags { opacity: 1; }
 
 /* Upload in progress / finished / offline download: the mark takes the place of the play symbol. */
+@keyframes beatgaler-upload-spin { to { transform: rotate(360deg); } }
+@keyframes beatgaler-offline-pulse { 0%, 100% { transform: scale(.96); opacity: .56; } 50% { transform: scale(1.04); opacity: .92; } }
+@keyframes beatgaler-upload-success { 0% { transform: translateY(0) scale(1) rotate(0deg); opacity: 1; } 28% { transform: translateY(-3px) scale(1.08) rotate(8deg); opacity: 1; } 100% { transform: translateY(34px) scale(.82) rotate(20deg); opacity: 0; } }
+@keyframes beatgaler-upload-glow { 0% { opacity: 0; } 25% { opacity: .52; } 100% { opacity: 0; } }
 .bg-card[data-busy] .bg-card-cover > .bg-icon, .bg-card[data-busy] .bg-card-cover::after { display: none; }
 .bg-card-busy { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; pointer-events: none; background: rgba(0, 0, 0, .66); backdrop-filter: blur(1.5px); -webkit-backdrop-filter: blur(1.5px); transition: background-color var(--bg-normal) var(--bg-ease); }
 .bg-card-busy[data-state="done"] { background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
@@ -46,8 +50,6 @@
 
 /* Card menus: the system's Menu, placed where the pointer or the «···» is. An entry that is not available yet is off. */
 .bg-card-menu { position: fixed; z-index: 9999; }
-.bg-card-menu .bg-menu > button[aria-disabled="true"] { color: var(--bg-text-off); cursor: default; background: transparent; }
-.bg-card-menu .bg-menu > button[aria-disabled="true"] > .bg-icon { color: var(--bg-text-off); }
 
 /* Tag peek: one delayed, anchored reveal of the tags that did not fit. No panel, no layout shift. */
 .bg-card-peek { position: fixed; z-index: 111; pointer-events: none; display: flex; flex-wrap: wrap; align-items: flex-start; align-content: flex-start; gap: 5px; max-height: 48px; overflow: hidden; animation: bg-card-peek-in var(--bg-fast) var(--bg-ease) both; }

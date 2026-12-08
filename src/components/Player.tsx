@@ -373,7 +373,7 @@ export default function Player({
       {/* CENTER: keep the cover's layout slot fixed; scale/move the image together. */}
       <div className="bg-playbar-now">
         <div className={isNarrow ? "bg-playbar-cover-slot is-condensed" : "bg-playbar-cover-slot"}>
-          <div><Artwork beat={beat} size={48} playing={false} /></div>
+          <div><Artwork beat={beat} size={48} /></div>
         </div>
         <div className="bg-playbar-reading">
           {/* Move only the text row up, reserving a readable 11-12px gap to seek. */}
@@ -476,7 +476,7 @@ export default function Player({
             <h5>Up Next</h5>
             {queue.map((item, idx) => (
               <button type="button" key={item.id} aria-current={idx === currentIndex ? "true" : undefined} onClick={() => onPlayQueueIndex(idx)}>
-                <Artwork beat={item} size={32} playing={false} />
+                <Artwork beat={item} size={32} />
                 <span>
                   <b>{item.name}</b>
                   <small>{item.bpm}{item.bpm && item.key ? " • " : ""}{item.key}</small>

@@ -1,31 +1,16 @@
 // Small pieces shared by the panes of Settings. Looks come from the design system (system.css) and settings-panel.css.
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { sanitizeUserVisibleText } from "../lib/userVisibleError";
-import { Soon } from "../features/library/shell/comingSoon";
-
-/* Things the approved Settings shows that the product does not have yet. One switch per feature; `profile` lives in the
-   shared table (shell/comingSoon.tsx). To turn one on, set it to false and wire its control where it is rendered. */
-export const SETTINGS_SOON = {
-  yearlyBilling: true,   // Plan: Monthly / Yearly
-  trashDeleteOne: true,  // Trash: delete one beat forever (today only the whole Trash can be emptied)
-};
+import { Field } from "../design-system/components";
+import { Soon } from "../features/comingSoon";
 
 /** A control of a feature that is still off: drawn in its place, with the "Coming soon" note under the pointer. */
 export const SoonControl = ({ children, className }: { children: ReactNode; className?: string }) =>
   <span className={className ? `bgst-soon ${className}` : "bgst-soon"}><Soon>{children}</Soon></span>;
 
 /** The system's sunk field with what an account form needs (password, one-time codes). */
-export function SettingsField({ value, onChange, placeholder, type, autoComplete, inputMode, maxLength, autoFocus }: {
-  value: string; onChange: (value: string) => void; placeholder: string; type?: "text" | "password" | "email";
-  autoComplete?: string; inputMode?: "numeric"; maxLength?: number; autoFocus?: boolean;
-}) {
-  return (
-    <label className="bg-field">
-      <input type={type ?? "text"} value={value} placeholder={placeholder} aria-label={placeholder} autoComplete={autoComplete}
-        inputMode={inputMode} maxLength={maxLength} autoFocus={autoFocus} onChange={(event) => onChange(event.target.value)} />
-    </label>
-  );
-}
+export const SettingsField = ({ placeholder, type = "text", ...field }: Omit<ComponentProps<typeof Field>, "label" | "placeholder"> & { placeholder: string }) =>
+  <Field label={placeholder} placeholder={placeholder} type={type} {...field} />;
 
 /** What a form answered, next to the form that asked. */
 export function FormStatus({ form, message, error }: { form?: string; message?: string | null; error?: string | null }) {

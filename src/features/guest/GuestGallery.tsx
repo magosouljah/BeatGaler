@@ -17,8 +17,10 @@ import { CatalogDropHint } from "../library/catalog/CatalogDropHint";
 import { routeDrop } from "../library/catalog/catalogDropRouting";
 import { useCatalogFileDrop } from "../library/catalog/useCatalogFileDrop";
 import { browserGuestBeatBox, GUEST_BOX_CAPACITY, guestAsBeat, type GuestBeat, type GuestBeatBox, type GuestBeatMeta } from "./guestBeatBox";
-import "../design/GALLERY/gallery.css";
-import "../design/GALLERY/product-gallery.css";
+import { GalleryHeader } from "../design/GALLERY/GalleryChrome";
+import { ObjectLayer } from "../../components/ObjectLayer";
+import { Button, GlassObject } from "../../design-system/components";
+import "../library/catalog/catalog-gallery.css";
 
 const noop = () => {};
 const metaOf = (beat: Beat): GuestBeatMeta => ({
@@ -114,24 +116,22 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
   };
 
   return (
-    <div className="bg-design lab-gallery-page bg-product-gallery" data-guest-gallery="true" data-public-page-ready="true"
-      style={{ height: "100dvh", display: "flex", flexDirection: "column", background: "#0c0c0c", overflow: "hidden" }}>
-      <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 24px", flexShrink: 0 }}>
-        <a href="/" aria-label="BeatGaler home" onClick={openInApp} style={{ color: "#f7f7f7", textDecoration: "none", fontSize: 26, fontWeight: 730, letterSpacing: "-.085em", lineHeight: 1 }}>beat galer</a>
-        <nav style={{ display: "flex", gap: 18, fontSize: 13 }}>
-          <a href="/gallery" onClick={openInApp} style={{ color: "#999", textDecoration: "none" }}>Log in</a>
-          <a href="/signup" onClick={openInApp} style={{ color: "#eee", textDecoration: "none" }}>Sign up</a>
-        </nav>
-      </header>
-      <div className="lab-gallery-main" data-library-scroll="true" aria-busy={stored === null} style={{ flex: 1, width: "100%", overflowY: "auto", paddingBottom: current ? 140 : 90 }}>
-        {unsaved && <p role="alert" style={{ margin: "0 0 18px", padding: "10px 14px", borderRadius: 10, border: "1px solid #7a6525", background: "#302913", color: "#f0d77d", fontSize: 12 }}>
-          This browser could not save your beat. It will be lost when you close this page: <a href="/signup" onClick={openInApp} style={{ color: "inherit", textDecoration: "underline" }}>create your account</a> to keep it.
-        </p>}
+    // The same page shell as the real Gallery (header, page width, veil), with the visitor's own controls only.
+    <div className="bg-root bg-design lab-gallery-page bg-product-gallery bgs-page" data-guest-gallery="true" data-public-page-ready="true">
+      <GalleryHeader>
+        <a className="bgs-brand" href="/" aria-label="BeatGaler home" onClick={openInApp}>beat galer</a>
+        <a className="bg-btn" data-float="" href="/gallery" onClick={openInApp}>Log in</a>
+        <a className="bg-btn" data-variant="primary" href="/signup" onClick={openInApp}>Sign up</a>
+      </GalleryHeader>
+      {unsaved && <p className="bgs-offline" role="alert">
+        <span>This browser could not save your beat. It will be lost when you close this page: <a href="/signup" onClick={openInApp}>create your account</a> to keep it.</span>
+      </p>}
+      <div className="lab-gallery-main" data-library-scroll="true" aria-busy={stored === null}>
         {stored !== null && beats.length === 0 && (
-          <div className="lab-empty">
-            <strong>Empty Gallery</strong>
-            <span>Drop an MP3 or WAV here, or choose a file. No account needed.</span>
-            <button type="button" onClick={openAdd}>Add beat</button>
+          <div className="bg-catalog-status">
+            <b>Empty Gallery</b>
+            <p>Drop an MP3 or WAV here, or choose a file. No account needed.</p>
+            <Button icon="plus" onClick={openAdd}>Add beat</Button>
           </div>
         )}
         {beats.length > 0 && (
@@ -149,23 +149,19 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
         )}
       </div>
       {askAccount && (
-        <div style={{ position: "fixed", inset: 0, zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,0.62)" }}>
-          <div role="dialog" aria-modal="true" aria-label="Create your account" style={{ width: "min(440px, 100%)", padding: "22px 24px", borderRadius: 16, border: "1px solid #2a2a2a", background: "#161616", boxShadow: "0 18px 60px rgba(0,0,0,0.7)", textAlign: "center" }}>
-            <strong style={{ display: "block", fontSize: 16, color: "#eee" }}>Create your account to add more beats</strong>
-            <p style={{ margin: "8px 0 18px", fontSize: 13, lineHeight: 1.5, color: "#999" }}>It&apos;s free.</p>
-            <div style={{ display: "flex", gap: 14, justifyContent: "center", alignItems: "center" }}>
-              <button type="button" onClick={() => setAskAccount(false)} style={{ background: "none", border: "none", color: "#777", fontSize: 13, cursor: "pointer" }}>Not now</button>
-              <a href="/gallery" onClick={openInApp} style={{ color: "#ccc", fontSize: 13, textDecoration: "none" }}>Log in</a>
-              <a href="/signup" onClick={openInApp} style={{ padding: "9px 20px", borderRadius: 40, background: "#eee", color: "#111", fontSize: 13, fontWeight: 600, textDecoration: "none" }}>Sign up</a>
+        <ObjectLayer kind="add" onClose={() => setAskAccount(false)}>
+          <GlassObject size="small" title="Create your account to add more beats">
+            <p className="bgo-text">It&apos;s free.</p>
+            <div className="bgo-foot">
+              <Button variant="bare" onClick={() => setAskAccount(false)}>Not now</Button>
+              <a className="bg-btn" href="/gallery" onClick={openInApp}>Log in</a>
+              <a className="bg-btn" data-variant="primary" href="/signup" onClick={openInApp}>Sign up</a>
             </div>
-          </div>
-        </div>
+          </GlassObject>
+        </ObjectLayer>
       )}
-      {!current && beats.length > 0 && (
-        <div style={{ position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)", zIndex: 45 }}>
-          <button type="button" onClick={openAdd} style={{ padding: "9px 20px", borderRadius: 40, background: "#161616", border: "1px solid #242424", color: "#999", fontSize: 13, cursor: "pointer", boxShadow: "0 4px 24px rgba(0,0,0,0.6)" }}>+ Add beat</button>
-        </div>
-      )}
+      {/* With nothing playing there is no playbar to add from: its "+" floats alone in the same place. */}
+      {!current && beats.length > 0 && <Button className="bgs-add" float icon="plus" onClick={openAdd}>Add beat</Button>}
       {drop.active && !drop.targetId && <CatalogDropHint bottom={current ? 86 : 24} onBeats={false} />}
       {showAdd && <AddBeatModal key={dropped ? "drop" : "pick"} initialFile={dropped ?? undefined} onClose={closeAdd} existingBeats={[]} maxNameChars={BEAT_NAME_MAX}
         onAdd={([beat]) => { closeAdd(); setReview(beat); }}
@@ -175,7 +171,8 @@ export default function GuestGallery({ box = browserGuestBeatBox() }: { box?: Gu
           onClose={cancelReview} onSkipCurrent={cancelReview} onSkipAll={cancelReview} isReviewNameTaken={() => false} maxNameChars={BEAT_NAME_MAX} onWebSave={save} onReleaseAudio={noop} />
       )}
       {opened && drawer && (
-        <Drawer beat={opened} mode={drawer.mode} tagSuggestions={[...tagFrequency.keys()]} onClose={() => setDrawer(null)} maxNameChars={BEAT_NAME_MAX} onWebSave={save} onReleaseAudio={noop} />
+        <Drawer beat={opened} mode={drawer.mode} tagSuggestions={[...tagFrequency.keys()]} onClose={() => setDrawer(null)} maxNameChars={BEAT_NAME_MAX} onWebSave={save} onReleaseAudio={noop}
+          playing={audio.state.playingId === opened.id && audio.state.isPlaying} onPlay={play} onDownload={download} />
       )}
       {current && (
         <Player beat={current} playing={audio.state.isPlaying} progress={audio.state.progress} duration={audio.state.duration} volume={audio.state.volume} queue={[]} currentIndex={-1}

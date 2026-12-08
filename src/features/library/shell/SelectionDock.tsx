@@ -1,8 +1,8 @@
 // The selection bar: a dock that floats at the bottom while beats are being selected.
 import { Button } from "../../../design-system/components";
 import type { IconName } from "../../../design-system/components";
-import { COMING_SOON, Soon } from "./comingSoon";
-import type { SoonFeature } from "./comingSoon";
+import { COMING_SOON, Soon } from "../../comingSoon";
+import type { SoonFeature } from "../../comingSoon";
 
 export function SelectionDock({ count, status, onSelectAll, onEdit, onTrash }: {
   count: number; /** State of the selection on the server; actions need it "active". */ status: string; onSelectAll: () => void; onEdit: () => void; onTrash: () => void;

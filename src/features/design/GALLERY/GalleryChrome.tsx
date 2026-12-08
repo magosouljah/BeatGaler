@@ -1,11 +1,12 @@
 // The Gallery header (approved desktop design): Places · tags · search · sort · Select · account, floating over the
 // gallery, with the veil that comes in when the gallery scrolls under it.
 import { useEffect, useMemo, useRef } from "react";
+import type { ReactNode } from "react";
 import TagNavigation from "./TagNavigation";
 import { GalleryTools } from "../../library/shell/GalleryTools";
 import { AccountMenu, PlacesMenu } from "../../library/shell/HeaderMenus";
 import { clearUploadPreviewCache } from "../../library/libraryPresentationCache";
-import type { SortKey } from "../../library/components/SortMenu";
+import type { SortKey } from "../../library/librarySelectors";
 import type { Beat } from "../../../types";
 import "../shared/tokens.css";
 import "./gallery.css";
@@ -45,14 +46,10 @@ const SUPPORT_MAIL = "mailto:support@beatgaler.com?subject=BeatGaler%20help%20%2
 /** The veil is fully in after this much scroll, so at rest nothing is covered. */
 const VEIL_SCROLL = 46;
 
-export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
-  const { includedTags, excludedTags, allTags, tagColors, handleTagClick, clearTagFilters, openTagRename } = scope;
-  const filters = useMemo(() => Object.fromEntries([
-    ...Array.from(includedTags as Set<string>, name => [name, "include"]),
-    ...Array.from(excludedTags as Set<string>, name => [name, "exclude"]),
-  ]) as Record<string, "include" | "exclude">, [includedTags, excludedTags]);
-  // The header is fixed over the gallery's scroller: it leaves out the scroller's own scrollbar (so header and grid stay in
-  // line) and the veil follows the scroller's position. Both are CSS variables on the page, read by shell.css.
+/** The floating header of a gallery page and its veil. It is fixed over the page's scroller (`[data-library-scroll]`): it
+ *  leaves out the scroller's own scrollbar (so header and grid stay in line) and the veil follows the scroller's position.
+ *  Both are CSS variables on the page, read by shell.css. The controls are the children. */
+export function GalleryHeader({ children }: { children: ReactNode }) {
   const chromeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const page = chromeRef.current?.parentElement;
@@ -72,20 +69,29 @@ export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
   }, []);
   return <div ref={chromeRef} className="bg-gallery-chrome">
     <div className="bgs-veil" aria-hidden="true" />
-    <header className="bgs-header">
-      <PlacesMenu />
-      <TagNavigation tags={allTags} filters={filters} onCycleTag={(tag, altKey) => handleTagClick(tag, {altKey})}
-        onClear={clearTagFilters} tagColors={tagColors} onRename={openTagRename} />
-      <GalleryTools search={scope.search} onSearchChange={scope.setSearch} sort={scope.sortBy} onSortChange={scope.setSortBy} selecting={scope.selectMode}
-        onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)} />
-      <AccountMenu canUpgrade={Boolean(scope.openUpgrade)} reloading={scope.loading || scope.libraryRefreshing} onAction={action => {
-        if (action === "add") { if (!scope.rejectOfflineMutation("Adding a beat")) scope.setShowAdd(true); }
-        else if (action === "reload") { clearUploadPreviewCache(); void scope.reloadLibrary(); }
-        else if (action === "upgrade") scope.openUpgrade?.();
-        else if (action === "help") window.open(SUPPORT_MAIL, "_self");
-        else if (action === "settings") scope.setShowSettings(true);
-        else void scope.handleDisconnectTelegramAccount();
-      }} />
-    </header>
+    <header className="bgs-header">{children}</header>
   </div>;
+}
+
+export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
+  const { includedTags, excludedTags, allTags, tagColors, handleTagClick, clearTagFilters, openTagRename } = scope;
+  const filters = useMemo(() => Object.fromEntries([
+    ...Array.from(includedTags as Set<string>, name => [name, "include"]),
+    ...Array.from(excludedTags as Set<string>, name => [name, "exclude"]),
+  ]) as Record<string, "include" | "exclude">, [includedTags, excludedTags]);
+  return <GalleryHeader>
+    <PlacesMenu />
+    <TagNavigation tags={allTags} filters={filters} onCycleTag={(tag, altKey) => handleTagClick(tag, {altKey})}
+      onClear={clearTagFilters} tagColors={tagColors} onRename={openTagRename} />
+    <GalleryTools search={scope.search} onSearchChange={scope.setSearch} sort={scope.sortBy} onSortChange={scope.setSortBy} selecting={scope.selectMode}
+      onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)} />
+    <AccountMenu canUpgrade={Boolean(scope.openUpgrade)} reloading={scope.loading || scope.libraryRefreshing} onAction={action => {
+      if (action === "add") { if (!scope.rejectOfflineMutation("Adding a beat")) scope.setShowAdd(true); }
+      else if (action === "reload") { clearUploadPreviewCache(); void scope.reloadLibrary(); }
+      else if (action === "upgrade") scope.openUpgrade?.();
+      else if (action === "help") window.open(SUPPORT_MAIL, "_self");
+      else if (action === "settings") scope.setShowSettings(true);
+      else void scope.handleDisconnectTelegramAccount();
+    }} />
+  </GalleryHeader>;
 }

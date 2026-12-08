@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 // The tags of the beat object are written (approved design): Enter or comma adds, Tab completes with the first suggestion,
 // Backspace on an empty text removes the last tag, clicking a tag removes it, and at most six suggestions show.
-// "Edit N beats" keeps the three real operations (add / replace / remove) and has no BPM, key or rating.
+// "Edit N beats" keeps the three real operations (add / replace / remove) and the rating; it has no BPM or key.
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -66,10 +66,12 @@ describe("Edit N beats", () => {
     return { onWebSave, onClose };
   };
 
-  it("is the tags editor only: no BPM, key or rating, and visibility is drawn but switched off", () => {
+  it("edits tags and rating, not BPM or key; the object is named and visibility is drawn but switched off", () => {
     open();
     expect(host.querySelector("h2")?.textContent).toBe("Edit 2 beats");
-    expect(host.querySelector('input[inputmode="decimal"]')).toBeNull(); expect(host.querySelector("[data-star-filled]")).toBeNull();
+    expect(host.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby")).toBe(host.querySelector("h2")?.id);
+    expect(host.querySelector('input[inputmode="decimal"]')).toBeNull();
+    expect(host.querySelectorAll('[data-star-filled="true"]')).toHaveLength(0); expect(host.querySelectorAll("[data-star-filled]")).toHaveLength(5); // rating: "Keep"
     const visibility = host.querySelector('[role="group"][aria-label="Visibility"]')!;
     expect(visibility.closest("[inert]")).not.toBeNull(); expect(visibility.closest("[data-note]")?.getAttribute("data-note")).toBe("Coming soon");
     expect(button("Save").disabled).toBe(true); // nothing to apply yet
@@ -81,6 +83,28 @@ describe("Edit N beats", () => {
     type("Dark"); press("Enter"); type("Drill");
     await act(async () => { button("Save").click(); });
     expect(onWebSave).toHaveBeenCalledWith({ kind: "bulk", updates: { tags: ["dark", "drill"] }, options: { tagsMode: "replace" } });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("rating: kept by default; chosen, it is saved alone or with the tags, and Keep takes it back", async () => {
+    const { onWebSave } = open();
+    const star = (n: number) => act(() => { (host.querySelectorAll("[data-star-filled]")[n - 1] as HTMLButtonElement).click(); });
+    star(4); expect(host.querySelectorAll('[data-star-filled="true"]')).toHaveLength(4); expect(button("Save").disabled).toBe(false);
+    act(() => { (Array.from(host.querySelectorAll("button.bg-btn")).find((item) => item.textContent === "Keep") as HTMLButtonElement).click(); }); expect(host.querySelectorAll('[data-star-filled="true"]')).toHaveLength(0); expect(button("Save").disabled).toBe(true);
+    star(3);
+    await act(async () => { button("Save").click(); });
+    expect(onWebSave).toHaveBeenLastCalledWith({ kind: "bulk", updates: { rating: 3 }, options: undefined });
+  });
+
+  it("Replace with no tags clears the tags of the selected beats, after asking", async () => {
+    const { onWebSave, onClose } = open();
+    const answer = async (label: string) => { await act(async () => { (Array.from(document.body.querySelectorAll("button")).find((item) => item.textContent === label) as HTMLButtonElement).click(); }); };
+    act(() => { button("Replace").click(); }); expect(button("Save").disabled).toBe(false);
+    await act(async () => { button("Save").click(); });
+    expect(document.body.textContent).toContain("Remove all tags from 2 beats?"); expect(onWebSave).not.toHaveBeenCalled();
+    await answer("Cancel"); expect(onWebSave).not.toHaveBeenCalled(); expect(onClose).not.toHaveBeenCalled();
+    await act(async () => { button("Save").click(); }); await answer("Remove tags");
+    expect(onWebSave).toHaveBeenCalledWith({ kind: "bulk", updates: { tags: [] }, options: { tagsMode: "replace" } });
     expect(onClose).toHaveBeenCalledOnce();
   });
 

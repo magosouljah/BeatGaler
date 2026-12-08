@@ -14,7 +14,8 @@ import PlansView from "../features/billing/PlansView";
 import type { Plans } from "../features/billing/usePlans";
 import { useAppTheme } from "./appTheme";
 import { AccountPane, useAccountSettings } from "./SettingsAccount";
-import { FormStatus, Pane, PaneLabel, SETTINGS_SOON, SoonControl } from "./settingsParts";
+import { COMING_SOON } from "../features/comingSoon";
+import { FormStatus, Pane, PaneLabel, SoonControl } from "./settingsParts";
 
 interface Props {
   currentFolder: string | null;
@@ -203,10 +204,10 @@ export default function SettingsPanel(props: Props) {
   return (
     <div className="bg-root bgst">
       <Overlay onClose={onClose}>
-        <GlassObject size="large" onClose={onClose}>
+        <GlassObject size="large" labelledBy="bgst-settings-title" onClose={onClose}>
           <div className="bgst-settings" data-settings={active}>
             <nav aria-label="Settings">
-              <h3>Settings</h3>
+              <h3 id="bgst-settings-title">Settings</h3>
               {sections.map(([id, label, icon]) => <button type="button" key={id} aria-current={active === id ? "true" : undefined} onClick={() => setActive(id)}><Icon name={icon} />{label}</button>)}
               {/* Los textos legales viven solo en /privacy y /terms; se abren aparte para no cerrar la Gallery ni cortar la reproducción. */}
               <p>
@@ -256,7 +257,7 @@ export default function SettingsPanel(props: Props) {
                   <Row title={item.beat_name || "Untitled beat"} note={deletedWhen(item.trashed_at)} end={<>
                     <Button size={36} disabled={restoringIds.has(item.id)} onClick={() => restore(item)}>{restoringIds.has(item.id) ? "Restoring…" : "Restore"}</Button>
                     {/* Deleting one beat forever: today only the whole Trash can be emptied. */}
-                    {SETTINGS_SOON.trashDeleteOne && <SoonControl className="bgst-row-soon"><Close variant="bare" size={36} label="Delete forever" disabled /></SoonControl>}
+                    {COMING_SOON.trashDeleteOne && <SoonControl className="bgst-row-soon"><Close variant="bare" size={36} label="Delete forever" disabled /></SoonControl>}
                   </>} />
                 </div>)}
                 {trashItems.length === 0 && <Row hover={false} title={loadingTrash ? "Loading…" : "Trash is empty"} note={loadingTrash ? undefined : "Deleted beats stay here until you empty the Trash"} />}

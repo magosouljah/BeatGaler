@@ -1,35 +1,21 @@
 // Pieces of the entry object (log in, create account and the other steps of the gate), made of the design system's parts.
-import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
-import { Button } from "../../design-system/components";
+import type { ComponentProps, ReactNode } from "react";
+import { Button, Field } from "../../design-system/components";
 
-type AuthFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "className" | "id"> & {
-  id: string;
-  /** Read to assistive technology and shown as the placeholder, unless one is given. */
-  label: string;
-  hint?: string;
-  /** What sits at the end of the pill (the arrow that continues). */
-  end?: ReactNode;
-};
-
-/** A pill field of the system, 48px high, with what a sign-in form needs (id, type, autocomplete, validation). */
-export function AuthField({ id, label, hint, end, ...input }: AuthFieldProps) {
+/** The system's pill field, 48px high, with the label and hint a sign-in form needs. `end` sits at the end of the pill (the arrow that continues). */
+export function AuthField({ id, label, hint, end, placeholder = label, ...field }: Omit<ComponentProps<typeof Field>, "children" | "pill"> & { id: string; hint?: string; end?: ReactNode }) {
   return (
     <div className="bg-auth-field">
       <label className="bg-auth-label" htmlFor={id}>{label}</label>
-      <div className="bg-field" data-pill="">
-        <input id={id} placeholder={label} aria-describedby={hint ? `${id}-hint` : undefined} {...input} />
-        {end}
-      </div>
+      <Field pill id={id} label={label} placeholder={placeholder} aria-describedby={hint ? `${id}-hint` : undefined} {...field}>{end}</Field>
       {hint && <small id={`${id}-hint`}>{hint}</small>}
     </div>
   );
 }
 
-// The system's Button is always `type="button"`; a form needs one that submits (Enter in a field, password managers).
-const SUBMIT = { type: "submit" } as object;
 /** The system's Button as the form's submit. While the request is running it cannot be pressed again and shows it. */
 export function SubmitButton({ busy = false, children, ...rest }: ComponentProps<typeof Button> & { busy?: boolean }) {
-  const state = { ...rest, ...SUBMIT, disabled: busy || rest.disabled, "aria-busy": busy || undefined };
+  const state = { ...rest, type: "submit" as const, disabled: busy || rest.disabled, "aria-busy": busy || undefined };
   // No children at all keeps a button that only shows a symbol round.
   return children === undefined ? <Button {...state} /> : <Button {...state}>{busy && <AuthSpinner />}{children}</Button>;
 }

@@ -1,5 +1,7 @@
 import type { Beat } from "../../types";
-import type { SortKey } from "./components/SortMenu";
+
+/** How the Gallery is ordered. */
+export type SortKey = "name" | "bpm" | "rating" | "manual";
 
 export function selectFilteredAndSortedBeats(
   beats: readonly Beat[],

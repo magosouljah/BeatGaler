@@ -1,4 +1,5 @@
 import "../shared/tokens.css";
+import "../../../design-system/tokens.css";
 import "./landing.css";
 import {SiteFooter} from "./SiteFooter";
 
