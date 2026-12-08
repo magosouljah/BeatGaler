@@ -4,8 +4,9 @@ import type { IconName } from "../../../design-system/components";
 import { COMING_SOON, Soon } from "../../comingSoon";
 import type { SoonFeature } from "../../comingSoon";
 
-export function SelectionDock({ count, status, onSelectAll, onEdit, onTrash }: {
-  count: number; /** State of the selection on the server; actions need it "active". */ status: string; onSelectAll: () => void; onEdit: () => void; onTrash: () => void;
+export function SelectionDock({ count, status, onSelectAll, onEdit, onUpload, onTrash }: {
+  count: number; /** State of the selection on the server; actions need it "active". */ status: string; onSelectAll: () => void; onEdit: () => void;
+  /** Absent where this build has no Publisher. */ onUpload?: () => void; onTrash: () => void;
 }) {
   const idle = count === 0 || status !== "active";
   const action = (icon: IconName, label: string, onClick?: () => void, feature?: SoonFeature) => {
@@ -20,6 +21,7 @@ export function SelectionDock({ count, status, onSelectAll, onEdit, onTrash }: {
       {action("folder", "Add to folder", undefined, "folders")}
       {action("pack", "Quick Pack", undefined, "quickPacks")}
       {action("edit", "Edit metadata", onEdit)}
+      {onUpload && action("youtube", "Upload to YouTube", onUpload)}
       {action("download", "Download", undefined, "bulkDownload")}
       <hr />
       <Button className="bgs-dock-trash" variant="bare" size={36} icon="trash" disabled={idle} onClick={onTrash}>Move to Trash</Button>

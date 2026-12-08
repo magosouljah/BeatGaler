@@ -53,6 +53,8 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   const trashSource = useMemo(() => createCatalogTrashSource({ api: services.api, mutations: services.mutations }), [services]);
   const [publishing, setPublishing] = useState<Beat[] | null>(null);
   const publish = (beats: Beat[]) => { if (publisherFitsScreen()) setPublishing(beats); else void appAlert(PUBLISHER_NEEDS_COMPUTER); };
+  // The selection goes to the Publisher from the card menu and from the selection bar: one action. Absent where this build has no Publisher.
+  const publishSelection = PublisherPanel ? () => { if (scope.selection.selectedBeats.length) publish(scope.selection.selectedBeats); } : undefined;
   const { snapshot, interaction, playback, audio, currentBeat, notice } = scope;
   const { selectMode, selectedCount } = scope.selection;
   const { drawer, setDrawer } = scope.editor;
@@ -99,7 +101,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         onDetail={(b) => setDrawer({ beat: b, mode: "detail" })} onEdit={(b) => { if (!scope.rejectOfflineMutation("Editing metadata")) setDrawer({ beat: b, mode: "edit" }); }}
         onDelete={scope.editor.deleteBeat} onAddToQueue={scope.transport.addToQueue} onCloudFiles={scope.downloads.open}
         onUpload={PublisherPanel ? (b) => publish([b]) : undefined}
-        onBulkUpload={PublisherPanel ? () => { if (scope.selection.selectedBeats.length) publish(scope.selection.selectedBeats); } : undefined}
+        onBulkUpload={publishSelection}
         onToggleSelect={(b, e) => scope.selection.toggleSelection(b, e.shiftKey)}
       />
     );
@@ -112,7 +114,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
       <GalleryChrome scope={chromeScope} />
       {(selectedCount > 0 || selectMode) && (
         <SelectionDock count={selectedCount} status={interaction.selection.status} onSelectAll={scope.selection.toggleSelectAll}
-          onEdit={scope.selection.handleEditBulk} onTrash={scope.selection.handleRemoveBulk} />
+          onEdit={scope.selection.handleEditBulk} onUpload={publishSelection} onTrash={scope.selection.handleRemoveBulk} />
       )}
       {scope.rename.tagRename && (
         <TagRenameDialog rename={scope.rename.tagRename} busy={scope.rename.busy} error={scope.rename.error} affectedCount={scope.rename.affectedCount} mp3Count={0} wavCount={0}
