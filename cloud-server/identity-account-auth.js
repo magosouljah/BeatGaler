@@ -399,7 +399,8 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
     if (!delivery) throw failure('EMAIL_CHANGE_DELIVERY_UNAVAILABLE');
     await lockActor(tx, actor);
     const current = await tx.query('SELECT email FROM users WHERE id = $1', [userId]);
-    if (normalizeEmail(current.rows[0].email) !== oldEmail) throw failure('EMAIL_CHANGE_STALE');
+    // An account without an email (provider sign-in) adds its first one: no email on both sides is the same state.
+    if (normalizeEmail(current.rows[0].email) !== normalizeEmail(oldEmail)) throw failure('EMAIL_CHANGE_STALE');
     if (oldEmail === newEmail) throw failure('EMAIL_CHANGE_SAME_EMAIL');
     if (!await emailAvailable(tx, userId, newEmail)) throw failure('EMAIL_CHANGE_CONFLICT');
     const prior = await readPendingChange(tx.query, userId, true);
@@ -466,7 +467,7 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
         locked ? 'FAILED' : 'PENDING', attempts);
     }
     const current = await tx.query('SELECT email FROM users WHERE id = $1', [userId]);
-    if (normalizeEmail(current.rows[0].email) !== row.old_email) throw failure('EMAIL_CHANGE_STALE');
+    if (normalizeEmail(current.rows[0].email) !== normalizeEmail(row.old_email)) throw failure('EMAIL_CHANGE_STALE');
     if (!await emailAvailable(tx, userId, row.new_email)) {
       return rejectChallenge(tx, userId, row, 'EMAIL_CHANGE_CONFLICT', 'CONFLICT');
     }
