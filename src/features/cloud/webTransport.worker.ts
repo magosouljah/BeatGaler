@@ -1894,6 +1894,8 @@ async function initialize(command: Extract<WebTransportWorkerCommand, { op: "ini
     storage: transportStorage,
     crypto: new WebCryptoProvider({ wasmInput: mtcuteWasmUrl }),
     disableUpdates: false,
+    // La consola del navegador no lleva avisos del transporte: nombran al proveedor y sus servidores.
+    logLevel: 0,
   });
   stage1Trace(command.requestId, "WORKER_MTPROTO_CLIENT_CREATED", {
     worker_instance_id: workerInstanceId,
