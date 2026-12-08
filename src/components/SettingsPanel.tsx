@@ -44,7 +44,7 @@ interface Props {
 }
 
 type Section = "plan" | "account" | "preferences" | "trash";
-const SECTIONS: readonly [Section, string, IconName][] = [["plan", "Plan", "card"], ["account", "Account", "user"], ["preferences", "Preferences", "gear"], ["trash", "Trash", "trash"]];
+const SECTIONS: readonly [Section, string, IconName][] = [["plan", "Plan", "card"], ["account", "Account", "user"], ["preferences", "Preferences", "sun"], ["trash", "Trash", "trash"]];
 const SETTINGS_PLANS_ENTRY: PlansEntry = { source: "settings" };
 // Motivo por el que se abrieron los planes sin pedirlos.
 const PLANS_REASON: Partial<Record<PlansEntry["source"], { heading: string; body: string }>> = {
