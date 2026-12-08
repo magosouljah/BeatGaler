@@ -17,60 +17,10 @@
 .lab-gallery-select input { width:20px; height:20px; accent-color:#fff; cursor:pointer; }
 
 .lab-gallery-page .lab-empty { max-width:480px; margin:64px auto; display:flex; flex-direction:column; align-items:center; gap:14px; }
-/* Real Player reference: floating 68px translucent capsule with 5 transport controls,
-   central cover + title + BPM/key + seek scrubber, and right-side utilities. */
-.lab-player.lab-player--dock,.lab-player.lab-player--preview { display:flex; align-items:center; flex-wrap:nowrap; gap:14px; height:68px; min-height:68px; padding:9px 18px; border:1px solid rgba(255,255,255,.09); border-radius:34px; background:rgba(20,20,20,.75); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); box-shadow:0 10px 30px rgba(0,0,0,.5); }
-.lab-player.lab-player--dock { position:fixed; left:50%; transform:translateX(-50%); bottom:36px; width:min(1100px,calc(100vw - 24px)); z-index:90; }
-.lab-player.lab-player--preview { position:relative; left:auto; bottom:auto; width:100%; box-shadow:none; }
-.lab-player__transport,.lab-player__utilities { display:flex; align-items:center; gap:6px; flex:none; }
-.lab-player__icon { border:0; border-radius:50%; flex:none; position:relative; width:30px; height:30px; padding:0; display:grid; place-items:center; background:transparent; color:rgba(255,255,255,.5); }
-.lab-player__icon:hover,.lab-player__icon:focus-visible,.lab-player__icon.is-active { color:#fff; background:rgba(255,255,255,.08); }
-.lab-player__icon svg { display:block; width:19px; height:19px; }
-.lab-player__toggle { color:#f7f7f7; }
-.lab-player__toggle svg { width:23px; height:23px; }
-.lab-player__repeat-one { font-size:9px; position:absolute; top:-4px; right:0; }
-.lab-player__now { display:flex; align-items:center; flex:1 1 auto; gap:12px; min-width:0; }
-.lab-player__now .lab-artwork { flex:none; width:48px; height:48px; border-radius:8px; }
-.lab-player__track-data { flex:1; min-width:0; }
-.lab-player__track-top { display:flex; align-items:baseline; gap:10px; justify-content:space-between; min-width:0; }
-.lab-player__track-top strong { color:#fff; font-size:13px; line-height:1.2; font-weight:600; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-.lab-player__track-top span { color:#999; font-size:10px; white-space:nowrap; font-variant-numeric:tabular-nums; }
-.lab-player__subtitle { color:rgba(255,255,255,.6); font-size:11px; margin:1px 0 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.lab-player__seek { display:block; width:100%; margin:0; height:4px; padding:0; border:0; border-radius:999px; appearance:none; background:linear-gradient(to right,#fff var(--lab-player-progress),rgba(255,255,255,.20) var(--lab-player-progress)); cursor:pointer; }
-.lab-player__seek::-webkit-slider-thumb { appearance:none; width:11px; height:11px; background:#fff; border-radius:50%; opacity:0; }
-.lab-player__seek::-moz-range-thumb { border:0; width:11px; height:11px; background:#fff; border-radius:50%; opacity:0; }
-.lab-player__seek:hover::-webkit-slider-thumb,.lab-player__seek:focus-visible::-webkit-slider-thumb { opacity:1; }
-.lab-player__seek:hover::-moz-range-thumb,.lab-player__seek:focus-visible::-moz-range-thumb { opacity:1; }
-.lab-player__add { font-size:23px; font-weight:250; }
-.lab-player__popover-holder { position:relative; }
-.lab-player__popover { display:flex; flex-direction:column; gap:9px; position:absolute; bottom:calc(100% + 13px); right:0; min-width:185px; padding:14px; border:1px solid #353535; border-radius:13px; background:rgba(23,23,23,.97); box-shadow:0 12px 40px rgba(0,0,0,.65); backdrop-filter:blur(14px); color:#f1f1f1; }
-.lab-player__popover strong { font-size:12px; }
-.lab-player__popover span,.lab-player__popover label { font-size:11px; color:#999; white-space:nowrap; }
-.lab-player__queue { max-height:220px; overflow-y:auto; }
-.lab-player__queue button { width:100%; min-height:36px; padding:6px; border:0; border-radius:7px; background:#272727; color:#ddd; font-size:12px; text-align:left; }
-.lab-player__volume input { width:150px; accent-color:#f1f1f1; }
 /* Developer-only switches: intentionally plain, unlike the product UI. */
 .lab-dev-switches { position:fixed; bottom:5px; right:clamp(16px,3vw,42px); z-index:110; display:flex; align-items:center; gap:16px; }
 .lab-dev-switches button { border:0; border-radius:0; background:transparent; padding:0; min-height:20px; font-size:11px; color:#777; font-weight:400; letter-spacing:0; }
 .lab-dev-switches button:hover,.lab-dev-switches button:focus-visible { color:#ddd; }
-
-@media(max-width:1160px) { .lab-player.lab-player--preview .lab-player__utilities { display:none; } }
-
-@media(max-width:750px) {
- .lab-player__transport,.lab-player__utilities { gap:1px; }
- .lab-player.lab-player--dock { padding-inline:10px; gap:7px; height:62px; min-height:62px; }
- .lab-player__icon { width:27px; height:27px; }
- .lab-player__now .lab-artwork { width:38px; height:38px; }
- .lab-player__utilities .lab-player__add,.lab-player__utilities .lab-player__popover-holder:last-child { display:none; }
-}
-@media(max-width:590px) {
- .lab-player.lab-player--dock { width:calc(100vw - 12px); bottom:34px; }
- .lab-player__transport .lab-player__icon:first-child,.lab-player__transport .lab-player__icon:last-child,.lab-player__utilities { display:none; }
- .lab-player__now { gap:7px; }
- .lab-player__track-top span { display:none; }
-}
-
-@media(prefers-reduced-transparency:reduce) { .lab-player.lab-player--dock { backdrop-filter:none; background:#202020; } }
 
 /* The grid's geometry, once (approved design): covers of 150px with a fixed 46px between them. The page is always a
    whole number of covers wide — min(1326px, viewport - 48px) rounded down to whole columns — and centred, so a cover

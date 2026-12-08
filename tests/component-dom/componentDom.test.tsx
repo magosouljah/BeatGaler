@@ -255,6 +255,46 @@ describe("Player real DOM", () => {
     );
     expect(document.querySelector('button[title="Pause"]')).not.toBeNull();
   });
+
+  it("keeps the CSS glass without WebGL and wires add, queue and the beat's menu", async () => {
+    const calls = { add: vi.fn(), playIndex: vi.fn(), detail: vi.fn(), edit: vi.fn(), remove: vi.fn(), queue: vi.fn() };
+    const beat = makeBeat();
+    await render(
+      <Player
+        beat={beat} playing progress={0.2} duration={180} volume={1}
+        queue={[beat]} currentIndex={0} showQueue canShowQueue
+        shuffleEnabled repeatMode="one"
+        onToggle={() => undefined} onSeek={() => undefined} onPrev={() => undefined}
+        onNext={() => undefined} onVolumeChange={() => undefined}
+        onToggleShuffle={() => undefined} onCycleRepeat={() => undefined}
+        onToggleQueue={() => undefined} onPlayQueueIndex={calls.playIndex}
+        canAddBeat
+        onAddBeat={calls.add} onDetail={calls.detail} onEdit={calls.edit}
+        onDelete={calls.remove} onAddToQueue={calls.queue}
+      />
+    );
+    // jsdom has no WebGL: the bar says so and keeps the system's CSS glass.
+    expect(host.querySelector<HTMLElement>(".bg-playbar")!.dataset.studioMaterial).toBe("fallback");
+    expect(host.querySelector('button[title="Shuffle"]')!.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('button[title="Repeat"]')!.textContent).toBe("1");
+
+    await click(host.querySelector('button[title="Add beat"]')!);
+    expect(calls.add).toHaveBeenCalledTimes(1);
+
+    const row = host.querySelector<HTMLElement>(".bg-playbar-queue > button")!;
+    expect(row.getAttribute("aria-current")).toBe("true");
+    await click(row);
+    expect(calls.playIndex).toHaveBeenCalledExactlyOnceWith(0);
+
+    const pick = async (label: string) => {
+      await click(host.querySelector('button[title="More"]')!);
+      const items = [...document.querySelectorAll<HTMLElement>(".bg-playbar-menu [role=menuitem]")];
+      await click(items.find(item => item.textContent === label)!);
+      expect(document.querySelector(".bg-playbar-menu")).toBeNull();
+    };
+    await pick("Edit metadata"); await pick("View detail"); await pick("Add to queue"); await pick("Remove from library");
+    for (const call of [calls.edit, calls.detail, calls.queue, calls.remove]) expect(call).toHaveBeenCalledExactlyOnceWith(beat);
+  });
 });
 
 describe("BeatCard real DOM", () => {

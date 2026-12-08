@@ -1,0 +1,11 @@
+/* The WebGL glass of the playbar. The canvas sits behind the host's content and 20px beyond it (the glass's own shadow).
+   A host whose material is ready drops its CSS glass (player.css); any other state keeps it. */
+.bg-playbar-optics {
+  position: absolute; inset: -20px; pointer-events: none; z-index: -1;
+  overflow: hidden; user-select: none; -webkit-user-select: none;
+}
+.bg-playbar-optics > canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+.bg-playbar[data-studio-material="ready"],
+.bg-playbar-volume-popover[data-studio-material="ready"] {
+  background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
+}

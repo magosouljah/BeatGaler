@@ -8,7 +8,6 @@ import repeatPng from "../assets/player-icons/repeat.png";
 import backwardFillPng from "../assets/player-icons/backward.fill.png";
 import forwardFillPng from "../assets/player-icons/forward.fill.png";
 import ellipsisPng from "../assets/player-icons/ellipsis.png";
-import plusPng from "../assets/player-icons/plus.png";
 import queuePng from "../assets/player-icons/music.note.list.png";
 import playFillPng from "../assets/player-icons/play.fill.png";
 import pauseFillPng from "../assets/player-icons/pause.fill.png";
@@ -18,8 +17,15 @@ import speaker1FillPng from "../assets/player-icons/speaker.1.fill.png";
 import speaker2FillPng from "../assets/player-icons/speaker.2.fill.png";
 import speaker3FillPng from "../assets/player-icons/speaker.3.fill.png";
 import { playerMetaLabel, playerToggleTitle } from "../features/components/componentLogic";
+import { Menu, type MenuItem } from "../design-system/components";
+import PlaybarMaterial from "../features/playback/playbar/PlaybarMaterial";
 
+import "../design-system/tokens.css";
+import "../design-system/system.css";
 import "./player.css";
+
+// The playbar: the approved capsule of Studio's Gallery 2 (glass that refracts the covers behind it) on the real
+// playback wiring. It exists only while a beat is loaded; every colour and size lives in player.css.
 
 interface Props {
   beat: Beat;
@@ -50,8 +56,9 @@ interface Props {
   onAddToQueue: (beat: Beat) => void;
 }
 
-function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, canReveal, onReveal, onClose }: {
-  x: number; y: number;
+/** The current beat's actions, opened from "More": the system's menu, anchored over the playbar. */
+function ContextMenu({ anchor, onEdit, onDetail, onAddToQueue, onDelete, canReveal, onReveal, onClose }: {
+  anchor: { right: number; top: number };
   onEdit: () => void; onDetail: () => void;
   onAddToQueue: () => void;
   onDelete: () => void; canReveal: boolean; onReveal: () => void; onClose: () => void;
@@ -74,249 +81,69 @@ function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, canReveal
     };
   }, []);
 
-  const actions: [string, () => void, boolean?][] = [
-    ["Edit metadata", onEdit],
-    ["View detail", onDetail],
-    ["Add to queue", onAddToQueue],
-    ["Remove from library", onDelete, true],
+  const actions: Record<string, () => void> = { edit: onEdit, detail: onDetail, queue: onAddToQueue, reveal: onReveal, remove: onDelete };
+  const items: MenuItem[] = [
+    { id: "edit", label: "Edit metadata", icon: "edit" },
+    { id: "detail", label: "View detail", icon: "grid" },
+    { id: "queue", label: "Add to queue", icon: "plus" },
+    ...(canReveal ? [{
+      id: "reveal", icon: "folder" as const,
+      label: typeof navigator !== "undefined" && /Macintosh|Mac OS X/i.test(navigator.userAgent) ? "Reveal in Finder" : "Reveal in Explorer",
+    }] : []),
+    { id: "remove", label: "Remove from library", icon: "trash", danger: true },
   ];
-  if (canReveal) {
-    actions.splice(3, 0, [
-      typeof navigator !== "undefined" && /Macintosh|Mac OS X/i.test(navigator.userAgent)
-        ? "Reveal in Finder"
-        : "Reveal in Explorer",
-      onReveal,
-    ]);
-  }
+  // The system's menu: 240px wide, 44px rows, 8px padding. It opens upwards from the button, inside the window.
+  const height = 16 + 44 * items.length;
+  const left = Math.max(8, Math.min(anchor.right - 240, window.innerWidth - 248));
+  const top = Math.max(8, anchor.top - height - 8);
 
   return ReactDOM.createPortal(
-    <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 180, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
-      {actions.map(([label, fn, danger]) => (
-        <div key={label} onClick={() => { fn(); onClose(); }}
-          style={{ padding: "9px 16px", fontSize: 13, color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
-          onMouseEnter={e => (e.currentTarget.style.background = "#242424")}
-          onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-          {label}
-        </div>
-      ))}
+    <div className="bg-root bg-playbar-menu" style={{ left, top }} onClick={e => e.stopPropagation()}>
+      <Menu pop label="Current beat" items={items} onPick={(id) => { actions[id]?.(); onClose(); }} />
     </div>,
     document.body
   );
 }
 
-
-
-function controlButtonStyle(active = false, size = 30): React.CSSProperties {
-  return {
-    width: size,
-    height: size,
-    border: "none",
-    borderRadius: 999,
-    cursor: "pointer",
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 0,
-    background: active
-      ? "rgba(255,255,255,0.12)"
-      : "rgba(255,255,255,0.04)",
-    color: active ? "#ffffff" : "rgba(255,255,255,0.45)",
-    transition: "background-color var(--playbar-fast) var(--playbar-ease), transform var(--playbar-fast) var(--playbar-ease), opacity var(--playbar-fast) var(--playbar-ease)",
-    transform: "scale(1)",
-  };
-}
-
-function transportButtonStyle(size = 28): React.CSSProperties {
-  return {
-    width: size,
-    height: size,
-    border: "none",
-    borderRadius: 8,
-    cursor: "pointer",
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 0,
-    background: "transparent",
-    color: "rgba(255,255,255,0.86)",
-    transition: "transform var(--playbar-fast) var(--playbar-ease), opacity var(--playbar-fast) var(--playbar-ease)",
-    transform: "scale(1)",
-  };
-}
-
-function iconButtonStateHandlers<T extends HTMLElement>(on = true) {
-  const canScale = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches
-    && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  return {
-    onMouseEnter: (e: React.MouseEvent<T>) => {
-      e.currentTarget.style.transform = on && canScale() ? "scale(1.1)" : "scale(1)";
-      e.currentTarget.style.opacity = "1";
-    },
-    onMouseLeave: (e: React.MouseEvent<T>) => {
-      e.currentTarget.style.transform = "scale(1)";
-      e.currentTarget.style.opacity = "1";
-    },
-    onMouseDown: (e: React.MouseEvent<T>) => {
-      e.currentTarget.style.transform = canScale() ? "scale(0.95)" : "scale(1)";
-    },
-    onMouseUp: (e: React.MouseEvent<T>) => {
-      e.currentTarget.style.transform = on && canScale() ? "scale(1.1)" : "scale(1)";
-    },
-  };
-}
-
-function MaskSymbol({
-  src,
-  size = 20,
-  color,
-  gradient,
-}: {
-  src: string;
-  size?: number;
-  color?: string;
-  gradient?: string;
-}) {
-  const opacity = (() => {
-    if (gradient) return 1;
-    if (!color) return 1;
-
-    const rgbaMatch = color.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)/i);
-    if (rgbaMatch) {
-      const alpha = Number.parseFloat(rgbaMatch[1]);
-      return Number.isNaN(alpha) ? 1 : Math.max(0, Math.min(1, alpha));
-    }
-
-    return 1;
-  })();
-
-  return (
-    <img
-      aria-hidden
-      src={src}
-      alt=""
-      style={{
-        width: size,
-        height: size,
-        display: "inline-block",
-        objectFit: "contain",
-        filter: "brightness(0) saturate(100%) invert(100%)",
-        opacity,
-      }}
-    />
-  );
+/** A symbol of the playbar: the PNG is only a shape, coloured by the bar (white on dark glass, ink on light). */
+function Symbol({ src, size = 20 }: { src: string; size?: number }) {
+  return <img className="bg-playbar-symbol" aria-hidden src={src} alt="" width={size} height={size} draggable={false} />;
 }
 
 function ShuffleIcon({ active }: { active: boolean }) {
   return (
-    <span style={{ position: "relative", display: "inline-flex", width: 20, height: 20, alignItems: "center", justifyContent: "center" }}>
-      <MaskSymbol src={shufflePng} size={20} color={active ? "#FFFFFF" : "rgba(255,255,255,0.36)"} />
-      {active && <span style={{ position: "absolute", bottom: -2, left: "50%", width: 2.3, height: 2.3, borderRadius: 999, background: "#FFFFFF", transform: "translateX(-50%)" }} />}
+    <span className="bg-playbar-mode">
+      <Symbol src={shufflePng} />
+      {active && <i />}
     </span>
   );
 }
 
 function RepeatIcon({ mode }: { mode: "off" | "all" | "one" }) {
-  const active = mode !== "off";
   return (
-    <span style={{ position: "relative", display: "inline-flex", width: 20, height: 20, alignItems: "center", justifyContent: "center" }}>
-      <MaskSymbol src={repeatPng} size={20} color={active ? "#FFFFFF" : "rgba(255,255,255,0.36)"} />
-      {mode === "one" && (
-        <span style={{ position: "absolute", right: -0.5, top: -1.5, fontSize: 8, lineHeight: 1, fontWeight: 700, color: active ? "#FFFFFF" : "rgba(255,255,255,0.36)" }}>
-          1
-        </span>
-      )}
-      {active && <span style={{ position: "absolute", bottom: -2, left: "50%", width: 2.3, height: 2.3, borderRadius: 999, background: "#FFFFFF", transform: "translateX(-50%)" }} />}
+    <span className="bg-playbar-mode">
+      <Symbol src={repeatPng} />
+      {mode === "one" && <b>1</b>}
+      {mode !== "off" && <i />}
     </span>
   );
 }
 
-function PrevIcon() {
-  return <MaskSymbol src={backwardFillPng} size={23} color="rgba(255,255,255,0.78)" />;
-}
-
-function NextIcon() {
-  return <MaskSymbol src={forwardFillPng} size={23} color="rgba(255,255,255,0.78)" />;
-}
-
-function MoreIcon() {
-  return <MaskSymbol src={ellipsisPng} size={18} color="rgba(255,255,255,0.56)" />;
-}
-
-function QueueIcon({ active }: { active: boolean }) {
-  return <MaskSymbol src={queuePng} size={18} color={active ? "#FFFFFF" : "rgba(255,255,255,0.36)"} />;
-}
-
-function PlusIcon() {
-  return <MaskSymbol src={plusPng} size={18} color="rgba(255,255,255,0.56)" />;
-}
+// 5-step order: slash -> fill -> fill1 -> fill2 -> fill3
+const VOLUME_SYMBOLS = [speakerSlashFillPng, speakerFillPng, speaker1FillPng, speaker2FillPng, speaker3FillPng];
 
 function VolumeIcon({ volume }: { volume: number }) {
   const v = Math.max(0, Math.min(1, volume));
-  const baseOpacity = v <= 0.01 ? 0.36 : 0.88;
-  const boxWidth = 28;
-  const boxHeight = 20;
-
-  // 5-step order:
-  // slash -> fill -> fill1 -> fill2 -> fill3
-  const states = [
-    speakerSlashFillPng,
-    speakerFillPng,
-    speaker1FillPng,
-    speaker2FillPng,
-    speaker3FillPng,
-  ];
-
-  // Volume mapping requested:
-  // 0% => slash
-  // >0% to 24% => fill
-  // 25% to 66.666% => fill1
-  // 66.666% to 99.99% => fill2
-  // 100% => fill3
-  let targetIndex = 0;
-  if (v <= 0) {
-    targetIndex = 0;
-  } else if (v >= 1) {
-    targetIndex = 4;
-  } else if (v < 0.25) {
-    targetIndex = 1;
-  } else if (v < 2 / 3) {
-    targetIndex = 2;
-  } else {
-    targetIndex = 3;
-  }
-
-  const symbol = states[targetIndex];
-
+  // 0% => slash; >0% to 24% => fill; 25% to 66.666% => fill1; 66.666% to 99.99% => fill2; 100% => fill3
+  const target = v <= 0 ? 0 : v >= 1 ? 4 : v < 0.25 ? 1 : v < 2 / 3 ? 2 : 3;
+  // Keep every PNG mounted: changing volume must not replace the visible img
+  // or start a new image decode during the slider gesture.
   return (
-    <span
-      style={{
-        position: "relative",
-        width: boxWidth,
-        height: boxHeight,
-        display: "inline-block",
-        flexShrink: 0,
-        overflow: "visible",
-        pointerEvents: "none",
-      }}
-    >
-      <img
-        key={symbol}
-        aria-hidden
-        src={symbol}
-        alt=""
-        style={{
-          position: "absolute",
-          left: "50%",
-          top: "50%",
-          width: "auto",
-          height: "auto",
-          transform: "translate(-50%, -50%) scale(0.5)",
-          filter: "brightness(0) saturate(100%) invert(100%)",
-          opacity: baseOpacity,
-          transition: "opacity 120ms linear",
-          pointerEvents: "none",
-        }}
-      />
+    <span className="bg-playbar-volume-icon" aria-hidden="true" data-silent={v <= 0.01 ? "" : undefined}>
+      {VOLUME_SYMBOLS.map((symbol, index) => (
+        <img key={symbol} aria-hidden src={symbol} loading="eager" decoding="sync" draggable={false} alt=""
+          data-shown={index === target ? "" : undefined} />
+      ))}
     </span>
   );
 }
@@ -364,16 +191,15 @@ export default function Player({
   const stopProgressDragRef = useRef<(() => void) | null>(null);
   const onSeekRef = useRef(onSeek);
   onSeekRef.current = onSeek;
-  const [hoveringScrubber, setHoveringScrubber] = useState(false);
   const queueButtonRef = useRef<HTMLButtonElement | null>(null);
   const queuePopoverRef = useRef<HTMLDivElement | null>(null);
   const volumeButtonRef = useRef<HTMLButtonElement | null>(null);
   const volumePopoverRef = useRef<HTMLDivElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ right: number; top: number } | null>(null);
 
   useLayoutEffect(() => {
-    // Measure the dock itself, using the same breakpoints as Studio.
+    // Measure the dock itself: it has two layouts, wide and narrow (760px and under).
     const host = rootRef.current?.parentElement;
     const update = () => {
       const width = host?.getBoundingClientRect().width ?? window.innerWidth;
@@ -387,13 +213,7 @@ export default function Player({
       }
       measuredWidthRef.current = width;
       // Only rerender when a visual breakpoint changes. CSS handles every in-between pixel.
-      setViewportWidth(previous => (
-        (previous < 1100) === (width < 1100) &&
-        (previous < 860) === (width < 860) &&
-        (previous < 700) === (width < 700) &&
-        (previous <= 760) === (width <= 760) &&
-        (previous < 380) === (width < 380)
-      ) ? previous : width);
+      setViewportWidth(previous => (previous <= 760) === (width <= 760) ? previous : width);
     };
     update();
     if (host && typeof ResizeObserver !== "undefined") {
@@ -518,129 +338,67 @@ export default function Player({
     bar.setPointerCapture?.(pointerId);
   };
 
-  const isSmall = viewportWidth < 860;
-  const isTiny = viewportWidth < 700;
-  const playerHeight = 68; // Same height at every width.
+  // Exactly two layouts: wide / narrow. No changes to controls, typography,
+  // padding or volume geometry as the window gets smaller.
   const isNarrow = narrowSeekLayout;
-  const isMicro = viewportWidth < 380;
-  const playerPadding = isTiny ? 10 : isSmall ? 14 : 18;
-  const controlsGap = isTiny ? 5 : isSmall ? 7 : 10;
-  const rightGap = isTiny ? 7 : 10;
-  const transportSize = 23;
-  const playPauseSize = 30;
-  const utilityBtnSize = isTiny ? 26 : 30;
-  const infoGap = 12;
-  const artworkSize = 48; // Stable footprint during the cover morph.
-  const volContainerW = isTiny ? 32 : 36;
-  const volContainerH = isTiny ? 150 : 168;
-  const volPadY = 14;
-  const volTrackH = volContainerH - volPadY * 2;
-  const volThumbD = 12;
-  const volThumbBottom = volume * (volTrackH - volThumbD);
+  const shownProgress = `${Math.max(0, Math.min(1, isDraggingProgress ? dragProgress : progress)) * 100}%`;
+  const queueOpen = showQueue && canShowQueue;
 
   return (
-    <div className="bg-playbar-frame">
-    <div
-      ref={rootRef}
-      className="bg-playbar"
-      data-layout={isMicro ? "micro" : isNarrow ? "narrow" : "wide"}
-      style={{
-        position: "relative",
-        width: "100%",
-        height: playerHeight,
-        background: "rgba(20, 20, 20, 0.75)",
-        backdropFilter: "blur(20px)",
-        border: "1px solid rgba(255, 255, 255, 0.08)",
-        borderRadius: 34,
-        boxShadow: "0px 10px 30px 0px rgba(0, 0, 0, 0.5)",
-        zIndex: 90,
-        display: "flex",
-        alignItems: "center",
-        padding: `10px ${playerPadding}px`, // No jump in vertical alignment at the breakpoint.
-        gap: isTiny ? 10 : 14,
-        overflow: "visible",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: controlsGap, flexShrink: 0 }}>
-        <button
-          className="bg-playbar-optional"
-          onClick={onToggleShuffle}
-          style={controlButtonStyle(shuffleEnabled, utilityBtnSize)}
-          title="Shuffle"
-          {...iconButtonStateHandlers<HTMLButtonElement>()}
-        >
+    <div className="bg-root bg-playbar-frame">
+    <div ref={rootRef} className="bg-playbar" data-layout={isNarrow ? "narrow" : "wide"}>
+      <PlaybarMaterial hostRef={rootRef} />
+      <div className="bg-playbar-transport">
+        <button type="button" className="bg-playbar-btn" data-tone="mode" aria-pressed={shuffleEnabled} onClick={onToggleShuffle} title="Shuffle">
           <ShuffleIcon active={shuffleEnabled} />
         </button>
 
-        <div style={{ display: "flex", alignItems: "center", gap: isTiny ? 4 : 6 }}>
-          <button onClick={onPrev} style={transportButtonStyle(transportSize)} title="Previous" {...iconButtonStateHandlers<HTMLButtonElement>()}>
-            <PrevIcon />
+        <div>
+          <button type="button" className="bg-playbar-btn" data-tone="step" onClick={onPrev} title="Previous">
+            <Symbol src={backwardFillPng} size={23} />
           </button>
-          <button
-            onClick={onToggle}
-            style={transportButtonStyle(playPauseSize)}
-            {...iconButtonStateHandlers<HTMLButtonElement>()}
-            title={playerToggleTitle(playing)}
-          >
-            <MaskSymbol
-              src={playing ? pauseFillPng : playFillPng}
-              size={isTiny ? 24 : 26}
-              color="rgba(255,255,255,0.92)"
-            />
+          <button type="button" className="bg-playbar-btn" data-tone="toggle" onClick={onToggle} title={playerToggleTitle(playing)}>
+            <Symbol src={playing ? pauseFillPng : playFillPng} size={26} />
           </button>
-          <button onClick={onNext} style={transportButtonStyle(transportSize)} title="Next" {...iconButtonStateHandlers<HTMLButtonElement>()}>
-            <NextIcon />
+          <button type="button" className="bg-playbar-btn" data-tone="step" onClick={onNext} title="Next">
+            <Symbol src={forwardFillPng} size={23} />
           </button>
         </div>
 
-        <button
-          className="bg-playbar-optional"
-          onClick={onCycleRepeat}
-          style={controlButtonStyle(repeatMode !== "off", utilityBtnSize)}
-          title="Repeat"
-          {...iconButtonStateHandlers<HTMLButtonElement>()}
-        >
+        <button type="button" className="bg-playbar-btn" data-tone="mode" aria-pressed={repeatMode !== "off"} onClick={onCycleRepeat} title="Repeat">
           <RepeatIcon mode={repeatMode} />
         </button>
       </div>
 
       {/* CENTER: keep the cover's layout slot fixed; scale/move the image together. */}
-      <div style={{ display: "flex", alignItems: "center", gap: infoGap, flex: 1, minWidth: 0, position: "relative" }}>
+      <div className="bg-playbar-now">
         <div className={isNarrow ? "bg-playbar-cover-slot is-condensed" : "bg-playbar-cover-slot"}>
-          <div><Artwork beat={beat} size={artworkSize} playing={false} /></div>
+          <div><Artwork beat={beat} size={48} playing={false} /></div>
         </div>
-        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 0 }}>
+        <div className="bg-playbar-reading">
           {/* Move only the text row up, reserving a readable 11-12px gap to seek. */}
-          <div className="bg-playbar-metadata-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div
-              className={`bg-playbar-text-content${isNarrow ? " is-condensed" : ""}`}
-              style={{ flex: 1, minWidth: 0, paddingBottom: 6 }}
-            >
-              <div style={{ fontSize: isTiny ? 12 : 14, fontWeight: 600, color: "#FFFFFF", lineHeight: "1.2", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {beat.name}
-              </div>
-              <div style={{ fontSize: isTiny ? 11 : 12, color: "rgba(255, 255, 255, 0.6)", lineHeight: "1.2", marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {playerMetaLabel(beat.key, beat.bpm)}
-              </div>
+          <div className="bg-playbar-metadata-row">
+            <div className={`bg-playbar-text-content${isNarrow ? " is-condensed" : ""}`}>
+              <div>{beat.name}</div>
+              <div>{playerMetaLabel(beat.key, beat.bpm)}</div>
             </div>
-              <button
-                className="bg-playbar-optional"
-                ref={moreButtonRef}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  window.dispatchEvent(new Event("beatcard:close-menus"));
-                  const rect = moreButtonRef.current?.getBoundingClientRect();
-                  if (!rect) return;
-                  setShowVolume(false);
-                  if (showQueue) onToggleQueue();
-                  const menuHeight = 170;
-                  setMenu({ x: rect.right - 180, y: Math.max(8, rect.top - menuHeight - 4) });
-                }}
-                style={{ ...controlButtonStyle(false, utilityBtnSize), alignSelf: "flex-end", marginTop: 6, marginBottom: 0, background: "none", padding: 0 }}
-                title="More"
-                {...iconButtonStateHandlers(false)}
-              >
-              <MoreIcon />
+            <button
+              type="button"
+              className="bg-playbar-btn"
+              data-tone="more"
+              ref={moreButtonRef}
+              onClick={(e) => {
+                e.stopPropagation();
+                window.dispatchEvent(new Event("beatcard:close-menus"));
+                const rect = moreButtonRef.current?.getBoundingClientRect();
+                if (!rect) return;
+                setShowVolume(false);
+                if (showQueue) onToggleQueue();
+                setMenu({ right: rect.right, top: rect.top });
+              }}
+              title="More"
+            >
+              <Symbol src={ellipsisPng} size={18} />
             </button>
           </div>
           {/* Scrubber bar */}
@@ -648,63 +406,28 @@ export default function Player({
             ref={scrubberRef}
             data-testid="player-scrubber"
             className="bg-playbar-seek"
-            onPointerEnter={() => setHoveringScrubber(true)}
-            onPointerLeave={() => setHoveringScrubber(false)}
+            data-dragging={isDraggingProgress ? "" : undefined}
             onPointerDown={startProgressDrag}
-            style={{
-              marginTop: 0,
-              paddingTop: 5,
-              paddingBottom: 5,
-              marginBottom: 0,
-              cursor: "pointer",
-              position: "absolute",
-              // 6px inset matches the visible 36px cover inside its 48px slot.
-              left: isNarrow ? 6 : artworkSize + infoGap,
-              right: 0,
-              bottom: -6,
-              transformOrigin: "left center",
-              touchAction: "none",
-              userSelect: "none",
-            }}
           >
-            <div style={{ height: 4, background: "rgba(255, 255, 255, 0.2)", borderRadius: 2, position: "relative" }}>
-              <div
-                style={{
-                  height: "100%",
-                  width: `${Math.max(0, Math.min(1, isDraggingProgress ? dragProgress : progress)) * 100}%`,
-                  background: "#FFFFFF",
-                  borderRadius: 2,
-                  transition: isDraggingProgress ? "none" : "width var(--playbar-fast) linear",
-                }}
-              />
-              <div
-                style={{
-                  position: "absolute",
-                  top: "50%",
-                  left: `${Math.max(0, Math.min(1, isDraggingProgress ? dragProgress : progress)) * 100}%`,
-                  width: isDraggingProgress ? 12 : 10,
-                  height: isDraggingProgress ? 12 : 10,
-                  borderRadius: "50%",
-                  background: "#FFFFFF",
-                  boxShadow: "0 1px 4px rgba(0,0,0,0.5)",
-                  transform: "translate(-50%, -50%)",
-                  opacity: isDraggingProgress || hoveringScrubber ? 1 : 0,
-                  transition: "opacity 0.15s, width 0.1s, height 0.1s",
-                  pointerEvents: "none",
-                }}
-              />
+            <div>
+              <div style={{ width: shownProgress }} />
+              <i style={{ left: shownProgress }} />
             </div>
           </div>
         </div>
       </div>
 
       {/* RIGHT: Auxiliary Controls */}
-      <div style={{ display: "flex", alignItems: "center", gap: rightGap, flexShrink: 0, position: "relative" }}>
-        {canAddBeat && <button className="bg-playbar-optional" onClick={onAddBeat} style={controlButtonStyle(false, utilityBtnSize)} title="Add beat" {...iconButtonStateHandlers<HTMLButtonElement>()}>
-          <PlusIcon />
+      <div className="bg-playbar-aux">
+        {/* The way to add a beat while something plays: green, so it is seen. */}
+        {canAddBeat && <button type="button" className="bg-playbar-btn" data-tone="add" onClick={onAddBeat} title="Add beat">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>}
         <button
-          className="bg-playbar-optional"
+          type="button"
+          className="bg-playbar-btn"
+          data-tone="mode"
+          aria-pressed={queueOpen}
           ref={queueButtonRef}
           onClick={() => {
             setShowVolume(false);
@@ -715,208 +438,60 @@ export default function Player({
             }
             onToggleQueue();
           }}
-          style={controlButtonStyle(showQueue && canShowQueue, utilityBtnSize)}
           title="Queue"
-          {...iconButtonStateHandlers<HTMLButtonElement>()}
         >
-          <QueueIcon active={showQueue && canShowQueue} />
+          <Symbol src={queuePng} size={18} />
         </button>
-        <div style={{ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+        <div className="bg-playbar-volume">
           <button
-            ref={volumeButtonRef as any}
+            type="button"
+            ref={volumeButtonRef}
+            className="bg-playbar-volume-button"
+            aria-expanded={showVolume}
             onClick={() => {
               if (showQueue) onToggleQueue();
               setShowVolume((v) => !v);
             }}
-            style={{
-              position: "relative",
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 24,
-              height: 24,
-              padding: 0,
-              background: "none",
-              border: "none",
-              overflow: "visible",
-              transition: "opacity 0.15s",
-              opacity: showVolume ? 1 : 0.56,
-            }}
-            onMouseEnter={e => (e.currentTarget.style.opacity = "0.88")}
-            onMouseLeave={e => (e.currentTarget.style.opacity = showVolume ? "1" : "0.56")}
             title="Volume"
           >
-            <span
-              aria-hidden
-              style={{
-                position: "absolute",
-                inset: -14,
-                background: "transparent",
-              }}
-            />
+            <span aria-hidden />
             <VolumeIcon volume={volume} />
           </button>
 
           {showVolume && (
-            <div
-              ref={volumePopoverRef}
-              style={{
-                position: "absolute",
-                left: "50%",
-                transform: "translateX(-50%)",
-                bottom: playerHeight + 8,
-                width: volContainerW,
-                height: volContainerH,
-                paddingTop: volPadY,
-                paddingBottom: volPadY,
-                borderRadius: 999,
-                border: "1px solid rgba(255,255,255,0.1)",
-                background: "rgba(20, 20, 20, 0.82)",
-                backdropFilter: "blur(20px) saturate(120%)",
-                boxShadow: "0px 8px 20px rgba(0,0,0,0.4)",
-                zIndex: 91,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-            {/* Custom vertical slider */}
-            <div style={{ position: "relative", width: 3, height: volTrackH }}>
-              {/* Track background */}
-              <div style={{
-                position: "absolute",
-                inset: 0,
-                borderRadius: 2,
-                background: "rgba(255,255,255,0.2)",
-              }} />
-              {/* Fill */}
-              <div style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: `${volume * 100}%`,
-                borderRadius: 2,
-                background: "#ffffff",
-              }} />
-              {/* Thumb */}
-              <div style={{
-                position: "absolute",
-                left: "50%",
-                bottom: volThumbBottom,
-                width: volThumbD,
-                height: volThumbD,
-                borderRadius: "50%",
-                background: "#ffffff",
-                boxShadow: "0 1px 4px rgba(0,0,0,0.5)",
-                transform: "translateX(-50%)",
-                pointerEvents: "none",
-              }} />
-              {/* Invisible interaction layer */}
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={volume}
-                onChange={(e) => onVolumeChange(Number(e.target.value))}
-                style={{
-                  position: "absolute",
-                  width: volTrackH,
-                  height: volContainerW,
-                  left: "50%",
-                  top: "50%",
-                  transform: "translateX(-50%) translateY(-50%) rotate(-90deg)",
-                  opacity: 0,
-                  cursor: "pointer",
-                  margin: 0,
-                  padding: 0,
-                }}
-              />
-            </div>
+            <div ref={volumePopoverRef} className="bg-playbar-volume-popover" style={{ "--playbar-volume": volume } as React.CSSProperties}>
+              <PlaybarMaterial hostRef={volumePopoverRef} surfaceKind="volume" />
+              {/* Custom vertical slider: track, fill, thumb, and the real (invisible) range input over them. */}
+              <div className="bg-playbar-volume-slider">
+                <i /><i /><i />
+                <input type="range" aria-label="Volume level" min={0} max={1} step={0.01} value={volume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))} />
+              </div>
             </div>
           )}
         </div>
 
         {showQueue && (
-          <div
-            ref={queuePopoverRef}
-            style={{
-              position: "absolute",
-              right: utilityBtnSize + rightGap,
-              bottom: playerHeight + 8,
-              width: isTiny ? 260 : 320,
-              maxHeight: 360,
-              overflowY: "auto",
-              borderRadius: 12,
-              border: "1px solid rgba(255,255,255,0.1)",
-              background: "rgba(20, 20, 20, 0.9)",
-              backdropFilter: "blur(10px)",
-              boxShadow: "0px 8px 20px rgba(0,0,0,0.4)",
-              padding: 10,
-              zIndex: 91,
-            }}
-          >
-            <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 11, padding: "4px 6px 8px", fontWeight: 600 }}>Up Next</div>
+          <div ref={queuePopoverRef} className="bg-menu bg-playbar-queue">
+            <h5>Up Next</h5>
             {queue.map((item, idx) => (
-              <button
-                key={item.id}
-                onClick={() => onPlayQueueIndex(idx)}
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "8px 6px",
-                  borderRadius: 8,
-                  border: "none",
-                  background: idx === currentIndex ? "rgba(255,255,255,0.1)" : "transparent",
-                  color: "#FFFFFF",
-                  textAlign: "left",
-                  cursor: "pointer",
-                  transition: "background-color var(--playbar-fast) var(--playbar-ease), transform var(--playbar-fast) var(--playbar-ease), opacity var(--playbar-fast) var(--playbar-ease)",
-                }}
-              >
+              <button type="button" key={item.id} aria-current={idx === currentIndex ? "true" : undefined} onClick={() => onPlayQueueIndex(idx)}>
                 <Artwork beat={item} size={32} playing={false} />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "#FFFFFF", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {item.name}
-                  </div>
-                  <div style={{ fontSize: 10, color: "rgba(255,255,255,0.6)" }}>
-                    {item.bpm}{item.bpm && item.key ? "  " : ""}{item.key}
-                  </div>
-                </div>
+                <span>
+                  <b>{item.name}</b>
+                  <small>{item.bpm}{item.bpm && item.key ? " • " : ""}{item.key}</small>
+                </span>
               </button>
             ))}
           </div>
         )}
 
-        {showEmptyQueueHint && !showQueue && (
-          <div
-            style={{
-              position: "absolute",
-              right: utilityBtnSize + rightGap,
-              bottom: playerHeight + 8,
-              padding: "8px 10px",
-              borderRadius: 10,
-              border: "1px solid rgba(255,255,255,0.12)",
-              background: "rgba(20, 20, 20, 0.9)",
-              color: "rgba(255,255,255,0.8)",
-              fontSize: 12,
-              whiteSpace: "nowrap",
-              zIndex: 91,
-            }}
-          >
-            Nothing in queue
-          </div>
-        )}
+        {showEmptyQueueHint && !showQueue && <div className="bg-playbar-hint">Nothing in queue</div>}
       </div>
 
       {menu && (
         <ContextMenu
-          x={menu.x}
-          y={menu.y}
+          anchor={menu}
           onEdit={() => onEdit(beat)}
           onDetail={() => onDetail(beat)}
           onAddToQueue={() => onAddToQueue(beat)}
@@ -930,4 +505,3 @@ export default function Player({
     </div>
   );
 }
-
