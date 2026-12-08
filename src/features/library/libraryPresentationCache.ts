@@ -3,7 +3,7 @@ import { startupCacheContext } from "../perf/directStartupDiagnostics";
 import { playTrace } from "../playback/playTrace";
 import { getActiveWebAccountId } from "../auth/activeWebAccount";
 import { traceCacheOwner } from "../auth/cacheOwnerTrace";
-import type { SortKey } from "./components/SortMenu";
+import type { SortKey } from "./librarySelectors";
 
 const WEB_LIBRARY_CACHE_PREFIX = "beatvault:library:v2:";
 const SORT_CACHE_KEY = "beatvault:sort:v2";

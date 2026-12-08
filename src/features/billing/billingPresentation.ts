@@ -54,3 +54,20 @@ export function planPrice(plan: BeatGalerPlanDefinition): string | null {
   if (plan.price.interval !== "month") return null;
   return `USD ${(plan.price.amount_minor / 100).toFixed(2)} / month`;
 }
+
+/** The same price in pieces, for the plan card: "USD" · "6.99" · "/ month". Read in order they say what `planPrice` says. */
+export function planPriceParts(plan: BeatGalerPlanDefinition): { currency: string; amount: string; per: string } | null {
+  const price = planPrice(plan);
+  if (!price) return null;
+  const monthly = /^(USD) (\S+) (\/ month)$/.exec(price);
+  return monthly ? { currency: monthly[1], amount: monthly[2], per: monthly[3] } : { currency: "", amount: price, per: "" };
+}
+
+/** The line under a plan's name on its card (approved design). A plan without a line shows none. */
+const PLAN_LINES: Partial<Record<BeatGalerPlanId, string>> = {
+  paid_entry: "For the beats you actually finish.",
+  highest_paid: "Everything, without counting.",
+};
+export const planLine = (plan: BeatGalerPlanDefinition): string | null => PLAN_LINES[plan.id] ?? null;
+/** The plan the design lights up: the highest one. */
+export const planIsBest = (plan: BeatGalerPlanDefinition): boolean => plan.id === "highest_paid";

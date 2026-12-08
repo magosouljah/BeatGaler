@@ -33,7 +33,9 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(
 describe("galería de invitado", () => {
   it("vacía, invita a añadir el primer beat", async () => {
     await open();
-    expect(host.querySelector(".lab-empty")?.textContent).toContain("Empty Gallery");
+    expect(host.querySelector(".bg-catalog-status")?.textContent).toContain("Empty Gallery");
+    // La misma cabecera que la Gallery real, con los controles del invitado: inicio, Log in y Sign up.
+    expect([...host.querySelectorAll(".bgs-header a")].map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["beat galer", "/"], ["Log in", "/gallery"], ["Sign up", "/signup"]]);
     expect(host.querySelectorAll("[data-card]")).toHaveLength(0);
     expect(button("Add beat")).toBeDefined();
     expect(fetcher).not.toHaveBeenCalled();
@@ -46,27 +48,27 @@ describe("galería de invitado", () => {
     expect(card.textContent).toContain("Vanta");
     expect(card.textContent).toContain("98");
     expect(host.querySelector('[aria-label="Play Vanta"]')).not.toBeNull();
-    expect(host.querySelector(".lab-empty")).toBeNull();
+    expect(host.querySelector(".bg-catalog-status")).toBeNull();
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("sin beats deja elegir un archivo; con un beat, querer otro pide la cuenta sin abrir el selector ni guardar nada", async () => {
     await open();
     await click(button("Add beat"));
     expect(host.ownerDocument.body.textContent).toContain("Choose MP3 or WAV");
-    expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-label="Create your account to add more beats"]')).toBeNull();
 
     await act(async () => root.unmount()); root = createRoot(host);
     await box.add({ file: audio(), fileName: "a.mp3", meta: meta("A") });
     await open();
-    await click(button("+ Add beat"));
+    await click(host.querySelector("button.bgs-add"));
     expect(host.ownerDocument.body.textContent).not.toContain("Choose MP3 or WAV");
-    const ask = host.querySelector('[role="dialog"][aria-label="Create your account"]')!;
-    expect(ask.querySelector("strong")!.textContent).toBe("Create your account to add more beats");
+    const ask = host.querySelector('[role="dialog"][aria-label="Create your account to add more beats"]')!;
+    expect(ask.querySelector("h2")!.textContent).toBe("Create your account to add more beats");
     expect([...ask.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Log in", "/gallery"], ["Sign up", "/signup"]]);
     expect(tracked).toEqual(["guest_gallery_opened", "guest_gallery_opened", "guest_second_beat_attempted"]);
     // «Not now» deja la galería como estaba, con su beat.
     await click(button("Not now"));
-    expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-label="Create your account to add more beats"]')).toBeNull();
     expect(host.querySelectorAll("[data-card]")).toHaveLength(1);
     expect(await box.list()).toHaveLength(1);
     expect(fetcher).not.toHaveBeenCalled();
@@ -84,7 +86,7 @@ describe("galería de invitado", () => {
     expect(host.querySelector('[data-testid="catalog-drop-overlay"]')?.textContent).toBe("Drop here to add it as a new beat");
     await drag("drop");
     expect(host.querySelector('[data-testid="catalog-drop-overlay"]')).toBeNull();
-    expect(host.querySelector('[role="dialog"][aria-label="Create your account"]')).not.toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-label="Create your account to add more beats"]')).not.toBeNull();
     expect(host.ownerDocument.body.textContent).not.toContain("Choose MP3 or WAV");
     expect(await box.list()).toHaveLength(1);
     expect(fetcher).not.toHaveBeenCalled();

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-// Avisos flotantes (tono, temporizadores, no ocupan layout) y buscador persistente de la toolbar de la Gallery.
+// Avisos flotantes (tono, temporizadores, no ocupan layout), menú de cuenta y buscador persistente de la cabecera de la Gallery.
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FloatingNotice, NOTICE_DURATION_MS } from "../../src/components/FloatingNotice";
 import { errorNotice, infoNotice, progressNotice, successNotice, type Notice } from "../../src/lib/notice";
-import StudioToolbar from "../../src/features/design/MASTER/StudioToolbarCandidate";
+import { GalleryTools } from "../../src/features/library/shell/GalleryTools";
+import { AccountMenu } from "../../src/features/library/shell/HeaderMenus";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
@@ -34,27 +35,43 @@ describe("FloatingNotice", () => {
   });
 });
 
-describe("Toolbar: menú de perfil", () => {
-  const items = () => Array.from(host.querySelectorAll('[role="menu"][aria-label="Profile"] [role="menuitem"]')).map((item) => item.textContent);
-  it("ofrece Upgrade solo cuando hay un plan superior, y Help & feedback siempre", () => {
-    const onProfileAction = vi.fn();
-    act(() => { root.render(<StudioToolbar gallery canUpgrade onProfileAction={onProfileAction} />); });
-    expect(items()).toEqual(["Add beat", "Reload Library", "Upgrade", "Settings", "Help & feedback", "Log out"]);
-    for (const label of ["Upgrade", "Help & feedback"]) act(() => { (Array.from(host.querySelectorAll('[role="menuitem"]')).find((item) => item.textContent === label) as HTMLButtonElement).click(); });
-    expect(onProfileAction.mock.calls).toEqual([["upgrade"], ["help"]]);
-    act(() => { root.render(<StudioToolbar gallery onProfileAction={onProfileAction} />); });
-    expect(items()).toEqual(["Add beat", "Reload Library", "Settings", "Help & feedback", "Log out"]);
+describe("Cabecera: menú de cuenta", () => {
+  const openMenu = () => act(() => { (host.querySelector('button[aria-label="Account"]') as HTMLButtonElement).click(); });
+  const entries = () => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Account"] [role="menuitem"]'));
+  const items = () => entries().map((item) => item.textContent);
+  const pick = (label: string) => { openMenu(); act(() => { entries().find((item) => item.textContent === label)!.click(); }); };
+  it("ofrece Upgrade solo cuando hay un plan superior, y Help & feedback siempre; Profile e Inbox aparecen como «Coming soon» y no hacen nada", () => {
+    const onAction = vi.fn();
+    act(() => { root.render(<AccountMenu canUpgrade onAction={onAction} />); });
+    expect(host.querySelector('[role="menu"]')).toBeNull(); openMenu();
+    expect(items()).toEqual(["My profileComing soon", "InboxComing soon", "Add beat", "Reload Library", "Upgrade", "Settings", "Help & feedback", "Log out"]);
+    openMenu(); expect(host.querySelector('[role="menu"]')).toBeNull();
+    for (const label of ["Upgrade", "Help & feedback"]) { pick(label); expect(host.querySelector('[role="menu"]')).toBeNull(); }
+    // Una entrada «Coming soon» está apagada: no se puede elegir y no cierra el menú.
+    for (const label of ["My profileComing soon", "InboxComing soon"]) {
+      pick(label); const entry = entries().find((item) => item.textContent === label)!;
+      expect(entry.disabled).toBe(true); expect(entry.getAttribute("aria-disabled")).toBe("true"); expect(host.querySelector('[role="menu"]')).not.toBeNull(); openMenu();
+    }
+    expect(onAction.mock.calls).toEqual([["upgrade"], ["help"]]);
+    act(() => { root.render(<AccountMenu canUpgrade={false} onAction={onAction} />); }); openMenu();
+    expect(items()).toEqual(["My profileComing soon", "InboxComing soon", "Add beat", "Reload Library", "Settings", "Help & feedback", "Log out"]);
+  });
+  it("no recarga la biblioteca dos veces a la vez", () => {
+    const onAction = vi.fn();
+    act(() => { root.render(<AccountMenu canUpgrade={false} reloading onAction={onAction} />); }); pick("Reload Library"); expect(onAction).not.toHaveBeenCalled();
+    act(() => { root.render(<AccountMenu canUpgrade={false} onAction={onAction} />); }); pick("Reload Library"); expect(onAction.mock.calls).toEqual([["reload"]]);
   });
 });
 
-describe("Toolbar: buscador persistente", () => {
+describe("Cabecera: buscador persistente", () => {
   function Harness({ initial = "" }: { initial?: string }) {
     const [q, setQ] = useState(initial);
-    return <StudioToolbar gallery search={q} onSearchChange={setQ} sort="manual" onSortChange={() => {}} selecting={false} onToggleSelect={() => {}} />;
+    return <GalleryTools search={q} onSearchChange={setQ} sort="manual" onSortChange={() => {}} selecting={false} onToggleSelect={() => {}} />;
   }
-  const open = () => host.querySelector(".studio-search")?.classList.contains("is-open");
-  const trigger = () => host.querySelector(".studio-search > button") as HTMLButtonElement;
-  const input = () => host.querySelector(".studio-search input") as HTMLInputElement;
+  // Cerrado es un botón; abierto, el botón se convierte en el campo.
+  const input = () => host.querySelector('input[aria-label="Search beats"]') as HTMLInputElement;
+  const open = () => Boolean(input());
+  const trigger = () => host.querySelector('button[aria-label="Search beats"]') as HTMLButtonElement;
   const type = (v: string) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!; act(() => { set.call(input(), v); input().dispatchEvent(new Event("input", { bubbles: true })); }); };
   const outsideClick = () => act(() => { document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
 
@@ -64,8 +81,10 @@ describe("Toolbar: buscador persistente", () => {
     type("trap"); outsideClick(); expect(open()).toBe(true); expect(input().value).toBe("trap");
     act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); }); expect(open()).toBe(true);
     act(() => { input().dispatchEvent(new FocusEvent("blur")); }); expect(open()).toBe(true);
-    act(() => { trigger().click(); }); expect(open()).toBe(true); expect(input().value).toBe("trap"); // el icono tampoco lo cierra mientras haya filtro
-    type(""); outsideClick(); expect(open()).toBe(false);
+    expect(trigger()).toBeNull(); // abierto no queda botón que lo cierre
+    act(() => { (host.querySelector('button[aria-label="Clear"]') as HTMLButtonElement).click(); }); expect(input().value).toBe(""); expect(open()).toBe(true); // la X borra el texto, no cierra
+    type("trap"); type(""); outsideClick(); expect(open()).toBe(false); expect(trigger()).toBeTruthy();
+    act(() => { trigger().click(); }); act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); }); expect(open()).toBe(false); // vacío, Escape sí cierra
   });
   it("un filtro restaurado (URL) abre el buscador; abrir un menú no lo cierra con texto", () => {
     act(() => { root.render(<Harness initial="lofi" />); });

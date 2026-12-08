@@ -80,7 +80,12 @@ describe("SettingsPanel Web · sesiones, exportación, códigos y borrado de cue
     expect(unexpected).toEqual([]);
   });
 
-  const mount = async () => act(async () => root.render(<SettingsPanel {...props} />));
+  // The email and password forms open under their row ("Change"); the tests work with both open.
+  const mount = async () => {
+    await act(async () => root.render(<SettingsPanel {...props} />));
+    await act(async () => host.querySelectorAll<HTMLButtonElement>("button[data-account-open]").forEach(item => item.click()));
+  };
+  const mfaSwitch = () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Two-step verification"]')!;
   const scope = (name: string) => host.querySelector<HTMLElement>(`[data-settings-${name}]`)!;
   const button = (label: string, within: ParentNode = host) => {
     const node = Array.from(within.querySelectorAll("button")).find(item => item.textContent?.trim() === label);
@@ -253,12 +258,13 @@ describe("SettingsPanel Web · sesiones, exportación, códigos y borrado de cue
     routes["/auth/mfa/disable"] = () => reply({ ok: true });
     routes["/auth/email/change/start"] = () => reply({ ok: true });
     await mount();
-    await click("Disable MFA");
+    expect(mfaSwitch().getAttribute("aria-checked")).toBe("true");
+    await act(async () => mfaSwitch().click());
     await fill("6-digit authenticator code", "246810", host);
     await click("Confirm disable");
     expect(payloads("/auth/mfa/disable")).toEqual([{ code: "246810" }]);
 
-    const emailCard = host.querySelector<HTMLInputElement>('input[placeholder="New email"]')!.parentElement!;
+    const emailCard = host.querySelector<HTMLInputElement>('input[placeholder="New email"]')!.closest<HTMLElement>("[data-account-form]")!;
     await fill("New email", "sam.smith@example.test", emailCard);
     await fill("Type new email again", "sam.smith@example.test", emailCard);
     await fill("Current password to confirm identity", password, emailCard);

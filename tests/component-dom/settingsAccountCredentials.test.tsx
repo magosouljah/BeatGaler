@@ -91,7 +91,11 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     }
   });
 
-  const mount = async () => act(async () => root.render(<SettingsPanel {...props} />));
+  // The email and password forms open under their row ("Change"); the tests work with both open.
+  const mount = async () => {
+    await act(async () => root.render(<SettingsPanel {...props} />));
+    await act(async () => host.querySelectorAll<HTMLButtonElement>("button[data-account-open]").forEach(item => item.click()));
+  };
   const query = (label: string, scope: ParentNode = host) => scope.querySelector<HTMLInputElement>(`input[placeholder="${label}"]`);
   const field = (label: string, scope?: ParentNode) => {
     const input = query(label, scope);
@@ -167,7 +171,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     routes["/auth/email/change/start"] = () => reply({ ok: true });
     routes["/auth/email/change/confirm"] = () => reply({ error: "Invalid confirmation code." }, 400);
     await mount();
-    const emailCard = field("New email").parentElement!;
+    const emailCard = field("New email").closest<HTMLElement>("[data-account-form]")!;
     expect(field("New email").type).toBe("email");
     expect(field("Type new email again").type).toBe("email");
     expect(field("Current password to confirm identity").type).toBe("password");

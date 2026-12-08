@@ -27,6 +27,8 @@ interface RenderPassConfig {
   shader: ShaderSource;
   inputs?: { [uniformName: string]: string };
   outputToScreen?: boolean;
+  // Optional intermediate texture scale; output optics remain full size.
+  resolutionScale?: number;
 }
 
 // 着色器程序类
@@ -393,6 +395,8 @@ export class RenderPass {
   private program: ShaderProgram;
   private frameBuffer: FrameBuffer | null;
   private vao: WebGLVertexArrayObject;
+  private targetWidth: number;
+  private targetHeight: number;
   public config: RenderPassConfig;
 
   constructor(
@@ -402,6 +406,8 @@ export class RenderPass {
   ) {
     this.gl = gl;
     this.config = { name: "", shader: shaderSource };
+    this.targetWidth = gl.canvas.width;
+    this.targetHeight = gl.canvas.height;
     this.program = new ShaderProgram(gl, shaderSource);
     this.frameBuffer = !outputToScreen
       ? new FrameBuffer(gl, gl.canvas.width, gl.canvas.height)
@@ -440,6 +446,7 @@ export class RenderPass {
 
   public setConfig(config: RenderPassConfig) {
     this.config = config;
+    if (config.resolutionScale !== undefined) this.resize(this.gl.canvas.width, this.gl.canvas.height);
   }
 
   public render(uniforms?: Record<string, any>): void {
@@ -450,6 +457,12 @@ export class RenderPass {
       this.frameBuffer.bind();
     } else {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    // Each pass renders at its own target size, never at the previous pass's viewport.
+    gl.viewport(0, 0, this.targetWidth, this.targetHeight);
+    if (this.config.resolutionScale !== undefined && uniforms) {
+      uniforms = { ...uniforms, u_resolution: [this.targetWidth, this.targetHeight] };
     }
 
     // 使用着色器程序
@@ -486,9 +499,12 @@ export class RenderPass {
   }
 
   public resize(width: number, height: number): void {
-    if (this.frameBuffer) {
-      this.frameBuffer.resize(width, height);
-    }
+    const scale = this.frameBuffer ? (this.config.resolutionScale ?? 1) : 1;
+    const w = Math.max(1, Math.ceil(width * scale)), h = Math.max(1, Math.ceil(height * scale));
+    if (w === this.targetWidth && h === this.targetHeight) return;
+    this.targetWidth = w;
+    this.targetHeight = h;
+    this.frameBuffer?.resize(w, h);
   }
 
   public dispose(): void {

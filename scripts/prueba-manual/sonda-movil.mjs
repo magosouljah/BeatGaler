@@ -11,6 +11,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
+import { confirmSignupCode, ENTRY, logIn, register, showLoginEmail } from './entrada.mjs';
 
 const { values } = parseArgs({ options: {
   app: { type: 'string', default: 'http://127.0.0.1:5170' }, correo: { type: 'string', default: 'demo@prueba.local' },
@@ -162,15 +163,13 @@ async function step(id, fn) {
   }
 }
 
+// «Add beat» vive en el menú de la cuenta de la Gallery (y en el «+» de la playbar cuando suena un beat).
+const addBeat = async () => { await tap('button[aria-label="Account"]'); await tapText(/^Add beat$/); };
 const galleryReady = () => waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería con beats', 90_000);
 async function signIn() {
   await browser.url(`${values.app}/gallery`);
-  await waitFor(async () => (await exists('#auth-login-identifier')) || (await exists('[data-library-scroll="true"]')), 'inicio de sesión o galería', 90_000);
-  if (await exists('#auth-login-identifier')) {
-    await browser.$('#auth-login-identifier').setValue(values.correo);
-    await browser.$('#auth-login-password').setValue(values.clave);
-    await tap('.bg-auth-form button[type="submit"]');
-  }
+  await waitFor(async () => (await exists(ENTRY)) || (await exists('[data-library-scroll="true"]')), 'inicio de sesión o galería', 90_000);
+  if (await exists(ENTRY)) await logIn(browser, values.correo, values.clave);
   await galleryReady();
 }
 
@@ -197,8 +196,9 @@ try {
     await swipeUp();
     await shot('registro-tras-deslizar', 'después de deslizar el dedo hacia arriba');
     await browser.url(`${values.app}/gallery`);
-    await waitFor(() => exists('#auth-login-identifier'), 'el inicio de sesión', 90_000);
+    await waitFor(() => exists(ENTRY), 'el inicio de sesión', 90_000);
     await shot('entrada');
+    await showLoginEmail(browser);
     await browser.$('#auth-login-identifier').click();
     await shot('entrada-campo-activo', 'campo con foco (sin teclado real)');
   });
@@ -220,12 +220,12 @@ try {
     await tap('button[aria-label="Sort beats"]');
     await shot('barra-ordenar');
     await browser.url(`${values.app}/gallery`); await galleryReady();
-    await tap('button[aria-label="Select beats"]');
+    await tapText(/^Select$/);
     await sleep(400);
     await ex(() => { document.querySelector('[data-card]')?.click(); });
     await shot('barra-seleccion');
     await browser.url(`${values.app}/gallery`); await galleryReady();
-    await tap('button[aria-label="Profile"]');
+    await tap('button[aria-label="Account"]');
     await shot('barra-perfil');
   });
   await step('tarjeta', async () => {
@@ -239,7 +239,7 @@ try {
   });
   await step('alta', async () => {
     await signIn();
-    await tapText(/^\+?\s*Add beat$/);
+    await addBeat();
     await shot('alta-beat');
   });
   await step('tarjeta-derecha', async () => {
@@ -259,7 +259,7 @@ try {
   });
   await step('seleccion', async () => {
     await signIn();
-    await tap('button[aria-label="Select beats"]');
+    await tapText(/^Select$/);
     await sleep(600);
     const point = await ex(() => { const r = document.querySelector('[data-card]').getBoundingClientRect(); return { x: Math.round(r.left + 16), y: Math.round(r.top + 16) }; });
     await browser.performActions([{ type: 'pointer', id: 'dedo', parameters: { pointerType: 'touch' }, actions: [
@@ -269,27 +269,27 @@ try {
   });
   await step('ajustes', async () => {
     await signIn();
-    await tap('button[aria-label="Profile"]');
+    await tap('button[aria-label="Account"]');
     await tapText(/^Settings$/);
     await shotScroll('ajustes-cuenta');
     for (const [id, label] of [['preferencias', /^Preferences$/], ['papelera', /^Trash$/]]) { await tapText(label); await sleep(700); await shotScroll(`ajustes-${id}`); }
   });
   await step('planes', async () => {
     await signIn();
-    await tap('button[aria-label="Profile"]');
+    await tap('button[aria-label="Account"]');
     await tapText(/^Upgrade$/);
     await sleep(800);
     await shotScroll('planes');
   });
   await step('ayuda', async () => {
     await signIn();
-    await tap('button[aria-label="Profile"]');
+    await tap('button[aria-label="Account"]');
     await tapText(/^Help & feedback$/);
     await shotScroll('ayuda');
   });
   await step('etiquetas', async () => {
     await signIn();
-    await ex(() => { const track = document.querySelector('.lab-gallery-tag-track'); const scroller = [track, track?.parentElement, track?.parentElement?.parentElement].find((el) => el && el.scrollWidth > el.clientWidth + 4); if (scroller) scroller.scrollLeft = scroller.scrollWidth; });
+    await ex(() => { const scroller = document.querySelector('.bgs-tags'); if (scroller) scroller.scrollLeft = scroller.scrollWidth; });
     await shot('etiquetas-final');
     await tapText(/^boombap/);
     await sleep(900);
@@ -302,7 +302,7 @@ try {
     wav.write('RIFF', 0); wav.writeUInt32LE(36 + rate * 2, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
     wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(rate * 2, 40);
     const file = path.join(OUT, 'beat de telefono.wav'); fs.writeFileSync(file, wav);
-    await tapText(/^\+?\s*Add beat$/);
+    await addBeat();
     await sleep(500);
     await tapText(/^Choose MP3 or WAV$/);
     await waitFor(() => exists('input[type="file"]'), 'el selector de archivo');
@@ -315,23 +315,15 @@ try {
     await browser.deleteCookies();
     await ex(() => { try { localStorage.clear(); sessionStorage.clear(); } catch { /* sin almacenamiento */ } });
     await browser.url(`${values.app}/signup`);
-    await waitFor(() => exists('.bg-auth-shell:not([aria-busy="true"])'), 'el registro', 90_000);
     const stamp = Date.now().toString(36);
-    const fields = await browser.$$('.bg-auth-form input');
-    await fields[0].setValue(`movil${stamp}`);
-    await fields[1].setValue(`movil-${stamp}@prueba.local`);
-    await fields[2].setValue('Movil-prueba-2026!');
-    await fields[3].setValue('Movil-prueba-2026!');
-    await tap('.bg-auth-form button[type="submit"]');
+    await register(browser, { username: `movil${stamp}`, email: `movil-${stamp}@prueba.local`, password: 'Movil-prueba-2026!' });
     await sleep(2500);
     await shot('cuenta-codigo');
     const aux = values.app.replace(/:(\d+)$/, (_, port) => `:${Number(port) + 2}`);
     const inbox = await (await fetch(`${aux}/correo`)).text();
     const code = [...inbox.matchAll(/\b(\d{3})-?(\d{3})\b/g)].map((m) => m[1] + m[2]).pop();
     if (!code) throw new Error('no llegó el código al correo falso');
-    const codeField = await browser.$('.bg-auth-form input');
-    await codeField.setValue(code);
-    await tap('.bg-auth-form button[type="submit"]');
+    await confirmSignupCode(browser, code);
     await waitFor(() => exists('[data-library-scroll="true"], [data-library-composition]'), 'la galería nueva', 90_000);
     await sleep(2500);
     await shot('cuenta-galeria-vacia');

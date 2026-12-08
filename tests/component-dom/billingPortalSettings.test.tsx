@@ -57,7 +57,7 @@ describe("Web subscriber management", () => {
 
   it("shows management for a server-confirmed subscriber and keeps current Access on portal return", async () => {
     window.history.replaceState(null, "", "/?billing=portal-return");
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.textContent).toContain("Manage subscription");
     expect(view.host.textContent).toContain("Subscriber management returned");
     expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Producer");
@@ -71,7 +71,7 @@ describe("Web subscriber management", () => {
 
   it("hides management when availability fails closed", async () => {
     api.available.mockRejectedValue(new Error("unavailable"));
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.textContent).not.toContain("Manage subscription");
     expect(view.host.textContent).toContain("Subscriber management is currently unavailable");
     expect(api.open).not.toHaveBeenCalled();

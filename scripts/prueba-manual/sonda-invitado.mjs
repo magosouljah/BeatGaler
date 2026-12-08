@@ -15,6 +15,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
+import { confirmSignupCode, logIn, register } from './entrada.mjs';
 
 const { values } = parseArgs({ options: { app: { type: 'string', default: 'http://127.0.0.1:5170' }, salida: { type: 'string' }, clave: { type: 'string' }, correo: { type: 'string', default: 'demo@prueba.local' }, registro: { type: 'boolean', default: false }, bandeja: { type: 'string', default: 'http://127.0.0.1:5172' } } });
 if (!values.salida) { console.error('Falta --salida.'); process.exit(2); }
@@ -91,7 +92,7 @@ try {
   await browser.url(`${values.app}/create`);
   await waitFor(() => exists('[data-guest-gallery]'), 'la galería de invitado', 90_000);
   await shot('invitado-1-vacia');
-  result.empty = await ex(() => document.querySelector('.lab-empty')?.textContent ?? null);
+  result.empty = await ex(() => document.querySelector('[data-guest-gallery] .bg-catalog-status')?.textContent ?? null);
   await press('Add beat');
   await shot('invitado-2-alta');
   await add(AUDIO[0], 'Mi primer beat');
@@ -120,12 +121,12 @@ try {
 
   // Un segundo archivo soltado sobre la página no se lee ni se guarda: se pide crear la cuenta, en el centro.
   result.dropHint = await dropFile(AUDIO[1]);
-  await waitFor(() => exists('[role="dialog"][aria-label="Create your account"]'), 'la petición de cuenta');
+  await waitFor(() => exists('[role="dialog"][aria-label="Create your account to add more beats"]'), 'la petición de cuenta');
   result.shownBeats = (await cards()).length;
   result.keptBeats = await ex(() => new Promise((resolve) => { const open = indexedDB.open('beatgaler-guest-box'); open.onsuccess = () => { const all = open.result.transaction('beats').objectStore('beats').getAll(); all.onsuccess = () => resolve(all.result.length); }; open.onerror = () => resolve(-1); }));
-  result.askCentered = await ex(() => { const box = document.querySelector('[role="dialog"][aria-label="Create your account"]').getBoundingClientRect(); return Math.abs(box.left + box.width / 2 - innerWidth / 2) < 4 && Math.abs(box.top + box.height / 2 - innerHeight / 2) < 4; });
+  result.askCentered = await ex(() => { const box = document.querySelector('[role="dialog"][aria-label="Create your account to add more beats"]').getBoundingClientRect(); return Math.abs(box.left + box.width / 2 - innerWidth / 2) < 4 && Math.abs(box.top + box.height / 2 - innerHeight / 2) < 4; });
   result.reviewOpened = await exists('input[aria-invalid]');
-  result.askText = await ex(() => document.querySelector('[role="dialog"][aria-label="Create your account"] strong').textContent);
+  result.askText = await ex(() => document.querySelector('[role="dialog"][aria-label="Create your account to add more beats"] h2').textContent);
   await shot('invitado-6-pide-cuenta');
   result.outside = await outside();
 
@@ -133,31 +134,21 @@ try {
   if (values.registro) {
     // Crea una cuenta desde la petición de cuenta; el código de 6 cifras llega a la bandeja falsa.
     await press('Sign up');
-    await waitFor(() => exists('.bg-auth-shell:not([aria-busy="true"]) .bg-auth-form input'), 'el registro', 90_000);
     const stamp = Date.now().toString(36);
     const mail = 'invitado-' + stamp + '@prueba.local';
-    const fields = await browser.$$('.bg-auth-form input');
-    await fields[0].setValue('invitado' + stamp);
-    await fields[1].setValue(mail);
-    await fields[2].setValue('Invitado-prueba-2026!');
-    await fields[3].setValue('Invitado-prueba-2026!');
-    await browser.$('.bg-auth-form button[type="submit"]').click();
+    await register(browser, { username: 'invitado' + stamp, email: mail, password: 'Invitado-prueba-2026!' });
     const code = await waitFor(async () => {
       const inbox = await (await fetch(values.bandeja + '/correo')).text();
       const at = inbox.lastIndexOf(mail);
       return at < 0 ? null : [...inbox.slice(at).matchAll(/\b(\d{3})-?(\d{3})\b/g)].map((m) => m[1] + m[2])[0] ?? null;
     }, 'el código en la bandeja de correo', 30_000);
     await shot('invitado-6b-codigo');
-    await (await browser.$('.bg-auth-form input')).setValue(code);
-    await browser.$('.bg-auth-form button[type="submit"]').click();
+    await confirmSignupCode(browser, code);
     result.registered = true;
   } else if (values.clave) {
     // Inicia sesión desde la petición de cuenta: los dos beats tienen que aparecer en la galería de la cuenta.
     await press('Log in');
-    await waitFor(() => exists('#auth-login-identifier'), 'el inicio de sesión', 60_000);
-    await browser.$('#auth-login-identifier').setValue(values.correo);
-    await browser.$('#auth-login-password').setValue(values.clave);
-    await browser.$('.bg-auth-form button[type="submit"]').click();
+    await logIn(browser, values.correo, values.clave);
   }
   if (enters) {
     const names = () => ex(() => [...document.querySelectorAll('button[aria-label^="More options for "]')].map((node) => node.getAttribute('aria-label').slice('More options for '.length)));

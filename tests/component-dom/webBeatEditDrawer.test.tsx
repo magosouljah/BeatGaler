@@ -104,7 +104,8 @@ describe("Web edit Drawer", () => {
         onReleaseAudio={() => undefined}
       />);
     });
-    expect(host.textContent).toContain("GALER CLOUD");
+    // The beat's Cloud files are the rows of the object: MP3, WAV, Project.
+    expect(Array.from(host.querySelectorAll(".bg-row-text > b")).map((title) => title.textContent)).toEqual(["MP3", "WAV", "Project"]);
     expect(host.textContent).toContain("Before.mp3");
     const name = host.querySelector("input[value='Before']") as HTMLInputElement;
     await act(async () => {

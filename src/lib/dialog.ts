@@ -1,4 +1,7 @@
 import { sanitizeUserVisibleText } from "./userVisibleError";
+import "../design-system/tokens.css";
+import "../design-system/system.css";
+import "../components/objects.css";
 
 type ConfirmOptions = {
   title: string;
@@ -17,121 +20,48 @@ type AlertOptions = {
 
 let activeDialogCleanup: (() => void) | null = null;
 
-function makeButton(label: string, kind: "default" | "primary" | "danger"): HTMLButtonElement {
-  const button = document.createElement("button");
+const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] => {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+/** A design-system button (system.css: .bg-btn). `confirm` is the red one for destructive confirmations. */
+function makeButton(label: string, variant: "normal" | "primary" | "confirm"): HTMLButtonElement {
+  const button = element("button", "bg-btn", label);
   button.type = "button";
-  button.textContent = label;
-  Object.assign(button.style, {
-    minWidth: "86px",
-    height: "34px",
-    padding: "0 14px",
-    borderRadius: "8px",
-    fontFamily: "'DM Sans', sans-serif",
-    fontSize: "12px",
-    fontWeight: kind === "default" ? "500" : "600",
-    cursor: "pointer",
-    outline: "none",
-    transition: "background 120ms ease, border-color 120ms ease, transform 80ms ease",
-  });
-
-  if (kind === "danger") {
-    Object.assign(button.style, {
-      background: "#2a1515",
-      border: "1px solid #4a2323",
-      color: "#fca5a5",
-    });
-  } else if (kind === "primary") {
-    Object.assign(button.style, {
-      background: "#e7e7e7",
-      border: "1px solid #f0f0f0",
-      color: "#111",
-    });
-  } else {
-    Object.assign(button.style, {
-      background: "#171717",
-      border: "1px solid #2b2b2b",
-      color: "#aaa",
-    });
-  }
-
-  button.onmousedown = () => { button.style.transform = "scale(0.98)"; };
-  button.onmouseup = () => { button.style.transform = "scale(1)"; };
-  button.onmouseleave = () => { button.style.transform = "scale(1)"; };
+  if (variant !== "normal") button.dataset.variant = variant;
   return button;
 }
 
-function createShell(title: string, message: string, danger: boolean) {
+/** The dialog is a small glass object of the design system over its scrim (objects.css: .bgo-layer[data-kind="dialog"]). */
+function createShell(title: string, message: string) {
   // Only one application dialog can be active at once.
   activeDialogCleanup?.();
 
-  const overlay = document.createElement("div");
+  const overlay = element("div", "bg-root bgo-layer");
+  overlay.dataset.kind = "dialog";
   overlay.setAttribute("data-beatgaler-dialog", "true");
-  Object.assign(overlay.style, {
-    position: "fixed",
-    inset: "0",
-    zIndex: "20000",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "24px",
-    background: "rgba(0,0,0,0.66)",
-    backdropFilter: "blur(5px)",
-    fontFamily: "'DM Sans', sans-serif",
-  });
+  const scrim = element("div", "bg-scrim");
+  const panel = element("div", "bg-object");
+  panel.dataset.size = "small";
+  panel.setAttribute("role", "alertdialog");
+  panel.setAttribute("aria-modal", "true");
+  panel.setAttribute("aria-label", title);
+  const footer = element("div", "bgo-foot");
 
-  const panel = document.createElement("div");
-  Object.assign(panel.style, {
-    width: "min(430px, calc(100vw - 40px))",
-    background: "#111",
-    border: `1px solid ${danger ? "#3a2222" : "#272727"}`,
-    borderRadius: "13px",
-    boxShadow: "0 24px 80px rgba(0,0,0,0.72)",
-    overflow: "hidden",
-  });
-
-  const body = document.createElement("div");
-  Object.assign(body.style, { padding: "20px 20px 17px" });
-
-  const titleEl = document.createElement("div");
-  titleEl.textContent = title;
-  Object.assign(titleEl.style, {
-    color: danger ? "#f3d0d0" : "#e8e8e8",
-    fontSize: "14px",
-    fontWeight: "600",
-    lineHeight: "1.35",
-  });
-
-  const messageEl = document.createElement("div");
-  messageEl.textContent = message;
-  Object.assign(messageEl.style, {
-    marginTop: "9px",
-    whiteSpace: "pre-wrap",
-    color: "#858585",
-    fontSize: "12px",
-    lineHeight: "1.55",
-  });
-
-  const footer = document.createElement("div");
-  Object.assign(footer.style, {
-    display: "flex",
-    justifyContent: "flex-end",
-    gap: "8px",
-    padding: "12px 16px",
-    borderTop: "1px solid #202020",
-    background: "#0d0d0d",
-  });
-
-  body.append(titleEl, messageEl);
-  panel.append(body, footer);
-  overlay.append(panel);
+  panel.append(element("h2", "bg-object-title", title), element("p", "bgo-text", message), footer);
+  scrim.append(panel);
+  overlay.append(scrim);
   document.body.append(overlay);
 
-  return { overlay, panel, footer };
+  return { overlay, scrim, footer };
 }
 
 export function appConfirm(options: ConfirmOptions): Promise<boolean> {
   return new Promise(resolve => {
-    const { overlay, panel, footer } = createShell(options.title, options.message, !!options.danger);
+    const { overlay, scrim, footer } = createShell(options.title, options.message);
     let settled = false;
 
     const finish = (value: boolean) => {
@@ -146,19 +76,15 @@ export function appConfirm(options: ConfirmOptions): Promise<boolean> {
     const cleanup = () => finish(false);
     activeDialogCleanup = cleanup;
 
-    const cancel = makeButton(options.cancelLabel ?? "Cancel", "default");
-    const confirm = makeButton(
-      options.confirmLabel ?? "Confirm",
-      options.danger ? "danger" : "primary"
-    );
+    const cancel = makeButton(options.cancelLabel ?? "Cancel", "normal");
+    const confirm = makeButton(options.confirmLabel ?? "Confirm", options.danger ? "confirm" : "primary");
 
     cancel.onclick = () => finish(false);
     confirm.onclick = () => finish(true);
 
-    overlay.onclick = e => {
-      if (e.target === overlay) finish(false);
+    scrim.onpointerdown = e => {
+      if (e.target === scrim) finish(false);
     };
-    panel.onclick = e => e.stopPropagation();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -183,10 +109,9 @@ export function appAlert(options: AlertOptions | string): Promise<void> {
     typeof options === "string" ? { message: options } : options;
 
   return new Promise(resolve => {
-    const { overlay, panel, footer } = createShell(
+    const { overlay, scrim, footer } = createShell(
       normalized.title ?? (normalized.danger ? "Something went wrong" : "Beat Galer"),
-      sanitizeUserVisibleText(normalized.message, "Something went wrong."),
-      !!normalized.danger
+      sanitizeUserVisibleText(normalized.message, "Something went wrong.")
     );
     let settled = false;
 
@@ -205,10 +130,9 @@ export function appAlert(options: AlertOptions | string): Promise<void> {
     const ok = makeButton(normalized.buttonLabel ?? "OK", "primary");
     ok.onclick = finish;
 
-    overlay.onclick = e => {
-      if (e.target === overlay) finish();
+    scrim.onpointerdown = e => {
+      if (e.target === scrim) finish();
     };
-    panel.onclick = e => e.stopPropagation();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.key === "Enter") {

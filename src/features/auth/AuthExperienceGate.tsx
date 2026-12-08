@@ -1,5 +1,5 @@
 import { playTrace, playTraceSpan } from "../playback/playTrace";
-import React, { useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   getBeatGalerInstallationId,
@@ -15,7 +15,10 @@ import {
   type OAuthProvider,
 } from "./webSession";
 import { loginBeatGalerAccount } from "./webSignIn";
-import { UiButton, UiFeedback, UiField, UiSpinner } from "../../components/ui/DesignPrimitives";
+import { Button, GlassObject, Overlay } from "../../design-system/components";
+import "../../design-system/tokens.css";
+import "../../design-system/system.css";
+import { AuthField, AuthNote, AuthSpinner, SubmitButton } from "./authEntryParts";
 import { sanitizeUserVisibleText } from "../../lib/userVisibleError";
 import { platform } from "../../platform";
 import { setActiveWebAccountId } from "./activeWebAccount";
@@ -23,7 +26,13 @@ import { formatSignupVerificationCode } from "./signupVerificationCode";
 import { forgetAccount, identifyAccount, track } from "../analytics/analytics";
 
 type Phase = "login" | "register" | "signup-verify" | "mfa" | "reset-request" | "reset-complete" | "offline";
+/** Log in and create account start with two buttons; "Continue with email" becomes the field, and continuing reveals the rest of the form. */
+type EmailStep = "start" | "typing" | "rest";
 type OAuthState = "idle" | "opening" | "polling" | "blocked" | "cancelled" | "error";
+
+// The Landing behind the object. Its code is asked for only when the gate has something to show, never while a session is being restored.
+const LandingBackdrop = lazy(() => import("../design/LANDING/LandingPage"));
+const stay = () => {};
 
 type PublicAuthError = Error & { status?: number; code?: string; mfa_required?: boolean };
 
@@ -78,13 +87,19 @@ async function startWebOAuth(provider: OAuthProvider) {
   };
 }
 
-export default function AuthExperienceGate({ children, initialPhase = "login", onAuthenticated }: {
-  children: React.ReactNode; initialPhase?: "login" | "register"; onAuthenticated?: () => void;
+/**
+ * The session gate. Without an account it shows the entry: the system's glass object floating over the Landing, one state per phase.
+ * `onClose` is where closing the object (X, Escape, a click outside) leads; without it the object cannot be closed.
+ */
+export default function AuthExperienceGate({ children, initialPhase = "login", onAuthenticated, onClose }: {
+  children: React.ReactNode; initialPhase?: "login" | "register"; onAuthenticated?: () => void; onClose?: () => void;
 }) {
   const [account, setAccount] = useState<BeatGalerAccount | null>(null);
   const authRunRef = useRef(0);
   const [checking, setChecking] = useState(true);
   const [phase, setPhase] = useState<Phase>(initialPhase);
+  const [emailStep, setEmailStep] = useState<EmailStep>("start");
+  const [entered, setEntered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -140,7 +155,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     signupResumeChecked.current = true;
     void resumeBeatGalerSignup().then(result => {
       if ('signup_pending' in result) {
-        if (result.status === "ACTIVE") setNotice("Your account is ready. Sign in with your email.");
+        if (result.status === "ACTIVE") setNotice("Your account is ready. Log in with your email.");
         else if (result.signup_id) {
           setSignupId(result.signup_id);
           setPhase("signup-verify");
@@ -163,6 +178,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       setError(null);
       setNotice(typeof detail?.notice === "string" ? detail.notice : null);
       setIdentifier(typeof detail?.email === "string" ? detail.email : "");
+      setEmailStep(typeof detail?.email === "string" && detail.email ? "rest" : "start");
       setPassword("");
       setMfaCode("");
       setUseRecoveryCode(false);
@@ -206,18 +222,33 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     };
   }, [phase]);
 
+  // The ring goes soft one frame after the entry appears, so it is seen happening when coming from the Landing.
+  const entryShown = !checking && !account?.id;
+  useEffect(() => {
+    if (!entryShown) { setEntered(false); return; }
+    const frame = requestAnimationFrame(() => setEntered(true));
+    return () => cancelAnimationFrame(frame);
+  }, [entryShown]);
+
   useEffect(() => { if (account?.id) onAuthenticated?.(); }, [account?.id, onAuthenticated]);
   // Medición: solo viaja el identificador de la cuenta. Enlaza lo que el visitante hizo antes de entrar en esta misma carga de página.
   useEffect(() => { if (account?.id) identifyAccount(account.id); }, [account?.id]);
 
   if (account?.id) return <React.Fragment key={account.id}>{children}</React.Fragment>;
-  if (checking) return <main className="bg-auth-shell" aria-busy="true"><div className="bg-auth-card bg-auth-card--loading"><UiSpinner label="Loading account"/><span>Loading your account…</span></div></main>;
+  if (checking) return <main className="bg-auth-shell bg-root bg-dark" aria-busy="true"><div className="bg-auth-card--loading"><AuthSpinner label="Loading account"/><span>Loading your account…</span></div></main>;
 
   const go = (next: Phase) => {
     setPhase(next);
+    // Back at log in with an address already typed, its form is shown whole.
+    setEmailStep(next === "login" && identifier ? "rest" : "start");
     setError(null);
     setNotice(null);
     setBusy(false);
+  };
+
+  const continueWithEmail = (event: React.FormEvent) => {
+    event.preventDefault();
+    if ((phase === "register" ? email : identifier).trim()) setEmailStep("rest");
   };
 
   const handleLogin = async (event: React.FormEvent) => {
@@ -297,7 +328,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     try {
       const result = await verifyBeatGalerSignup(signupId, submittedCode);
       if ('signup_pending' in result) {
-        if (result.status === "ACTIVE") { track("signup_completed", { method: "email" }); setPhase("login"); setNotice("Your account is ready. Sign in with your email."); }
+        if (result.status === "ACTIVE") { track("signup_completed", { method: "email" }); setPhase("login"); setNotice("Your account is ready. Log in with your email."); }
         else setNotice("Account setup is still in progress. Retry status shortly.");
       }
       else { track("signup_completed", { method: "email" }); setAccount(result); }
@@ -323,7 +354,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     try {
       const result = await resumeBeatGalerSignup(signupId);
       if ('signup_pending' in result) {
-        if (result.status === "ACTIVE") { setPhase("login"); setNotice("Your account is ready. Sign in with your email."); }
+        if (result.status === "ACTIVE") { setPhase("login"); setNotice("Your account is ready. Log in with your email."); }
         else setNotice("Account setup is still in progress.");
       }
       else setAccount(result);
@@ -354,7 +385,7 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
       setPassword("");
       setNewPassword("");
       setConfirmNewPassword("");
-      setNotice("Password reset. Existing sessions were revoked. Sign in with your new password.");
+      setNotice("Password reset. Existing sessions were revoked. Log in with your new password.");
       setPhase("login");
     } catch (errorValue) {
       setError(humanError(errorValue));
@@ -434,7 +465,9 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
     } finally { setBusy(false); }
   };
 
-  const title = phase === "register" ? "Create your account"
+
+  const registering = phase === "register";
+  const title = registering ? "Create your Galer"
     : phase === "signup-verify" ? "Check your email"
     : phase === "mfa" ? "Two-step verification"
       : phase === "reset-request" ? "Reset your password"
@@ -442,118 +475,129 @@ export default function AuthExperienceGate({ children, initialPhase = "login", o
             : phase === "offline" ? "BeatGaler Cloud is unavailable"
               : "Welcome back";
 
-  return <main className="bg-auth-shell" aria-labelledby="beatgaler-auth-title">
-    <section className="bg-auth-card">
-      <a className="bg-auth-brand" href="/" aria-label="BeatGaler home">BG</a>
-      <h1 ref={headingRef} tabIndex={-1} id="beatgaler-auth-title" className="bg-auth-title">{title}</h1>
-      <p className="bg-auth-subtitle">
-        {phase === "register" ? "Create one account for your BeatGaler library."
-          : phase === "signup-verify" ? "Enter the code we sent to finish creating your account."
-          : phase === "mfa" ? "Use your authenticator or one unused recovery code."
-            : phase === "reset-request" ? "We will send reset instructions without revealing whether an account exists."
-                : phase === "reset-complete" ? "Enter the 6-digit code from the email and set a new password."
-                  : phase === "offline" ? "Your saved session was kept. Retry when your connection is back."
-                    : "Sign in to your BeatGaler account."}
-      </p>
+  // Closing leaves the entry. Offline there is nowhere better to go: the saved session is kept and only retrying helps.
+  const close = onClose && phase !== "offline" ? () => {
+    if (oauthState === "opening" || oauthState === "polling") cancelOAuth();
+    onClose();
+  } : undefined;
 
-      <div className="bg-auth-live" aria-live="polite" aria-atomic="true">
-        {notice && <UiFeedback tone="success">{notice}</UiFeedback>}
-        {error && <UiFeedback tone="error" role="alert" aria-live="assertive">{error}</UiFeedback>}
+  const waitingForProvider = oauthState === "polling" || oauthState === "opening";
+  const providerStatus = <>
+    {waitingForProvider && <div className="bg-auth-oauth" role="status">
+      <span><AuthSpinner label="Waiting for provider sign-in"/>Finish sign-in in the provider window.</span>
+      <div><Button size={36} onClick={cancelOAuth}>Cancel</Button></div>
+    </div>}
+    {oauthState === "blocked" && <div className="bg-auth-oauth">
+      <span><strong>Popup blocked.</strong> Allow popups and retry, open the provider in a new tab, or continue in this tab.</span>
+      <div>
+        <Button size={36} onClick={() => oauthProvider && void beginOAuth(oauthProvider)}>Retry popup</Button>
+        {oauthUrl && <a className="bg-btn" data-size="36" href={oauthUrl} target="_blank" rel="noreferrer">Open new tab</a>}
+        {oauthUrl && <Button size={36} onClick={() => window.location.assign(oauthUrl)}>Continue in this tab</Button>}
       </div>
+    </div>}
+    {oauthState === "cancelled" && oauthProvider && <Button size={36} onClick={() => void beginOAuth(oauthProvider)}>Retry provider sign-in</Button>}
+  </>;
 
-      {phase === "login" && <form className="bg-auth-form" onSubmit={handleLogin}>
-        <div className="bg-auth-social" aria-label="Provider sign in">
-          <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void beginOAuth("x")}>Continue with X</UiButton>
-        </div>
-        {(oauthState === "polling" || oauthState === "opening") && <div className="bg-auth-oauth-status" role="status"><UiSpinner label="Waiting for provider sign-in"/><span>Finish sign-in in the provider window.</span><UiButton type="button" variant="ghost" onClick={cancelOAuth}>Cancel</UiButton></div>}
-        {oauthState === "blocked" && <UiFeedback tone="info" className="bg-auth-oauth-blocked">
-          <strong>Popup blocked.</strong> Allow popups and retry, open the provider in a new tab, or continue in this tab.
-          <div className="bg-auth-inline-actions">
-            <UiButton type="button" variant="secondary" onClick={() => oauthProvider && void beginOAuth(oauthProvider)}>Retry popup</UiButton>
-            {oauthUrl && <a className="bg-auth-link-button" href={oauthUrl} target="_blank" rel="noreferrer">Open new tab</a>}
-            {oauthUrl && <UiButton type="button" variant="ghost" onClick={() => window.location.assign(oauthUrl)}>Continue in this tab</UiButton>}
+  return <div className="bg-auth-entry" data-open={entered ? "" : undefined}>
+    <Suspense fallback={null}><LandingBackdrop behind /></Suspense>
+    <main className="bg-auth-shell bg-root bg-dark" aria-labelledby="beatgaler-auth-title">
+      <Overlay onClose={close ?? stay}>
+        <GlassObject size="small" labelledBy="beatgaler-auth-title" onClose={close}>
+          <div className="bg-auth-body">
+            <h1 ref={headingRef} tabIndex={-1} id="beatgaler-auth-title" className="bg-auth-title">{title}</h1>
+            <p className="bg-auth-subtitle">
+              {registering ? "A private place for your beats."
+                : phase === "signup-verify" ? "Enter the code we sent to finish creating your account."
+                : phase === "mfa" ? "Use your authenticator or one unused recovery code."
+                  : phase === "reset-request" ? "We will send reset instructions without revealing whether an account exists."
+                      : phase === "reset-complete" ? "Enter the 6-digit code from the email and set a new password."
+                        : phase === "offline" ? "Your saved session was kept. Retry when your connection is back."
+                          : "Log in to your Galer."}
+            </p>
+
+            <div className="bg-auth-live" aria-live="polite" aria-atomic="true">
+              {notice && <AuthNote tone="notice">{notice}</AuthNote>}
+              {error && <AuthNote tone="error">{error}</AuthNote>}
+            </div>
+
+            {(phase === "login" || registering) && <form className="bg-auth-form" onSubmit={emailStep !== "rest" ? continueWithEmail : registering ? handleRegister : handleLogin}>
+              <Button variant={emailStep === "rest" ? "normal" : "primary"} size={48} disabled={busy} onClick={() => void beginOAuth("x")}>Continue with X</Button>
+              {providerStatus}
+              {emailStep === "start"
+                ? <Button size={48} onClick={() => setEmailStep("typing")}>Continue with email</Button>
+                : registering
+                  ? <AuthField id="auth-register-email" label="Email" placeholder="you@email.com" type="email" autoFocus={emailStep === "typing"} value={email} onChange={setEmail} autoComplete="email" autoCapitalize="none" autoCorrect="off" required
+                      end={emailStep === "typing" && <SubmitButton variant="primary" size={36} icon="back" label="Continue" />} />
+                  : <AuthField id="auth-login-identifier" label="Email" placeholder="you@email.com" type="email" autoFocus={emailStep === "typing"} value={identifier} onChange={setIdentifier} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required
+                      end={emailStep === "typing" && <SubmitButton variant="primary" size={36} icon="back" label="Continue" />} />}
+              {emailStep === "rest" && (registering ? <>
+                <AuthField id="auth-register-username" label="Username" autoFocus value={usernameBase} onChange={value => setUsernameBase(value.toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20))} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required hint="BeatGaler adds four random numbers to normal usernames." />
+                <AuthField id="auth-register-password" label="Password" type="password" value={password} onChange={setPassword} autoComplete="new-password" minLength={8} required />
+                <AuthField id="auth-register-confirm" label="Confirm password" type="password" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" minLength={8} required />
+                <SubmitButton variant="primary" size={48} busy={busy}>Create Galer</SubmitButton>
+              </> : <>
+                <AuthField id="auth-login-password" label="Password" type="password" autoFocus value={password} onChange={setPassword} autoComplete="current-password" required />
+                <SubmitButton variant="primary" size={48} busy={busy}>Log in</SubmitButton>
+              </>)}
+              {registering
+                ? <small className="bg-auth-links"><span>Already have a Galer? <button type="button" onClick={() => go("login")}>Log in</button></span></small>
+                : <small className="bg-auth-links">
+                    {emailStep !== "start" && <span><button type="button" onClick={() => go("reset-request")}>Forgot password?</button></span>}
+                    <span>New here? <button type="button" onClick={() => go("register")}>Create Galer</button></span>
+                  </small>}
+            </form>}
+
+            {phase === "signup-verify" && <form className="bg-auth-form" onSubmit={confirmSignup}>
+              <AuthField id="auth-signup-code" name="code" label="Verification code" autoFocus value={signupCode} onChange={value => setSignupCode(formatSignupVerificationCode(value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
+              <SubmitButton variant="primary" size={48} busy={busy}>Verify and create account</SubmitButton>
+              <Button size={48} disabled={busy} onClick={() => void resendSignup()}>Resend code</Button>
+              <small className="bg-auth-links">
+                <span><button type="button" disabled={busy} onClick={() => void retrySignup()}>Check setup status</button></span>
+                <span><button type="button" onClick={() => go("login")}>Back to log in</button></span>
+              </small>
+            </form>}
+
+            {phase === "mfa" && <form className="bg-auth-form" onSubmit={handleMfa}>
+              <AuthField
+                id="auth-login-mfa"
+                label={useRecoveryCode ? "Recovery code" : "Authenticator code"}
+                autoFocus
+                value={mfaCode}
+                onChange={value => setMfaCode(useRecoveryCode ? value.trim() : value.replace(/\D/g, "").slice(0, 6))}
+                inputMode={useRecoveryCode ? "text" : "numeric"}
+                autoComplete="one-time-code"
+                maxLength={useRecoveryCode ? 40 : 6}
+                required
+              />
+              <SubmitButton variant="primary" size={48} busy={busy}>Continue</SubmitButton>
+              <small className="bg-auth-links">
+                <span><button type="button" onClick={() => { setUseRecoveryCode(value => !value); setMfaCode(""); setError(null); }}>{useRecoveryCode ? "Use authenticator code" : "Use a recovery code"}</button></span>
+                <span><button type="button" onClick={() => go("login")}>Cancel</button></span>
+              </small>
+            </form>}
+
+            {phase === "reset-request" && <form className="bg-auth-form" onSubmit={requestReset}>
+              <AuthField id="auth-reset-email" label="Email" placeholder="you@email.com" type="email" autoFocus value={email} onChange={setEmail} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
+              <SubmitButton variant="primary" size={48} busy={busy}>Send reset instructions</SubmitButton>
+              <small className="bg-auth-links"><button type="button" onClick={() => go("login")}>Back to log in</button></small>
+            </form>}
+
+            {phase === "reset-complete" && <form className="bg-auth-form" onSubmit={completeReset}>
+              <AuthField id="auth-reset-email-confirm" label="Email" placeholder="you@email.com" type="email" value={email} onChange={setEmail} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
+              <AuthField id="auth-reset-token" name="code" label="Reset code" autoFocus value={resetToken} onChange={value => setResetToken(formatSignupVerificationCode(value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="Reset code · 123-123" required />
+              <AuthField id="auth-reset-new-password" label="New password" type="password" value={newPassword} onChange={setNewPassword} autoComplete="new-password" minLength={8} required />
+              <AuthField id="auth-reset-confirm-password" label="Confirm new password" type="password" value={confirmNewPassword} onChange={setConfirmNewPassword} autoComplete="new-password" minLength={8} required />
+              <SubmitButton variant="primary" size={48} busy={busy}>Reset password</SubmitButton>
+              <small className="bg-auth-links"><button type="button" onClick={() => go("reset-request")}>Send a new reset code</button></small>
+            </form>}
+
+            {phase === "offline" && <div className="bg-auth-form">
+              <Button variant="primary" size={48} disabled={busy} aria-busy={busy || undefined} onClick={() => void retryRestore()}>{busy && <AuthSpinner />}Retry connection</Button>
+              <small className="bg-auth-links"><button type="button" onClick={() => go("login")}>Use another account</button></small>
+            </div>}
           </div>
-        </UiFeedback>}
-        {oauthState === "cancelled" && oauthProvider && <UiButton type="button" variant="ghost" onClick={() => void beginOAuth(oauthProvider)}>Retry provider sign-in</UiButton>}
-        <div className="bg-auth-divider"><span>or use your password</span></div>
-        <UiField id="auth-login-identifier" label="Email" type="email" autoFocus value={identifier} onChange={event => setIdentifier(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />
-        <UiField id="auth-login-password" label="Password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" required />
-        <UiButton type="submit" variant="primary" fullWidth loading={busy}>Sign in</UiButton>
-        <div className="bg-auth-inline-actions bg-auth-inline-actions--center">
-          <UiButton type="button" variant="ghost" onClick={() => go("reset-request")}>Forgot password?</UiButton>
-        </div>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("register")}>New to BeatGaler? Create account</UiButton>
-      </form>}
-
-      {phase === "register" && <form className="bg-auth-form" onSubmit={handleRegister}>
-        <div className="bg-auth-social" aria-label="Create account using a provider">
-          <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void beginOAuth("x")}>Continue with X</UiButton>
-        </div>
-        {(oauthState === "polling" || oauthState === "opening") && <div className="bg-auth-oauth-status" role="status"><UiSpinner label="Waiting for provider sign-in"/><span>Finish sign-in in the provider window.</span><UiButton type="button" variant="ghost" onClick={cancelOAuth}>Cancel</UiButton></div>}
-        {oauthState === "blocked" && <UiFeedback tone="info" className="bg-auth-oauth-blocked">
-          <strong>Popup blocked.</strong> Allow popups or continue in another tab.
-          <div className="bg-auth-inline-actions">
-            <UiButton type="button" variant="secondary" onClick={() => oauthProvider && void beginOAuth(oauthProvider)}>Retry popup</UiButton>
-            {oauthUrl && <a className="bg-auth-link-button" href={oauthUrl} target="_blank" rel="noreferrer">Open new tab</a>}
-          </div>
-        </UiFeedback>}
-        <div className="bg-auth-divider"><span>or create with email</span></div>
-        <UiField id="auth-register-username" label="Username" autoFocus value={usernameBase} onChange={event => setUsernameBase(event.target.value.toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20))} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} required description="BeatGaler adds four random numbers to normal usernames." />
-        <UiField id="auth-register-email" label="Email" type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
-        <UiField id="auth-register-password" label="Password" type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
-        <UiField id="auth-register-confirm" label="Confirm password" type="password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
-        <UiButton type="submit" variant="primary" fullWidth loading={busy}>Create account</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("login")}>Back to sign in</UiButton>
-      </form>}
-
-      {phase === "signup-verify" && <form className="bg-auth-form" onSubmit={confirmSignup}>
-        <UiField id="auth-signup-code" name="code" label="Verification code" autoFocus value={signupCode} onChange={event => setSignupCode(formatSignupVerificationCode(event.target.value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
-        <UiButton type="submit" variant="primary" fullWidth loading={busy}>Verify and create account</UiButton>
-        <UiButton type="button" variant="secondary" fullWidth disabled={busy} onClick={() => void resendSignup()}>Resend code</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth disabled={busy} onClick={() => void retrySignup()}>Check setup status</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("login")}>Back to sign in</UiButton>
-      </form>}
-
-      {phase === "mfa" && <form className="bg-auth-form" onSubmit={handleMfa}>
-        <UiField
-          id="auth-login-mfa"
-          label={useRecoveryCode ? "Recovery code" : "Authenticator code"}
-          autoFocus
-          value={mfaCode}
-          onChange={event => setMfaCode(useRecoveryCode ? event.target.value.trim() : event.target.value.replace(/\D/g, "").slice(0, 6))}
-          inputMode={useRecoveryCode ? "text" : "numeric"}
-          autoComplete="one-time-code"
-          maxLength={useRecoveryCode ? 40 : 6}
-          required
-        />
-        <UiButton type="submit" variant="primary" fullWidth loading={busy}>Continue</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => { setUseRecoveryCode(value => !value); setMfaCode(""); setError(null); }}>
-          {useRecoveryCode ? "Use authenticator code" : "Use a recovery code"}
-        </UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("login")}>Cancel</UiButton>
-      </form>}
-
-      {phase === "reset-request" && <form className="bg-auth-form" onSubmit={requestReset}>
-        <UiField id="auth-reset-email" label="Email" type="email" autoFocus value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
-        <UiButton type="submit" variant="primary" fullWidth loading={busy}>Send reset instructions</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("login")}>Back to sign in</UiButton>
-      </form>}
-
-      {phase === "reset-complete" && <form className="bg-auth-form" onSubmit={completeReset}>
-        <UiField id="auth-reset-email-confirm" label="Email" type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" autoCapitalize="none" autoCorrect="off" required />
-        <UiField id="auth-reset-token" name="code" label="Reset code" autoFocus value={resetToken} onChange={event => setResetToken(formatSignupVerificationCode(event.target.value))} inputMode="numeric" autoComplete="one-time-code" maxLength={7} pattern="[0-9]{3}-[0-9]{3}" placeholder="123-123" required />
-        <UiField id="auth-reset-new-password" label="New password" type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
-        <UiField id="auth-reset-confirm-password" label="Confirm new password" type="password" value={confirmNewPassword} onChange={event => setConfirmNewPassword(event.target.value)} autoComplete="new-password" minLength={8} required />
-        <UiButton type="submit" variant="primary" fullWidth loading={busy}>Reset password</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("reset-request")}>Send a new reset code</UiButton>
-      </form>}
-
-      {phase === "offline" && <div className="bg-auth-form">
-        <UiButton type="button" variant="primary" fullWidth loading={busy} onClick={() => void retryRestore()}>Retry connection</UiButton>
-        <UiButton type="button" variant="ghost" fullWidth onClick={() => go("login")}>Use another account</UiButton>
-      </div>}
-
-      <p className="bg-auth-footnote">BeatGaler keeps browser sessions in secure cookies and never stores your Web bearer token.</p>
-    </section>
-  </main>;
+        </GlassObject>
+      </Overlay>
+    </main>
+  </div>;
 }

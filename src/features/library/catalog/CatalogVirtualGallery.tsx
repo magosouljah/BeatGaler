@@ -8,6 +8,10 @@ import { ordinalsOfRow, rowPitch, rowTop, type RowGeometry } from "./catalogRowG
 import { useCatalogVirtualRows, type VirtualRowsMeasure } from "./useCatalogVirtualRows";
 import { LEGACY_GO_TO_START_ACTION, LEGACY_UNRESOLVABLE_COPY } from "./catalogNavigation";
 import { LIBRARY_BLOCKED_COPY } from "./catalogComposition";
+import { Button } from "../../../design-system/components";
+import "../../../design-system/tokens.css";
+import "../../../design-system/system.css";
+import "./catalog-gallery.css";
 
 export interface CatalogVirtualGalleryProps {
   store: CatalogQueryStore;
@@ -32,7 +36,7 @@ export interface CatalogVirtualGalleryProps {
 const STATUS_COPY: Record<string, string> = {
   ...LIBRARY_BLOCKED_COPY,
   empty: "Empty Gallery",
-  "no-results": "No beats match your search",
+  "no-results": "No beats found",
   integrity: "Something in your library is inconsistent. Reload the Gallery.",
   error: "Couldn't load the Gallery.",
 };
@@ -79,27 +83,26 @@ export function CatalogVirtualGallery(props: CatalogVirtualGalleryProps) {
   return (
     <>
     {/* Avisos de recarga/enlace antiguo fuera del track (V09: dentro se superponían a las filas absolutas). */}
-    {snapshot.staleReset && <div role="status" className="bg-catalog-status bg-catalog-track-notice" data-catalog-stale-reset="true">Your library changed; the start was reloaded with your filters.</div>}
-    {snapshot.legacy && snapshot.legacy.resolution === "last" && <div role="status" className="bg-catalog-status bg-catalog-track-notice" data-catalog-legacy="last">The position in the old link no longer exists; the last block was opened.</div>}
-    <div ref={trackRef} className="bg-catalog-track" role="feed" aria-busy={snapshot.status === "loading" || snapshot.status === "resolving" || snapshot.loadingForward || snapshot.loadingBackward}
+    {snapshot.staleReset && <div role="status" className="bg-root bg-catalog-track-notice" data-catalog-stale-reset="true">Your library changed; the start was reloaded with your filters.</div>}
+    {snapshot.legacy && snapshot.legacy.resolution === "last" && <div role="status" className="bg-root bg-catalog-track-notice" data-catalog-legacy="last">The position in the old link no longer exists; the last block was opened.</div>}
+    <div ref={trackRef} className="bg-root bg-catalog-track" role="feed" aria-busy={snapshot.status === "loading" || snapshot.status === "resolving" || snapshot.loadingForward || snapshot.loadingBackward}
       data-catalog-generation={snapshot.queryGeneration} data-catalog-revision={snapshot.revision ?? ""} data-resident-rows={residentRows} style={{ height: statusLike ? undefined : height }}>
       {statusLike && (
         <div className="bg-catalog-status" role="status" data-catalog-state={snapshot.status}>
-          <div>{snapshot.status === "error" && error?.code === "LEGACY_OFFSET_UNRESOLVABLE" ? LEGACY_UNRESOLVABLE_COPY : STATUS_COPY[snapshot.status] ?? STATUS_COPY.error}</div>
-          {snapshot.status === "empty" && props.onAddBeat && <div><div style={{ marginTop: 7, fontSize: 12, color: "#888" }}>Add a beat to start your library.</div><button type="button" className="bg-button bg-button--secondary" onClick={() => props.onAddBeat?.()}>Add beat</button></div>}
-          {snapshot.status === "no-results" && props.onClearFilters && <div><button type="button" className="bg-button bg-button--ghost" onClick={() => props.onClearFilters?.()}>Clear filters</button></div>}
+          <b>{snapshot.status === "error" && error?.code === "LEGACY_OFFSET_UNRESOLVABLE" ? LEGACY_UNRESOLVABLE_COPY : STATUS_COPY[snapshot.status] ?? STATUS_COPY.error}</b>
+          {snapshot.status === "empty" && props.onAddBeat && <><p>Add a beat to start your library.</p><Button icon="plus" onClick={() => props.onAddBeat?.()}>Add beat</Button></>}
+          {snapshot.status === "no-results" && <p>Try another word or tag.</p>}
+          {snapshot.status === "no-results" && props.onClearFilters && <Button onClick={() => props.onClearFilters?.()}>Clear filters</Button>}
           {(snapshot.status === "error" || snapshot.status === "offline" || snapshot.status === "unavailable") && (
-            <div>
-              {error?.code === "LEGACY_OFFSET_UNRESOLVABLE" || error?.code === "LEGACY_OFFSET_INVALID"
-                ? <button type="button" className="bg-button bg-button--secondary" onClick={() => props.onGoToStart?.()}>{LEGACY_GO_TO_START_ACTION}</button>
-                : <button type="button" className="bg-button bg-button--secondary" onClick={() => { void store.retry(); }}>Reintentar</button>}
-            </div>
+            error?.code === "LEGACY_OFFSET_UNRESOLVABLE" || error?.code === "LEGACY_OFFSET_INVALID"
+              ? <Button onClick={() => props.onGoToStart?.()}>{LEGACY_GO_TO_START_ACTION}</Button>
+              : <Button onClick={() => { void store.retry(); }}>Retry</Button>
           )}
         </div>
       )}
       {!statusLike && before && (
         <div className="bg-catalog-placeholder" data-catalog-placeholder="before" style={{ top: geometry.padTop, height: geometry.rowHeight }} aria-hidden={!error}>
-          {error && error.direction === "backward" ? <button type="button" className="bg-button bg-button--ghost" onClick={() => { void store.retry(); }}>Reintentar</button> : null}
+          {error && error.direction === "backward" ? <Button size={36} onClick={() => { void store.retry(); }}>Retry</Button> : null}
         </div>
       )}
       {!statusLike && Array.from({ length: Math.max(0, range.end - range.start) }, (_, k) => range.start + k).map((globalRow) => {
@@ -125,7 +128,7 @@ export function CatalogVirtualGallery(props: CatalogVirtualGalleryProps) {
       })}
       {!statusLike && after && (
         <div className="bg-catalog-placeholder" data-catalog-placeholder="after" style={{ top: geometry.padTop + rowOffset + residentRows * P, height: geometry.rowHeight }} aria-hidden={!error}>
-          {error && error.direction === "forward" ? <button type="button" className="bg-button bg-button--ghost" onClick={() => { void store.retry(); }}>Reintentar</button> : null}
+          {error && error.direction === "forward" ? <Button size={36} onClick={() => { void store.retry(); }}>Retry</Button> : null}
         </div>
       )}
     </div>

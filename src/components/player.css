@@ -1,16 +1,94 @@
+/* The playbar: the approved capsule of Studio's Gallery 2 (.vx-player in the prototype). Geometry and opacities are the
+   approved ones; its glass is drawn by PlaybarMaterial (WebGL) and, until that is ready or where it cannot run, by the
+   system's CSS glass below. Content is one colour (--playbar-ink): white on the dark glass, ink on the light one. */
 .bg-playbar-frame {
   --playbar-fast: 120ms;
   --playbar-normal: 180ms;
   --playbar-ease: cubic-bezier(.2, .7, .2, 1);
+  --playbar-ink: 255, 255, 255;
+  --playbar-symbol: brightness(0) saturate(100%) invert(100%);
+  /* What the glass refracts where there is no cover: the page. */
+  --studio-glass-scene: var(--bg-page);
   position: fixed; left: 50%; bottom: 24px; z-index: 90;
   transform: translateX(-50%);
-  width: min(1100px, calc(100vw - 24px));
+  width: min(1100px, max(480px, calc(100vw - 256px)));
+  max-width: calc(100vw - 24px);
 }
-.bg-playbar { box-sizing: border-box; }
-@media (max-width: 590px) {
-  .bg-playbar-frame { width: calc(100vw - 12px); bottom: 34px; }
+/* Light: the owner's tint for the playbar glass (#edededd4), and ink instead of white. */
+:root[data-theme="light"] .bg-playbar-frame {
+  --playbar-ink: 22, 22, 26;
+  --playbar-symbol: brightness(0);
+  --studio-glass-tint: 237, 237, 237, .83;
 }
-.bg-playbar-metadata-row { transform: translate3d(0, -4px, 0); }
+/* Preserve 128px per side whenever the 480px compact layout fits. On exceptionally narrow viewports, scroll the same
+   layout instead of shrinking or hiding controls. The extra top area keeps the volume popover visible. */
+@media (max-width: 503px) {
+  .bg-playbar-frame {
+    width: calc(100vw - 24px);
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+    padding-top: 220px;
+    pointer-events: none;
+  }
+  .bg-playbar-frame > .bg-playbar { pointer-events: auto; }
+  .bg-playbar-frame::-webkit-scrollbar { display: none; }
+}
+
+.bg-playbar {
+  position: relative; isolation: isolate;
+  width: 100%; min-width: 480px; height: 68px;
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 14px;
+  border: 1px solid transparent; border-radius: 34px;
+  overflow: visible;
+  user-select: none; -webkit-user-select: none;
+}
+/* The system's CSS glass: what the bar and its volume popover wear while the WebGL glass is not ready. */
+.bg-playbar, .bg-playbar-volume-popover {
+  background: var(--bg-glass-menu);
+  backdrop-filter: var(--bg-glass-menu-blur); -webkit-backdrop-filter: var(--bg-glass-menu-blur);
+  box-shadow: var(--bg-edge), var(--bg-shadow-float);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .bg-playbar, .bg-playbar-volume-popover { background: var(--bg-page); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--bg-fill-2); }
+}
+
+/* Controls: ordinary neutral discs on top of the single glass capsule. Flexbox may only compress the text and the seek. */
+.bg-playbar-btn {
+  width: 30px; height: 30px; flex: none; padding: 0; border: 0; border-radius: var(--bg-r-pill);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: rgb(var(--playbar-ink)); cursor: pointer;
+  transition: background-color var(--playbar-fast) var(--playbar-ease), transform var(--playbar-fast) var(--playbar-ease);
+}
+.bg-playbar-btn[data-tone="mode"], .bg-playbar-btn[data-tone="add"] { background: rgba(var(--playbar-ink), .07); }
+.bg-playbar-btn[data-tone="mode"][aria-pressed="true"] { background: rgba(var(--playbar-ink), .16); }
+.bg-playbar-btn[data-tone="step"] { width: 23px; height: 23px; }
+.bg-playbar-btn[data-tone="more"] { align-self: flex-end; margin-top: 6px; }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .bg-playbar-btn:not([data-tone="more"]):hover { transform: scale(1.1); }
+  .bg-playbar-btn:active, .bg-playbar-btn:not([data-tone="more"]):active { transform: scale(.95); }
+}
+.bg-playbar-symbol { display: inline-block; flex: none; object-fit: contain; filter: var(--playbar-symbol); pointer-events: none; -webkit-user-drag: none; }
+.bg-playbar-btn[data-tone="mode"] .bg-playbar-symbol { opacity: .36; }
+.bg-playbar-btn[data-tone="mode"][aria-pressed="true"] .bg-playbar-symbol { opacity: 1; }
+.bg-playbar-btn[data-tone="step"] .bg-playbar-symbol { opacity: .78; }
+.bg-playbar-btn[data-tone="toggle"] .bg-playbar-symbol { opacity: .92; }
+.bg-playbar-btn[data-tone="more"] .bg-playbar-symbol { opacity: .56; }
+/* The playbar's own + is the way to add beats: green in both themes, so it is seen. */
+.bg-playbar-btn[data-tone="add"] > svg { width: 20px; height: 20px; flex: none; fill: none; stroke: #5fd08a; stroke-width: 2.6; stroke-linecap: round; }
+
+/* Shuffle and repeat: a dot under the symbol while on; repeat-one carries a small 1. */
+.bg-playbar-mode { position: relative; display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; }
+.bg-playbar-mode > i { position: absolute; bottom: -2px; left: 50%; width: 2.3px; height: 2.3px; border-radius: var(--bg-r-pill); background: rgb(var(--playbar-ink)); transform: translateX(-50%); }
+.bg-playbar-mode > b { position: absolute; right: -.5px; top: -1.5px; font-size: 8px; line-height: 1; font-weight: 700; color: rgb(var(--playbar-ink)); }
+
+.bg-playbar-transport { display: flex; align-items: center; gap: 7px; flex: none; }
+.bg-playbar-transport > div { display: flex; align-items: center; gap: 6px; }
+
+/* Centre: cover, name and key/tempo, and the seek bar under them. */
+.bg-playbar-now { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; position: relative; }
+.bg-playbar-reading { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* Move the reading content, not its layout box: 11px+ air above the track. */
+.bg-playbar-metadata-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; transform: translate3d(0, -4px, 0); }
 .bg-playbar-cover-slot {
   width: 48px;
   height: 48px;
@@ -30,20 +108,98 @@
 /*
  * The cover keeps a 48px layout slot but visually shrinks by 6px on each side.
  * Shift the metadata 6px left with exactly the SAME timing/easing as the cover:
- * cover.right  label.left stays 12px throughout the animation, not only at rest.
+ * cover.right  label.left stays 12px throughout the animation, not only at rest.
  * Keep the "More" control in place; only the reading content follows the cover.
  */
 .bg-playbar-text-content {
+  flex: 1; min-width: 0; padding-bottom: 6px;
   transform: translate3d(0, 0, 0);
   transition: transform var(--playbar-normal) var(--playbar-ease);
 }
 .bg-playbar-text-content.is-condensed {
   transform: translate3d(-6px, 0, 0);
 }
-/* Extreme narrow preview: keep transport, artwork, volume and scrubber reachable. */
-.bg-playbar[data-layout="micro"] .bg-playbar-optional { display: none !important; }
+.bg-playbar-text-content > div { line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-playbar-text-content > div:first-child { font-size: 14px; font-weight: 600; color: rgb(var(--playbar-ink)); }
+.bg-playbar-text-content > div:last-child { margin-top: 2px; font-size: 12px; color: rgba(var(--playbar-ink), .6); }
 
-@media (prefers-reduced-motion: reduce) {
-  .bg-playbar-cover-slot > div, .bg-playbar-text-content { transition: none; }
+/* Seek: a 4px track with a 14px hit area; the thumb shows on hover and while dragging. */
+.bg-playbar-seek {
+  position: absolute; left: 60px; right: 0; bottom: -6px; padding: 5px 0;
+  cursor: pointer; transform-origin: left center; touch-action: none;
+}
+/* 6px inset matches the visible 36px cover inside its 48px slot. */
+.bg-playbar[data-layout="narrow"] .bg-playbar-seek { left: 6px; }
+.bg-playbar-seek > div { position: relative; height: 4px; border-radius: 2px; background: rgba(var(--playbar-ink), .2); }
+.bg-playbar-seek > div > div { height: 100%; border-radius: 2px; background: rgb(var(--playbar-ink)); transition: width var(--playbar-fast) linear; }
+.bg-playbar-seek > div > i {
+  position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
+  background: rgb(var(--playbar-ink)); box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
+  transform: translate(-50%, -50%); opacity: 0; pointer-events: none;
+  transition: opacity .15s, width .1s, height .1s;
+}
+.bg-playbar-seek:hover > div > i, .bg-playbar-seek[data-dragging] > div > i { opacity: 1; }
+.bg-playbar-seek[data-dragging] > div > i { width: 12px; height: 12px; }
+.bg-playbar-seek[data-dragging] > div > div { transition: none; }
+
+/* Right: add, queue, volume. */
+.bg-playbar-aux { display: flex; align-items: center; gap: 10px; flex: none; position: relative; }
+.bg-playbar-volume { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+/* Keep the volume symbol at a stable brightness throughout slider interaction. */
+.bg-playbar-volume-button {
+  position: relative; width: 24px; height: 24px; flex: none; padding: 0; border: 0; border-radius: var(--bg-r-pill);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; cursor: pointer; overflow: visible; opacity: .56; transition: opacity .15s;
+}
+.bg-playbar-volume-button[aria-expanded="true"] { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .bg-playbar-volume-button[aria-expanded="false"]:hover { opacity: .88; }
+}
+/* A larger target than the 24px symbol. */
+.bg-playbar-volume-button > span:first-child { position: absolute; inset: -14px; }
+.bg-playbar-volume-icon { position: relative; width: 28px; height: 20px; display: inline-block; flex: none; overflow: visible; pointer-events: none; opacity: .88; }
+.bg-playbar-volume-icon[data-silent] { opacity: .36; }
+/* The PNGs are drawn at twice their size; all stay mounted and only one shows. */
+.bg-playbar-volume-icon > img { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(.5); filter: var(--playbar-symbol); visibility: hidden; pointer-events: none; -webkit-user-drag: none; }
+.bg-playbar-volume-icon > img[data-shown] { visibility: visible; }
+
+/* Volume: a small capsule of the same glass, 6px over the bar. */
+.bg-playbar-volume-popover {
+  position: absolute; z-index: 91; left: 50%; bottom: 52px; transform: translateX(-50%); isolation: isolate;
+  width: 36px; height: 168px; padding: 14px 0; border: 1px solid transparent; border-radius: var(--bg-r-pill);
+  display: flex; align-items: center; justify-content: center;
+}
+.bg-playbar-volume-slider { position: relative; width: 3px; height: 140px; }
+.bg-playbar-volume-slider > i { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 2px; }
+.bg-playbar-volume-slider > i:nth-child(1) { top: 0; background: rgba(var(--playbar-ink), .2); }
+.bg-playbar-volume-slider > i:nth-child(2) { height: calc(var(--playbar-volume) * 100%); background: rgb(var(--playbar-ink)); }
+.bg-playbar-volume-slider > i:nth-child(3) {
+  left: 50%; right: auto; bottom: calc(var(--playbar-volume) * 128px); width: 12px; height: 12px; border-radius: 50%;
+  background: rgb(var(--playbar-ink)); box-shadow: 0 1px 4px rgba(0, 0, 0, .5); transform: translateX(-50%); pointer-events: none;
+}
+/* The real control: an invisible range input turned upright over the track. */
+.bg-playbar-volume-slider > input {
+  position: absolute; left: 50%; top: 50%; width: 140px; height: 36px; margin: 0; padding: 0;
+  transform: translate(-50%, -50%) rotate(-90deg); opacity: 0; cursor: pointer;
 }
 
+/* Queue: a menu of the system over the bar, one row per beat. */
+.bg-playbar .bg-playbar-queue { position: absolute; z-index: 91; right: 40px; bottom: calc(100% + 25px); width: 320px; max-height: 360px; overflow-y: auto; }
+.bg-playbar .bg-playbar-queue > button { height: 48px; gap: 10px; padding: 0 8px; }
+.bg-playbar-queue > button > span { min-width: 0; display: flex; flex-direction: column; }
+.bg-playbar-queue > button b, .bg-playbar-queue > button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-playbar-queue > button b { font-size: 13px; font-weight: 600; }
+.bg-playbar-queue > button small { font-size: 11px; font-weight: 500; color: var(--bg-text-3); }
+.bg-playbar-hint {
+  position: absolute; z-index: 91; right: 40px; bottom: calc(100% + 25px); height: var(--bg-h-28); padding: 0 12px; border-radius: var(--bg-r-pill);
+  display: flex; align-items: center; font-size: 12px; color: var(--bg-text-2); white-space: nowrap;
+  background: var(--bg-glass-menu); backdrop-filter: var(--bg-glass-menu-blur); -webkit-backdrop-filter: var(--bg-glass-menu-blur);
+  box-shadow: var(--bg-edge), var(--bg-shadow-float);
+}
+/* The current beat's menu ("More"): a fixed anchor for the system's menu. */
+.bg-playbar-menu { position: fixed; z-index: 9999; }
+.bg-playbar-menu > .bg-menu { --origin: bottom right; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-playbar-cover-slot > div, .bg-playbar-text-content, .bg-playbar-volume-button { transition: none; }
+}

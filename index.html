@@ -5,18 +5,25 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BeatGaler</title>
     <meta name="description" content="Your beats, organized. Store, tag and play your music with BeatGaler." />
+    <script>
+      // The theme remembered on this device (src/components/appTheme.ts), before anything is painted.
+      try { if (localStorage.getItem("beatgaler:web-theme:v1") === "light") document.documentElement.dataset.theme = "light"; } catch {}
+    </script>
     <style>
+      /* The page's colours before the app's styles arrive: the same values as the design system's tokens (tokens.css). */
+      :root { color-scheme: dark; --bg-page: #0b0b0c; --bg-text-1: rgba(255, 255, 255, .96); --bg-text-3: rgba(255, 255, 255, .50); --bg-fill-2: rgba(255, 255, 255, .13); }
+      :root[data-theme="light"] { color-scheme: light; --bg-page: #eceef2; --bg-text-1: #16161a; --bg-text-3: rgba(22, 22, 26, .5); --bg-fill-2: rgba(22, 22, 26, .1); }
       * { box-sizing: border-box; margin: 0; padding: 0; }
       html, body, #root { height: 100%; }
       body {
-        background: #0c0c0c;
-        color: #fff;
+        background: var(--bg-page);
+        color: var(--bg-text-1);
         font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
         overflow: hidden;
       }
-      ::-webkit-scrollbar { width: 4px; background: #0c0c0c; }
-      ::-webkit-scrollbar-thumb { background: #1e1e1e; border-radius: 2px; }
-      input::placeholder { color: #2e2e2e; }
+      ::-webkit-scrollbar { width: 4px; background: transparent; }
+      ::-webkit-scrollbar-thumb { background: var(--bg-fill-2); border-radius: 2px; }
+      input::placeholder { color: var(--bg-text-3); }
       input, button { font-family: inherit; }
 
       #beatgaler-startup-loader {
@@ -26,8 +33,8 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: #0c0c0c;
-        color: #383838;
+        background: var(--bg-page);
+        color: var(--bg-text-3);
         font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
         font-size: 13px;
         font-weight: 400;
@@ -35,19 +42,6 @@
         user-select: none;
         pointer-events: auto;
       }
-      @keyframes fadeUp {
-        from { opacity: 0; transform: translateY(10px); }
-        to   { opacity: 1; transform: translateY(0); }
-      }
-      @keyframes drawerIn {
-        from { transform: translateX(100%); }
-        to   { transform: translateX(0); }
-      }
-      @keyframes pgb1 { from{transform:scaleY(.25)} to{transform:scaleY(1)} }
-      @keyframes pgb2 { from{transform:scaleY(.6)}  to{transform:scaleY(.2)} }
-      @keyframes pgb3 { from{transform:scaleY(1)}   to{transform:scaleY(.35)} }
-      @keyframes pgb4 { from{transform:scaleY(.4)}  to{transform:scaleY(.85)} }
-      @keyframes dot  { from{opacity:.2} to{opacity:1} }
     </style>
   </head>
   <body>

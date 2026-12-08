@@ -62,16 +62,17 @@ async function openDrawer(ids: string[], props: Omit<Partial<React.ComponentProp
     bpm: () => host.querySelector('input[inputmode="decimal"]') as HTMLInputElement,
     async pickRow(slot: "MASTER" | "WAV" | "PROJECT", file: File, label: string) {
       pickFile.mockResolvedValueOnce(file);
-      const row = buttons().filter((b) => b.textContent?.trim() === label || b.textContent?.trim() === "Replace").find((b) => b.parentElement?.textContent?.startsWith(slot))!;
+      // Each file is a row of the beat object: its title, then the file, then «Replace» or «Add file».
+      const title = { MASTER: "MP3", WAV: "WAV", PROJECT: "Project" }[slot];
+      const row = buttons().filter((b) => b.textContent?.trim() === label || b.textContent?.trim() === "Replace").find((b) => b.parentElement?.textContent?.startsWith(title))!;
       await act(async () => { row.click(); });
     },
-    async addTag(tag: string) { const input = host.querySelector('input[placeholder^="Add tag"]') as HTMLInputElement; await act(async () => { setValue(input, tag); }); await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); },
-    async check(field: RegExp) { const label = Array.from(host.querySelectorAll("label")).find((l) => field.test(l.textContent ?? ""))!; await act(async () => { (label.querySelector("input") as HTMLInputElement).click(); }); },
+    async addTag(tag: string) { const input = host.querySelector('input[aria-label="Tag"]') as HTMLInputElement; await act(async () => { setValue(input, tag); }); await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); },
     async click(label: string) {
       const button = buttons().find((b) => b.textContent?.trim() === label)!;
       await act(async () => { button.click(); });
     },
-    async save(steps = 6) { const b = find(/^(Save changes|Apply to)/)!; await act(async () => { b.click(); }); await settle(steps); },
+    async save(steps = 6) { const b = find(/^(Save changes|Save$)/)!; await act(async () => { b.click(); }); await settle(steps); },
   };
 }
 
@@ -81,21 +82,16 @@ describe("M3.2b · guardar desde el Drawer Web", () => {
     const d = await openDrawer(["g0", "g1"], {
       selectedBeats: ["g0", "g1"].map((id) => ({ ...h.scope().toBeat(h.dto(id)), tags: ["shared"] })),
     });
-    await d.check(/TAGS/);
+    // The mode is the small «Add · Replace · Remove» control over the tags; removing suggests the tags the selection shares.
     if (mode === "remove") {
-      await d.click("Remove tags");
+      await d.click("Remove");
       await d.click("shared");
     } else {
-      if (mode === "replace") await d.click("Replace tags");
+      if (mode === "replace") await d.click("Replace");
       await d.addTag("Rock");
     }
     const m = h.mark();
-    if (mode === "remove") {
-      await d.click("Remove 1 tag from 2 beats");
-      await settle();
-    } else {
-      await d.save();
-    }
+    await d.save();
     const operations = h.writes(m).filter((r) => r.path === "/catalog/v1/operations");
     expect(operations).toHaveLength(1);
     expect(operations[0].body.kind).toBe("BULK_PATCH");
@@ -250,7 +246,7 @@ describe("S2 · guardar el Drawer con archivos (REPLACE) — éxito / incierto /
 describe("S2 · guardado en lote del Drawer (varios beats seleccionados)", () => {
   it("añadir tags: UNA operación BULK_PATCH sobre la selección con tagsOp add; aviso con el recuento y refresco", async () => {
     h = await mountFor("success"); const d = await openDrawer(["g0", "g1"]);
-    await d.check(/TAGS/); await d.addTag("rock"); const m = h.mark(); const r0 = h.refreshes(); await d.save();
+    await d.addTag("rock"); const m = h.mark(); const r0 = h.refreshes(); await d.save();
     const op = h.writes(m).find((r) => r.path === "/catalog/v1/operations")!;
     expect(op.body).toMatchObject({ kind: "BULK_PATCH", tagsOp: { op: "add", tags: ["rock"] } }); expect(op.body.patch).toEqual({});
     expect(op.headers["Idempotency-Key"]).toBeTruthy();
@@ -259,7 +255,7 @@ describe("S2 · guardado en lote del Drawer (varios beats seleccionados)", () =>
   });
   it("X06 · desde la interfaz del Drawer el tag escrito con mayúsculas llega en minúsculas tanto en lote como individual", async () => {
     h = await mountFor("success");
-    const bulk = await openDrawer(["g0", "g1"]); await bulk.check(/TAGS/); await bulk.addTag("Rock"); const m = h.mark(); await bulk.save();
+    const bulk = await openDrawer(["g0", "g1"]); await bulk.addTag("Rock"); const m = h.mark(); await bulk.save();
     expect(h.writes(m).find((r) => r.path === "/catalog/v1/operations")!.body.tagsOp.tags).toEqual(["rock"]);
     const one = await openDrawer(["g2"]); await one.addTag("Rock"); const m2 = h.mark(); await one.save();
     expect(h.writes(m2)[0].body.patch.tags).toContain("rock"); expect(h.writes(m2)[0].body.patch.tags).not.toContain("Rock");

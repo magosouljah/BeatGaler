@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import type { SortKey } from "./components/SortMenu";
+import type { SortKey } from "./librarySelectors";
 import { loadCachedSort, saveCachedSort } from "./libraryPresentationCache";
 
 export type LibraryViewState = {

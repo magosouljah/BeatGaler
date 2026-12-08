@@ -10,8 +10,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/lib/dialog", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../src/lib/dialog")>()), appAlert: vi.fn(async () => {}) }));
-// La revisión usa el Shell y el Drawer reales. jsdom no necesita dibujar la barra ni las tarjetas.
-vi.mock("../../src/features/design/GALLERY/GalleryChrome", () => ({ default: () => null }));
+// La revisión usa el Shell, la cabecera y el Drawer reales. jsdom no necesita dibujar las tarjetas.
 vi.mock("../../src/features/library/catalog/CatalogBeatCards", () => ({
   CatalogBeatCard: () => null,
   ProvisionalBeatCard: () => null,
@@ -240,6 +239,8 @@ describe("X118 · acciones de revisión en la Gallery Web", () => {
     const beat = reviewBeat(name);
     fakeImporter.retain(beat.id, mp3(`${name}.mp3`));
     vi.mocked(platform.importer.pickBeat).mockResolvedValueOnce({ beat, hydrated: Promise.resolve(beat) });
+    // «Add beat» está en el menú de cuenta de la cabecera (la píldora flotante se retiró con el diseño aprobado).
+    await act(async () => { h.host.querySelector<HTMLButtonElement>('button[aria-label="Account"]')!.click(); });
     await clickButton("Add beat");
     await clickButton("Choose MP3 or WAV");
     return beat;
@@ -250,6 +251,8 @@ describe("X118 · acciones de revisión en la Gallery Web", () => {
   beforeEach(async () => {
     vi.spyOn(platform.importer, "pickBeat");
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    // jsdom no tiene layout: la cabecera real (fila de tags) solo necesita que exista ResizeObserver.
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     h = await mountEditHarness({}, (props) => <CatalogAppShell {...props} />);
     await h.flush();
   });

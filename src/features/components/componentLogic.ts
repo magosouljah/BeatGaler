@@ -51,15 +51,10 @@ export type ReviewFooterInput = {
   mutationAllowed: boolean;
   saving: boolean;
   isBulk: boolean;
+  /** Several beats: how many things there are to apply (tags, rating). */
   bulkFieldCount: number;
-  bulkTagsMode: "add" | "replace" | "remove";
-  tagsCount: number;
-  selectedBeatsCount: number;
   bpmValid: boolean;
   keyValid: boolean;
-  bulkHasBpm: boolean;
-  bulkHasKey: boolean;
-  bulkHasTags: boolean;
   reviewCurrent?: number;
   reviewTotal?: number | null;
   hasOnSaveAll: boolean;
@@ -72,35 +67,26 @@ export function getReviewFooterState(input: ReviewFooterInput): {
   canSaveAll: boolean;
 } {
   const hasReview = input.reviewCurrent !== undefined;
-  const removeNothingSelected =
-    input.isBulk && input.bulkHasTags && input.bulkTagsMode === "remove" && input.tagsCount === 0;
-  const metadataInvalid = input.isBulk
-    ? (input.bulkHasBpm && !input.bpmValid) || (input.bulkHasKey && !input.keyValid)
-    : !input.bpmValid || !input.keyValid;
   const disabled =
     !input.mutationAllowed ||
     input.saving ||
-    (input.isBulk && input.bulkFieldCount === 0) ||
-    removeNothingSelected ||
-    metadataInvalid;
+    (input.isBulk ? input.bulkFieldCount === 0 : !input.bpmValid || !input.keyValid);
 
   const label = !input.mutationAllowed
     ? "Internet connection required"
     : input.saving
       ? "Saving…"
-      : input.isBulk && input.bulkTagsMode === "remove" && input.bulkHasTags
-        ? `Remove ${input.tagsCount || "selected"} tag${input.tagsCount === 1 ? "" : "s"} from ${input.selectedBeatsCount} beats`
-        : input.isBulk
-          ? `Apply to ${input.selectedBeatsCount} beats`
-          : hasReview
-            ? input.reviewTotal === null || input.reviewTotal === undefined
-              ? "Save"
-              : input.reviewCurrent === input.reviewTotal
-                ? "Save and finish"
-                : "Save and next"
-            : input.pendingFileCount > 0
-              ? `Save changes (${input.pendingFileCount} file${input.pendingFileCount > 1 ? "s" : ""} pending)`
-              : "Save changes";
+      : input.isBulk
+        ? "Save"
+        : hasReview
+          ? input.reviewTotal === null || input.reviewTotal === undefined
+            ? "Save"
+            : input.reviewCurrent === input.reviewTotal
+              ? "Save and finish"
+              : "Save and next"
+          : input.pendingFileCount > 0
+            ? `Save changes (${input.pendingFileCount} file${input.pendingFileCount > 1 ? "s" : ""} pending)`
+            : "Save changes";
 
   const canSaveAll =
     hasReview &&

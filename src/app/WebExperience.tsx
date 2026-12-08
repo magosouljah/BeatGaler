@@ -1,6 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { hasRememberedWebSessionMarker } from "../features/auth/webSessionBootstrap";
 import { galleryLocation } from "./galleryLocation";
+import "../design-system/tokens.css";
+import "../design-system/system.css";
+import "./public-pages.css";
 const LandingPage = lazy(() => import("../features/design/LANDING/LandingPage"));
 const LegalPage = lazy(() => import("../features/design/LANDING/LegalPage"));
 const AuthenticatedPage = lazy(() => import("./WebGalleryEntry"));
@@ -31,6 +34,6 @@ export default function WebExperience() {
   return <Suspense fallback={<main aria-busy="true" aria-label="Loading BeatGaler" />}>
     {path === "/" ? <LandingPage /> : path === "/create" ? <GuestGallery /> : path === "/privacy" || path === "/terms" ? <LegalPage kind={path === "/privacy" ? "privacy" : "terms"}/> : ["/gallery", "/login", "/signup"].includes(path)
       ? <AuthenticatedPage initialPhase={path === "/signup" ? "register" : "login"} />
-      : <main data-public-page-ready="true" style={{ padding:40 }}><h1>Page not found</h1><a href="/">Back to BeatGaler</a></main>}
+      : <main className="bg-root bg-public-note" data-public-page-ready="true"><h1>Page not found</h1><a className="bg-btn" href="/">Back to BeatGaler</a></main>}
   </Suspense>;
 }

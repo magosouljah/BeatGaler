@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { Icon } from "../../../design-system/components";
 import { setTagColor } from "../../../lib/tagColors";
 type GalleryTag = string;
 
 type Filter = "include" | "exclude";
 type Spring = { x: number; velocity: number };
-const CLOSE_DELAY = 900;
 const LONG_PRESS_DELAY = 550;
+/** Size of the tag's menu (system menu: 240 wide), to keep it inside the window. */
+const MENU_WIDTH = 240, MENU_HEIGHT = 160;
 const PALETTE = [
   { name: "Red", hex: "#FF3B30" }, { name: "Orange", hex: "#FF9500" },
   { name: "Yellow", hex: "#FFCC00" }, { name: "Green", hex: "#34C759" },
@@ -15,12 +17,11 @@ const PALETTE = [
   { name: "Gray", hex: "#8E8E93" }
 ] as const;
 
+// The tag row of the Gallery header: All + tags as text. Click includes, Alt+click excludes, All clears; chosen tags move
+// to the front. Right-click (long-press, Shift+F10) opens the tag's menu: colour and rename.
 // DOM order follows visual order for focus and assistive technology.
 // FLIP preserves the current pixel position and velocity when interrupted.
-export default function TagNavigation({ visible, hasActiveFilters, onVisibilityChange, filters, onCycleTag, onClear, tagColors, onRename, tags: tags }: {
-  visible: boolean;
-  hasActiveFilters: boolean;
-  onVisibilityChange: (visible: boolean) => void;
+export default function TagNavigation({ filters, onCycleTag, onClear, tagColors, onRename, tags }: {
   filters: Partial<Record<GalleryTag, Filter>>;
   onCycleTag: (name: GalleryTag, exclude: boolean) => void;
   onClear: () => void;
@@ -31,11 +32,6 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
   const [editingTag, setEditingTag] = useState<GalleryTag | null>(null);
   const [palettePosition, setPalettePosition] = useState({ left: 0, top: 0 });
   const [edges, setEdges] = useState({ left: false, right: false });
-  const rootRef = useRef<HTMLDivElement>(null);
-  const pointerNearby = useRef(false);
-  // Hybrid/touch-capable devices can report coarse input even while a
-  // physical mouse is in use. Use the actual last mouse interaction for hide.
-  const mousePresent = useRef(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
@@ -45,7 +41,6 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
   const springs = useRef(new Map<GalleryTag, Spring>());
   const frame = useRef<number | null>(null);
   const lastFrame = useRef(0);
-  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerOrigin = useRef<{ x: number; y: number } | null>(null);
   const suppressClick = useRef<{ tag: GalleryTag; time: number } | null>(null);
@@ -57,24 +52,6 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
   ], [filters, tags]);
   const orderKey = ordered.join("|");
 
-  const clearHide = useCallback(() => {
-    if (hideTimer.current !== null) clearTimeout(hideTimer.current);
-    hideTimer.current = null;
-  }, []);
-  const show = useCallback(() => { clearHide(); onVisibilityChange(true); }, [clearHide, onVisibilityChange]);
-  const scheduleHide = useCallback(() => {
-    const focus = document.activeElement;
-    // Mouse clicks can leave a tag focused forever: only keyboard focus pins it.
-    const keyboardFocus = focus instanceof HTMLElement && focus.matches(":focus-visible") &&
-      !!rootRef.current?.contains(focus);
-    if (hasActiveFilters || editingTag || keyboardFocus ||
-      (!mousePresent.current && window.matchMedia("(hover: none), (pointer: coarse)").matches)) return;
-    if (hideTimer.current !== null) return;
-    hideTimer.current = setTimeout(() => {
-      hideTimer.current = null;
-      onVisibilityChange(false);
-    }, CLOSE_DELAY);
-  }, [editingTag, hasActiveFilters, onVisibilityChange]);
   const clearLongPress = () => {
     if (longPress.current !== null) clearTimeout(longPress.current);
     longPress.current = null;
@@ -132,6 +109,7 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
     if (next.size) frame.current = requestAnimationFrame(stepSpring);
   }, [orderKey]);
 
+  // Tags that do not fit: the row scrolls sideways (wheel, keys, touch) and fades at the side where there is more.
   const updateEdges = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -144,7 +122,6 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
     if (!el) return;
     const wheel = (event: WheelEvent) => {
       // Always consume wheel input, even at both ends of the horizontal track.
-      // Never allow the wheel gesture to chain into vertical Gallery scrolling.
       event.preventDefault();
       const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientWidth : 1;
       const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) * scale;
@@ -162,74 +139,6 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
       observer.disconnect();
     };
   }, [updateEdges, orderKey]);
-
-  useEffect(() => {
-    // Fine-pointer media changes must not close a hovered or filtered bar.
-    const media = window.matchMedia("(hover: none), (pointer: coarse)");
-    const update = () => { if (media.matches && !mousePresent.current) show(); else if (!pointerNearby.current) scheduleHide(); };
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, [show, scheduleHide]);
-  useEffect(() => {
-    if (hasActiveFilters) show(); // Cancel an in-flight close on the first selection.
-    else if (!pointerNearby.current) scheduleHide();
-  }, [hasActiveFilters, show, scheduleHide]);
-
-  useEffect(() => {
-    const move = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse") return;
-      mousePresent.current = true;
-      const toolbar = document.querySelector(".studio-candidate.is-gallery .studio-candidate-toolbar") ?? document.querySelector(".lab-gallery-toolbar-float");
-      const toolbarLeft = toolbar?.getBoundingClientRect().left ?? window.innerWidth;
-      const inRevealZone = event.clientY <= 78 && event.clientX < toolbarLeft - 12;
-      pointerNearby.current = !!(inRevealZone || rootRef.current?.contains(event.target as Node) ||
-        (visible && toolbar?.contains(event.target as Node)));
-      if (pointerNearby.current) show();
-      else scheduleHide();
-    };
-    const focus = (event: FocusEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) show();
-      else scheduleHide();
-    };
-    const touchDown = (event: PointerEvent) => {
-      if (event.pointerType === "mouse") return;
-      // On hybrids, the most recent touch restores the permanently
-      // discoverable touch navigation; another mouse move opts into auto-hide.
-      mousePresent.current = false;
-      pointerNearby.current = false;
-      show();
-    };
-    const leaveWindow = (event: PointerEvent) => {
-      if (event.pointerType === "mouse" && !event.relatedTarget) {
-        pointerNearby.current = false;
-        scheduleHide();
-      }
-    };
-    document.addEventListener("pointermove", move, { passive: true });
-    document.addEventListener("pointerdown", touchDown, { passive: true });
-    document.addEventListener("pointerout", leaveWindow, { passive: true });
-    document.addEventListener("focusin", focus);
-    return () => {
-      document.removeEventListener("pointermove", move);
-      document.removeEventListener("pointerdown", touchDown);
-      document.removeEventListener("pointerout", leaveWindow);
-      document.removeEventListener("focusin", focus);
-    };
-  }, [show, scheduleHide, visible]);
-  useEffect(() => {
-    const onScroll = (event: Event) => {
-      if (rootRef.current?.contains(event.target as Node)) return;
-      if (hasActiveFilters ||
-        (!mousePresent.current && window.matchMedia("(hover: none), (pointer: coarse)").matches)) return;
-      // Active filters and genuine touch input never hide the tag navigation.
-      pointerNearby.current = false;
-      clearHide();
-      onVisibilityChange(false);
-    };
-    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
-    return () => window.removeEventListener("scroll", onScroll, true);
-  }, [hasActiveFilters, clearHide, onVisibilityChange]);
 
   useEffect(() => {
     if (!editingTag) return;
@@ -254,34 +163,32 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
   }, [editingTag]);
 
   useEffect(() => {
+    // Alt+T: keyboard shortcut to the tags.
     const reveal = (event: KeyboardEvent) => {
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "t") {
         event.preventDefault();
-        show();
-        requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>(".lab-gallery-tag")?.focus({ preventScroll: true }));
+        scrollerRef.current?.querySelector<HTMLButtonElement>(".bgs-tag")?.focus({ preventScroll: true });
       }
     };
     document.addEventListener("keydown", reveal);
     return () => document.removeEventListener("keydown", reveal);
-  }, [show]);
+  }, []);
 
   useEffect(() => () => {
-    clearHide();
     clearLongPress();
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     itemRefs.current.forEach(node => { node.style.transform = ""; });
-  }, [clearHide]);
+  }, []);
 
   const openPalette = (name: GalleryTag) => {
     clearLongPress();
     const rect = buttonRefs.current.get(name)?.getBoundingClientRect();
     if (!rect) return;
     setPalettePosition({
-      left: Math.max(12, Math.min(rect.left, window.innerWidth - 196)),
-      top: Math.max(12, Math.min(rect.bottom + 10, window.innerHeight - 194))
+      left: Math.max(12, Math.min(rect.left - 14, window.innerWidth - MENU_WIDTH - 12)),
+      top: Math.max(12, Math.min(rect.bottom + 10, window.innerHeight - MENU_HEIGHT - 12))
     });
     setEditingTag(name);
-    show();
   };
   const beginLongPress = (name: GalleryTag, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.pointerType === "mouse") return;
@@ -321,70 +228,63 @@ export default function TagNavigation({ visible, hasActiveFilters, onVisibilityC
       return;
     }
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    const buttons = Array.from(scroller.querySelectorAll<HTMLButtonElement>(".lab-gallery-tag"));
+    const buttons = Array.from(scroller.querySelectorAll<HTMLButtonElement>(".bgs-tag"));
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (index < 0) return;
     event.preventDefault();
     buttons[(index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
   };
   const allActive = !tags.some(name => filters[name] !== undefined);
+  const editingColor = editingTag ? tagColors[editingTag.trim().toLowerCase()] : undefined;
 
   return (
     <>
-      <div ref={rootRef} className={"lab-gallery-tags-layer" + (visible ? " is-open" : "")}
-        {...(!visible ? { inert: "" } : {})} role="group" aria-label="Tag filters" onFocusCapture={show}>
-        <div className="lab-gallery-tag-surface">
-        <div ref={scrollerRef} className={"lab-gallery-tag-bar" + (edges.left ? " has-left" : "") + (edges.right ? " has-right" : "")}
-          onKeyDown={moveFocus} tabIndex={0} aria-label="Horizontal tag navigation">
-          <div ref={contentRef} className="lab-gallery-tag-track">
-            <button type="button" className={"lab-gallery-tag lab-gallery-tag-all" + (allActive ? " is-included" : "")}
-              data-label="All" aria-pressed={allActive} onClick={reset}><span className="lab-gallery-tag-label">All</span></button>
-            {ordered.map(name => {
-              const state = filters[name] ?? "idle";
-              const color = tagColors[name.trim().toLowerCase()];
-              return <div key={name} ref={node => { if (node) itemRefs.current.set(name, node); else itemRefs.current.delete(name); }}
-                className="lab-gallery-tag-wrap">
-                <button type="button" ref={node => { if (node) buttonRefs.current.set(name, node); else buttonRefs.current.delete(name); }}
-                  className={"lab-gallery-tag is-" + state + (color ? " is-custom" : "")}
-                  data-label={name}
-                  style={color ? { "--lab-tag-color": color } as CSSProperties : undefined}
-                  aria-pressed={state === "include"}
-                  aria-label={name + ": " + state + ". Click to include or clear; Alt+click to exclude or clear; right-click, long-press or Shift+F10 to change color."}
-                  title="Click: include/clear · Alt+click: exclude/clear · Right-click: color"
-                  onClick={event => activate(name, event.altKey)}
-                  onContextMenu={event => { event.preventDefault(); openPalette(name); }}
-                  onPointerDown={event => beginLongPress(name, event)}
-                  onPointerMove={moveLongPress}
-                  onPointerUp={clearLongPress}
-                  onPointerCancel={clearLongPress}
-                  onPointerLeave={clearLongPress}
-                  onKeyDown={event => {
-                    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-                      event.preventDefault();
-                      openPalette(name);
-                    }
-                  }}><span className="lab-gallery-tag-label">{name}</span></button>
-              </div>;
-            })}
-          </div>
-        </div>
+      <div ref={scrollerRef} className="bgs-tags" role="group" aria-label="Tag filters" tabIndex={0} onKeyDown={moveFocus}
+        data-more-left={edges.left ? "" : undefined} data-more-right={edges.right ? "" : undefined}>
+        <div ref={contentRef} className="bgs-tags-track">
+          <button type="button" className="bgs-tag" data-label="All" aria-pressed={allActive} onClick={reset}>All</button>
+          {ordered.map(name => {
+            const state = filters[name] ?? "idle";
+            const color = tagColors[name.trim().toLowerCase()];
+            return <div key={name} ref={node => { if (node) itemRefs.current.set(name, node); else itemRefs.current.delete(name); }}
+              className="bgs-tag-slot">
+              <button type="button" ref={node => { if (node) buttonRefs.current.set(name, node); else buttonRefs.current.delete(name); }}
+                className="bgs-tag" data-label={name} data-state={state} data-tinted={color ? "" : undefined}
+                style={color ? { "--tint": color } as CSSProperties : undefined}
+                aria-pressed={state === "include"}
+                aria-label={name + ": " + state + ". Click to include or clear; Alt+click to exclude or clear; right-click, long-press or Shift+F10 to change color."}
+                title="Click: include/clear · Alt+click: exclude/clear · Right-click: color"
+                onClick={event => activate(name, event.altKey)}
+                onContextMenu={event => { event.preventDefault(); openPalette(name); }}
+                onPointerDown={event => beginLongPress(name, event)}
+                onPointerMove={moveLongPress}
+                onPointerUp={clearLongPress}
+                onPointerCancel={clearLongPress}
+                onPointerLeave={clearLongPress}
+                onKeyDown={event => {
+                  if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+                    event.preventDefault();
+                    openPalette(name);
+                  }
+                }}>{name}</button>
+            </div>;
+          })}
         </div>
       </div>
-      {editingTag && createPortal(<div ref={paletteRef} className="bg-design lab-tag-color-popover lab-tag-color-popover--floating"
-        role="group" aria-label={"Colores de " + editingTag} style={palettePosition}>
-        <div className="lab-tag-color-swatches">
+      {editingTag && createPortal(<div ref={paletteRef} className="bg-root bg-menu bgs-tag-menu" data-pop=""
+        role="group" aria-label={"Color of " + editingTag} style={palettePosition}>
+        <div className="bgs-swatches">
           {PALETTE.map(option => <button type="button" key={option.hex}
-            className={tagColors[editingTag.trim().toLowerCase()] === option.hex ? "is-current" : ""}
             style={{ background: option.hex }} title={option.name}
-            aria-label={option.name} aria-pressed={tagColors[editingTag.trim().toLowerCase()] === option.hex}
+            aria-label={option.name} aria-pressed={editingColor === option.hex}
             onClick={() => { setTagColor(editingTag, option.hex); setEditingTag(null); }}/>)}
         </div>
-        <button type="button" className="lab-tag-color-none" onClick={() => {
+        <button type="button" onClick={() => {
           setTagColor(editingTag, null);
           // Remove only custom paint; existing inclusion/exclusion stays intact.
           setEditingTag(null);
-        }}>No color</button>
-        <button type="button" className="lab-tag-color-none" onClick={() => { onRename(editingTag); setEditingTag(null); }}>Rename tag</button>
+        }}><Icon name="x" />No color</button>
+        <button type="button" onClick={() => { onRename(editingTag); setEditingTag(null); }}><Icon name="edit" />Rename tag</button>
       </div>, document.body)}
     </>
   );

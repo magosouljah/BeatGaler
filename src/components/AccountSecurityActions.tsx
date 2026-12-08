@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from "react";
-import { sanitizeUserVisibleText } from "../lib/userVisibleError";
+import { useEffect, useState } from "react";
+import { Button, List, Row } from "../design-system/components";
 import {
   deleteBeatGalerAccount, exportBeatGalerAccount, listBeatGalerSessions, regenerateMfaRecoveryCodes,
   revokeAllBeatGalerSessions, revokeBeatGalerSession, type BeatGalerAccount, type BeatGalerSessionInfo,
 } from "../features/auth/webSession";
 import MfaRecoveryCodes, { downloadTextFile } from "./MfaRecoveryCodes";
 import { ACCOUNT_DELETION_ENABLED } from "./accountDeletionPolicy";
+import { FormActions, FormBlock, FormNote, FormStatus, PaneLabel, SettingsField } from "./settingsParts";
 
 type Form = "sessions" | "data";
 type Status = { form: Form; message?: string; error?: string } | null;
@@ -21,12 +22,9 @@ const when = (iso?: string | null) => iso ? new Date(iso).toLocaleString() : "ne
 const clientLabel = (kind?: string) => kind === "web" ? "Web browser" : kind === "desktop" ? "Desktop app" : "Other client";
 
 // Sessions, data export, recovery-code replacement and account deletion (immediate, see accountDeletionPolicy.ts).
-export default function AccountSecurityActions({ account, reauth, card, buttonStyle, fieldStyle }: {
+export default function AccountSecurityActions({ account, reauth }: {
   account: BeatGalerAccount;
   reauth: (password: string, mfaCode: string) => Promise<string>;
-  card: (children: React.ReactNode) => React.ReactNode;
-  buttonStyle: React.CSSProperties;
-  fieldStyle: React.CSSProperties;
 }) {
   const [sessions, setSessions] = useState<BeatGalerSessionInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -86,56 +84,56 @@ export default function AccountSecurityActions({ account, reauth, card, buttonSt
     void run("data", async () => { await deleteBeatGalerAccount(await permit()); });
   };
 
-  const small = { ...buttonStyle, padding: "6px 9px", fontSize: 10 };
-  const statusView = (form: Form) => status?.form === form ? <div data-account-status={form} style={{ marginTop: 10 }}>
-    {status.message && <div role="status" style={{ color: "#83a783", fontSize: 11 }}>{status.message}</div>}
-    {status.error && <div role="alert" style={{ padding: 10, border: "1px solid #542020", background: "#241010", borderRadius: 8, color: "#e6a0a0", fontSize: 11 }}>{sanitizeUserVisibleText(status.error)}</div>}
-  </div> : null;
+  const statusView = (form: Form) => status?.form === form ? <FormStatus form={form} message={status.message} error={status.error} /> : null;
 
   return <>
-    {card(<div data-settings-sessions="">
-      <div style={{ fontSize: 14, fontWeight: 600 }}>Sessions</div>
-      <div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, marginBottom: 8 }}>Browsers and devices signed in to this account.</div>
-      {sessions === null && <div style={{ color: "#555", fontSize: 11 }}>Loading…</div>}
-      {(sessions ?? []).map(session => <div key={session.id} data-session-id={session.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 0", borderBottom: "1px solid #1c1c1c" }}>
-        <div>
-          <div style={{ color: "#ccc", fontSize: 12 }}>{clientLabel(session.client_kind)}{session.current && <span style={{ color: "#7b9b7b", fontSize: 10, marginLeft: 8 }}>This session</span>}</div>
-          <div style={{ color: "#555", fontSize: 10, marginTop: 3 }}>Signed in {when(session.created_at)} · Last active {when(session.last_seen_at)}</div>
-        </div>
-        <button disabled={busy} onClick={() => void revoke(session)} style={small}>Sign out</button>
-      </div>)}
-      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <button disabled={busy || !others.length} onClick={() => void revokeOthers()} style={buttonStyle}>Sign out other sessions</button>
-        <button disabled={busy || !sessions?.length} onClick={() => void run("sessions", async () => { await revokeAllBeatGalerSessions(); })} style={{ ...buttonStyle, color: "#c98787" }}>Sign out everywhere</button>
+    <PaneLabel>Sessions</PaneLabel>
+    <List>
+      <div data-settings-sessions="">
+        {sessions === null && <Row hover={false} title="Loading…" note="Browsers and devices signed in to this account" />}
+        {(sessions ?? []).map(session => <div key={session.id} data-session-id={session.id}>
+          <Row hover={false} title={<>{clientLabel(session.client_kind)}{session.current && <em className="bgst-tag">This session</em>}</>}
+            note={`Signed in ${when(session.created_at)} · Last active ${when(session.last_seen_at)}`}
+            end={<Button size={36} disabled={busy} onClick={() => void revoke(session)}>Sign out</Button>} />
+        </div>)}
+        <FormBlock name="sessions">
+          <FormActions>
+            <Button size={36} disabled={busy || !others.length} onClick={() => void revokeOthers()}>Sign out other sessions</Button>
+            <Button size={36} variant="danger" disabled={busy || !sessions?.length} onClick={() => void run("sessions", async () => { await revokeAllBeatGalerSessions(); })}>Sign out everywhere</Button>
+          </FormActions>
+          {statusView("sessions")}
+        </FormBlock>
       </div>
-      {statusView("sessions")}
-    </div>)}
+    </List>
 
-    {card(<div data-settings-account-data="">
-      <div style={{ fontSize: 14, fontWeight: 600 }}>Your data</div>
-      <div style={{ color: "#5d5d5d", fontSize: 11, marginTop: 4, marginBottom: 12 }}>These actions require a fresh identity check each time.</div>
-      {account.has_password ? <>
-        <input type="password" placeholder="Current password to confirm these actions" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" style={fieldStyle}/>
-        {account.mfa_enabled && <input placeholder="Authenticator or recovery code" value={mfaCode} onChange={e => setMfaCode(e.target.value.trim())} autoComplete="one-time-code" style={{ ...fieldStyle, marginTop: 8 }}/>}
-      </> : <div style={{ color: "#777", fontSize: 11 }}>You will confirm with a connected provider.</div>}
-      <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-        <button disabled={busy} onClick={() => void exportData()} style={buttonStyle}>Export account data</button>
-        {account.mfa_enabled && <button disabled={busy || !!codes} onClick={() => void regenerate()} style={buttonStyle}>Regenerate recovery codes</button>}
+    <PaneLabel>Your data</PaneLabel>
+    <List>
+      <div data-settings-account-data="">
+        <FormBlock name="data">
+          <FormNote>These actions require a fresh identity check each time.</FormNote>
+          {account.has_password ? <>
+            <SettingsField type="password" placeholder="Current password to confirm these actions" value={password} onChange={setPassword} autoComplete="current-password" />
+            {account.mfa_enabled && <SettingsField placeholder="Authenticator or recovery code" value={mfaCode} onChange={value => setMfaCode(value.trim())} autoComplete="one-time-code" />}
+          </> : <FormNote>You will confirm with a connected provider.</FormNote>}
+        </FormBlock>
+        <Row hover={false} title="Account data" note="A copy of what BeatGaler keeps about your account"
+          end={<Button size={36} disabled={busy} onClick={() => void exportData()}>Export account data</Button>} />
+        {account.mfa_enabled && <Row hover={false} title="Recovery codes" note="New codes replace the previous ones"
+          end={<Button size={36} disabled={busy || !!codes} onClick={() => void regenerate()}>Regenerate recovery codes</Button>} />}
+        {codes && <MfaRecoveryCodes codes={codes} onDone={() => setCodes(null)}/>}
+        <Row hover={false} title="Delete your account"
+          note={ACCOUNT_DELETION_ENABLED ? "Deletes your BeatGaler account and signs out every session" : "Account deletion will be available once the data retention policy is confirmed."}
+          end={!confirmDelete && <Button size={36} variant="danger" disabled={busy || !ACCOUNT_DELETION_ENABLED} onClick={() => { setDeleteText(""); setConfirmDelete(true); }}>Delete account</Button>} />
+        {confirmDelete && <FormBlock name="delete">
+          <FormNote>This deletes your BeatGaler account and signs out every session. Type DELETE to confirm.</FormNote>
+          <SettingsField placeholder="Type DELETE" value={deleteText} onChange={setDeleteText} autoComplete="off" />
+          <FormActions>
+            <Button size={36} variant="confirm" disabled={busy} onClick={deleteAccount}>Delete permanently</Button>
+            <Button size={36} disabled={busy} onClick={() => { setDeleteText(""); setConfirmDelete(false); }}>Cancel</Button>
+          </FormActions>
+        </FormBlock>}
+        {statusView("data")}
       </div>
-      {codes && <MfaRecoveryCodes codes={codes} buttonStyle={buttonStyle} onDone={() => setCodes(null)}/>}
-      <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid #1c1c1c" }}>
-        {!confirmDelete ? <button disabled={busy || !ACCOUNT_DELETION_ENABLED} onClick={() => { setDeleteText(""); setConfirmDelete(true); }} style={{ ...buttonStyle, color: "#c98787", opacity: ACCOUNT_DELETION_ENABLED ? 1 : 0.5, cursor: ACCOUNT_DELETION_ENABLED ? "pointer" : "default" }}>Delete account</button>
-          : <div style={{ padding: 12, border: "1px solid #2a2222", background: "#151111", borderRadius: 8 }}>
-            <div style={{ color: "#777", fontSize: 10, lineHeight: 1.45, marginBottom: 8 }}>This deletes your BeatGaler account and signs out every session. Type DELETE to confirm.</div>
-            <input placeholder="Type DELETE" value={deleteText} onChange={e => setDeleteText(e.target.value)} autoComplete="off" style={fieldStyle}/>
-            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-              <button disabled={busy} onClick={deleteAccount} style={{ ...buttonStyle, color: "#c98787" }}>Delete permanently</button>
-              <button disabled={busy} onClick={() => { setDeleteText(""); setConfirmDelete(false); }} style={buttonStyle}>Cancel</button>
-            </div>
-          </div>}
-        {!ACCOUNT_DELETION_ENABLED && <div style={{ color: "#555", fontSize: 10, marginTop: 6 }}>Account deletion will be available once the data retention policy is confirmed.</div>}
-      </div>
-      {statusView("data")}
-    </div>)}
+    </List>
   </>;
 }

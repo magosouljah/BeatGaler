@@ -79,7 +79,7 @@ describe("useLibraryComposition", () => {
   });
 });
 
-// jsdom no implementa layout ni medios: polyfills mínimos para montar el shell aprobado (StudioToolbar usa matchMedia/canvas; el motor de audio usa HTMLMediaElement).
+// jsdom no implementa layout ni medios: polyfills mínimos para montar el shell aprobado (la cabecera usa matchMedia/ResizeObserver; las portadas, canvas; el motor de audio usa HTMLMediaElement).
 function installDomPolyfills() {
   if (typeof window.matchMedia !== "function") (window as unknown as { matchMedia: unknown }).matchMedia = (q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } });
   if (typeof (globalThis as { ResizeObserver?: unknown }).ResizeObserver === "undefined") (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -144,7 +144,7 @@ describe("CatalogGalleryWorkspace (shell aprobado sobre servicios del catálogo)
     }
   });
 
-  it("X62: Edit all usa la selección global (241), no solo los bloques residentes", async () => {
+  it("X62: Edit metadata usa la selección global (241), no solo los bloques residentes", async () => {
     const { el, services, server } = await mountCatalog(241, 400);
     try {
       const cards = el.querySelectorAll("[data-card]");
@@ -156,8 +156,8 @@ describe("CatalogGalleryWorkspace (shell aprobado sobre servicios del catálogo)
       await act(async () => { await services.interaction.toggle(firstId, { shiftKey: false, ordinal: 0, query: { filters, sort, revision: server.revision() } }); });
       clickButton(el, "Select All");
       await flush();
-      expect(el.querySelector(".bg-gallery-selection-actions")?.textContent).toContain("241 selected");
-      clickButton(el, "Edit all");
+      expect(el.querySelector('[role="toolbar"][aria-label="Selection"]')?.textContent).toContain("241 selected");
+      clickButton(el, "Edit metadata");
       expect(el.textContent).toContain("Edit 241 beats");
     } finally {
       await act(async () => { await services.teardown(); });
@@ -179,7 +179,12 @@ describe("CatalogGalleryWorkspace (shell aprobado sobre servicios del catálogo)
     expect(el.querySelector(`[data-card='${firstId}']`)?.getAttribute("data-selected")).toBe("true");
     const status = el.querySelector(".bg-catalog-shell-status")!;
     expect(status.getAttribute("data-selection-count")).toBe("1"); expect(status.getAttribute("data-selection-status")).toBe("active");
-    expect(el.querySelector(".bg-gallery-selection-actions")?.textContent).toContain("1 selected");
+    const dock = el.querySelector('[role="toolbar"][aria-label="Selection"]')!;
+    expect(dock.textContent).toContain("1 selected"); expect(dock.querySelector("[data-selection-count]")?.getAttribute("data-selection-status")).toBe("active");
+    // dock aprobado: orden de acciones; lo que el producto aún no tiene aparece apagado
+    const dockButtons = [...dock.querySelectorAll("button")];
+    expect(dockButtons.map((b) => b.textContent)).toEqual(["Select All", "Add to folder", "Quick Pack", "Edit metadata", "Download", "Move to Trash"]);
+    expect(dockButtons.map((b) => b.disabled)).toEqual([false, true, true, false, true, false]);
     // aviso condicional r4 al cambiar filtros
     await act(async () => { await services.interaction.onFiltersChanged({ filters: { state: "ACTIVE", q: "Beat 1", includeTags: [], excludeTags: [], includeMode: "any" }, sort: "rating", revision: server.revision() }); }); await flush(2);
     expect(el.querySelector(".bg-catalog-notice")?.textContent).toContain("Selection cleared because the filters changed");

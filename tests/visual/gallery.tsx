@@ -7,15 +7,13 @@ import { createRoot } from "react-dom/client";
 import GalleryChrome from "../../src/features/design/GALLERY/GalleryChrome";
 import { CatalogBeatCard } from "../../src/features/library/catalog/CatalogBeatCards";
 import Player from "../../src/components/Player";
-import LibraryUxBridge from "../../src/features/library/LibraryUxBridge";
 import { useTagFilters } from "../../src/features/tags/useTagFilters";
 import { useTagColors } from "../../src/lib/tagColors";
 import { selectFilteredAndSortedBeats } from "../../src/features/library/librarySelectors";
 import { getProceduralBeatBackgroundDataUrl } from "../../src/lib/proceduralBeatBackground";
-import type { SortKey } from "../../src/features/library/components/SortMenu";
+import type { SortKey } from "../../src/features/library/librarySelectors";
 import type { Beat } from "../../src/types";
 import "../../src/styles/design-foundations.css";
-import "../../src/styles/library-ux.css";
 
 const names = ["Night Drive", "Amethyst", "Blue Hour", "Slow Motion", "Afterglow", "Velvet", "Orbit", "Dawn"];
 const tags = ["Ambient", "Dark", "Melodic", "Trap", "Textures", "Late Night", "Synth", "Cinematic"];
@@ -65,8 +63,7 @@ function GalleryFixture() {
   const add = () => showNotice("Add beat handler invoked (fixture only)");
   const frequencies = new Map<string, number>();
   return (
-    <div className="bg-design lab-gallery-page bg-product-gallery">
-      <LibraryUxBridge />
+    <div className="bg-root bg-design lab-gallery-page bg-product-gallery bgs-page">
       <GalleryChrome scope={{
         ...filter, tagColors, allTags: tags, search, setSearch, sortBy, setSortBy,
         displayedBeats: filtered, selectMode, finishSelection, toggleSelection: select,

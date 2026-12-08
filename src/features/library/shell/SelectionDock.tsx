@@ -1,0 +1,28 @@
+// The selection bar: a dock that floats at the bottom while beats are being selected.
+import { Button } from "../../../design-system/components";
+import type { IconName } from "../../../design-system/components";
+import { COMING_SOON, Soon } from "../../comingSoon";
+import type { SoonFeature } from "../../comingSoon";
+
+export function SelectionDock({ count, status, onSelectAll, onEdit, onTrash }: {
+  count: number; /** State of the selection on the server; actions need it "active". */ status: string; onSelectAll: () => void; onEdit: () => void; onTrash: () => void;
+}) {
+  const idle = count === 0 || status !== "active";
+  const action = (icon: IconName, label: string, onClick?: () => void, feature?: SoonFeature) => {
+    const soon = feature !== undefined && COMING_SOON[feature];
+    const button = <Button variant="bare" size={36} icon={icon} disabled={soon || idle} onClick={onClick}>{label}</Button>;
+    return soon ? <Soon>{button}</Soon> : button;
+  };
+  return (
+    <div className="bgs-dock" role="toolbar" aria-label="Selection">
+      <b data-selection-count={count} data-selection-status={status}>{count} selected</b>
+      <Button className="bgs-dock-all" variant="ghost" onClick={onSelectAll}>Select All</Button>
+      {action("folder", "Add to folder", undefined, "folders")}
+      {action("pack", "Quick Pack", undefined, "quickPacks")}
+      {action("edit", "Edit metadata", onEdit)}
+      {action("download", "Download", undefined, "bulkDownload")}
+      <hr />
+      <Button className="bgs-dock-trash" variant="bare" size={36} icon="trash" disabled={idle} onClick={onTrash}>Move to Trash</Button>
+    </div>
+  );
+}

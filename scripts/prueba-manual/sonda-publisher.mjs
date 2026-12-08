@@ -10,6 +10,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { remote } from 'webdriverio';
 import { localChromeOptions, sleep } from '../catalog-lab/browser-common.mjs';
+import { ENTRY, logIn } from './entrada.mjs';
 import { startFakeGoogle } from './google-falso.mjs';
 import png from './png.cjs';
 
@@ -106,12 +107,8 @@ const measure = (id) => ex((address) => new Promise((resolve) => {
 const result = { ok: false };
 try {
   await browser.url(`${values.app}/gallery`);
-  await waitFor(async () => (await exists('#auth-login-identifier')) || (await exists('[data-library-scroll="true"]')), 'inicio de sesión o galería', 90_000);
-  if (await exists('#auth-login-identifier')) {
-    await browser.$('#auth-login-identifier').setValue(values.correo);
-    await browser.$('#auth-login-password').setValue(values.clave);
-    await browser.$('.bg-auth-form button[type="submit"]').click();
-  }
+  await waitFor(async () => (await exists(ENTRY)) || (await exists('[data-library-scroll="true"]')), 'inicio de sesión o galería', 90_000);
+  if (await exists(ENTRY)) await logIn(browser, values.correo, values.clave);
   await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería con beats', 90_000);
   const titles = await ex(() => [...document.querySelectorAll('button[aria-label^="More options for "]')].map((node) => node.getAttribute('aria-label').slice('More options for '.length)));
 
@@ -162,7 +159,7 @@ try {
   result.several = several;
   await browser.refresh();
   await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
-  await browser.$('button[aria-label="Select beats"]').click();
+  await press('Select');
   for (const title of [titles[0], WITH_COVER]) {
     await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);
     await waitFor(() => exists(`[role="checkbox"][aria-checked="true"][aria-label=${JSON.stringify(`Select ${title}`)}]`), `${title} seleccionado`, 15_000);
@@ -203,7 +200,7 @@ try {
   await waitFor(async () => !(await exists(PUBLISHER)), 'el cierre del Publisher');
   await browser.refresh();
   await waitFor(() => exists('[data-library-scroll="true"] [data-card]'), 'la galería tras recargar', 90_000);
-  await browser.$('button[aria-label="Select beats"]').click();
+  await press('Select');
   const many = titles;
   for (const title of many) {
     await waitFor(() => ex((wanted) => { const box = document.querySelector(`[role="checkbox"][aria-label=${JSON.stringify(`Select ${wanted}`)}]`); box?.click(); return Boolean(box); }, title), `la casilla de ${title}`, 10_000);

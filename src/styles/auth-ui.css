@@ -1,228 +1,50 @@
-.bg-auth-shell {
-  /* Exactly the visible screen, so a form taller than it scrolls inside (the page itself never scrolls). */
-  height: 100vh;
-  height: 100dvh;
-  display: grid;
-  place-items: center;
-  /* Centered only while it fits: a taller form starts at the top, where it can be reached. */
-  align-items: safe center;
-  box-sizing: border-box;
-  padding: clamp(20px, 5vw, 56px) 20px;
-  background:
-    radial-gradient(circle at 50% -10%, rgba(255,255,255,.08), transparent 40%),
-    #0b0b0b;
-  color: var(--bg-color-text, #f4f4f4);
-  overflow-y: auto;
-}
+/* Entry (study p23): log in, create account and every other step of the session gate are one glass object of the design
+   system floating over the Landing. The ring goes soft, the hero leaves and the object takes the centre. No dark veil. */
+.bg-auth-entry { min-height: 100vh; min-height: 100dvh; background: var(--bg-page); }
+.bg-auth-entry .lab-landing-orbit { transition: filter .5s, opacity .5s; }
+.bg-auth-entry .lab-landing-center { transition: opacity .25s, scale .35s; }
+.bg-auth-entry[data-open] .lab-landing-orbit { filter: blur(3px); opacity: .75; }
+.bg-auth-entry[data-open] .lab-landing-center { opacity: 0; scale: .96; }
+/* A form taller than the screen scrolls inside the veil and starts at the top, where it can be reached. */
+.bg-auth-shell .bg-scrim { background: none; overflow-y: auto; align-items: safe center; padding: 16px 0; }
 
-.bg-auth-card {
-  width: min(100%, 460px);
-  box-sizing: border-box;
-  padding: clamp(24px, 5vw, 38px);
-  border: 1px solid rgba(255,255,255,.1);
-  border-radius: 24px;
-  background: rgba(18,18,18,.96);
-  box-shadow: 0 28px 90px rgba(0,0,0,.42);
-}
+/* While the saved session is being restored there is no object and no Landing: only the page, waiting. */
+.bg-auth-shell[aria-busy="true"] { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--bg-page); }
+.bg-auth-card--loading { display: flex; align-items: center; gap: 12px; color: var(--bg-text-2); }
 
-.bg-auth-card--loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  min-height: 180px;
-}
+.bg-auth-body { display: grid; gap: 10px; padding: 24px 18px 14px; text-align: center; }
+.bg-auth-title { margin: 0; padding: 0 30px; font-size: 28px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; color: var(--bg-text-1); text-wrap: balance; outline: none; }
+.bg-auth-subtitle { margin: -4px 0 16px; font-size: 14px; color: var(--bg-text-3); text-wrap: pretty; }
 
-.bg-auth-brand {
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  margin-bottom: 18px;
-  border-radius: 14px;
-  background: #f4f4f4;
-  color: #0b0b0b;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: -.4px;
-}
+.bg-auth-live { display: grid; gap: 6px; margin: -6px 0 6px; }
+.bg-auth-live:empty { display: none; }
+.bg-auth-note { margin: 0; font-size: 13px; line-height: 1.45; color: var(--bg-text-2); text-wrap: pretty; }
+.bg-auth-note[data-tone="error"] { color: var(--bg-red); }
 
-.bg-auth-title {
-  margin: 0;
-  color: #f7f7f7;
-  font-size: clamp(28px, 7vw, 38px);
-  line-height: 1.05;
-  letter-spacing: -1.15px;
-  outline: none;
-}
+.bg-auth-form { display: grid; gap: 10px; }
+.bg-auth-form > .bg-btn { width: 100%; }
+.bg-auth-field { display: grid; gap: 6px; min-width: 0; text-align: left; animation: bg-fade var(--bg-normal) var(--bg-ease) backwards; }
+.bg-auth-field > .bg-field { display: flex; height: var(--bg-h-48); padding: 0 22px; }
+.bg-auth-field > .bg-field:has(> .bg-btn) { padding-right: 6px; }
+.bg-auth-field > .bg-field > .bg-btn { margin-right: 0; }
+/* The arrow that continues is the system's "back" symbol, turned round. */
+.bg-auth-field > .bg-field > .bg-btn > .bg-icon { transform: scaleX(-1); }
+.bg-auth-field > small { padding: 0 22px; font-size: 12px; color: var(--bg-text-3); }
+.bg-auth-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.bg-auth-title:focus-visible {
-  border-radius: 6px;
-  box-shadow: 0 0 0 3px rgba(255,255,255,.22);
-}
+/* The small line under the form: the other ways out of this step. */
+.bg-auth-links { display: grid; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--bg-text-3); }
+.bg-auth-links button { all: unset; color: var(--bg-text-1); font-weight: 600; cursor: pointer; }
+.bg-auth-links button:disabled { color: var(--bg-text-off); cursor: default; }
+.bg-auth-links button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--bg-r-8); }
 
-.bg-auth-subtitle {
-  margin: 10px 0 24px;
-  color: #a6a6a6;
-  font-size: 14px;
-  line-height: 1.55;
-}
+/* Signing in with a provider: waiting for its window, or what to do when the browser blocked it. */
+.bg-auth-oauth { display: grid; gap: 10px; justify-items: center; padding: 14px; border-radius: var(--bg-r-24); background: var(--bg-well-soft); font-size: 13px; line-height: 1.45; color: var(--bg-text-2); text-wrap: pretty; }
+.bg-auth-oauth > span { display: inline-flex; align-items: center; gap: 10px; }
+.bg-auth-oauth > span:has(> strong) { display: block; }
+.bg-auth-oauth strong { color: var(--bg-text-1); font-weight: 600; }
+.bg-auth-oauth > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
-.bg-auth-form {
-  display: grid;
-  gap: 14px;
-}
-
-.bg-auth-form .bg-field-wrap {
-  min-width: 0;
-}
-
-.bg-auth-form .bg-field {
-  min-height: 46px;
-  font-size: 16px;
-}
-
-.bg-auth-social {
-  display: grid;
-  gap: 10px;
-}
-
-.bg-auth-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 2px 0;
-  color: #777;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: .08em;
-}
-
-.bg-auth-divider::before,
-.bg-auth-divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: rgba(255,255,255,.09);
-}
-
-.bg-auth-live:empty {
-  display: none;
-}
-
-.bg-auth-live {
-  display: grid;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.bg-auth-inline-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.bg-auth-inline-actions--center {
-  justify-content: center;
-}
-
-.bg-auth-oauth-status {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 11px 12px;
-  border-radius: 12px;
-  background: rgba(255,255,255,.045);
-  color: #c8c8c8;
-  font-size: 12px;
-}
-
-.bg-auth-oauth-blocked {
-  display: grid;
-  gap: 12px;
-}
-
-.bg-auth-link-button {
-  min-height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  padding: 0 14px;
-  border: 1px solid rgba(255,255,255,.14);
-  border-radius: 10px;
-  color: #f3f3f3;
-  text-decoration: none;
-  font-size: 12px;
-  font-weight: 650;
-}
-
-.bg-auth-link-button:hover {
-  background: rgba(255,255,255,.07);
-}
-
-.bg-auth-link-button:focus-visible {
-  outline: 3px solid rgba(255,255,255,.42);
-  outline-offset: 2px;
-}
-
-.bg-auth-footnote {
-  margin: 22px 0 0;
-  color: #6f6f6f;
-  font-size: 11px;
-  line-height: 1.5;
-  text-align: center;
-}
-
-@media (max-width: 520px) {
-  .bg-auth-shell {
-    align-items: start;
-    padding: 16px 12px 28px;
-  }
-
-  .bg-auth-card {
-    width: 100%;
-    padding: 22px 18px;
-    border-radius: 18px;
-  }
-
-  .bg-auth-inline-actions:not(.bg-auth-inline-actions--center) {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .bg-auth-inline-actions:not(.bg-auth-inline-actions--center) > * {
-    width: 100%;
-  }
-}
-
-@media (max-width: 350px) {
-  .bg-auth-card {
-    padding-inline: 14px;
-  }
-
-  .bg-auth-inline-actions--center {
-    flex-direction: column;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bg-auth-shell *,
-  .bg-auth-shell *::before,
-  .bg-auth-shell *::after {
-    scroll-behavior: auto !important;
-    animation-duration: .01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important;
-  }
-}
-
-@media (forced-colors: active) {
-  .bg-auth-card,
-  .bg-auth-link-button {
-    border: 1px solid CanvasText;
-  }
-}
-.bg-auth-brand { text-decoration:none; }
+.bg-auth-spin { flex: none; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: bg-auth-spin .8s linear infinite; }
+@keyframes bg-auth-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .bg-auth-spin { animation-duration: 2.4s !important; } }

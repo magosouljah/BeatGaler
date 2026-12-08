@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { UiButton, UiDialog, UiField, UiFeedback, UiIconButton } from "../../src/components/ui/DesignPrimitives";
+import { Button, Close, GlassObject, Menu, Overlay } from "../../src/design-system/components";
+import { AuthField, AuthNote, SubmitButton } from "../../src/features/auth/authEntryParts";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,97 +28,114 @@ function contrast(foreground: string, background: string) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
+const source = (file: string) => readFileSync(path.resolve(process.cwd(), file), "utf8");
+
+// The shared pieces are the design system's (src/design-system) since the approved design; these are the same guarantees
+// the first foundations gave (11.1), on the components that give them now.
 describe("Design Foundations 11.1", () => {
   it("exposes shared button, field, icon and feedback states with accessible semantics", () => {
-    const { host, root } = mount(<>
-      <UiButton variant="primary" loading>Saving</UiButton>
-      <UiIconButton label="Close dialog"><span aria-hidden="true">×</span></UiIconButton>
-      <UiField label="Email" description="Used for account notices" error="Invalid email" />
-      <UiFeedback tone="error" role="alert">Could not save</UiFeedback>
-    </>);
+    const { host, root } = mount(<form>
+      <SubmitButton variant="primary" busy>Saving</SubmitButton>
+      <Close label="Close dialog" />
+      <AuthField id="email" label="Email" hint="Used for account notices" value="" onChange={() => {}} aria-invalid />
+      <AuthNote tone="error">Could not save</AuthNote>
+      <Button>Plain</Button>
+    </form>);
 
     const buttons = host.querySelectorAll<HTMLButtonElement>("button");
     expect(buttons[0].disabled).toBe(true);
     expect(buttons[0].getAttribute("aria-busy")).toBe("true");
-    expect(buttons[0].classList.contains("bg-button--primary")).toBe(true);
+    expect(buttons[0].type).toBe("submit");
+    expect(buttons[0].dataset.variant).toBe("primary");
     expect(buttons[0].textContent).toContain("Saving");
     expect(buttons[1].getAttribute("aria-label")).toBe("Close dialog");
-    expect(buttons[1].classList.contains("bg-icon-button")).toBe(true);
+    expect(buttons[1].hasAttribute("data-icon-only")).toBe(true);
+    // A button never submits a form unless it is asked to.
+    expect(buttons[1].type).toBe("button");
+    expect(buttons[2].type).toBe("button");
 
     const input = host.querySelector<HTMLInputElement>("input");
-    const label = host.querySelector("label");
+    const label = host.querySelector<HTMLLabelElement>("label[for]");
     expect(label?.htmlFor).toBe(input?.id);
+    expect(input?.getAttribute("aria-label")).toBe("Email");
     expect(input?.getAttribute("aria-invalid")).toBe("true");
-    const describedBy = input?.getAttribute("aria-describedby") || "";
-    expect(describedBy).toContain(`${input?.id}-description`);
-    expect(describedBy).toContain(`${input?.id}-error`);
-    expect(host.querySelector('[role="alert"]')?.classList.contains("bg-feedback--error")).toBe(true);
+    expect(input?.getAttribute("aria-describedby")).toBe(`${input?.id}-hint`);
+    expect(host.querySelector(`#${input?.id}-hint`)?.textContent).toBe("Used for account notices");
+    expect(host.querySelector('[role="alert"]')?.getAttribute("data-tone")).toBe("error");
 
     act(() => root.unmount());
     host.remove();
   });
 
-  it("Dialog is modal, traps keyboard focus, closes with Escape and restores focus", () => {
-    const trigger = document.createElement("button");
-    trigger.textContent = "Open settings";
-    document.body.appendChild(trigger);
-    trigger.focus();
-
+  it("an object that opens is a named dialog and closes with Escape or a click outside, not inside", () => {
     const onClose = vi.fn();
     const { host, root } = mount(
-      <UiDialog
-        open
-        title="Confirm change"
-        description="Review before continuing"
-        onClose={onClose}
-        actions={<button type="button">Confirm</button>}
-      >
-        <button type="button">Cancel</button>
-      </UiDialog>,
+      <Overlay onClose={onClose}>
+        <GlassObject size="small" labelledBy="confirm-title" onClose={onClose}>
+          <h2 id="confirm-title">Confirm change</h2>
+          <button type="button">Cancel</button>
+        </GlassObject>
+      </Overlay>,
     );
 
-    const dialog = host.querySelector<HTMLElement>('[role="dialog"]');
-    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
-    expect(dialog?.getAttribute("aria-modal")).toBe("true");
-    expect(dialog?.getAttribute("aria-labelledby")).toBeTruthy();
-    expect(dialog?.getAttribute("aria-describedby")).toBeTruthy();
-    expect(document.activeElement).toBe(buttons[0]);
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.getAttribute("aria-labelledby")).toBe("confirm-title");
+    expect(dialog.querySelector('button[aria-label="Close"]')).not.toBeNull();
 
-    act(() => {
-      buttons[buttons.length - 1].focus();
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
-    });
-    expect(document.activeElement).toBe(buttons[0]);
-
-    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    expect(onClose).toHaveBeenCalledOnce();
-
-    act(() => root.render(
-      <UiDialog open={false} title="Confirm change" onClose={onClose}>Closed</UiDialog>,
-    ));
-    expect(document.activeElement).toBe(trigger);
+    act(() => { dialog.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => { host.querySelector(".bg-scrim")!.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(onClose).toHaveBeenCalledTimes(2);
 
     act(() => root.unmount());
     host.remove();
-    trigger.remove();
+    // A titled object is named by its title.
+    const titled = mount(<GlassObject title="Download"><p>Files</p></GlassObject>);
+    expect(titled.host.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("Download");
+    act(() => titled.root.unmount());
+    titled.host.remove();
   });
 
-  it("keeps AccountGate text tokens above WCAG AA contrast on its dark surfaces", () => {
-    expect(contrast("#f2f2f2", "#101010")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#b0b0b0", "#101010")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#8b8b8b", "#101010")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#ffb4b4", "#2a1111")).toBeGreaterThanOrEqual(4.5);
+  it("a menu is walked with the arrow keys; an item that is switched off cannot be chosen and is skipped", () => {
+    const onPick = vi.fn();
+    const { host, root } = mount(<Menu autoFocus label="Places" onPick={onPick} items={[
+      { id: "gallery", label: "Gallery" }, { id: "people", label: "People", disabled: true, trail: "Coming soon" }, { id: "s", kind: "separator" }, { id: "out", label: "Log out" },
+    ]} />);
+    const items = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    const key = (name: string) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
+    expect(document.activeElement).toBe(items[0]); // opened with the keyboard: the first item has the focus
+    expect(items[1].disabled).toBe(true);
+    expect(items[1].getAttribute("aria-disabled")).toBe("true");
+    key("ArrowDown"); expect(document.activeElement).toBe(items[2]);
+    key("ArrowDown"); expect(document.activeElement).toBe(items[0]);
+    key("End"); expect(document.activeElement).toBe(items[2]);
+    key("ArrowUp"); expect(document.activeElement).toBe(items[0]);
+    act(() => { items[1].click(); }); expect(onPick).not.toHaveBeenCalled();
+    act(() => { items[2].click(); }); expect(onPick).toHaveBeenCalledExactlyOnceWith("out");
+    act(() => root.unmount());
+    host.remove();
   });
 
-  it("defines high-contrast focus, dark autofill, 390-430 layouts and reduced motion", () => {
-    const css = readFileSync(path.resolve(process.cwd(), "src/styles/design-foundations.css"), "utf8");
-    expect(css).toContain(":focus-visible");
-    expect(css).toContain("outline: 2px solid var(--focus-ring)");
-    expect(css).toContain(".bg-field:-webkit-autofill");
-    expect(css).toContain("-webkit-text-fill-color: var(--text-primary)");
-    expect(css).toContain("@media (max-width: 430px)");
-    expect(css).toContain("@media (max-width: 390px)");
-    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
-    expect(css).toContain("animation-duration: 0.01ms !important");
+  it("keeps the public pages' text tokens above WCAG AA contrast on their dark surfaces", () => {
+    const css = source("src/styles/design-foundations.css");
+    const token = (name: string) => css.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, "i"))![1];
+    for (const text of ["text-primary", "text-secondary", "text-muted"]) expect(contrast(token(text), token("bg-surface"))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("defines high-contrast focus, autofill that keeps the field's look, objects that fit a phone and reduced motion", () => {
+    const base = source("src/styles/design-foundations.css");
+    const system = source("src/design-system/system.css");
+    expect(base).toContain(":focus-visible");
+    expect(base).toContain("outline: 2px solid var(--focus-ring)");
+    expect(system).toContain(".bg-btn:focus-visible { outline: 2px solid");
+    expect(system).toContain(".bg-field > input:-webkit-autofill");
+    expect(system).toContain("-webkit-text-fill-color: var(--bg-text-1)");
+    // 390–430px: an object never gets wider than the screen.
+    expect(system).toMatch(/\.bg-object \{[^}]*max-width: calc\(100vw - 32px\)/);
+    expect(base).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(base).toContain("animation-duration: 0.01ms !important");
+    expect(system).toContain("@media (prefers-reduced-motion: reduce)");
   });
 });

@@ -5,7 +5,7 @@ import {
   rowCount, rowOf, rowPitch, rowTop, scrollDeltaForRows, scrollTopForAnchor, trackHeight, visibleRowRange, type RowGeometry,
 } from "../../src/features/library/catalog/catalogRowGeometry";
 
-const G = (columns: number, rowHeight = 239, rowGap = 28, padTop = 34): RowGeometry => ({ columns, rowHeight, rowGap, padTop });
+const G = (columns: number, rowHeight = 223, rowGap = 16, padTop = 34): RowGeometry => ({ columns, rowHeight, rowGap, padTop });
 
 describe("catalogRowGeometry", () => {
   it("fila floor(i/C), columna i%C, conteo de filas y última fila parcial alineada para N = 0/1/239/240/241/100k/1M y C = 1..7", () => {
@@ -31,14 +31,14 @@ describe("catalogRowGeometry", () => {
 
   it("pitch, top relativo al originRow móvil, overscan min(8,max(2,ceil(ceil(V/P)/2))) y DOM máximo C×(ceil(V/P)+2O+3)", () => {
     const g = G(7);
-    expect(rowPitch(g)).toBe(267);
+    expect(rowPitch(g)).toBe(239);
     expect(rowTop(10, 10, g)).toBe(34);
-    expect(rowTop(12, 10, g)).toBe(34 + 2 * 267);
-    expect(overscanRows(800, 267)).toBe(2);   // ceil(800/267)=3 → ceil(1.5)=2
-    expect(overscanRows(2000, 267)).toBe(4);  // 8 filas → 4
-    expect(overscanRows(10_000, 267)).toBe(8); // tope 8
-    expect(overscanRows(0, 267)).toBe(2);
-    expect(maxMountedCards(g, 800)).toBe(7 * (3 + 4 + 3));
+    expect(rowTop(12, 10, g)).toBe(34 + 2 * 239);
+    expect(overscanRows(800, 239)).toBe(2);   // ceil(800/239)=4 → 2
+    expect(overscanRows(2000, 239)).toBe(5);  // 9 filas → 5
+    expect(overscanRows(10_000, 239)).toBe(8); // tope 8
+    expect(overscanRows(0, 239)).toBe(2);
+    expect(maxMountedCards(g, 800)).toBe(7 * (4 + 4 + 3));
     expect(() => assertGeometry(G(0))).toThrow(/STOP-LAYOUT/);
     expect(() => assertGeometry(G(3, NaN))).toThrow(/STOP-LAYOUT/);
   });
@@ -48,9 +48,9 @@ describe("catalogRowGeometry", () => {
     const small = visibleRowRange({ scrollTop: 0, viewportHeight: 800, originRow: 0, geometry: g, firstResidentRow: 0, lastResidentRow: rowCount(1000, 5) - 1 });
     const huge = visibleRowRange({ scrollTop: 0, viewportHeight: 800, originRow: 0, geometry: g, firstResidentRow: 0, lastResidentRow: rowCount(1_000_000, 5) - 1 });
     expect(small).toEqual(huge);
-    expect(small.end - small.start).toBeLessThanOrEqual(Math.ceil(800 / 267) + 2 * 2 + 1);
+    expect(small.end - small.start).toBeLessThanOrEqual(Math.ceil(800 / 239) + 2 * 2 + 1);
     // scroll profundo con origen móvil: el rango cae dentro del residente [originRow, lastResidentRow]
-    const deep = visibleRowRange({ scrollTop: 34 + 267 * 10, viewportHeight: 800, originRow: 1000, geometry: g, firstResidentRow: 1000, lastResidentRow: 1047 });
+    const deep = visibleRowRange({ scrollTop: 34 + 239 * 10, viewportHeight: 800, originRow: 1000, geometry: g, firstResidentRow: 1000, lastResidentRow: 1047 });
     expect(deep.start).toBeGreaterThanOrEqual(1000); expect(deep.end).toBeLessThanOrEqual(1048);
     expect(deep.start).toBe(1008); // fila visible 1010 − overscan 2
     const empty = visibleRowRange({ scrollTop: 0, viewportHeight: 800, originRow: 0, geometry: g, firstResidentRow: 0, lastResidentRow: -1 });
@@ -59,15 +59,15 @@ describe("catalogRowGeometry", () => {
 
   it("track acotado: filas residentes + a lo sumo un placeholder antes y otro después, nunca ceil(N/C)×P", () => {
     const g = G(4);
-    expect(trackHeight({ residentRows: 60, geometry: g, placeholderBefore: false, placeholderAfter: true })).toBe(34 + 60 * 267 + 267);
-    expect(trackHeight({ residentRows: 60, geometry: g, placeholderBefore: true, placeholderAfter: true })).toBe(34 + 62 * 267);
-    expect(trackHeight({ residentRows: 60, geometry: g, placeholderBefore: true, placeholderAfter: true })).toBeLessThan(rowCount(1_000_000, 4) * 267);
+    expect(trackHeight({ residentRows: 60, geometry: g, placeholderBefore: false, placeholderAfter: true })).toBe(34 + 60 * 239 + 239);
+    expect(trackHeight({ residentRows: 60, geometry: g, placeholderBefore: true, placeholderAfter: true })).toBe(34 + 62 * 239);
+    expect(trackHeight({ residentRows: 60, geometry: g, placeholderBefore: true, placeholderAfter: true })).toBeLessThan(rowCount(1_000_000, 4) * 239);
   });
 
   it("ancla: captura la primera tarjeta visible y conserva su offset tras prepend/evict/resize/cambio de columnas (deriva 0 px en aritmética)", () => {
     const g = G(6);
     const ids = (i: number) => (i >= 600 && i < 1800 ? `w${i}` : null);
-    const scrollTop = 34 + 267 * 120 + 100; // fila 120 visible parcialmente
+    const scrollTop = 34 + 239 * 120 + 100; // fila 120 visible parcialmente
     const anchor = captureAnchor({ scrollTop, originRow: 100, geometry: g, ordinalAt: ids, firstResidentOrdinal: 600, lastResidentOrdinal: 1799 });
     expect(anchor).toMatchObject({ ordinal: 220 * 6, beatId: "w1320", columns: 6 });
     expect(anchor!.viewportOffsetPx).toBe(-100);
@@ -85,11 +85,13 @@ describe("catalogRowGeometry", () => {
   });
 
   it("columnas desde grid-template-columns resuelto (repeat o tracks), nunca duplicando breakpoints; fallback declarado solo si no es medible", () => {
-    expect(readColumnsFromTemplate("repeat(7, minmax(0px, 160px))")).toBe(7);
-    expect(readColumnsFromTemplate("160px 160px 160px 160px")).toBe(4);
-    expect(readColumnsFromTemplate("minmax(0px, 160px) minmax(0px, 160px)")).toBe(2);
+    expect(readColumnsFromTemplate("repeat(7, minmax(0px, 150px))")).toBe(7);
+    expect(readColumnsFromTemplate("150px 150px 150px 150px")).toBe(4);
+    expect(readColumnsFromTemplate("minmax(0px, 150px) minmax(0px, 150px)")).toBe(2);
     expect(readColumnsFromTemplate("none")).toBeNull();
     expect(readColumnsFromTemplate("")).toBeNull();
-    expect([1440, 1400, 1160, 940, 750, 590, 359, 320].map(estimateColumnsForViewportWidth)).toEqual([7, 6, 5, 4, 3, 2, 1, 1]);
+    // Página = min(1326, ancho − 48), un número entero de portadas de 150 con 46 entre ellas: n columnas caben desde ancho = 196n + 2.
+    expect([1920, 1440, 1374, 1373, 1178, 1177, 1100, 786, 785, 394, 393, 320].map(estimateColumnsForViewportWidth)).toEqual([7, 7, 7, 6, 6, 5, 5, 4, 3, 2, 1, 1]);
+    for (let n = 1; n <= 7; n++) { expect(estimateColumnsForViewportWidth(196 * n + 2)).toBe(n); expect(estimateColumnsForViewportWidth(196 * n + 1)).toBe(Math.max(1, n - 1)); }
   });
 });

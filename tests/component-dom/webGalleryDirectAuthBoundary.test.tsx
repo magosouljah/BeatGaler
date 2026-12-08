@@ -36,9 +36,6 @@ vi.mock("../../src/features/library/catalog/catalogDirectPort", () => ({
 vi.mock("../../src/app/WebGalleryWorkspace", () => ({
   default: () => React.createElement("main", { "data-test-gallery-app": true }, "Authenticated Gallery"),
 }));
-vi.mock("../../src/features/library/LibraryUxBridge", () => ({
-  default: () => null,
-}));
 vi.mock("../../src/features/design/LANDING/LandingPage", () => ({
   default: () => React.createElement("main", { "data-test-public-landing": true }, "Public Landing"),
 }));

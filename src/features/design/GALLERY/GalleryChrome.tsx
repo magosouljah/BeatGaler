@@ -1,12 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import StudioToolbar from "../MASTER/StudioToolbarCandidate";
+// The Gallery header (approved desktop design): Places · tags · search · sort · Select · account, floating over the
+// gallery, with the veil that comes in when the gallery scrolls under it.
+import { useEffect, useMemo, useRef } from "react";
+import type { ReactNode } from "react";
 import TagNavigation from "./TagNavigation";
+import { GalleryTools } from "../../library/shell/GalleryTools";
+import { AccountMenu, PlacesMenu } from "../../library/shell/HeaderMenus";
 import { clearUploadPreviewCache } from "../../library/libraryPresentationCache";
-import type { SortKey } from "../../library/components/SortMenu";
+import type { SortKey } from "../../library/librarySelectors";
 import type { Beat } from "../../../types";
 import "../shared/tokens.css";
 import "./gallery.css";
 import "./product-gallery.css";
+import "../../../design-system/tokens.css";
+import "../../../design-system/system.css";
+import "../../library/shell/shell.css";
 
 export interface GalleryChromeScope {
   includedTags: ReadonlySet<string>;
@@ -36,55 +43,55 @@ export interface GalleryChromeScope {
 }
 
 const SUPPORT_MAIL = "mailto:support@beatgaler.com?subject=BeatGaler%20help%20%26%20feedback";
+/** The veil is fully in after this much scroll, so at rest nothing is covered. */
+const VEIL_SCROLL = 46;
+
+/** The floating header of a gallery page and its veil. It is fixed over the page's scroller (`[data-library-scroll]`): it
+ *  leaves out the scroller's own scrollbar (so header and grid stay in line) and the veil follows the scroller's position.
+ *  Both are CSS variables on the page, read by shell.css. The controls are the children. */
+export function GalleryHeader({ children }: { children: ReactNode }) {
+  const chromeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const page = chromeRef.current?.parentElement;
+    const scroller = page?.querySelector<HTMLElement>("[data-library-scroll]");
+    if (!page || !scroller) return;
+    const bar = () => page.style.setProperty("--bgs-scrollbar", `${Math.max(0, scroller.offsetWidth - scroller.clientWidth)}px`);
+    const veil = () => page.style.setProperty("--bgs-veil", String(Math.min(1, scroller.scrollTop / VEIL_SCROLL)));
+    bar(); veil();
+    window.addEventListener("resize", bar);
+    scroller.addEventListener("scroll", veil, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(bar) : null;
+    observer?.observe(scroller);
+    return () => {
+      window.removeEventListener("resize", bar); scroller.removeEventListener("scroll", veil); observer?.disconnect();
+      page.style.removeProperty("--bgs-scrollbar"); page.style.removeProperty("--bgs-veil");
+    };
+  }, []);
+  return <div ref={chromeRef} className="bg-gallery-chrome">
+    <div className="bgs-veil" aria-hidden="true" />
+    <header className="bgs-header">{children}</header>
+  </div>;
+}
 
 export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
-  const [open, setOpen] = useState(() => window.matchMedia("(hover: none), (pointer: coarse)").matches);
-  const [hintSeen, setHintSeen] = useState(() => { try { return sessionStorage.getItem("beatgaler:tags-hint-seen") === "yes"; } catch { return false; } });
   const { includedTags, excludedTags, allTags, tagColors, handleTagClick, clearTagFilters, openTagRename } = scope;
-  const active = includedTags.size > 0 || excludedTags.size > 0;
-  const visible = open || active;
   const filters = useMemo(() => Object.fromEntries([
     ...Array.from(includedTags as Set<string>, name => [name, "include"]),
     ...Array.from(excludedTags as Set<string>, name => [name, "exclude"]),
   ]) as Record<string, "include" | "exclude">, [includedTags, excludedTags]);
-  useEffect(() => {
-    if (!visible) return;
-    setHintSeen(true);
-    try { sessionStorage.setItem("beatgaler:tags-hint-seen", "yes"); } catch { /* optional */ }
-  }, [visible]);
-  // La banda superior es fija y ocupa todo el ancho disponible: se excluye solo la barra de desplazamiento del scroller de la galería.
-  const chromeRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const chrome = chromeRef.current; if (!chrome) return;
-    const scroller = document.querySelector<HTMLElement>('[data-library-scroll="true"]');
-    const apply = () => { chrome.style.setProperty("--gallery-scrollbar", `${scroller ? Math.max(0, scroller.offsetWidth - scroller.clientWidth) : 0}px`); };
-    apply();
-    window.addEventListener("resize", apply);
-    const observer = scroller && typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
-    if (scroller && observer) observer.observe(scroller);
-    return () => { window.removeEventListener("resize", apply); observer?.disconnect(); };
-  }, []);
-  return <div ref={chromeRef} className="bg-gallery-chrome lab-gallery-page" data-tags-open={visible ? "true" : "false"}>
-    <div className="lab-gallery-top-stack" data-tags-open={visible ? "true" : "false"} data-tag-variant="full-black">
-      <TagNavigation visible={visible} hasActiveFilters={active} onVisibilityChange={setOpen}
-        tags={allTags} filters={filters} onCycleTag={(tag, altKey) => handleTagClick(tag, {altKey})}
-        onClear={clearTagFilters} tagColors={tagColors} onRename={openTagRename} />
-    </div>
-    <div className="lab-gallery-tag-shadow" aria-hidden="true" />
-    <div className="lab-gallery-toolbar-float">
-      <StudioToolbar gallery galleryTagsOpen={visible} search={scope.search} onSearchChange={scope.setSearch}
-        sort={scope.sortBy} onSortChange={scope.setSortBy} selecting={scope.selectMode}
-        onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)}
-        onAddBeat={() => { if (!scope.rejectOfflineMutation("Adding a beat")) scope.setShowAdd(true); }}
-        onReload={() => { clearUploadPreviewCache(); void scope.reloadLibrary(); }} reloading={scope.loading || scope.libraryRefreshing}
-        canUpgrade={Boolean(scope.openUpgrade)}
-        onProfileAction={action => {
-          if (action === "upgrade") scope.openUpgrade?.();
-          else if (action === "help") window.open(SUPPORT_MAIL, "_self");
-          else if (action === "settings") scope.setShowSettings(true);
-          else void scope.handleDisconnectTelegramAccount();
-        }} />
-    </div>
-    {!hintSeen && <div className="lab-gallery-tag-cue" aria-hidden="true">Tags ↑</div>}
-  </div>;
+  return <GalleryHeader>
+    <PlacesMenu />
+    <TagNavigation tags={allTags} filters={filters} onCycleTag={(tag, altKey) => handleTagClick(tag, {altKey})}
+      onClear={clearTagFilters} tagColors={tagColors} onRename={openTagRename} />
+    <GalleryTools search={scope.search} onSearchChange={scope.setSearch} sort={scope.sortBy} onSortChange={scope.setSortBy} selecting={scope.selectMode}
+      onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)} />
+    <AccountMenu canUpgrade={Boolean(scope.openUpgrade)} reloading={scope.loading || scope.libraryRefreshing} onAction={action => {
+      if (action === "add") { if (!scope.rejectOfflineMutation("Adding a beat")) scope.setShowAdd(true); }
+      else if (action === "reload") { clearUploadPreviewCache(); void scope.reloadLibrary(); }
+      else if (action === "upgrade") scope.openUpgrade?.();
+      else if (action === "help") window.open(SUPPORT_MAIL, "_self");
+      else if (action === "settings") scope.setShowSettings(true);
+      else void scope.handleDisconnectTelegramAccount();
+    }} />
+  </GalleryHeader>;
 }

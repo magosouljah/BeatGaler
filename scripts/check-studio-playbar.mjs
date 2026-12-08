@@ -79,12 +79,13 @@ try {
   await evaluate(`document.querySelector('button[title="Next"]').click()`);
   assert.notEqual(await evaluate(`document.querySelector('.bg-playbar-text-content').textContent`),oldName,'Next disconnected');
   await viewport(360); await sleep(250); m=await measure();
-  assert.equal(m.layout,'micro'); assert.equal(m.bar.height,68);
-  assert.ok(m.track.width>0); assert.ok(m.bar.left>=0&&m.bar.right<=360);
+  // Under 504px the same 480px narrow layout scrolls inside its frame: nothing shrinks or hides.
+  assert.equal(m.layout,'narrow'); assert.equal(m.bar.height,68); assert.equal(m.bar.width,480);
+  assert.ok(m.track.width>0); assert.equal(await evaluate(`document.querySelectorAll('.bg-playbar button').length`),9);
   await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.bg-playbar-cover-slot > div')).transitionDuration`),'0s');
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.bg-playbar-text-content')).transitionDuration`),'0s');
-  console.log(JSON.stringify({passed:true,checks:['68px height','48/36px cover','12px gap through both transitions','reverse mid-morph','seek callback','play toggle','next','micro','reduced motion'],results}));
+  console.log(JSON.stringify({passed:true,checks:['68px height','48/36px cover','12px gap through both transitions','reverse mid-morph','seek callback','play toggle','next','480px scrolling layout','reduced motion'],results}));
 } finally {
   ws?.close(); browser.kill();
   await new Promise(resolve => browser.exitCode !== null ? resolve() : browser.once('exit',resolve));

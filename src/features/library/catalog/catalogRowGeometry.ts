@@ -10,8 +10,14 @@ export interface RowGeometry {
 }
 export interface RowRange { start: number; end: number } // filas globales, [start, end)
 
-export const DECLARED_TILE_HEIGHT = 239; // estimación inicial (CSS .lab-beat-tile--v2), siempre corregida por medición
-export const DEFAULT_ROW_GAP = 28;
+// Geometría aprobada (sistema de diseño): portada de 150px, separación horizontal fija de 46px y página de un número entero de portadas,
+// de ancho min(1326px, viewport − 48px). Los mismos números viven en CSS (gallery.css: --gallery-*); aquí solo sirven hasta que se mide.
+const TILE_WIDTH = 150;
+const COLUMN_GAP = 46;
+const PAGE_MAX_WIDTH = 1326;
+const PAGE_MARGIN = 48;
+export const DECLARED_TILE_HEIGHT = 223; // estimación inicial (.bg-card: 150 portada + 28 nombre + 19 estrellas + 26 tags), siempre corregida por medición
+export const DEFAULT_ROW_GAP = 16;
 
 export function assertGeometry(g: RowGeometry): RowGeometry {
   if (!Number.isInteger(g.columns) || g.columns < 1) throw new Error("STOP-LAYOUT: columns must be a positive integer");
@@ -95,18 +101,9 @@ export function readColumnsFromTemplate(gridTemplateColumns: string | null | und
   const tracks = gridTemplateColumns.trim().split(/\s+/).filter((t) => /^[0-9.]+px$/.test(t) || /^minmax\(/.test(t) || /^[0-9.]+fr$/.test(t));
   return tracks.length > 0 ? tracks.length : null;
 }
-// Estimación de columnas por ancho útil cuando el grid aún no resolvió (mismos breakpoints que gallery.css, solo como fallback declarado).
+// Estimación de columnas por ancho útil cuando el grid aún no resolvió (la misma regla que --gallery-grid-track-width, solo como fallback declarado):
+// columnas = (ancho de página + 46) / 196, hacia abajo; nunca menos de una.
 export function estimateColumnsForViewportWidth(width: number): number {
-  if (width <= 359) return 1;
-  if (width <= 590) return 2;
-  if (width <= 750) return 3;
-  if (width <= 940) return 4;
-  if (width <= 1160) return 5;
-  if (width <= 1400) return 6;
-  return 7;
-}
-export function estimateGapsForViewportWidth(width: number): { columnGap: number; rowGap: number } {
-  if (width <= 590) return { columnGap: 13, rowGap: 22 };
-  if (width <= 750) return { columnGap: 15, rowGap: 24 };
-  return { columnGap: 22, rowGap: 28 };
+  const page = Math.min(PAGE_MAX_WIDTH, width - PAGE_MARGIN);
+  return Math.max(1, Math.floor((page + COLUMN_GAP) / (TILE_WIDTH + COLUMN_GAP)));
 }

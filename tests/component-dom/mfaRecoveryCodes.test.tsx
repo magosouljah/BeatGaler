@@ -80,10 +80,12 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
     return node!;
   };
   const click = async (label: string) => act(async () => button(label).click());
+  const mfaSwitch = () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Two-step verification"]')!;
   const panel = () => host.querySelector('[data-testid="mfa-recovery-codes"]');
   const enable = async () => {
     await act(async () => root.render(<SettingsPanel {...props} />));
-    await click("Enable MFA");
+    expect(mfaSwitch().getAttribute("aria-checked")).toBe("false");
+    await act(async () => mfaSwitch().click());
     const input = host.querySelector<HTMLInputElement>('input[placeholder="6-digit code"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "123456");
@@ -97,7 +99,10 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
     expect(panel()).not.toBeNull();
     expect(Array.from(panel()!.querySelectorAll("li"), item => item.textContent)).toEqual(codes);
     expect(panel()!.textContent).toContain("will not be shown again");
-    expect(host.textContent).not.toContain("Disable MFA");
+    // While the codes are on screen two-step verification cannot be turned off: the switch does nothing.
+    await act(async () => mfaSwitch().click());
+    expect(host.textContent).not.toContain("Confirm disable");
+    expect(host.textContent).not.toContain("MFA is enabled.");
 
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -131,7 +136,10 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
     expect(panel()).toBeNull();
     for (const code of codes) expect(host.innerHTML).not.toContain(code);
     expect(host.textContent).toContain("MFA is enabled.");
-    expect(host.textContent).toContain("Disable MFA");
+    // Now the switch offers to turn it off, asking for a current code.
+    expect(mfaSwitch().getAttribute("aria-checked")).toBe("true");
+    await act(async () => mfaSwitch().click());
+    expect(host.textContent).toContain("Confirm disable");
   });
 
   it("no muestra un panel vacío si el servidor no devuelve códigos", async () => {

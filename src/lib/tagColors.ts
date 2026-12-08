@@ -5,22 +5,6 @@
 // prop drilling.
 import { useEffect, useState } from "react";
 
-export interface TagColorOption {
-  key: string;
-  label: string;
-  hex: string;
-}
-
-export const TAG_COLOR_PALETTE: TagColorOption[] = [
-  { key: "red", label: "Rojo", hex: "#FF3B30" },
-  { key: "orange", label: "Naranja", hex: "#FF9500" },
-  { key: "yellow", label: "Amarillo", hex: "#FFCC00" },
-  { key: "green", label: "Verde", hex: "#34C759" },
-  { key: "blue", label: "Azul", hex: "#007AFF" },
-  { key: "purple", label: "Morado", hex: "#AF52DE" },
-  { key: "gray", label: "Gris", hex: "#8E8E93" },
-];
-
 type TagColorMap = Record<string, string>; // tag (lowercase) -> hex
 
 const STORAGE_KEY = "beatvault:tag-colors:v1";
@@ -60,7 +44,7 @@ export function setTagColor(tag: string, hex: string | null) {
   notify();
 }
 
-export function subscribeTagColors(fn: Listener): () => void {
+function subscribeTagColors(fn: Listener): () => void {
   listeners = [...listeners, fn];
   fn(colors);
   return () => { listeners = listeners.filter(l => l !== fn); };
@@ -71,12 +55,6 @@ export function useTagColors(): TagColorMap {
   const [state, setState] = useState<TagColorMap>(colors);
   useEffect(() => subscribeTagColors(setState), []);
   return state;
-}
-
-// Un solo tag — lo usa TagPill (BeatCard, Drawer, etc).
-export function useTagColor(tag: string): string | null {
-  const all = useTagColors();
-  return all[key(tag)] ?? null;
 }
 
 // Moves a persisted color when a tag is renamed globally.
