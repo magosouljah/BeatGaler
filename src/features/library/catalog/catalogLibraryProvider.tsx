@@ -60,7 +60,7 @@ const STARTUP_CACHE_GRACE_MS = 40;
 function startupQuery(search: string) {
   if (parseLegacyBgPage(search).kind !== "none") return null;
   const nav = readNavigationState(search, typeof window !== "undefined" ? window.history.state : null);
-  return nav.anchor ? null : { filters: nav.filters, sort: nav.sort };
+  return nav.anchor ? null : { filters: nav.filters, sort: nav.sort, order: nav.order };
 }
 
 /** Servicios POSTGRES para una cuenta: creados una vez por (cuenta, época) y liberados juntos. */
@@ -163,10 +163,10 @@ export function useLibraryComposition(options: UseLibraryCompositionOptions): { 
           const q = startupQuery(options.initialSearch ? options.initialSearch() : typeof window !== "undefined" ? window.location.search : "");
           // Si la lectura local aún no terminó cuando la autoridad ya respondió (p. ej. primera visita: IndexedDB se está creando), se espera
           // como mucho STARTUP_CACHE_GRACE_MS y se arranca sin copia: la caché nunca puede hacer más lento el arranque normal.
-          const entry = q && localCandidates ? await Promise.race([cache.pick(localCandidates, identity, filtersKey(q.filters, q.sort)).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), STARTUP_CACHE_GRACE_MS))]) : null;
+          const entry = q && localCandidates ? await Promise.race([cache.pick(localCandidates, identity, filtersKey(q.filters, q.sort, q.order)).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), STARTUP_CACHE_GRACE_MS))]) : null;
           if (cancelled) { void next.teardown(); return; }
           // La revalidación arranca ya (en paralelo al primer render de la copia), no después del montaje.
-          if (entry && q && entry.revision && next.store.seedFirst({ filters: q.filters, sort: q.sort, revision: entry.revision, totalMatched: entry.totalMatched, totalLibrary: entry.totalLibrary, page: entry.page })) void next.store.revalidate();
+          if (entry && q && entry.revision && next.store.seedFirst({ filters: q.filters, sort: q.sort, order: q.order, revision: entry.revision, totalMatched: entry.totalMatched, totalLibrary: entry.totalLibrary, page: entry.page })) void next.store.revalidate();
         }
         servicesRef.current = next; setServices(next);
         setState({ status: "resolved", composition, key: `catalog:${options.accountId}:${ctx.authority_era}:${ctx.authority_epoch}` });

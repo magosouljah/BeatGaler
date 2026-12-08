@@ -843,7 +843,7 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         v.title AS vault_title, v.created_at AS vault_created_at ${LIVE_SESSION} AND s.session_key_hash = $1`,
     [sessionHash])).rows[0] ?? null),
     list: userId => read(async query => (await query(`SELECT s.session_key_hash, s.created_at, s.expires_at,
-        s.installation_id, COALESCE(s.last_seen_at, s.created_at) AS last_seen_at
+        s.installation_id, s.client_name, COALESCE(s.last_seen_at, s.created_at) AS last_seen_at
       ${LIVE_SESSION} AND s.user_id = $1 ORDER BY s.created_at DESC, s.session_key_hash`, [userId])).rows),
     // `issue` exists only for a known proof (§1.3): password login, after the KDF and the second factor. Order (§2.1):
     // U NKU and G → installation → recovery code → session. The login links a free installation, renews its own link,
@@ -887,18 +887,20 @@ function createPostgresAccounts({ pool, transactions, keyring: keyringConfig, si
         return 1;
       }, actor);
     },
-    // /auth/session: links the installation (free, own, or own reservation) to the actor's live session. Seal only:
+    // /auth/session: links the installation (free, own, or own reservation) to the actor's live session, and notes the
+    // browser's name when the request gave one. Seal only:
     // the session existed before, so it is no evidence of this command.
-    link({ actor, installationId, reservationToken = null }) {
+    link({ actor, installationId, reservationToken = null, clientName = null }) {
       return command(actor?.userId, {}, async tx => {
         await lockActor(tx, actor);
         await viaInstallations(tx, async query => {
           await lockInstallationRow(query, installationId);
           await bindInstallation(query, { installationId, userId: actor.userId, token: reservationToken });
         });
-        const { rowCount } = await tx.query(`UPDATE auth_sessions SET installation_id = $3, last_seen_at = statement_timestamp()
+        const { rowCount } = await tx.query(`UPDATE auth_sessions SET installation_id = $3, client_name = COALESCE($4, client_name),
+            last_seen_at = statement_timestamp()
           WHERE user_id = $1 AND session_key_hash = $2 AND expires_at > statement_timestamp()`,
-        [actor.userId, actor.sessionHash, installationId]);
+        [actor.userId, actor.sessionHash, installationId, clientName]);
         if (rowCount !== 1) throw failure('SESSION_INVALID');
         return true;
       }, actor);

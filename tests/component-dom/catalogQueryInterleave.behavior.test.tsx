@@ -49,7 +49,7 @@ describe("R-002 · orden y filtros diferidos de Gallery", () => {
     let scope!: Scope;
     const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     const expected = (q: string, includeTags: string[], excludeTags: string[], includeMode: "any" | "all", sort: "rating" | "bpm") =>
-      ({ state: "ACTIVE", q, includeTags, excludeTags, includeMode, sort, limit: 240, includeTotal: true, cursor: null, edge: null });
+      ({ state: "ACTIVE", q, includeTags, excludeTags, includeMode, sort, order: "asc", limit: 240, includeTotal: true, cursor: null, edge: null });
     const checkFacets = (entries: [string, number][]) => {
       expect(scope.filters.allTags).toEqual(entries.map(([tag]) => tag));
       expect(scope.filters.tagSuggestions).toEqual(scope.filters.allTags);
@@ -81,7 +81,7 @@ describe("R-002 · orden y filtros diferidos de Gallery", () => {
       await act(async () => {
         scope.filters.handleTagClick("odd", {});
         scope.filters.handleTagClick("even", { altKey: true });
-        scope.filters.setSortBy("bpm");
+        scope.filters.setSortBy("bpm", "asc");
       });
       expect([...scope.filters.includedTags]).toEqual(["shared"]);
       expect([...scope.filters.excludedTags]).toEqual(["even"]);
@@ -110,7 +110,7 @@ describe("R-002 · orden y filtros diferidos de Gallery", () => {
         expected("Beat", ["shared"], ["even"], "all", "bpm"),
       ]);
       expect(scope.snapshot.queryKey).toBe('{"state":"ACTIVE","q":"beat","includeMode":"all","include":["shared"],"exclude":["even"],"sort":"bpm"}');
-      expect(scope.playback.query).toEqual({ filters: { state: "ACTIVE", q: "Beat", includeTags: ["shared"], excludeTags: ["even"], includeMode: "all" }, sort: "bpm", revision: "2" });
+      expect(scope.playback.query).toEqual({ filters: { state: "ACTIVE", q: "Beat", includeTags: ["shared"], excludeTags: ["even"], includeMode: "all" }, sort: "bpm", order: "asc", revision: "2" });
       await advance(300);
       expect(push.mock.calls.map(([, , url]) => new URL(String(url)).search)).toEqual([
         "?bgQ=Beat&bgInclude=odd&bgInclude=shared",
@@ -119,6 +119,15 @@ describe("R-002 · orden y filtros diferidos de Gallery", () => {
         "?bgSort=bpm&bgQ=Beat&bgInclude=shared&bgExclude=even&bgMode=all",
       ]);
       expect(replace).toHaveBeenCalledTimes(1);
+
+      // Direction: the same sort the other way is another global query; the scope, the URL and playback follow it.
+      await act(async () => { scope.filters.setSortBy("bpm", "desc"); });
+      await advance(300);
+      expect(list.mock.lastCall?.[0]).toEqual({ ...expected("Beat", ["shared"], ["even"], "all", "bpm"), order: "desc" });
+      expect([scope.filters.sortBy, scope.filters.sortOrder]).toEqual(["bpm", "desc"]);
+      expect(scope.snapshot.queryKey).toBe('{"state":"ACTIVE","q":"beat","includeMode":"all","include":["shared"],"exclude":["even"],"sort":"bpm","order":"desc"}');
+      expect(scope.playback.query).toEqual({ filters: { state: "ACTIVE", q: "Beat", includeTags: ["shared"], excludeTags: ["even"], includeMode: "all" }, sort: "bpm", order: "desc", revision: "2" });
+      expect(new URL(String(push.mock.lastCall?.[2])).search).toBe("?bgSort=bpm&bgOrder=desc&bgQ=Beat&bgInclude=shared&bgExclude=even&bgMode=all");
     } finally {
       act(() => root.unmount());
       await services.teardown();
@@ -268,7 +277,7 @@ describe("R-002 · orden y filtros diferidos de Gallery", () => {
       const excludedTag = first === "tags" ? "t3" : null;
       const actions = {
         search: () => scope.filters.setSearch("Beat 2"),
-        sort: () => scope.filters.setSortBy("bpm"),
+        sort: () => scope.filters.setSortBy("bpm", "asc"),
         tags: () => {
           scope.filters.handleTagClick("odd", {});
           if (excludedTag) scope.filters.handleTagClick(excludedTag, { altKey: true });

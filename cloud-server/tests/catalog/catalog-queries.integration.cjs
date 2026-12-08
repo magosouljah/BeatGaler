@@ -182,7 +182,33 @@ test('Q01: 241 beats, páginas de 240 por cada sort con empates; vecinos exactos
     assert.deepEqual([ids(last100), last100.startOrdinal], [full.slice(141), 141]);
     const prevFromLast = await q.listBeats({ userId: lib.userId, query: { sort, cursor: last100.previousCursor } });
     assert.deepEqual([ids(prevFromLast), prevFromLast.startOrdinal], [full.slice(41, 141), 41]);
+    // order=desc: espejo exacto de la tupla completa (empates incluidos), con la paginación en la secuencia mostrada
+    const mirror = [...full].reverse();
+    const desc = (query) => q.listBeats({ userId: lib.userId, query: { sort, order: 'desc', ...query } });
+    const d1 = await desc({});
+    const d2 = await desc({ cursor: d1.nextCursor });
+    const d3 = await desc({ cursor: d2.nextCursor });
+    assert.deepEqual([...ids(d1), ...ids(d2), ...ids(d3)], mirror, `${sort} desc: bloques de 100 = espejo del orden global`);
+    assert.deepEqual([d1.startOrdinal, d2.startOrdinal, d3.startOrdinal, d3.items.length, d1.previousCursor, d3.nextCursor, d1.totalMatched], [0, 100, 200, 41, null, null, 241], `${sort} desc`);
+    const d2Back = await desc({ cursor: d3.previousCursor });
+    assert.deepEqual([ids(d2Back), d2Back.startOrdinal], [ids(d2), 100], `${sort} desc: atrás`);
+    const d1Back = await desc({ cursor: d2Back.previousCursor });
+    assert.deepEqual([ids(d1Back), d1Back.startOrdinal, d1Back.previousCursor], [ids(d1), 0, null], `${sort} desc: atrás hasta el ordinal 0`);
+    assert.deepEqual(ids(await desc({ cursor: d1Back.nextCursor })), ids(d2), `${sort} desc: adelante tras volver atrás`);
+    const d2Resume = await desc({ cursor: d2.resumeCursor });
+    assert.deepEqual([ids(d2Resume), d2Resume.startOrdinal], [ids(d2), 100], `${sort} desc: resume inclusivo`);
+    const dLast = await desc({ edge: 'last' });
+    assert.deepEqual([ids(dLast), dLast.startOrdinal, dLast.totalMatched, dLast.nextCursor], [mirror.slice(141), 141, 241, null], `${sort} desc: edge=last`);
+    const dPrevFromLast = await desc({ cursor: dLast.previousCursor });
+    assert.deepEqual([ids(dPrevFromLast), dPrevFromLast.startOrdinal], [mirror.slice(41, 141), 41], `${sort} desc: atrás desde edge=last`);
+    const dPartial = await desc({ limit: '240', cursor: (await desc({ limit: '240' })).nextCursor });
+    assert.deepEqual([ids(dPartial), dPartial.startOrdinal, dPartial.nextCursor], [mirror.slice(240), 240, null], `${sort} desc: último bloque parcial`);
   }
+  // order=desc con filtros: mismo conjunto y mismo total que asc, en espejo
+  const fAsc = await q.listBeats({ userId: lib.userId, query: { sort: 'rating', limit: '240', q: 'same', includeTotal: 'true' } });
+  const fDesc = await q.listBeats({ userId: lib.userId, query: { sort: 'rating', order: 'desc', limit: '240', q: 'same', includeTotal: 'true' } });
+  assert.ok(fAsc.items.length > 1);
+  assert.deepEqual([ids(fDesc), fDesc.totalMatched], [ids(fAsc).reverse(), fAsc.totalMatched]);
   // Empates visibles: rating empatado se desempata por manual_rank y el keyset no salta vecinos en la frontera de un empate
   const tie = await q.listBeats({ userId: lib.userId, query: { sort: 'rating', limit: '7' } });
   const tieNext = await q.listBeats({ userId: lib.userId, query: { sort: 'rating', limit: '7', cursor: tie.nextCursor } });
@@ -210,6 +236,15 @@ test('Q02: tenant A/B, token manipulado, filtros/limit/sort distintos y revisió
   await invalid(b.userId, { limit: '2', cursor: pa.nextCursor }, 'TENANT');
   await invalid(a.userId, { limit: '3', cursor: pa.nextCursor }, 'REQUEST_MISMATCH');
   await invalid(a.userId, { limit: '2', sort: 'name', cursor: pa.nextCursor }, 'REQUEST_MISMATCH');
+  // order: la dirección forma parte del cursor; uno emitido antes de existir (sin el campo) vale como asc
+  await invalid(a.userId, { limit: '2', order: 'desc', cursor: pa.nextCursor }, 'REQUEST_MISMATCH');
+  const pd = await q.listBeats({ userId: a.userId, query: { limit: '2', order: 'desc' } });
+  await invalid(a.userId, { limit: '2', cursor: pd.nextCursor }, 'REQUEST_MISMATCH');
+  const { order: _order, v: _v, kid: _kid, ...legacyPayload } = q.signer.verify(pa.nextCursor).payload;
+  const legacyCursor = q.signer.sign(legacyPayload);
+  assert.deepEqual(ids(await q.listBeats({ userId: a.userId, query: { limit: '2', cursor: legacyCursor } })), ids(await q.listBeats({ userId: a.userId, query: { limit: '2', cursor: pa.nextCursor } })));
+  await invalid(a.userId, { limit: '2', order: 'desc', cursor: legacyCursor }, 'REQUEST_MISMATCH');
+  await assert.rejects(q.listBeats({ userId: a.userId, query: { order: 'down' } }), (e) => e.code === 'INPUT_INVALID' && e.status === 400);
   await invalid(a.userId, { limit: '2', includeTag: 'x', cursor: pa.nextCursor }, 'REQUEST_MISMATCH');
   const [p, s] = pa.nextCursor.split('.');
   await invalid(a.userId, { limit: '2', cursor: `${p}.${s.slice(0, 10)}${s[10] === 'A' ? 'B' : 'A'}${s.slice(11)}` }, 'SIGNATURE');

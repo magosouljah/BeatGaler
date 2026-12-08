@@ -82,7 +82,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   // Scope para GalleryChrome (misma forma que el legacy; `displayedBeats` no existe en POSTGRES: la selección es global en el servidor).
   const chromeScope: GalleryChromeScope = {
     includedTags: scope.filters.includedTags, excludedTags: scope.filters.excludedTags, allTags: scope.filters.allTags, tagColors: scope.filters.tagColors, handleTagClick: scope.filters.handleTagClick, clearTagFilters: scope.filters.clearTagFilters, openTagRename: scope.rename.open,
-    search: scope.filters.search, setSearch: scope.filters.setSearch, sortBy: scope.filters.sortBy, setSortBy: scope.filters.setSortBy, selectMode, displayedBeats: [] as Beat[],
+    search: scope.filters.search, setSearch: scope.filters.setSearch, sortBy: scope.filters.sortBy, sortOrder: scope.filters.sortOrder, setSortBy: scope.filters.setSortBy, selectMode, displayedBeats: [] as Beat[],
     finishSelection: scope.selection.finishSelection, toggleSelection: (b: Beat | null) => scope.selection.toggleSelection(b, false),
     setShowSettings: scope.settings.setShowSettings, handleDisconnectTelegramAccount: scope.settings.handleDisconnectTelegramAccount,
     openUpgrade: canUpgrade(scope.settings.plans.current) ? () => scope.settings.openPlans("upgrade_button") : undefined,

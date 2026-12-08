@@ -428,3 +428,29 @@ test('every account mail prepared by auth is claimed by the delivery worker afte
     assert.deepEqual([mail.snapshot()[0].state, alerts], ['SENDING', []]);
   }
 });
+
+test('an account without an email (provider sign-in) can start adding its first one', async () => {
+  const exists = [/^SELECT 1 FROM users WHERE id <>/, []];
+  const change = [/FROM auth_email_changes WHERE user_id = \$1 FOR UPDATE/, []];
+  const challenge = [/^INSERT INTO auth_email_changes .*session_key_hash/, 1,
+    [userId, sessionHash, null, nextEmail, requestId, tokenHash, date, 1]];
+  // No email on the account and none in the request is the same state: it is not "the email changed meanwhile".
+  for (const stored of [null, '']) {
+    const f = fixture();
+    const delivery = f.prepare('email_change_confirmation', requestId, nextEmail);
+    const user = [/^SELECT email FROM users/, [{ email: stored }], [userId]];
+    // It is proven with the provider the account signs in with, not with a password it does not have.
+    await assert.rejects(f.run([lockUser, readSession, user, exists, change, expiry, challenge, permit], tx =>
+      f.auth.startEmailChange(tx, { actor, oldEmail: null, newEmail: nextEmail, requestId, tokenHash, delivery })),
+    { code: 'EMAIL_CHANGE_PROVIDER_REAUTH_REQUIRED' });
+    const byProvider = [permit[0], [{ method: 'oauth:x' }], permit[2]];
+    assert.equal((await f.run([lockUser, readSession, user, exists, change, expiry, challenge, byProvider], tx =>
+      f.auth.startEmailChange(tx, { actor, oldEmail: null, newEmail: nextEmail, requestId, tokenHash, delivery }))).request_id, requestId);
+  }
+  // Another email on the account than the one the request saw is still stale.
+  const f = fixture();
+  const delivery = f.prepare('email_change_confirmation', requestId, nextEmail);
+  await assert.rejects(f.run([lockUser, readSession, [/^SELECT email FROM users/, [{ email }], [userId]]], tx =>
+    f.auth.startEmailChange(tx, { actor, oldEmail: null, newEmail: nextEmail, requestId, tokenHash, delivery })),
+  { code: 'EMAIL_CHANGE_STALE' });
+});

@@ -141,6 +141,7 @@
       "sortProfile",
       "filterHash",
       "sort",
+      "order",
       "limit",
       "direction",
       "boundary{tuple[],inclusive}",
@@ -152,7 +153,7 @@
       "forward",
       "backward"
     ],
-    "rules": "firma/kid/tenant/filtros/sort/limit incongruentes → 400 CURSOR_INVALID; propio con revisión/era/época/generación/perfil viejos o kid retirado → 409 CURSOR_STALE; cursor+edge → 400 INPUT_INVALID; resumeCursor reabre por GET /beats con boundary inclusiva.",
+    "rules": "firma/kid/tenant/filtros/sort/order/limit incongruentes → 400 CURSOR_INVALID (un cursor sin order vale como asc); propio con revisión/era/época/generación/perfil viejos o kid retirado → 409 CURSOR_STALE; cursor+edge → 400 INPUT_INVALID; resumeCursor reabre por GET /beats con boundary inclusiva.",
     "keys": "BEATGALER_CATALOG_CURSOR_KEYS = JSON [{kid, secret(hex|utf8 ≥32 bytes), retired?}]; sin variable, clave efímera por proceso (solo LOCAL/CI; T16 la exige en entornos activados)."
   },
   "endpoints": [
@@ -191,6 +192,7 @@
       "query": {
         "state": "ACTIVE|TRASH (ACTIVE)",
         "sort": "manual|rating|name|bpm (rating)",
+        "order": "asc|desc (asc); desc = espejo exacto de la tupla completa del sort",
         "q": "texto; q lógico = trim().toLowerCase()",
         "includeTag": "repetible, exacto",
         "excludeTag": "repetible, exacto, vence",
@@ -669,9 +671,9 @@
       "path": "/query-sets/:id/neighbor",
       "status": "delivered",
       "task": "T14",
-      "query": "beatId?, direction next|previous, sort manual|rating|name|bpm",
-      "response": "{setId, beatId|null, version, slot, member, total, revision, sort, edge?}",
-      "notes": "I2: Next/Previous globales por la tupla del sort vigente sobre los miembros del conjunto; fuera del query → primero/último; bordes → beatId null con edge."
+      "query": "beatId?, direction next|previous, sort manual|rating|name|bpm, order asc|desc (asc)",
+      "response": "{setId, beatId|null, version, slot, member, total, revision, sort, order, edge?}",
+      "notes": "I2: Next/Previous globales por la tupla del sort vigente (en la dirección de order) sobre los miembros del conjunto; fuera del query → primero/último; bordes → beatId null con edge."
     },
     {
       "method": "GET",

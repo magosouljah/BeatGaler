@@ -58,10 +58,41 @@ describe("Cabecera: menú de cuenta", () => {
   });
 });
 
+describe("Cabecera: menú Sort con dirección", () => {
+  function Harness({ onChange }: { onChange: (sort: string, order: string) => void }) {
+    const [state, setState] = useState<{ sort: "manual" | "name" | "bpm" | "rating"; order: "asc" | "desc" }>({ sort: "rating", order: "asc" });
+    return <GalleryTools search="" onSearchChange={() => {}} sort={state.sort} order={state.order} onSortChange={(sort, order) => { onChange(sort, order); setState({ sort, order }); }} selecting={false} onToggleSelect={() => {}} />;
+  }
+  const item = (label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Sort"] [role="menuitem"]')).find((b) => b.textContent === label)!;
+  const pick = (label: string) => act(() => { item(label).click(); });
+  // [which items carry the arrow, whether it points the other way]
+  const arrows = () => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).filter((b) => b.querySelector("em svg")).map((b) => [b.textContent, b.querySelector("em")!.hasAttribute("data-flip")]);
+
+  it("solo la opción vigente lleva la flecha; volver a elegirla invierte la dirección; otra opción empieza en su orden propio; el menú sigue abierto", () => {
+    const onChange = vi.fn();
+    act(() => { root.render(<Harness onChange={onChange} />); });
+    act(() => { (host.querySelector('button[aria-label="Sort beats"]') as HTMLButtonElement).click(); });
+    expect([item("Stars").getAttribute("aria-current"), arrows()]).toEqual(["true", [["Stars", false]]]);
+    pick("Stars");
+    expect(onChange).toHaveBeenLastCalledWith("rating", "desc");
+    expect(arrows()).toEqual([["Stars", true]]);
+    pick("Stars");
+    expect(onChange).toHaveBeenLastCalledWith("rating", "asc");
+    expect(arrows()).toEqual([["Stars", false]]);
+    pick("Stars"); pick("Name"); // desde una dirección invertida, otra opción no la hereda
+    expect(onChange).toHaveBeenLastCalledWith("name", "asc");
+    expect([item("Name").getAttribute("aria-current"), item("Stars").getAttribute("aria-current"), arrows()]).toEqual(["true", null, [["Name", false]]]);
+    pick("Name");
+    expect(onChange).toHaveBeenLastCalledWith("name", "desc");
+    expect(onChange).toHaveBeenCalledTimes(5);
+    expect(host.querySelector('[role="menu"][aria-label="Sort"]')).not.toBeNull();
+  });
+});
+
 describe("Cabecera: buscador persistente", () => {
   function Harness({ initial = "" }: { initial?: string }) {
     const [q, setQ] = useState(initial);
-    return <GalleryTools search={q} onSearchChange={setQ} sort="manual" onSortChange={() => {}} selecting={false} onToggleSelect={() => {}} />;
+    return <GalleryTools search={q} onSearchChange={setQ} sort="manual" order="asc" onSortChange={() => {}} selecting={false} onToggleSelect={() => {}} />;
   }
   // Cerrado es un botón; abierto, el botón se convierte en el campo.
   const input = () => host.querySelector('input[aria-label="Search beats"]') as HTMLInputElement;

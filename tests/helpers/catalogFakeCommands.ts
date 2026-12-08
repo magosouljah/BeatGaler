@@ -225,7 +225,7 @@ export function createCatalogFakeCommands(options: FakeCommandsOptions = {}) {
     if ((m = /^\/catalog\/v1\/query-sets\/([^/]+)\/neighbor$/.exec(path)) && method === "GET") {
       const set = sets.get(m[1]); if (!set) return err(404, "NOT_FOUND", "set"); if (set.status !== "READY") return err(409, "CURSOR_STALE", "set");
       const sort = u.searchParams.get("sort") ?? "manual"; const direction = u.searchParams.get("direction"); const beatId = u.searchParams.get("beatId");
-      const order = sortedMembers(set, sort); const n = order.length;
+      const order = sortedMembers(set, sort); if (u.searchParams.get("order") === "desc") order.reverse(); const n = order.length;
       if (n === 0) return ok({ setId: set.setId, beatId: null, version: null, member: false, total: 0, sort });
       const i = beatId ? order.indexOf(beatId) : -1; const fwd = direction === "next";
       const target = i >= 0 ? i + (fwd ? 1 : -1) : fwd ? 0 : n - 1;

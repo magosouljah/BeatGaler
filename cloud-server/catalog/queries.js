@@ -4,7 +4,8 @@
 //    tope total 2000 ms → 503 CATALOG_QUERY_TIMEOUT. Nunca 200 vacío ante error; nunca transporte ni INDEX.
 //  - Filtros globales en SQL (q = proyección search-js-v1, tags exactos, ANY/ALL, exclusión vence) antes de LIMIT.
 //  - Keyset con tupla completa y comparación de filas, en ambas direcciones; cursores HMAC (cursor.js) ligados a tenant,
-//    era, época, generación, revisión, perfiles, filtros, sort y limit. `edge=last` lee en orden inverso. resumeCursor inclusivo.
+//    era, época, generación, revisión, perfiles, filtros, sort, order y limit. `edge=last` lee en orden inverso. resumeCursor inclusivo.
+//    `order=desc` es el espejo exacto de la tupla completa: mismos índices leídos al revés; la paginación se expresa en la secuencia mostrada.
 //  - Resolver legacy acotado (§5.2): único OFFSET permitido, ≤ 10.000; fuera de rango → último bloque por índice inverso.
 //  - Conjuntos de consulta (C12-r4 §3): create/step/cancel/release con lotes ≤ 240 invocables por el arnés; T10 los programa.
 // Sin importar transporte: solo SQL + crypto.
@@ -31,6 +32,7 @@ const SEARCH_PROFILE = 'search-js-v1';
 const NAME_COLLATION = 'catalog_name_icu_und_v1';
 const STATES = Object.freeze(['ACTIVE', 'TRASH']);
 const SORTS = Object.freeze(['manual', 'rating', 'name', 'bpm']);
+const ORDERS = Object.freeze(['asc', 'desc']);
 const INCLUDE_MODES = Object.freeze(['any', 'all']);
 
 const inputInvalid = (reason, extra = {}) => new CatalogQueryError('INPUT_INVALID', 400, `input is invalid (${reason})`, { ...extra, reason });
@@ -104,6 +106,7 @@ function canonicalQ(raw) {
 function parseListRequest(query = {}) {
   const state = parseEnum(scalar(query, 'state'), STATES, 'ACTIVE', 'state');
   const sort = parseEnum(scalar(query, 'sort'), SORTS, 'rating', 'sort');
+  const order = parseEnum(scalar(query, 'order'), ORDERS, 'asc', 'order');
   const includeMode = parseEnum(scalar(query, 'includeMode'), INCLUDE_MODES, 'any', 'includeMode');
   const limit = parseLimit(scalar(query, 'limit'), { max: LIMIT_MAX, dflt: LIMIT_DEFAULT });
   const includeTotal = parseBool(scalar(query, 'includeTotal'), 'includeTotal');
@@ -117,7 +120,7 @@ function parseListRequest(query = {}) {
   if (cursor !== undefined && edge !== undefined) throw inputInvalid('CURSOR_AND_EDGE');
   if (query.bgPage !== undefined || query.offset !== undefined) throw inputInvalid('LEGACY_PARAM_ON_CATALOG_LIST');
   const filters = Object.freeze({ state, q, includeMode, includeTags, excludeTags });
-  return Object.freeze({ ...filters, sort, limit, includeTotal, cursor: cursor || null, edge: edge || null, filterHash: filterHashOf(filters) });
+  return Object.freeze({ ...filters, sort, order, limit, includeTotal, cursor: cursor || null, edge: edge || null, filterHash: filterHashOf(filters) });
 }
 
 // ---------- SQL ----------
@@ -216,7 +219,7 @@ function createCatalogQueries({ pool = null, authority = null, env, catalogConfi
   // ---------- cursor ↔ contexto ----------
   function cursorBase(lib, uid, req) {
     return { kind: 'beats', tenantId: uid, vaultId: lib.vault_id, generationId: lib.active_generation_id, era: lib.authority_era, epoch: lib.authority_epoch,
-      revision: lib.revision, searchProfile: SEARCH_PROFILE, sortProfile: SORT_PROFILE, filterHash: req.filterHash, sort: req.sort, limit: req.limit };
+      revision: lib.revision, searchProfile: SEARCH_PROFILE, sortProfile: SORT_PROFILE, filterHash: req.filterHash, sort: req.sort, order: req.order, limit: req.limit };
   }
   function verifyCursor(token, lib, uid, req, kind = 'beats') {
     const { payload } = signer.verify(token);
@@ -224,7 +227,8 @@ function createCatalogQueries({ pool = null, authority = null, env, catalogConfi
     if (payload.kind !== kind) throw bad('KIND');
     // Ajeno o incongruente con la petición → 400 genérico sin datos de otra cuenta.
     if (payload.tenantId !== uid) throw bad('TENANT');
-    if (kind === 'beats' && (payload.filterHash !== req.filterHash || payload.sort !== req.sort || payload.limit !== req.limit)) throw bad('REQUEST_MISMATCH');
+    // Un cursor sin `order` (emitido antes de existir la dirección) vale como 'asc'.
+    if (kind === 'beats' && (payload.filterHash !== req.filterHash || payload.sort !== req.sort || (payload.order ?? 'asc') !== req.order || payload.limit !== req.limit)) throw bad('REQUEST_MISMATCH');
     if (kind === 'facets' && (payload.scope !== req.scope || payload.limit !== req.limit)) throw bad('REQUEST_MISMATCH');
     // Propio pero viejo → 409 CURSOR_STALE.
     if (payload.vaultId !== lib.vault_id || payload.generationId !== lib.active_generation_id || payload.era !== lib.authority_era
@@ -257,17 +261,21 @@ function createCatalogQueries({ pool = null, authority = null, env, catalogConfi
       else if (req.includeTotal || direction === 'last') total = Number((await client.query(`SELECT count(*)::text AS n FROM catalog_beats b WHERE ${where}`, params)).rows[0].n);
       else if (cur && cur.totalMatched !== null) total = cur.totalMatched;
 
+      // La paginación lógica (first/forward/backward/last, ordinales) va en la secuencia mostrada; `order=desc` solo invierte
+      // el operador del keyset y la dirección del ORDER BY.
+      const mirrored = req.order === 'desc';
       let keyset = '';
       if (cur && cur.direction !== 'first') {
-        const op = cur.direction === 'forward' ? (cur.boundary.inclusive ? '>=' : '>') : (cur.boundary.inclusive ? '<=' : '<');
+        const after = (cur.direction === 'forward') !== mirrored; // tupla mayor que la frontera
+        const op = `${after ? '>' : '<'}${cur.boundary.inclusive ? '=' : ''}`;
         keyset = ` AND ${tupleRow(req.sort)} ${op} ${boundaryRow(req.sort, params, cur.boundary.tuple)}`;
       }
-      const desc = direction === 'last' || (cur && cur.direction === 'backward');
-      const sql = `SELECT ${QUERY_BEAT_COLUMNS}, ${tupleSelect(req.sort)} FROM catalog_beats b WHERE ${where}${keyset} ORDER BY ${orderBy(req.sort, desc)} LIMIT ${req.limit + 1}`;
+      const reversed = direction === 'last' || Boolean(cur && cur.direction === 'backward'); // se lee al revés de lo mostrado
+      const sql = `SELECT ${QUERY_BEAT_COLUMNS}, ${tupleSelect(req.sort)} FROM catalog_beats b WHERE ${where}${keyset} ORDER BY ${orderBy(req.sort, reversed !== mirrored)} LIMIT ${req.limit + 1}`;
       const rows = (await client.query(sql, params)).rows;
       const extra = rows.length > req.limit;
       let page = rows.slice(0, req.limit);
-      if (desc) page = page.reverse();
+      if (reversed) page = page.reverse();
 
       let startOrdinal;
       if (direction === 'first') startOrdinal = 0;
@@ -358,7 +366,7 @@ function createCatalogQueries({ pool = null, authority = null, env, catalogConfi
       throw new CatalogQueryError('LEGACY_OFFSET_INVALID', 400, 'legacy offset must be a canonical safe non-negative integer', { action: 'first-page' });
     }
     const offset = Number(offsetRaw);
-    const req = Object.freeze({ state: 'ACTIVE', q: '', includeMode: 'any', includeTags: [], excludeTags: [], sort, limit: LEGACY_BLOCK, includeTotal: true, cursor: null, edge: null,
+    const req = Object.freeze({ state: 'ACTIVE', q: '', includeMode: 'any', includeTags: [], excludeTags: [], sort, order: 'asc', limit: LEGACY_BLOCK, includeTotal: true, cursor: null, edge: null,
       filterHash: filterHashOf({ state: 'ACTIVE', q: '', includeMode: 'any', includeTags: [], excludeTags: [] }) });
     const r = await libraryTx.read(userId, async ({ client, ctx: lib, uid }) => {
       const total = Number(lib.active_count);
@@ -577,6 +585,6 @@ function buildCatalogQueries(options = null) {
 
 module.exports = {
   LIMIT_DEFAULT, LIMIT_MAX, FILES_LIMIT_MAX, FACETS_LIMIT_MAX, QUERY_SET_BATCH_MAX, Q_MAX_BYTES, PAGE_MAX_BYTES, STATEMENT_TIMEOUT_MS, API_TIMEOUT_MS, LEGACY_OFFSET_MAX, LEGACY_BLOCK,
-  SORT_PROFILE, SEARCH_PROFILE, NAME_COLLATION, STATES, SORTS, INCLUDE_MODES, TUPLES,
+  SORT_PROFILE, SEARCH_PROFILE, NAME_COLLATION, STATES, SORTS, ORDERS, INCLUDE_MODES, TUPLES,
   CatalogQueryError, parseListRequest, filterHashOf, canonicalQ, likePattern, searchMode, planSearch, GRAM_GIN_MAX, filterSql, byteSort, createCatalogQueries, buildCatalogQueries,
 };

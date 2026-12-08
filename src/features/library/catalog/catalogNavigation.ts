@@ -1,14 +1,15 @@
 // T08 / V05 — Navegación URL del catálogo (plan B §5.3 y §7; C12 §5.2 B-legacy). Sin pager POSTGRES ni location.assign.
-//  - Parámetros: bgSort, bgQ, bgInclude/bgExclude (repetibles), bgMode, bgState. La posición (resumeCursor opaco, largo) NO va en la URL: se guarda en
+//  - Parámetros: bgSort, bgOrder, bgQ, bgInclude/bgExclude (repetibles), bgMode, bgState. La posición (resumeCursor opaco, largo) NO va en la URL: se guarda en
 //    `history.state` de la entrada actual (sobrevive a recargar y a atrás/adelante en esa pestaña). `bgAnchor` en la URL solo se LEE (enlaces antiguos).
 //  - bgPage legacy: parser actual (Number del primer parámetro, entero >= 0); inválido/negativo/fracción → 0;
 //    entero no seguro → LEGACY_OFFSET_INVALID con acción «primera página»; cursor + bgPage o bgPage + filtros → INPUT_INVALID.
 //  - history.replaceState con debounce (300 ms) al estabilizar; pushState solo para cambios deliberados; historial acotado (16).
-import type { CatalogIncludeMode, CatalogQueryFilters, CatalogSort, CatalogState } from "./catalogApi";
+import type { CatalogIncludeMode, CatalogOrder, CatalogQueryFilters, CatalogSort, CatalogState } from "./catalogApi";
 import { DEFAULT_FILTERS } from "./catalogApi";
 
 export const BG_ANCHOR = "bgAnchor";
 export const BG_SORT = "bgSort";
+export const BG_ORDER = "bgOrder";
 export const BG_Q = "bgQ";
 export const BG_INCLUDE = "bgInclude";
 export const BG_EXCLUDE = "bgExclude";
@@ -26,6 +27,7 @@ const STATES: readonly CatalogState[] = ["ACTIVE", "TRASH"];
 export interface CatalogNavigationState {
   filters: CatalogQueryFilters;
   sort: CatalogSort;
+  order: CatalogOrder;
   anchor: string | null;
 }
 
@@ -66,6 +68,7 @@ export function readNavigationState(search: string, historyState: unknown = null
       includeMode: modeRaw === "all" ? "all" : ("any" as CatalogIncludeMode),
     },
     sort: SORTS.includes(sortRaw as CatalogSort) ? (sortRaw as CatalogSort) : "rating",
+    order: p.get(BG_ORDER) === "desc" ? "desc" : "asc",
     anchor: p.get(BG_ANCHOR) ?? anchorOfHistoryState(historyState),
   };
 }
@@ -74,8 +77,9 @@ export function buildGalleryUrl(href: string, state: CatalogNavigationState): st
   const url = new URL(href);
   url.pathname = "/gallery";
   const keep = new URLSearchParams();
-  for (const [k, v] of url.searchParams) if (![BG_ANCHOR, BG_SORT, BG_Q, BG_INCLUDE, BG_EXCLUDE, BG_MODE, BG_STATE, BG_PAGE_LEGACY].includes(k)) keep.append(k, v);
+  for (const [k, v] of url.searchParams) if (![BG_ANCHOR, BG_SORT, BG_ORDER, BG_Q, BG_INCLUDE, BG_EXCLUDE, BG_MODE, BG_STATE, BG_PAGE_LEGACY].includes(k)) keep.append(k, v);
   if (state.sort !== "rating") keep.set(BG_SORT, state.sort);
+  if (state.order === "desc") keep.set(BG_ORDER, state.order);
   if (state.filters.state !== "ACTIVE") keep.set(BG_STATE, state.filters.state);
   if (state.filters.q) keep.set(BG_Q, state.filters.q);
   for (const t of state.filters.includeTags) keep.append(BG_INCLUDE, t);

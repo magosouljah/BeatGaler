@@ -18,8 +18,8 @@ describe("catalogNavigation", () => {
 
   it("estado de navegación: defaults, enums validados y conjuntos repetibles; la URL construida es estable y sin bgPage", () => {
     const s = readNavigationState("?bgSort=name&bgQ=tr%20ap&bgInclude=Trap&bgInclude=Dark&bgExclude=demo&bgMode=all&bgState=TRASH&bgAnchor=tok.sig&bgPage=3&utm=x");
-    expect(s).toEqual({ filters: { state: "TRASH", q: "tr ap", includeTags: ["Trap", "Dark"], excludeTags: ["demo"], includeMode: "all" }, sort: "name", anchor: "tok.sig" });
-    expect(readNavigationState("?bgSort=zzz&bgMode=weird&bgState=PURGED")).toEqual({ filters: { state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any" }, sort: "rating", anchor: null });
+    expect(s).toEqual({ filters: { state: "TRASH", q: "tr ap", includeTags: ["Trap", "Dark"], excludeTags: ["demo"], includeMode: "all" }, sort: "name", order: "asc", anchor: "tok.sig" });
+    expect(readNavigationState("?bgSort=zzz&bgMode=weird&bgState=PURGED")).toEqual({ filters: { state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any" }, sort: "rating", order: "asc", anchor: null });
     const url = new URL(buildGalleryUrl("https://beatgaler.invalid/?bgPage=3&utm=x", s));
     expect(url.pathname).toBe("/gallery");
     expect(url.searchParams.has("bgPage")).toBe(false);
@@ -30,8 +30,19 @@ describe("catalogNavigation", () => {
     expect(readNavigationState(url.search, { catalog: true, anchor: "tok.sig" })).toEqual(s); // se lee de history.state
     expect(anchorOfHistoryState({ anchor: 5 })).toBeNull(); expect(anchorOfHistoryState(null)).toBeNull();
     // defaults no se escriben
-    const plain = new URL(buildGalleryUrl("https://beatgaler.invalid/gallery", { filters: { state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any" }, sort: "rating", anchor: null }));
+    const plain = new URL(buildGalleryUrl("https://beatgaler.invalid/gallery", { filters: { state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any" }, sort: "rating", order: "asc", anchor: null }));
     expect(plain.search).toBe("");
+  });
+
+  it("dirección del orden: bgOrder=desc se lee y se escribe; cualquier otro valor es el orden propio del sort y no se escribe", () => {
+    expect(readNavigationState("?bgSort=name&bgOrder=desc")).toMatchObject({ sort: "name", order: "desc" });
+    expect(readNavigationState("?bgOrder=desc")).toMatchObject({ sort: "rating", order: "desc" });
+    for (const search of ["?bgSort=name", "?bgSort=name&bgOrder=asc", "?bgSort=name&bgOrder=DESC", "?bgSort=name&bgOrder="]) expect(readNavigationState(search).order).toBe("asc");
+    const filters = { state: "ACTIVE" as const, q: "", includeTags: [], excludeTags: [], includeMode: "any" as const };
+    const down = buildGalleryUrl("https://beatgaler.invalid/gallery?bgOrder=asc&utm=x", { filters, sort: "bpm", order: "desc", anchor: null });
+    expect(new URL(down).search).toBe("?utm=x&bgSort=bpm&bgOrder=desc");
+    expect(readNavigationState(new URL(down).search)).toEqual({ filters, sort: "bpm", order: "desc", anchor: null });
+    expect(new URL(buildGalleryUrl(down, { filters, sort: "bpm", order: "asc", anchor: null })).search).toBe("?utm=x&bgSort=bpm");
   });
 
   it("historial: replaceState con debounce 300 ms (una escritura por ráfaga), pushState para cambios deliberados, historial acotado a 16", () => {
@@ -41,7 +52,7 @@ describe("catalogNavigation", () => {
     const states: unknown[] = [];
     const history = { replaceState: (d: unknown, _u: string, url?: string | null) => { states.push(d); calls.push(["replace", String(url)]); href = String(url); }, pushState: (_d: unknown, _u: string, url?: string | null) => { calls.push(["push", String(url)]); href = String(url); } };
     const w = createHistoryWriter({ history, currentHref: () => href, setTimeoutImpl: (fn, ms) => setTimeout(fn, ms) as unknown as number, clearTimeoutImpl: (id) => clearTimeout(id) });
-    const base = { filters: { state: "ACTIVE" as const, q: "", includeTags: [], excludeTags: [], includeMode: "any" as const }, sort: "rating" as const };
+    const base = { filters: { state: "ACTIVE" as const, q: "", includeTags: [], excludeTags: [], includeMode: "any" as const }, sort: "rating" as const, order: "asc" as const };
     for (let i = 0; i < 10; i++) w.replaceAnchor({ ...base, anchor: `a${i}` });
     expect(calls).toEqual([]);
     vi.advanceTimersByTime(299); expect(calls).toEqual([]);

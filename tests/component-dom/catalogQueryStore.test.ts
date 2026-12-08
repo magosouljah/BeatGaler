@@ -157,6 +157,55 @@ describe("catalogQueryStore", () => {
     expect([sb.getSnapshot().status, sb.getSnapshot().edgeError?.code]).toEqual(["error", "CURSOR_INVALID"]);
   });
 
+  it("dirección del orden: desc es el espejo exacto pedido a PostgreSQL; scroll en ambos sentidos, último bloque y vuelta a asc", async () => {
+    const api = createCatalogFakeApi({ n: 1000 });
+    const store = createCatalogQueryStore({ api, accountId: "A" });
+    const requests: Array<{ sort?: string; order?: string; cursor?: string | null }> = [];
+    const list = api.listBeats; api.listBeats = (req, signal) => { requests.push(req); return list(req, signal); };
+    await store.resolve(); await store.loadFirst();
+    expect([store.getSnapshot().sort, store.getSnapshot().order]).toEqual(["rating", "asc"]);
+    for (const sort of ["rating", "name", "bpm", "manual"] as const) {
+      const mirror = api.fake.sorted(sort).reverse();
+      await store.setSort(sort, "desc");
+      let s = store.getSnapshot();
+      expect([s.status, s.sort, s.order, s.firstOrdinal, s.endOrdinal, s.totalMatched, s.hasBefore, s.hasAfter]).toEqual(["ready", sort, "desc", 0, 240, 1000, false, true]);
+      expect(residentIds(store)).toEqual(mirror.slice(0, 240));
+      expect(requests.at(-1)).toMatchObject({ sort, order: "desc", cursor: null });
+      await store.loadNext(); await store.loadNext();
+      expect(residentIds(store)).toEqual(mirror.slice(0, 720));
+      expect(requests.at(-1)).toMatchObject({ sort, order: "desc" });
+      await store.loadLast();
+      s = store.getSnapshot();
+      expect([s.firstOrdinal, s.endOrdinal, s.hasAfter, s.hasBefore]).toEqual([760, 1000, false, true]);
+      expect(residentIds(store)).toEqual(mirror.slice(760));
+      await store.loadPrevious();
+      expect(residentIds(store)).toEqual(mirror.slice(520));
+      const resume = store.getSnapshot().resumeCursor!;
+      await store.loadFirst(); await store.loadResume(resume);
+      expect([store.getSnapshot().firstOrdinal, residentIds(store)[0]]).toEqual([520, mirror[520]]);
+      // elegir el mismo sort en su orden propio vuelve a la secuencia de siempre, desde el principio
+      await store.setSort(sort, "asc");
+      expect([store.getSnapshot().order, store.getSnapshot().firstOrdinal]).toEqual(["asc", 0]);
+      expect(residentIds(store)).toEqual(api.fake.sorted(sort).slice(0, 240));
+    }
+    // otro sort sin dirección empieza en su orden propio; un filtro conserva la dirección vigente
+    await store.setSort("name", "desc"); await store.setSort("bpm");
+    expect([store.getSnapshot().sort, store.getSnapshot().order]).toEqual(["bpm", "asc"]);
+    await store.setSort("bpm", "desc"); await store.setQuery({ ...DEFAULT_FILTERS, q: "beat 1" });
+    expect([store.getSnapshot().sort, store.getSnapshot().order]).toEqual(["bpm", "desc"]);
+    expect(residentIds(store)).toEqual(api.fake.sorted("bpm", { q: "beat 1" }).reverse().slice(0, 240));
+    // un cursor de la otra dirección no vale: el servidor lo rechaza y el store lo muestra como error
+    const descResume = store.getSnapshot().resumeCursor!;
+    await store.setSort("bpm", "asc"); await store.loadResume(descResume); await settle();
+    expect([store.getSnapshot().status, store.getSnapshot().edgeError?.code]).toEqual(["error", "CURSOR_INVALID"]);
+    // el resolver legacy solo conoce el orden propio: la ventana vuelve a asc
+    await store.setSort("rating", "desc"); await store.loadLegacy(240);
+    expect([store.getSnapshot().order, store.getSnapshot().firstOrdinal]).toEqual(["asc", 240]);
+    expect(residentIds(store)).toEqual(api.fake.sorted("rating").slice(240, 480));
+    await store.loadNext();
+    expect(residentIds(store)).toEqual(api.fake.sorted("rating").slice(240, 720));
+  });
+
   it("B01 en cliente: bgPage → resolver legacy → bloque + ancla; offsets 0/239/240/241/fuera de rango/>10.000", async () => {
     const api = createCatalogFakeApi({ n: 20_500 });
     const store = createCatalogQueryStore({ api, accountId: "A" });

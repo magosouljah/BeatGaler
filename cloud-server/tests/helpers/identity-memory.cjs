@@ -110,6 +110,7 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
       .sort(([, a], [, b]) => b.createdAt - a.createdAt)
       .map(([hash, session]) => ({ session_key_hash: hash, created_at: new Date(session.createdAt),
         expires_at: new Date(session.expiresAt), installation_id: session.installationId,
+        client_name: session.clientName ?? null,
         last_seen_at: new Date(session.lastSeenAt) }))),
     // The login links a free installation or keeps its own link; another owner keeps it (§2.1/§2.5).
     issue: ({ userId, proof, installationId = null }) => command(s => {
@@ -138,12 +139,14 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
           s.installations.get(installationId)?.userId === actor.userId) s.installations.delete(installationId);
       return 1;
     }),
-    link: ({ actor, installationId }) => command(s => {
+    link: ({ actor, installationId, clientName = null }) => command(s => {
       requireSession(s, actor);
       const owner = s.installations.get(installationId)?.userId;
       if (owner && owner !== actor.userId) throw failure('INSTALLATION_CONFLICT');
       s.installations.set(installationId, { userId: actor.userId, linkedAt: now() });
-      s.sessions.get(actor.sessionHash).installationId = installationId;
+      const session = s.sessions.get(actor.sessionHash);
+      session.installationId = installationId;
+      if (clientName !== null) session.clientName = clientName;
       return true;
     }),
     unlink: ({ actor, installationId }) => command(s => {

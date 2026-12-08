@@ -101,7 +101,9 @@ test('rutas T14: rondas (start/next/consume/rebuild/release/get) con era/época,
     r = await raw(port, 'POST', '/catalog/v1/playback/rounds', { headers: { authorization: 'Bearer ok', 'content-type': 'application/json' }, body: { setId: 'set-1' } });
     assert.equal(r.status, 428, 'escrituras musicales exigen era/época');
     r = await raw(port, 'GET', '/catalog/v1/query-sets/set-1/neighbor?beatId=g1&direction=next', { headers: { authorization: 'Bearer ok' } });
-    assert.deepEqual([r.status, r.body.beatId, calls.at(-1)[1]], [200, 'g2', { userId: 'u1', setId: 'set-1', beatId: 'g1', direction: 'next', sort: 'manual' }]);
+    assert.deepEqual([r.status, r.body.beatId, calls.at(-1)[1]], [200, 'g2', { userId: 'u1', setId: 'set-1', beatId: 'g1', direction: 'next', sort: 'manual', order: 'asc' }]);
+    r = await raw(port, 'GET', '/catalog/v1/query-sets/set-1/neighbor?beatId=g1&direction=previous&sort=name&order=desc', { headers: { authorization: 'Bearer ok' } });
+    assert.deepEqual([r.status, calls.at(-1)[1]], [200, { userId: 'u1', setId: 'set-1', beatId: 'g1', direction: 'previous', sort: 'name', order: 'desc' }]);
     r = await raw(port, 'POST', '/catalog/v1/files/f-1/access', { headers: { authorization: 'Bearer ok', 'x-catalog-epoch': '1' } });
     assert.deepEqual([r.status, r.body.parts[0].size, calls.at(-1)[1]], [201, 16, { userId: 'u1', fileId: 'f-1', epoch: '1' }]);
     assert.deepEqual(r.body.parts[0].direct, { chatId: '-1001', messageId: 7 });

@@ -91,8 +91,7 @@ export interface BeatGalerSessionInfo {
   created_at: string;
   expires_at: string;
   last_seen_at?: string | null;
-  client_kind?: string;
-  installation_id?: string | null;
+  client_name?: string | null;
 }
 
 type AuthResponse = { ok: boolean; token?: string; csrf_token?: string; session_transport?: "cookie"; session_rotated?: boolean; user: BeatGalerAccount; linked?: boolean; pending?: boolean };

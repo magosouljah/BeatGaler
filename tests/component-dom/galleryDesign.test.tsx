@@ -18,9 +18,9 @@ const beats = [
 ] as Beat[];
 function Harness({ topPlan = false }: { topPlan?: boolean }) {
   const tags = useTagFilters(); const colors = useTagColors();
-  const [search,setSearch]=useState(""); const [sortBy,setSortBy]=useState<any>("manual"); const [selectMode,setSelectMode]=useState(false);
+  const [search,setSearch]=useState(""); const [sortBy,setSortBy]=useState<any>("manual"); const [sortOrder,setSortOrder]=useState<"asc"|"desc">("asc"); const [selectMode,setSelectMode]=useState(false);
   const filtered = selectFilteredAndSortedBeats(beats,search,tags.includedTags,tags.excludedTags,sortBy,"any");
-  return <div className="bg-design"><GalleryChrome scope={{...tags, tagColors:colors, allTags:["Trap","drill","Ambient"], search,setSearch,sortBy,setSortBy,selectMode,
+  return <div className="bg-design"><GalleryChrome scope={{...tags, tagColors:colors, allTags:["Trap","drill","Ambient"], search,setSearch,sortBy,sortOrder,setSortBy:(sort,order)=>{setSortBy(sort);setSortOrder(order);},selectMode,
     handleTagClick:(tag:string,event:{altKey:boolean})=>tags.toggleTagFilter(tag,event.altKey?"exclude":"include"),
     toggleSelection:()=>setSelectMode(true),finishSelection:()=>setSelectMode(false), displayedBeats:filtered,
     openTagRename:actions.rename,setShowSettings:actions.settings,handleDisconnectTelegramAccount:actions.logout,openUpgrade:topPlan?undefined:actions.upgrade}} />
@@ -60,6 +60,9 @@ describe("DESIGN controls connected to product state",()=>{
     await click('[aria-label="Sort beats"]'); expect(Array.from(host.querySelectorAll('[role="menuitem"]'),node=>node.textContent)).toEqual(["Manual","Name","BPM","Stars"]);
     expect(item("Manual")?.getAttribute("aria-current")).toBe("true"); await pick("Stars");
     expect(item("Stars")?.getAttribute("aria-current")).toBe("true"); expect(item("Manual")?.getAttribute("aria-current")).toBeNull();
+    // The current sort carries the direction arrow; choosing it again flips it.
+    expect(item("Stars")?.querySelector("em")?.hasAttribute("data-flip")).toBe(false); expect(item("Manual")?.querySelector("em")).toBeNull();
+    await pick("Stars"); expect(item("Stars")?.querySelector("em")?.hasAttribute("data-flip")).toBe(true);
     await click('[aria-label="Sort beats"]'); expect(host.querySelector('[role="menu"]')).toBeNull();
     await act(async()=>button("Select")!.click()); expect(host.querySelector("[data-select]")?.textContent).toBe("true");
     await act(async()=>button("Done")!.click()); expect(host.querySelector("[data-select]")?.textContent).toBe("false");

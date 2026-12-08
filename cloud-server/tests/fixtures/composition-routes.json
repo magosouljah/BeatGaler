@@ -133,7 +133,7 @@
     ],
     "POST /auth/sessions": [
       [401,"auth",{"code":"string","error":"string"}],
-      [200,"auth",{"ok":"boolean","sessions":[{"client_kind":"string","created_at":"string","current":"boolean","expires_at":"string","id":"string","installation_id":"string","last_seen_at":"string"}]}]
+      [200,"auth",{"ok":"boolean","sessions":[{"client_name":"null","created_at":"string","current":"boolean","expires_at":"string","id":"string","last_seen_at":"string"}]}]
     ],
     "POST /auth/sessions/revoke": [
       [401,"auth",{"code":"string","error":"string"}],

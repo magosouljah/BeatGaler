@@ -213,8 +213,7 @@ function createSessionSecurityRuntime({ sessions, randomBytes = crypto.randomByt
       created_at: new Date(row.created_at).toISOString(),
       expires_at: new Date(row.expires_at).toISOString(),
       last_seen_at: row.last_seen_at == null ? null : new Date(row.last_seen_at).toISOString(),
-      client_kind: row.client_kind ?? 'unknown',
-      installation_id: row.installation_id ?? null,
+      client_name: row.client_name ?? null,
     })) });
   }
 
