@@ -38,6 +38,9 @@ const props = { currentFolder: null, showIncompleteWarnings: true, onIncompleteW
   onCustomCursorChanged: () => {}, telegramConnected: true, networkOnline: true, telegramUsername: null,
   onDisconnectTelegram: async () => {}, onClose: () => {}, onFolderChanged: () => {} };
 
+// A plan that can be bought offers itself by name: "Get Producer", "Get Studio".
+const isChoice = (button: HTMLButtonElement) => /^Get \S/.test(button.textContent?.trim() ?? "");
+
 async function mount(extra: Partial<React.ComponentProps<typeof SettingsPanel>> = {}) {
   const host = document.createElement("div"); document.body.appendChild(host);
   const root = createRoot(host);
@@ -68,7 +71,7 @@ describe("Settings commercial truth", () => {
     api.account.mockResolvedValue({ id: "user", username: "user", providers: {}, plan: plan(id) });
     const view = await mount();
     expect(view.host.querySelector('[data-testid="account-current-plan"]')?.textContent).toBe(catalog.find(item => item.id === id)!.label);
-    await view.click("plan");
+    await view.click("Plan");
     expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe(catalog.find(item => item.id === id)!.label);
     expect(view.host.querySelectorAll("button:disabled")).toBeTruthy();
     expect(view.host.textContent).toContain("USD 6.99 / month");
@@ -96,7 +99,7 @@ describe("Settings commercial truth", () => {
     })));
     const view = await mount();
     try {
-      await view.click("plan");
+      await view.click("Plan");
       const current = Array.from(view.host.querySelectorAll("button")).find(button => button.textContent === "Current plan");
       expect(current?.parentElement?.textContent).toContain("Producer");
       expect(current?.parentElement?.textContent).toContain("USD 8.35 / month");
@@ -113,7 +116,7 @@ describe("Settings commercial truth", () => {
     expect(window.location.search).toBe("");
     expect(view.host.textContent).toContain("Payment received. Confirming your plan");
     expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Free");
-    expect(Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent === "Choose plan").every(button => button.disabled)).toBe(true);
+    expect(Array.from(view.host.querySelectorAll("button")).filter(button => isChoice(button)).every(button => button.disabled)).toBe(true);
     api.plan.mockResolvedValue(plan("paid_entry", false));
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(view.host.textContent).toContain("Producer is active.");
@@ -127,8 +130,8 @@ describe("Settings commercial truth", () => {
     const embed = { close: vi.fn(), addEventListener: (type: string, listener: EventListener) => events.addEventListener(type, listener) };
     api.embed.mockResolvedValue(embed);
     api.checkout.mockResolvedValue({ url: "https://sandbox.polar.sh/checkout/polar_c_1", recovered: false });
-    const view = await mount(); await view.click("plan");
-    const [producer] = Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent === "Choose plan");
+    const view = await mount(); await view.click("Plan");
+    const [producer] = Array.from(view.host.querySelectorAll("button")).filter(button => isChoice(button));
     await act(async () => { producer.click(); await vi.waitFor(() => expect(api.embed).toHaveBeenCalled()); });
     expect(api.checkout.mock.calls[0][0]).toBe("entry");
     expect(api.embed).toHaveBeenCalledWith("https://sandbox.polar.sh/checkout/polar_c_1", { theme: "dark" });
@@ -149,12 +152,12 @@ describe("Settings commercial truth", () => {
     const events = new EventTarget();
     api.embed.mockResolvedValue({ close: vi.fn(), addEventListener: (type: string, listener: EventListener) => events.addEventListener(type, listener) });
     api.checkout.mockResolvedValue({ url: "https://sandbox.polar.sh/checkout/polar_c_1", recovered: false });
-    const view = await mount(); await view.click("plan");
-    await view.click("Choose plan");
+    const view = await mount(); await view.click("Plan");
+    await view.click("Get Producer");
     await act(async () => { await vi.waitFor(() => expect(api.embed).toHaveBeenCalled()); });
     expect(Array.from(view.host.querySelectorAll("button")).some(button => button.textContent === "Opening…")).toBe(true);
     await act(async () => { events.dispatchEvent(new CustomEvent("close", { cancelable: true })); await new Promise(resolve => setTimeout(resolve, 0)); });
-    const choices = Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent === "Choose plan");
+    const choices = Array.from(view.host.querySelectorAll("button")).filter(button => isChoice(button));
     expect(choices).toHaveLength(2);
     expect(choices.every(button => !button.disabled)).toBe(true);
     expect(view.host.textContent).not.toContain("Confirming your plan");
@@ -163,12 +166,12 @@ describe("Settings commercial truth", () => {
   });
 
   it("hides the provider's error and keeps the retry id stable when checkout cannot be opened", async () => {
-    const view = await mount(); await view.click("plan");
-    await view.click("Choose plan");
+    const view = await mount(); await view.click("Plan");
+    await view.click("Get Producer");
     expect(api.checkout).toHaveBeenCalledTimes(1);
     expect(view.host.textContent).toContain("Checkout could not be opened");
     expect(view.host.textContent).not.toContain("provider secret error");
-    await view.click("Choose plan");
+    await view.click("Get Producer");
     expect(api.checkout.mock.calls[0][1]).toBe(api.checkout.mock.calls[1][1]);
     await view.close();
   });
@@ -199,8 +202,8 @@ describe("Settings commercial truth", () => {
   });
 
   it("keeps both Free upgrade choices wired to real checkout offers", async () => {
-    const view = await mount(); await view.click("plan");
-    const choices = Array.from(view.host.querySelectorAll("button")).filter(button => button.textContent?.trim() === "Choose plan");
+    const view = await mount(); await view.click("Plan");
+    const choices = Array.from(view.host.querySelectorAll("button")).filter(button => isChoice(button));
     expect(choices).toHaveLength(2);
     await act(async () => { choices[0].click(); await Promise.resolve(); });
     await act(async () => { choices[1].click(); await Promise.resolve(); });
@@ -211,7 +214,7 @@ describe("Settings commercial truth", () => {
 
   it("fails closed when plan or catalog requests fail", async () => {
     api.plan.mockRejectedValue(new Error("offline")); api.catalog.mockRejectedValue(new Error("offline"));
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.textContent).toContain("Plan unavailable");
     expect(view.host.textContent).toContain("Plan catalog unavailable");
     expect(view.host.textContent).not.toContain("USD 6.99");
@@ -220,14 +223,14 @@ describe("Settings commercial truth", () => {
 
   it("ignores a client-selected plan in local storage", async () => {
     localStorage.setItem("beatgaler:selected-plan", "highest_paid");
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Free");
     await view.close();
   });
 
   it("blocks initial checkout for an existing subscriber", async () => {
     api.plan.mockResolvedValue(plan("paid_entry", false));
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.textContent).toContain("Subscriber management is currently unavailable");
     expect(api.checkout).not.toHaveBeenCalled();
     await view.close();
@@ -235,7 +238,7 @@ describe("Settings commercial truth", () => {
 
   it("disables checkout when the validated provider is unavailable", async () => {
     api.catalog.mockResolvedValue(catalog.map(item => ({ ...item, checkout_available: false })));
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.textContent).toContain("Checkout unavailable");
     expect(api.checkout).not.toHaveBeenCalled();
     await view.close();
@@ -247,7 +250,7 @@ describe("Settings commercial truth", () => {
       billing: { ...entry.access.billing, graceUntil: Date.UTC(2026, 9, 31), nextPlanId: "highest_paid", nextPlanEffectiveAt: Date.UTC(2026, 10, 1) } } };
     api.plan.mockResolvedValue(state);
     api.account.mockResolvedValue({ id: "user", username: "user", providers: {}, plan: state });
-    const view = await mount(); await view.click("plan");
+    const view = await mount(); await view.click("Plan");
     expect(view.host.querySelector('[data-testid="settings-current-plan"]')?.textContent).toBe("Producer");
     expect(view.host.textContent).toContain("Payment issue");
     expect(view.host.textContent).toContain("Scheduled: Studio");

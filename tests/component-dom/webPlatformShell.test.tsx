@@ -63,7 +63,7 @@ describe("BeatGaler Web platform shell", () => {
     });
 
     expect(host.textContent).toContain("Account");
-    expect(host.textContent).toContain("trash");
+    expect(host.textContent).toContain("Trash");
     expect(host.textContent).not.toContain("Tools (Dev)");
 
     const preferences = Array.from(host.querySelectorAll("button"))
