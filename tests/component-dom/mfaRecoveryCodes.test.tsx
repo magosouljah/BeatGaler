@@ -102,7 +102,7 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
     // While the codes are on screen two-step verification cannot be turned off: the switch does nothing.
     await act(async () => mfaSwitch().click());
     expect(host.textContent).not.toContain("Confirm disable");
-    expect(host.textContent).not.toContain("MFA is enabled.");
+    expect(host.textContent).toContain("Save your recovery codes to finish.");
 
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -135,7 +135,7 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
 
     expect(panel()).toBeNull();
     for (const code of codes) expect(host.innerHTML).not.toContain(code);
-    expect(host.textContent).toContain("MFA is enabled.");
+    expect(host.textContent).not.toContain("Save your recovery codes to finish.");
     // Now the switch offers to turn it off, asking for a current code.
     expect(mfaSwitch().getAttribute("aria-checked")).toBe("true");
     await act(async () => mfaSwitch().click());
@@ -146,6 +146,7 @@ describe("SettingsPanel Web · códigos de recuperación del 2.º factor", () =>
     enableReply = () => { mfaEnabled = true; return reply({ ok: true }); };
     await enable();
     expect(panel()).toBeNull();
-    expect(host.textContent).toContain("MFA is enabled.");
+    expect(mfaSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain("Two-step verification enabled.");
   });
 });

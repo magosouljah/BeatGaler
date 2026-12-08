@@ -69,8 +69,6 @@ function GalleryFixture() {
         displayedBeats: filtered, selectMode, finishSelection, toggleSelection: select,
         handleTagClick: (tag, event) => filter.toggleTagFilter(tag, event.altKey ? "exclude" : "include"),
         openTagRename: () => showNotice("Rename handler invoked (fixture only)"),
-        rejectOfflineMutation: () => false, setShowAdd: add,
-        reloadLibrary: () => showNotice("Reload handler invoked (fixture only)"),
         setShowSettings: () => showNotice("Settings handler invoked (fixture only)"),
         handleDisconnectTelegramAccount: () => showNotice("Logout handler invoked (fixture only)"),
       }} />

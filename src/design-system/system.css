@@ -11,7 +11,8 @@
 @media (hover: hover) and (pointer: fine) { .bg-btn:hover:not(:disabled) { background: var(--bg-fill-2); } }
 .bg-btn[data-pressed] { transform: scale(.94); }
 .bg-btn:disabled { color: var(--bg-text-off); cursor: default; }
-.bg-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: 2px; }
+/* Keyboard focus (Tab): the system's soft ring, the same in every control and in both themes. The pointer never draws it. */
+:is(.bg-btn, .bg-switch, .bg-seg > button):focus-visible { outline: 2px solid var(--bg-ring); outline-offset: 2px; }
 .bg-btn[data-size="36"] { height: var(--bg-h-36); padding: 0 14px; font-size: 13px; }
 .bg-btn[data-size="48"] { height: var(--bg-h-48); padding: 0 26px; }
 .bg-btn[data-icon-only] { width: var(--bg-h-44); padding: 0; }
@@ -39,7 +40,7 @@ a.bg-btn { text-decoration: none; }
 .bg-seg { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: var(--bg-h-44); padding: 4px; border-radius: var(--bg-r-pill); background: var(--bg-well); box-shadow: var(--bg-sunk); user-select: none; }
 .bg-seg > button { position: relative; z-index: 1; min-width: 84px; padding: 0 16px 1px; border: 0; background: none; border-radius: var(--bg-r-pill); font: inherit; font-weight: 600; font-size: 13px; color: var(--bg-text-3); cursor: pointer; transition: color var(--bg-slow) var(--bg-ease); }
 .bg-seg > button[aria-pressed="true"] { color: #fff; }
-.bg-seg > button:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: -2px; }
+.bg-seg > button:focus-visible { outline-offset: -2px; }
 .bg-seg > i { position: absolute; left: 4px; top: 4px; bottom: 4px; width: calc((100% - 8px) / var(--n)); border-radius: var(--bg-r-pill); background: var(--bg-fill-3); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 2px 6px rgba(0, 0, 0, .35); transform: translateX(calc(var(--i) * 100%)); transition: transform var(--bg-slow) var(--bg-ease); }
 .bg-seg[data-size="36"] { height: var(--bg-h-36); }
 .bg-seg[data-size="36"] > button { min-width: 64px; padding: 0 12px 1px; }
@@ -53,7 +54,6 @@ a.bg-btn { text-decoration: none; }
 .bg-switch::after { content: ""; position: absolute; left: 4px; top: 4px; width: 20px; height: 20px; border-radius: 50%; background: rgba(255, 255, 255, .42); box-shadow: 0 2px 5px rgba(0, 0, 0, .45); transition: transform var(--bg-slow) var(--bg-ease), background-color var(--bg-slow) var(--bg-ease); }
 .bg-switch[aria-checked="true"] { background: rgba(255, 255, 255, .2); }
 .bg-switch[aria-checked="true"]::after { transform: translateX(18px); background: #fff; }
-.bg-switch:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: 2px; }
 
 /* Menu: transparent glass, the Publisher's shape (16 outside, 12 inside), rows of 40 with a symbol. */
 .bg-menu { color: var(--bg-text-1); width: 240px; padding: 8px; border-radius: var(--bg-r-24); background: var(--bg-glass-menu); backdrop-filter: var(--bg-glass-menu-blur); -webkit-backdrop-filter: var(--bg-glass-menu-blur); box-shadow: var(--bg-edge), var(--bg-shadow-menu); font-size: 14px; }
@@ -111,10 +111,10 @@ a.bg-btn { text-decoration: none; }
 .bg-field > input::placeholder { color: var(--bg-text-3); }
 /* A field the browser filled in keeps the field's look instead of the browser's own background. */
 .bg-field > input:-webkit-autofill { -webkit-text-fill-color: var(--bg-text-1); caret-color: var(--bg-text-1); transition: background-color 100000s; }
-.bg-field:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(255, 255, 255, .3); }
+.bg-field:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px var(--bg-ring); }
 .bg-field[data-pill] { border-radius: var(--bg-r-pill); }
 .bg-field[data-float] { background: var(--bg-glass-float); backdrop-filter: var(--bg-glass-float-blur); -webkit-backdrop-filter: var(--bg-glass-float-blur); box-shadow: var(--bg-edge), var(--bg-shadow-float); }
-.bg-field[data-float]:focus-within { box-shadow: var(--bg-edge), var(--bg-shadow-float), inset 0 0 0 1.5px rgba(255, 255, 255, .3); }
+.bg-field[data-float]:focus-within { box-shadow: var(--bg-edge), var(--bg-shadow-float), inset 0 0 0 1.5px var(--bg-ring); }
 .bg-field > .bg-btn { margin-right: -10px; }
 .bg-field[data-price] { border-radius: var(--bg-r-pill); padding: 0 18px; gap: 3px; color: var(--bg-green); font-weight: 600; }
 .bg-field[data-price] > input { flex: none; width: 11ch; color: var(--bg-green); font-weight: 600; transition: width var(--bg-slow) var(--bg-ease); }
@@ -179,7 +179,5 @@ a.bg-btn { text-decoration: none; }
 :root[data-theme="light"] .bg-switch[aria-checked="true"] { background: #16161a; }
 :root[data-theme="light"] .bg-stars { color: #16161a; }
 :root[data-theme="light"] .bg-menu > hr { border-top-color: rgba(22, 22, 26, .08); }
-:root[data-theme="light"] :is(.bg-btn, .bg-switch, .bg-seg > button):focus-visible { outline-color: #16161a; }
-:root[data-theme="light"] .bg-field:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(22, 22, 26, .35); }
 :root[data-theme="light"] .bg-card-cover, :root[data-theme="light"] .bg-pile > img { box-shadow: 0 18px 34px -18px rgba(40, 50, 80, .45); }
 :root[data-theme="light"] .bg-card-cover { background: #dfe2e8; }

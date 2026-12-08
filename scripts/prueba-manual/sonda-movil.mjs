@@ -281,12 +281,6 @@ try {
     await sleep(800);
     await shotScroll('planes');
   });
-  await step('ayuda', async () => {
-    await signIn();
-    await tap('button[aria-label="Account"]');
-    await tapText(/^Help & feedback$/);
-    await shotScroll('ayuda');
-  });
   await step('etiquetas', async () => {
     await signIn();
     await ex(() => { const scroller = document.querySelector('.bgs-tags'); if (scroller) scroller.scrollLeft = scroller.scrollWidth; });

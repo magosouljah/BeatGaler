@@ -14,24 +14,20 @@ export function PlacesMenu() {
   );
 }
 
-export type AccountAction = "add" | "reload" | "upgrade" | "settings" | "help" | "logout";
-export function AccountMenu({ canUpgrade, reloading, onAction }: { /** There is a plan above the current one. */ canUpgrade: boolean; reloading?: boolean; onAction: (action: AccountAction) => void }) {
+export type AccountAction = "upgrade" | "settings" | "logout";
+export function AccountMenu({ canUpgrade, onAction }: { /** There is a plan above the current one. */ canUpgrade: boolean; onAction: (action: AccountAction) => void }) {
   const items: MenuItem[] = [
     soonItem("profile", { id: "profile", label: "My profile", icon: "user" }),
     soonItem("inbox", { id: "inbox", label: "Inbox", icon: "inbox" }),
     { id: "s1", kind: "separator" },
-    { id: "add", label: "Add beat", icon: "plus" },
-    { id: "reload", label: "Reload Library" },
-    { id: "s2", kind: "separator" },
     ...(canUpgrade ? [{ id: "upgrade", label: "Upgrade", icon: "card" } as const] : []),
     { id: "settings", label: "Settings", icon: "gear" },
-    { id: "help", label: "Help & feedback" },
-    { id: "s3", kind: "separator" },
+    { id: "s2", kind: "separator" },
     { id: "logout", label: "Log out", icon: "out" },
   ];
   const pick = (id: string) => {
-    // "profile" and "inbox" are not wired yet (COMING_SOON); the library is not reloaded twice at once.
-    if (id === "profile" || id === "inbox" || (id === "reload" && reloading)) return;
+    // "profile" and "inbox" are not wired yet (COMING_SOON).
+    if (id === "profile" || id === "inbox") return;
     onAction(id as AccountAction);
   };
   return (

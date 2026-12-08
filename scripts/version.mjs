@@ -6,7 +6,6 @@ const paths = {
   version: path.join(root, "VERSION"),
   packageJson: path.join(root, "package.json"),
   packageLock: path.join(root, "package-lock.json"),
-  settingsPanel: path.join(root, "src", "components", "SettingsPanel.tsx"),
   indexHtml: path.join(root, "index.html"),
 };
 
@@ -59,7 +58,6 @@ function writeVersionFile(version) {
 }
 
 const productName = "BeatGaler";
-const settingsName = "Galer";
 
 function resolveRequestedVersion(input, channel, currentVersion) {
   let base = input === "bump" ? nextPatch(currentVersion) : input;
@@ -83,12 +81,6 @@ function resolveRequestedVersion(input, channel, currentVersion) {
   fail(`Unknown channel "${channel}". Use beta or stable.`);
 }
 
-function updateSettings(raw, version, productName) {
-  const pattern = /(?:Beat\s*)?Galer(?:\s+Beta)?\s+\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
-  if (!pattern.test(raw)) fail("Could not locate visible Galer version in SettingsPanel.tsx.");
-  return raw.replace(pattern, `${productName} ${version}`);
-}
-
 function updateIndexHtml(raw, productName) {
   const pattern = /<title>[^<]*<\/title>/i;
   if (!pattern.test(raw)) fail("Could not locate <title> in index.html.");
@@ -101,12 +93,10 @@ function sync(version) {
   // Validate/read everything first so a bad source file cannot leave a half-written version update.
   const packageJson = readJson(paths.packageJson);
   const packageLock = readJson(paths.packageLock);
-  const settingsRaw = readRequired(paths.settingsPanel);
   const indexRaw = readRequired(paths.indexHtml);
 
   if (!packageLock.packages?.[""]) fail('package-lock.json does not contain packages[""].');
 
-  const nextSettings = updateSettings(settingsRaw, nextVersion, settingsName);
   const nextIndex = updateIndexHtml(indexRaw, productName);
 
   packageJson.version = nextVersion;
@@ -115,7 +105,6 @@ function sync(version) {
   writeVersionFile(nextVersion);
   writeJson(paths.packageJson, packageJson);
   writeJson(paths.packageLock, packageLock);
-  fs.writeFileSync(paths.settingsPanel, nextSettings, "utf8");
   fs.writeFileSync(paths.indexHtml, nextIndex, "utf8");
 
   console.log(`BeatGaler version synced: ${nextVersion}`);
@@ -125,17 +114,13 @@ function sync(version) {
 function currentVersions() {
   const packageJson = readJson(paths.packageJson);
   const packageLock = readJson(paths.packageLock);
-  const settings = readRequired(paths.settingsPanel);
   const index = readRequired(paths.indexHtml);
-
-  const settingsMatch = settings.match(/(?:Beat\s*)?Galer(?:\s+Beta)?\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
 
   return {
     VERSION: readVersionFile(),
     "package.json": packageJson.version,
     "package-lock.json": packageLock.version,
     "package-lock root": packageLock.packages?.[""]?.version,
-    "SettingsPanel.tsx": settingsMatch?.[1],
     htmlTitle: index.match(/<title>([^<]*)<\/title>/i)?.[1],
   };
 }
@@ -147,7 +132,6 @@ function check() {
     "package.json",
     "package-lock.json",
     "package-lock root",
-    "SettingsPanel.tsx",
   ];
   const mismatches = versionKeys.filter((key) => versions[key] !== expected);
 

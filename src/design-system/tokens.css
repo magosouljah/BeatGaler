@@ -40,6 +40,8 @@
   --bg-primary: #ececec;
   --bg-primary-hover: #fff;
   --bg-on-primary: #101010;
+  /* The soft ring: a field being edited, and the control the keyboard (Tab) is on. Never drawn for the pointer. */
+  --bg-ring: rgba(255, 255, 255, .34);
 
   /* Colour with meaning. Light is scarce: nothing else is coloured. */
   --bg-green: #5fd08a;   /* price, public, image */
@@ -89,5 +91,6 @@
   --bg-primary: #16161a;
   --bg-primary-hover: #000;
   --bg-on-primary: #fff;
+  --bg-ring: rgba(22, 22, 26, .36);
   --bg-green: #1f9d57;
 }

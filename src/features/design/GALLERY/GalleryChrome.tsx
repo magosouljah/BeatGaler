@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import TagNavigation from "./TagNavigation";
 import { GalleryTools } from "../../library/shell/GalleryTools";
 import { AccountMenu, PlacesMenu } from "../../library/shell/HeaderMenus";
-import { clearUploadPreviewCache } from "../../library/libraryPresentationCache";
 import type { SortKey } from "../../library/librarySelectors";
 import type { Beat } from "../../../types";
 import "../shared/tokens.css";
@@ -31,18 +30,12 @@ export interface GalleryChromeScope {
   finishSelection: () => void;
   toggleSelection: (beat: Beat | null, shiftKey: boolean, displayedBeats: Beat[]) => void;
   displayedBeats: Beat[];
-  rejectOfflineMutation: (action: string) => boolean;
-  setShowAdd: (show: boolean) => void;
-  reloadLibrary: () => void;
-  loading?: boolean;
-  libraryRefreshing?: boolean;
   setShowSettings: (show: boolean) => void;
   handleDisconnectTelegramAccount: () => void;
   /** Abre la pantalla de planes. Ausente cuando no hay un plan superior al actual. */
   openUpgrade?: () => void;
 }
 
-const SUPPORT_MAIL = "mailto:support@beatgaler.com?subject=BeatGaler%20help%20%26%20feedback";
 /** The veil is fully in after this much scroll, so at rest nothing is covered. */
 const VEIL_SCROLL = 46;
 
@@ -85,11 +78,8 @@ export default function GalleryChrome({scope}: {scope: GalleryChromeScope}) {
       onClear={clearTagFilters} tagColors={tagColors} onRename={openTagRename} />
     <GalleryTools search={scope.search} onSearchChange={scope.setSearch} sort={scope.sortBy} onSortChange={scope.setSortBy} selecting={scope.selectMode}
       onToggleSelect={() => scope.selectMode ? scope.finishSelection() : scope.toggleSelection(null, false, scope.displayedBeats)} />
-    <AccountMenu canUpgrade={Boolean(scope.openUpgrade)} reloading={scope.loading || scope.libraryRefreshing} onAction={action => {
-      if (action === "add") { if (!scope.rejectOfflineMutation("Adding a beat")) scope.setShowAdd(true); }
-      else if (action === "reload") { clearUploadPreviewCache(); void scope.reloadLibrary(); }
-      else if (action === "upgrade") scope.openUpgrade?.();
-      else if (action === "help") window.open(SUPPORT_MAIL, "_self");
+    <AccountMenu canUpgrade={Boolean(scope.openUpgrade)} onAction={action => {
+      if (action === "upgrade") scope.openUpgrade?.();
       else if (action === "settings") scope.setShowSettings(true);
       else void scope.handleDisconnectTelegramAccount();
     }} />

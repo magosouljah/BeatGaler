@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeArtworkDataUrl } from "../../src/features/artwork/decodeArtworkDataUrl";
 import {
   clearCachedBeats,
-  clearUploadPreviewCache,
   loadCachedBeats,
   loadCachedSort,
   saveCachedBeats,
@@ -63,14 +62,11 @@ describe("App 2.3 helper extraction", () => {
     clearCachedBeats();
     expect(localStorage.getItem("beatvault:library:v2:user-A")).toBeNull();
 
-    // Sort preference and upload preview cache keys.
+    // Sort preference key.
     saveCachedSort("bpm");
     expect(localStorage.getItem("beatvault:sort:v2")).toBe("bpm");
     localStorage.setItem("beatvault:sort:v2", "name");
     expect(loadCachedSort()).toBe("name");
-    localStorage.setItem("beatvault:upload-cache:v1", "stale");
-    clearUploadPreviewCache();
-    expect(localStorage.getItem("beatvault:upload-cache:v1")).toBeNull();
 
     markCloudUploadActive(beat());
     expect(JSON.parse(localStorage.getItem("beatgaler:active-cloud-uploads:v2:user-A")!)[0].beatId).toBe("beat-1");

@@ -16,10 +16,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function access({ dev = true, clientId = "test-client" } = {}) {
+async function access({ clientId = "test-client" } = {}) {
   vi.resetModules();
   vi.stubEnv("VITE_YOUTUBE_OAUTH_CLIENT_ID", clientId);
-  vi.stubEnv("DEV", dev);
   let config: { scope: string; callback(response: unknown): Promise<void> | void } | undefined;
   const requestAccessToken = vi.fn();
   const revoke = vi.fn((_token: string, done: (r: { successful: boolean }) => void) => done({ successful: true }));
@@ -95,23 +94,23 @@ describe("permiso de Google para YouTube", () => {
     await s.callback({ access_token: "temporary", expires_in: 3600, scope: both });
     expect(s.fetcher).not.toHaveBeenCalled();
   });
-  it("fuera de desarrollo o sin cliente de Google no abre nada", async () => {
-    for (const options of [{ dev: false }, { clientId: "" }]) {
-      const s = await access(options);
+  it("sin cliente de Google no abre nada", async () => {
+    {
+      const s = await access({ clientId: "" });
       await expect(s.api.connectYouTube(new AbortController().signal)).rejects.toThrow("not available in this environment");
       await expect(s.api.prepareYouTubeAccess()).rejects.toThrow("not available in this environment");
       expect(s.requestAccessToken).not.toHaveBeenCalled();
       expect(document.querySelector('script[src*="accounts.google.com"]')).toBeNull();
     }
   });
-  it("fuera de una compilación de desarrollo el interruptor no enciende el Publisher", async () => {
+  it("el cliente de Google es el único interruptor del Publisher, también fuera de desarrollo", async () => {
+    vi.resetModules();
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_YOUTUBE_OAUTH_CLIENT_ID", "");
+    expect((await import("../../src/features/publishing/publisherSwitch")).publisherEnabled).toBe(false);
     vi.resetModules();
     vi.stubEnv("VITE_YOUTUBE_OAUTH_CLIENT_ID", "test-client");
-    vi.stubEnv("DEV", false);
-    expect((await import("../../src/features/publishing/publisherSwitch")).publisherDevEnabled).toBe(false);
-    vi.resetModules();
-    vi.stubEnv("DEV", true);
-    expect((await import("../../src/features/publishing/publisherSwitch")).publisherDevEnabled).toBe(true);
+    expect((await import("../../src/features/publishing/publisherSwitch")).publisherEnabled).toBe(true);
   });
 });
 

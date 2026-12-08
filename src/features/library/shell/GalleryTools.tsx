@@ -25,7 +25,7 @@ export function GalleryTools({ search, onSearchChange, sort, onSortChange, selec
     <div className="bgs-tools" role="group" aria-label="Gallery tools">
       {searching ? <span ref={field} className="bgs-search"><Field label="Search beats" icon="search" pill float clearable autoFocus placeholder="Search" value={search} onChange={onSearchChange} /></span>
         : <Button float icon="search" label="Search beats" onClick={() => setSearching(true)} />}
-      <MenuButton label="Sort" align="right" onPick={(id) => onSortChange(id as SortKey)} items={SORTS.map(([id, label]) => ({ id, label, current: sort === id }))}>
+      <MenuButton label="Sort" align="right" stay onPick={(id) => onSortChange(id as SortKey)} items={SORTS.map(([id, label]) => ({ id, label, current: sort === id }))}>
         {(open, toggle) => <Button float icon="sort" label="Sort beats" aria-haspopup="menu" aria-expanded={open} onClick={toggle} />}
       </MenuButton>
       <Button float={!selecting} variant={selecting ? "primary" : "normal"} aria-pressed={selecting} onClick={onToggleSelect}>{selecting ? "Done" : "Select"}</Button>

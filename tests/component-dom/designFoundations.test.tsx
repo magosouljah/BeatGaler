@@ -124,12 +124,12 @@ describe("Design Foundations 11.1", () => {
     for (const text of ["text-primary", "text-secondary", "text-muted"]) expect(contrast(token(text), token("bg-surface"))).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("defines high-contrast focus, autofill that keeps the field's look, objects that fit a phone and reduced motion", () => {
+  it("defines the keyboard focus ring (the soft ring token), autofill that keeps the field's look, objects that fit a phone and reduced motion", () => {
     const base = source("src/styles/design-foundations.css");
     const system = source("src/design-system/system.css");
     expect(base).toContain(":focus-visible");
-    expect(base).toContain("outline: 2px solid var(--focus-ring)");
-    expect(system).toContain(".bg-btn:focus-visible { outline: 2px solid");
+    expect(base).toContain("outline: 2px solid var(--bg-ring, var(--focus-ring))");
+    expect(system).toContain(":is(.bg-btn, .bg-switch, .bg-seg > button):focus-visible { outline: 2px solid var(--bg-ring)");
     expect(system).toContain(".bg-field > input:-webkit-autofill");
     expect(system).toContain("-webkit-text-fill-color: var(--bg-text-1)");
     // 390–430px: an object never gets wider than the screen.

@@ -17,7 +17,7 @@ const PALETTE = [
   { name: "Gray", hex: "#8E8E93" }
 ] as const;
 
-// The tag row of the Gallery header: All + tags as text. Click includes, Alt+click excludes, All clears; chosen tags move
+// The tag row of the Gallery header: All + tags in alphabetical order, as text. Click includes, Alt+click excludes, All clears; chosen tags move
 // to the front. Right-click (long-press, Shift+F10) opens the tag's menu: colour and rename.
 // DOM order follows visual order for focus and assistive technology.
 // FLIP preserves the current pixel position and velocity when interrupted.
@@ -46,10 +46,11 @@ export default function TagNavigation({ filters, onCycleTag, onClear, tagColors,
   const suppressClick = useRef<{ tag: GalleryTag; time: number } | null>(null);
   const preserveScroll = useRef<number | null>(null);
   // T16/V09: `tags` también es dependencia; en la rama POSTGRES llegan de forma asíncrona (facetas globales) y antes quedaban fuera del memo.
-  const ordered = useMemo(() => [
-    ...tags.filter(name => filters[name] !== undefined),
-    ...tags.filter(name => filters[name] === undefined)
-  ], [filters, tags]);
+  // Alphabetical, whatever the case; the chosen ones go first, in the same order.
+  const ordered = useMemo(() => {
+    const sorted = [...tags].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    return [...sorted.filter(name => filters[name] !== undefined), ...sorted.filter(name => filters[name] === undefined)];
+  }, [filters, tags]);
   const orderKey = ordered.join("|");
 
   const clearLongPress = () => {
@@ -154,11 +155,15 @@ export default function TagNavigation({ filters, onCycleTag, onClear, tagColors,
       if (!paletteRef.current?.contains(target) && !buttonRefs.current.get(editingTag)?.contains(target))
         setEditingTag(null);
     };
+    // Any scroll (the gallery, the tag row) moves the tag away from its menu.
+    const scrolled = () => setEditingTag(null);
     document.addEventListener("keydown", escape);
     document.addEventListener("pointerdown", outside);
+    window.addEventListener("scroll", scrolled, true);
     return () => {
       document.removeEventListener("keydown", escape);
       document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("scroll", scrolled, true);
     };
   }, [editingTag]);
 

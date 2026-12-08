@@ -4,18 +4,17 @@ import type { Beat } from "../types";
 import "../design-system/tokens.css";
 import "../design-system/system.css";
 import "./settings-panel.css";
-import { Button, Close, GlassObject, Icon, List, Overlay, Row, Segmented, Switch } from "../design-system/components";
+import { Button, GlassObject, Icon, List, Overlay, Row, Segmented, Switch } from "../design-system/components";
 import type { IconName } from "../design-system/components";
 import { platform } from "../platform";
 import type { PlatformPresetTrashItem as TemplateTrashItem, PlatformTrashItem as TrashItem } from "../platform/contracts";
-import type { CatalogLocalCacheKind, CatalogLocalCacheUsage, CatalogLocalCaches } from "../features/library/catalog/catalogLocalCaches";
+import type { CatalogLocalCaches } from "../features/library/catalog/catalogLocalCaches";
 import type { PlansEntry } from "../features/billing/checkout";
 import PlansView from "../features/billing/PlansView";
 import type { Plans } from "../features/billing/usePlans";
 import { useAppTheme } from "./appTheme";
 import { AccountPane, useAccountSettings } from "./SettingsAccount";
-import { COMING_SOON } from "../features/comingSoon";
-import { FormStatus, Pane, PaneLabel, SoonControl } from "./settingsParts";
+import { FormStatus, Pane, PaneLabel } from "./settingsParts";
 
 interface Props {
   currentFolder: string | null;
@@ -34,7 +33,7 @@ interface Props {
   /** Oculta el ajuste «Custom cursor» (la Gallery PostgreSQL usa el cursor normal del navegador). */
   hideCustomCursor?: boolean;
   trashSource?: { listBeats(): Promise<import("../platform/contracts").PlatformTrashItem[]>; restoreBeat(id: string): Promise<Beat>; purgeBeats(): Promise<number> };
-  /** Catálogo PostgreSQL (E80): copias locales de este dispositivo (metadatos de arranque, inicios de audio, portadas) con su uso y limpieza. */
+  /** Catálogo PostgreSQL (E80): copias locales de este dispositivo (metadatos de arranque, inicios de audio, portadas); Settings las vacía todas a la vez. */
   localCaches?: CatalogLocalCaches;
   /** Plan de la cuenta y catálogo de planes: una sola copia, la de quien abre Settings. */
   plans: Plans;
@@ -52,16 +51,6 @@ const PLANS_REASON: Partial<Record<PlansEntry["source"], { heading: string; body
   beat_limit: { heading: "You've reached your plan's beat limit", body: "Upgrade to keep adding beats." },
   project_locked: { heading: "PROJECT uploads aren't included in your plan", body: "Upgrade to store project files with your beats." },
   video_limit: { heading: "You've reached your plan's video limit", body: "Upgrade to publish more videos." },
-};
-const LOCAL_CACHE_COPY: Record<CatalogLocalCacheKind, { name: string; hint: string }> = {
-  metadata: { name: "Gallery data", hint: "The first beats of your Gallery, so it opens instantly." },
-  prefixes: { name: "Audio starts", hint: "The first seconds of each MP3, so playback starts instantly." },
-  artwork: { name: "Original covers", hint: "Cover art already downloaded, so it is not downloaded again." },
-};
-const formatBytes = (bytes: number) => {
-  if (bytes < 1024 * 1024) return `${Math.max(0, bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 };
 const DAY_MS = 86_400_000;
 function deletedWhen(trashedAt: number): string {
@@ -86,8 +75,7 @@ export default function SettingsPanel(props: Props) {
   const [loadingPresetTrash, setLoadingPresetTrash] = useState(true);
   const [restoringPresetId, setRestoringPresetId] = useState<string | null>(null);
   const [purgingPresets, setPurgingPresets] = useState(false);
-  const [localUsage, setLocalUsage] = useState<CatalogLocalCacheUsage[] | null>(null);
-  const [localBusy, setLocalBusy] = useState(false);
+  const [cache, setCache] = useState<"clearing" | "cleared" | null>(null);
   const sections = SECTIONS.filter(([id]) => id !== "trash" || platform.capabilities.trashLifecycle);
 
   useEffect(() => {
@@ -108,7 +96,6 @@ export default function SettingsPanel(props: Props) {
       setLoadingTrash(false);
       setLoadingPresetTrash(false);
     }
-    if (props.localCaches) props.localCaches.usage().then(u => { if (mounted) setLocalUsage(u); }).catch(() => { if (mounted) setLocalUsage([]); });
     return () => { mounted = false; };
   }, []);
 
@@ -126,11 +113,10 @@ export default function SettingsPanel(props: Props) {
   };
 
   // Copias locales del catálogo: limpiar solo libera espacio en este dispositivo (nunca toca PostgreSQL ni Telegram).
-  const clearLocal = async (kind: CatalogLocalCacheKind | "all") => {
+  const clearCache = async () => {
     if (!props.localCaches) return;
-    setLocalBusy(true);
-    try { setLocalUsage(await props.localCaches.clear(kind)); } catch { /* el uso se vuelve a leer al reabrir Settings */ }
-    finally { setLocalBusy(false); }
+    setCache("clearing");
+    try { await props.localCaches.clear("all"); setCache("cleared"); } catch { setCache(null); }
   };
 
   const restore = (item: TrashItem) => {
@@ -199,7 +185,6 @@ export default function SettingsPanel(props: Props) {
   };
 
   const reason = PLANS_REASON[plansEntry.source];
-  const localTotal = (localUsage ?? []).reduce((n, u) => n + u.bytes, 0);
 
   return (
     <div className="bg-root bgst">
@@ -212,7 +197,6 @@ export default function SettingsPanel(props: Props) {
               {/* Los textos legales viven solo en /privacy y /terms; se abren aparte para no cerrar la Gallery ni cortar la reproducción. */}
               <p>
                 {([["/privacy", "Privacy Policy"], ["/terms", "Terms of Service"]] as const).map(([href, label]) => <a key={href} href={href} target="_blank" rel="noreferrer">{label}</a>)}
-                <span>BeatGaler 0.9.0-beta.1</span>
               </p>
             </nav>
 
@@ -231,34 +215,22 @@ export default function SettingsPanel(props: Props) {
             {active === "preferences" && <Pane title="Preferences">
               <List>
                 <Row hover={false} title="Appearance" end={<Segmented size={36} label="Appearance" options={[{ value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} value={theme} onChange={setTheme} />} />
-                <Row hover={false} title="Incomplete file warnings" note="Warn when samples or a project file is missing"
+                <Row hover={false} title="Incomplete file warnings"
                   end={<Switch label="Incomplete file warnings" checked={showIncompleteWarnings} onChange={() => void toggleIncomplete()} />} />
-                {!props.hideCustomCursor && <Row hover={false} title="Custom cursor" note="Use the BeatGaler custom pointer"
+                {!props.hideCustomCursor && <Row hover={false} title="Custom cursor"
                   end={<Switch label="Custom cursor" checked={customCursorEnabled} onChange={() => void toggleCursor()} />} />}
+                {props.localCaches && <Row hover={false} title="Cache"
+                  note={cache === "cleared" ? <span role="status">Cleared. Your beats are not deleted.</span> : undefined}
+                  end={<Button size={36} disabled={cache === "clearing"} onClick={() => void clearCache()}>Clear cache</Button>} />}
               </List>
-              {props.localCaches && <List>
-                <div data-settings-local-storage="">
-                  <Row hover={false} title="Storage on this device"
-                    note={<>{localUsage ? `${formatBytes(localTotal)} kept here so the Gallery opens and plays faster. ` : "Used: … "}Clearing only frees space on this device: your beats and files in Galer Cloud are not affected. Older copies are removed automatically when a limit is reached.</>}
-                    end={<Button size={36} disabled={localBusy || !localUsage || localTotal === 0} onClick={() => void clearLocal("all")}>Clear all</Button>} />
-                  {(localUsage ?? []).filter(u => u.available).map(u => <div key={u.kind} data-local-cache={u.kind}>
-                    <Row hover={false} title={LOCAL_CACHE_COPY[u.kind].name} note={LOCAL_CACHE_COPY[u.kind].hint}
-                      meta={<span data-local-cache-used={u.bytes}>{formatBytes(u.bytes)}{u.limitBytes ? ` of ${formatBytes(u.limitBytes)}` : ""}</span>}
-                      end={<Button size={36} disabled={localBusy || u.bytes === 0} onClick={() => void clearLocal(u.kind)}>Clear</Button>} />
-                  </div>)}
-                </div>
-              </List>}
             </Pane>}
 
             {active === "trash" && platform.capabilities.trashLifecycle && <Pane title="Trash"
               action={trashItems.length > 0 && <Button size={36} variant="danger" disabled={purging || !props.networkOnline} title={!props.networkOnline ? "Internet connection required" : undefined} onClick={() => void emptyTrash()}>{purging ? "Emptying…" : "Empty Trash"}</Button>}>
               <List>
                 {trashItems.map(item => <div key={item.id} data-trash-item-id={item.id} data-trash-beat-name={item.beat_name || "Untitled beat"}>
-                  <Row title={item.beat_name || "Untitled beat"} note={deletedWhen(item.trashed_at)} end={<>
-                    <Button size={36} disabled={restoringIds.has(item.id)} onClick={() => restore(item)}>{restoringIds.has(item.id) ? "Restoring…" : "Restore"}</Button>
-                    {/* Deleting one beat forever: today only the whole Trash can be emptied. */}
-                    {COMING_SOON.trashDeleteOne && <SoonControl className="bgst-row-soon"><Close variant="bare" size={36} label="Delete forever" disabled /></SoonControl>}
-                  </>} />
+                  <Row title={item.beat_name || "Untitled beat"} note={deletedWhen(item.trashed_at)}
+                    end={<Button size={36} disabled={restoringIds.has(item.id)} onClick={() => restore(item)}>{restoringIds.has(item.id) ? "Restoring…" : "Restore"}</Button>} />
                 </div>)}
                 {trashItems.length === 0 && <Row hover={false} title={loadingTrash ? "Loading…" : "Trash is empty"} note={loadingTrash ? undefined : "Deleted beats stay here until you empty the Trash"} />}
               </List>
@@ -272,7 +244,7 @@ export default function SettingsPanel(props: Props) {
                     end={<Button size={36} disabled={restoringPresetId === item.id} onClick={() => void restorePreset(item.id)}>Restore</Button>} />)}
                   {presetTrashItems.length === 0 && <Row hover={false} title={loadingPresetTrash ? "Loading…" : "Preset trash is empty"} />}
                 </List>
-                {presetTrashItems.length > 0 && <div className="bgst-foot"><Button size={36} variant="danger" disabled={purgingPresets} onClick={() => void emptyPresetTrash()}>{purgingPresets ? "Emptying…" : "Empty preset trash"}</Button></div>}
+                {presetTrashItems.length > 0 && <div className="bgst-actions"><Button size={36} variant="danger" disabled={purgingPresets} onClick={() => void emptyPresetTrash()}>{purgingPresets ? "Emptying…" : "Empty preset trash"}</Button></div>}
               </>}
             </Pane>}
           </div>

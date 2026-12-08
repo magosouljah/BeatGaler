@@ -10,6 +10,7 @@ const { randomBytes } = require('node:crypto');
 const { sha256String } = require('../../auth-helpers');
 const { failure } = require('../../identity-command');
 const { contractError } = require('../../identity-accounts');
+const { accountExport } = require('../../account-projection');
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const REAUTH_TTL_MS = 300_000;
@@ -221,19 +222,14 @@ function createMemoryAccounts({ store, now = Date.now, pending = [] }) {
     exportAccount: ({ actor, receiptId }) => command(s => {
       requireSession(s, actor);
       const user = s.users.get(actor.userId);
-      const vault = s.vaults.get(user.id);
-      const installations = [...s.installations.entries()].filter(([, row]) => row.userId === user.id)
-        .map(([id]) => id).sort();
       permitSensitive(s, actor);
       const exportedAt = now();
       addNotice(s, { id: receiptId, userId: user.id, type: 'account_exported', details: { receipt_id: receiptId } });
-      return { ok: true, receipt_id: receiptId, exported_at: new Date(exportedAt).toISOString(), export: {
-        account: { id: user.id, username: user.username, email: user.email, created_at: user.createdAt,
-          email_verified: verified(s, user), mfa_enabled: false },
-        providers: [],
-        linked_installations: installations.map(id => ({ installation_id: id,
-          storage_chat_id: vault ? Number(vault.chatId) : null, storage_chat_title: vault?.title || user.username || null })),
-      } };
+      // The same projection as the PostgreSQL port: the list of exported fields lives only there.
+      return accountExport({
+        user: { username: user.username, email: user.email, createdAt: user.createdAt, mfaEnabled: false, providers: {} },
+        status: { email_verified: verified(s, user) }, receiptId, exportedAt,
+      });
     }),
     deleteAccount: ({ actor, receiptId, retentionDays }) => command(s => {
       requireSession(s, actor);

@@ -91,10 +91,11 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     }
   });
 
-  // The email and password forms open under their row ("Change"); the tests work with both open.
-  const mount = async () => {
+  // A form opens under its row, one at a time: each test opens the one it works with.
+  const openForm = async (form: "email" | "password") => act(async () => host.querySelector<HTMLButtonElement>(`button[data-account-open="${form}"]`)!.click());
+  const mount = async (form?: "email" | "password") => {
     await act(async () => root.render(<SettingsPanel {...props} />));
-    await act(async () => host.querySelectorAll<HTMLButtonElement>("button[data-account-open]").forEach(item => item.click()));
+    if (form) await openForm(form);
   };
   const query = (label: string, scope: ParentNode = host) => scope.querySelector<HTMLInputElement>(`input[placeholder="${label}"]`);
   const field = (label: string, scope?: ParentNode) => {
@@ -124,7 +125,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
   it("valida, espera, muestra el error y completa un cambio de contraseña Web", async () => {
     const pending = Promise.withResolvers<Response>();
     routes["/auth/password/change"] = () => pending.promise;
-    await mount();
+    await mount("password");
     for (const label of ["Current password", "New password", "Confirm new password"]) {
       expect(field(label).type).toBe("password");
     }
@@ -170,11 +171,11 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     routes["/auth/reauth"] = () => reply({ reauth_token: reauth });
     routes["/auth/email/change/start"] = () => reply({ ok: true });
     routes["/auth/email/change/confirm"] = () => reply({ error: "Invalid confirmation code." }, 400);
-    await mount();
+    await mount("email");
     const emailCard = field("New email").closest<HTMLElement>("[data-account-form]")!;
     expect(field("New email").type).toBe("email");
     expect(field("Type new email again").type).toBe("email");
-    expect(field("Current password to confirm identity").type).toBe("password");
+    expect(field("Current password").type).toBe("password");
     expect(field("Authenticator or recovery code", emailCard).autocomplete).toBe("one-time-code");
     await click("Send confirmation to new email");
     status("Enter your new email address.");
@@ -186,7 +187,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     expect(calls("/auth/email/change/start")).toHaveLength(0);
 
     await fill("Type new email again", newEmail.toLowerCase());
-    await fill("Current password to confirm identity", password);
+    await fill("Current password", password);
     await fill("Authenticator or recovery code", " 246810 ", emailCard);
     await click("Send confirmation to new email");
     expect(requests.slice(-2).map(({ route, body }) => [route, body])).toEqual([
@@ -196,7 +197,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     status("Your current email remains active until confirmation.");
     status(oldEmail);
     expect(field("Email confirmation code").autocomplete).toBe("one-time-code");
-    expect(query("Current password to confirm identity")).toBeNull();
+    expect(query("Current password")).toBeNull();
     await click("Confirm new email");
     status("Enter the email confirmation code.");
     expect(calls("/auth/email/change/confirm")).toHaveLength(0);
@@ -225,16 +226,17 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     routes["/auth/reauth"] = () => reply({ error: "Reauthentication failed." }, 401);
     routes["/auth/email/change/start"] = () => reply({ code: "EMAIL_CHANGE_DELIVERY_FAILED" }, 503);
     routes["/auth/email/change/resend"] = () => reply({ error: "Delivery is unavailable." }, 503);
-    await mount();
+    await mount("email");
     await fill("New email", newEmail);
     await fill("Type new email again", newEmail);
-    await fill("Current password to confirm identity", password);
+    await fill("Current password", password);
     await click("Send confirmation to new email");
     status("Your current password is incorrect.");
     expect(calls("/auth/email/change/start")).toHaveLength(0);
     expect(query("Email confirmation code")).toBeNull();
 
     routes["/auth/reauth"] = () => reply({ reauth_token: reauth });
+    expect(field("Current password").value).toBe(password);
     await click("Send confirmation to new email");
     status("The change is pending, but the message was not delivered.");
     expect(payloads("/auth/email/change/start")).toEqual([{ email: newEmail, reauthToken: reauth }]);
@@ -257,18 +259,24 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     routes["/auth/password/change"] = () => reply({ ok: true });
     routes["/auth/email/change/start"] = () => reply({ ok: true });
     await mount();
+    // The requirement to set a password is said in the form, not in the row.
+    expect(host.textContent).not.toContain("Needs a verified email.");
+    await click("Set password");
+    expect(host.textContent).toContain("Needs a verified email.");
     expect(query("Current password")).toBeNull();
-    expect(query("Current password to confirm identity")).toBeNull();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     await fill("New password", nextPassword);
     await fill("Confirm new password", nextPassword);
-    await click("Set password");
+    await click("Save password");
     expect(calls("/auth/password/change")).toHaveLength(0);
     await act(async () => vi.advanceTimersByTimeAsync(900));
     expect(payloads("/auth/password/change")).toEqual([{ currentPassword: "", newPassword: nextPassword, reauthToken: reauth }]);
     status("Password updated.");
 
+    await openForm("email");
+    expect(host.textContent).not.toContain("Password updated.");
+    expect(query("Current password")).toBeNull();
     await fill("New email", newEmail);
     await fill("Type new email again", newEmail);
     await click("Send confirmation to new email");
@@ -289,7 +297,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
   it("muestra junto a cada formulario por qué no avanza", async () => {
     currentAccount = { ...account, mfa_enabled: false };
     routes["/auth/reauth"] = () => reply({ reauth_token: reauth });
-    await mount();
+    await mount("email");
     const inForm = (form: string, text: string) => {
       const box = host.querySelector(`[data-account-status="${form}"]`);
       expect(box?.textContent, form).toContain(text);
@@ -298,7 +306,7 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
     };
     const sendEmail = async (next: string, again: string, current: string) => {
       await fill("New email", next); await fill("Type new email again", again);
-      await fill("Current password to confirm identity", current);
+      await fill("Current password", current);
       await click("Send confirmation to new email");
     };
     await sendEmail("demo-nuevo@", "demo-nuevo@", password);
@@ -320,10 +328,19 @@ describe("SettingsPanel Web · credenciales de cuenta", () => {
       inForm("email", text);
     }
 
+    // Opening another form closes this one and clears its old error; the identity check lives inside the form that needs it.
+    expect(query("Current password")).not.toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Connect with X"]')!.click());
-    inForm("x", "Enter your current password under Sign-in methods to confirm your identity.");
+    expect(host.querySelectorAll("[data-account-status]")).toHaveLength(0);
+    expect(query("New email")).toBeNull();
+    expect(field("Current password").closest("[data-account-form]")!.getAttribute("data-account-form")).toBe("x");
+    expect(field("Current password").value).toBe("");
+    await click("Continue to X");
+    inForm("x", "Enter your current password to confirm your identity.");
     expect(calls("/auth/oauth/start")).toHaveLength(0);
 
+    await openForm("password");
+    expect(host.querySelectorAll("[data-account-status]")).toHaveLength(0);
     await fill("New password", nextPassword); await fill("Confirm new password", nextPassword);
     await click("Change password");
     inForm("password", "Enter your current password.");

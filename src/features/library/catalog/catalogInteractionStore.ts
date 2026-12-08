@@ -128,29 +128,52 @@ export function createCatalogInteractionStore(options: InteractionStoreOptions) 
       setSelection({ ...emptySelection(), error: messageOf(error) }); throw error;
     }
   }
-  async function toggle(beatId: string, { shiftKey = false, ordinal = null, query }: { shiftKey?: boolean; ordinal?: number | null; query: InteractionQuery }): Promise<void> {
+  // Selection clicks run one at a time and in order: the server compares versions (CAS), so two at once would lose one.
+  let toggles: Promise<void> = Promise.resolve();
+  async function ensureSelection(query: InteractionQuery, gen: number): Promise<void> {
+    if (snapshot.selection.selectionId) return;
+    setSelection({ status: "preparing", notice: null });
+    try {
+      const { setId } = await ensureReadySet(query, gen);
+      const sel = await commands.createSelection({ setId, sort: query.sort, defaultSelected: false, consumerId }); assertAccount(gen);
+      adoptSelection(sel);
+    } catch (error) { if ((error as { code?: string }).code !== "STORE_TORN_DOWN") setSelection({ ...emptySelection(), error: messageOf(error) }); throw error; }
+  }
+  /** A click on a card. The card answers at once and the server confirms in order, so fast clicks are never lost.
+   *  With Shift it selects from the anchor (the last card clicked without Shift) to this one, in the order of the Gallery;
+   *  `residentIds` are the cards on screen, whose marks are read again after a range. */
+  function toggle(beatId: string, { shiftKey = false, ordinal = null, query, residentIds }: { shiftKey?: boolean; ordinal?: number | null; query: InteractionQuery; residentIds?: () => string[] }): Promise<void> {
     const gen = generation; currentQuery = query;
-    const s = snapshot.selection;
-    if (s.status === "none" || !s.selectionId) {
-      setSelection({ status: "preparing", notice: null });
+    const before = snapshot.selection;
+    const range = shiftKey && before.anchor && before.anchor.beatId !== beatId ? before.anchor : null; // el ancla permanece fija hasta un clic sin Shift (semántica Windows conservada)
+    const selected = isSelected(beatId);
+    const mark = (value: boolean) => setSelection({ flags: { ...snapshot.selection.flags, [beatId]: value } });
+    if (!range) setSelection({ anchor: { beatId, ordinal }, flags: { ...before.flags, [beatId]: !selected }, ...(before.status === "none" ? { status: "preparing" as const, notice: null } : {}) });
+    const run = async () => {
+      if (gen !== generation) return;
       try {
-        const { setId } = await ensureReadySet(query, gen);
-        const sel = await commands.createSelection({ setId, sort: query.sort, defaultSelected: false, consumerId }); assertAccount(gen);
-        adoptSelection(sel, { anchor: null });
-      } catch (error) { if ((error as { code?: string }).code === "STORE_TORN_DOWN") return; setSelection({ ...emptySelection(), error: messageOf(error) }); throw error; }
-    }
-    const anchor = snapshot.selection.anchor;
-    if (shiftKey && anchor && anchor.beatId !== beatId) {
-      await applyOp({ kind: "INCLUDE_RANGE", fromBeatId: anchor.beatId, toBeatId: beatId }, gen);
-      return; // el ancla permanece fija hasta un clic sin Shift (semántica Windows conservada)
-    }
-    const selected = snapshot.selection.flags[beatId] ?? snapshot.selection.defaultSelected;
-    await applyOp(selected ? { kind: "EXCLUDE_IDS", beatIds: [beatId] } : { kind: "INCLUDE_IDS", beatIds: [beatId] }, gen);
-    if (snapshot.selection.status !== "conflict") setSelection({ anchor: { beatId, ordinal }, flags: { ...snapshot.selection.flags, [beatId]: !selected } });
+        await ensureSelection(query, gen);
+        if (range) {
+          await applyOp({ kind: "INCLUDE_RANGE", fromBeatId: range.beatId, toBeatId: beatId }, gen);
+          if (residentIds && gen === generation && snapshot.selection.status === "active") await refreshFlags(residentIds());
+          return;
+        }
+        await applyOp(selected ? { kind: "EXCLUDE_IDS", beatIds: [beatId] } : { kind: "INCLUDE_IDS", beatIds: [beatId] }, gen);
+        if (gen === generation) mark(snapshot.selection.status === "conflict" ? selected : !selected);
+      } catch (error) {
+        if ((error as { code?: string }).code === "STORE_TORN_DOWN") return;
+        if (!range && gen === generation && snapshot.selection.status !== "none") mark(selected);
+        throw error;
+      }
+    };
+    const result = toggles.then(run);
+    toggles = result.catch(() => {});
+    return result;
   }
   async function releaseQuietly(selectionId: string) { try { await commands.releaseSelection(selectionId); } catch { /* ya liberada / congelada */ } }
   async function clearSelection(): Promise<void> {
     const s = snapshot.selection;
+    generation++; // los clics de selección aún en cola no vuelven a crear una selección
     setSelection({ ...emptySelection() }); // count 0 inmediato, sin enumerar IDs
     if (s.selectionId && s.status !== "frozen") await releaseQuietly(s.selectionId);
   }
@@ -275,17 +298,19 @@ function bulkNotice(action: string, { status, error, report }: BulkState): Notic
   return report.completed ? successNotice(text) : errorNotice(text);
 }
 
-export function createGallerySelection({ store: interactionStore, query, ordinalOf, setSelectMode, setNotice, refreshAfterMutation }: {
+export function createGallerySelection({ store: interactionStore, query, ordinalOf, residentIds, setSelectMode, setNotice, refreshAfterMutation }: {
   store: Pick<CatalogInteractionStore, "toggle" | "getSnapshot" | "clearSelection" | "selectAll" | "startBulk" | "confirmRename" | "closeRename">;
   query: InteractionQuery;
   ordinalOf(beatId: string): number | undefined;
+  /** The cards on screen: after a Shift range their marks are read again from the server. */
+  residentIds?: () => string[];
   setSelectMode(value: boolean): void;
   setNotice(value: Notice | null): void;
   refreshAfterMutation(): void;
 }) {
   function toggleSelection(beat: Beat | null, shiftKey: boolean) {
     if (!beat) { setSelectMode(true); return; }
-    void interactionStore.toggle(beat.id, { shiftKey, ordinal: ordinalOf(beat.id) ?? null, query }).catch(() => {});
+    void interactionStore.toggle(beat.id, { shiftKey, ordinal: ordinalOf(beat.id) ?? null, query, residentIds }).catch(() => {});
   }
   function toggleSelectAll() {
     const { status, defaultSelected } = interactionStore.getSnapshot().selection;

@@ -16,7 +16,6 @@ export const COMING_SOON = {
   prices: true,         // beat object: the price of a beat
   beatLink: true,       // beat object: Copy link
   yearlyBilling: true,  // Settings → Plan: Monthly / Yearly
-  trashDeleteOne: true, // Settings → Trash: delete one beat forever (today only the whole Trash can be emptied)
 };
 export type SoonFeature = keyof typeof COMING_SOON;
 const SOON_NOTE = "Coming soon";

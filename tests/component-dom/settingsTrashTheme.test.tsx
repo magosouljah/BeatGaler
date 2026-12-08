@@ -71,6 +71,20 @@ describe("Settings object", () => {
     await view.close();
   });
 
+  it("keeps Preferences to appearance, warnings and one cache control that clears every local copy", async () => {
+    const localCaches = { usage: vi.fn(async () => []), clear: vi.fn(async () => []) };
+    const view = await mount({ localCaches });
+    await view.click("Preferences");
+    const rows = Array.from(view.host.querySelectorAll(".bgst-body .bg-row-text > b"), item => item.textContent);
+    expect(rows).toEqual(["Appearance", "Incomplete file warnings", "Cache"]);
+    expect(view.host.querySelector(".bgst-body")!.textContent).not.toMatch(/\d\s?(KB|MB|GB)|Gallery data|Audio starts|Original covers/);
+    expect(view.host.querySelector('[role="status"]')).toBeNull();
+    await view.click("Clear cache");
+    expect(localCaches.clear.mock.calls).toEqual([["all"]]);
+    expect(view.host.querySelector('[role="status"]')?.textContent).toBe("Cleared. Your beats are not deleted.");
+    await view.close();
+  });
+
   it("applies the remembered theme when the module loads; anything else is dark", async () => {
     localStorage.setItem(THEME_KEY, "light");
     vi.resetModules();
@@ -102,8 +116,8 @@ describe("Settings object", () => {
     expect(row("b1")?.textContent).toContain("Deleted today");
     expect(row("b2")?.getAttribute("data-trash-beat-name")).toBe("Untitled beat");
     expect(row("b2")?.textContent).toContain("Deleted 3 days ago");
-    // Deleting one beat forever does not exist yet: its control is drawn, switched off.
-    expect(row("b1")?.querySelector<HTMLButtonElement>('button[aria-label="Delete forever"]')?.disabled).toBe(true);
+    // Deleting one beat forever does not exist yet: nothing that does not work is drawn.
+    expect(Array.from(row("b1")!.querySelectorAll("button"), item => item.textContent)).toEqual(["Restore"]);
 
     await view.click("Restore", row("b1")!);
     expect(trashSource.restoreBeat).toHaveBeenCalledWith("b1");

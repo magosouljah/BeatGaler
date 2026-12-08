@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
-  account: vi.fn(), plan: vi.fn(), catalog: vi.fn(), checkout: vi.fn(), portalAvailable: vi.fn(), embed: vi.fn(),
+  account: vi.fn(), plan: vi.fn(), catalog: vi.fn(), checkout: vi.fn(), portalAvailable: vi.fn(), portalOpen: vi.fn(), embed: vi.fn(),
 }));
 vi.mock("@polar-sh/checkout/embed", () => ({ PolarEmbedCheckout: { create: api.embed } }));
 vi.mock("../../src/features/auth/webSession", () => ({
@@ -16,7 +16,7 @@ vi.mock("../../src/features/auth/webSession", () => ({
   oauthBeatGalerAccount: vi.fn(),
 }));
 vi.mock("../../src/features/billing/billingPortal", async (original) => ({
-  ...(await original<object>()), beatGalerPortalAvailable: api.portalAvailable, openBeatGalerPortal: vi.fn(),
+  ...(await original<object>()), beatGalerPortalAvailable: api.portalAvailable, openBeatGalerPortal: api.portalOpen,
 }));
 
 import { SettingsHost as SettingsPanel } from "./settingsHost";
@@ -64,6 +64,7 @@ describe("Settings commercial truth", () => {
     api.account.mockResolvedValue({ id: "user", username: "user", providers: {}, plan: plan() });
     api.checkout.mockRejectedValue(new Error("provider secret error"));
     api.portalAvailable.mockResolvedValue(false);
+    api.portalOpen.mockRejectedValue(new Error("portal closed in tests"));
   });
 
   it.each(["free", "paid_entry", "highest_paid"])("shows %s as current from /plans/me", async id => {
@@ -100,9 +101,10 @@ describe("Settings commercial truth", () => {
     const view = await mount();
     try {
       await view.click("Plan");
-      const current = Array.from(view.host.querySelectorAll("button")).find(button => button.textContent === "Current plan");
-      expect(current?.parentElement?.textContent).toContain("Producer");
-      expect(current?.parentElement?.textContent).toContain("USD 8.35 / month");
+      const current = view.host.querySelector('[data-testid="settings-current-plan"]')?.closest("[data-plan]");
+      expect(current?.getAttribute("data-plan")).toBe("paid_entry");
+      expect(current?.textContent).toContain("Current plan");
+      expect(current?.textContent).toContain("USD 8.35 / month");
       expect(view.host.textContent).not.toContain("USD 6.99 / month");
     } finally {
       await view.close();
@@ -215,7 +217,8 @@ describe("Settings commercial truth", () => {
   it("fails closed when plan or catalog requests fail", async () => {
     api.plan.mockRejectedValue(new Error("offline")); api.catalog.mockRejectedValue(new Error("offline"));
     const view = await mount(); await view.click("Plan");
-    expect(view.host.textContent).toContain("Plan unavailable");
+    expect(view.host.querySelector('[role="alert"]')?.textContent).toContain("Plan unavailable");
+    expect(Array.from(view.host.querySelectorAll("button")).some(button => button.textContent === "Retry")).toBe(true);
     expect(view.host.textContent).toContain("Plan catalog unavailable");
     expect(view.host.textContent).not.toContain("USD 6.99");
     await view.close();
@@ -232,8 +235,41 @@ describe("Settings commercial truth", () => {
     api.plan.mockResolvedValue(plan("paid_entry", false));
     const view = await mount(); await view.click("Plan");
     expect(view.host.textContent).toContain("Subscriber management is currently unavailable");
+    // Nothing that cannot be used is drawn on the cards: no buy button, no dead label.
+    expect(view.host.querySelectorAll("[data-plan] button")).toHaveLength(0);
     expect(api.checkout).not.toHaveBeenCalled();
     await view.close();
+  });
+
+  it("marks the current plan once and sends a subscriber to the portal; a lower plan says what it means first", async () => {
+    api.plan.mockResolvedValue(plan("highest_paid", false));
+    api.portalAvailable.mockResolvedValue(true);
+    const view = await mount(); await view.click("Plan");
+    const card = (id: string) => view.host.querySelector<HTMLElement>(`[data-plan="${id}"]`)!;
+    const labels = (id: string) => Array.from(card(id).querySelectorAll("button"), button => button.textContent);
+    expect(view.host.textContent!.split("Current plan")).toHaveLength(2);
+    expect(card("highest_paid").textContent).toContain("Current plan");
+    expect(labels("highest_paid")).toEqual(["Manage subscription"]);
+    expect(labels("paid_entry")).toEqual(["Change plan"]);
+    expect(view.host.textContent).not.toMatch(/Polar|unavailable in Web|does not delete/);
+
+    await act(async () => { card("paid_entry").querySelector("button")!.click(); });
+    expect(api.portalOpen).not.toHaveBeenCalled();
+    expect(card("paid_entry").textContent).toContain("Your beats and PROJECT files stay.");
+    expect(labels("paid_entry")).toEqual(["Continue", "Cancel"]);
+    await view.click("Cancel");
+    expect(card("paid_entry").textContent).not.toContain("Your beats and PROJECT files stay.");
+    await view.click("Change plan"); await view.click("Continue");
+    expect(api.portalOpen).toHaveBeenCalledTimes(1);
+    expect(api.checkout).not.toHaveBeenCalled();
+    await view.close();
+
+    // Going up has nothing to warn about: the portal opens at once.
+    api.plan.mockResolvedValue(plan("paid_entry", false));
+    const lower = await mount(); await lower.click("Plan");
+    await act(async () => { lower.host.querySelector<HTMLButtonElement>('[data-plan="highest_paid"] button')!.click(); await Promise.resolve(); });
+    expect(api.portalOpen).toHaveBeenCalledTimes(2);
+    await lower.close();
   });
 
   it("disables checkout when the validated provider is unavailable", async () => {
