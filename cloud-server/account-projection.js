@@ -1,18 +1,22 @@
 'use strict';
 
-// E5 · P6. Projection of an account into its two current public formats, without I/O and without consumers yet.
+// E5 · P6. Projection of an account into its two public formats, without I/O: the account payload and the data export
+// (built here for the PostgreSQL port, identity-account-auth.exportAccount, and for the memory port of the tests).
 // `source` holds only what the formats show; any other field (hashes, salts, secrets, tokens, ciphertexts) is ignored.
 //   source.user       { id, username, usernameSource, email, createdAt, hasPassword, mfaEnabled, providers }
-//                     providers: { [provider]: { id, email, name, username, profileSyncedAt, tokenExpiresAt } }, in order
+//                     providers: { [provider]: { id, email, name, username } }, in order
 //   source.plan       plan object, as `resolveUserPlan` returns it (copied)
 //   source.token      session token presented in the response (payload only)
-//   source.vault      { telegram_chat_id, title } or null
+//   source.vault      { telegram_chat_id, title } or null (payload only)
 //   source.status     { email_verified, email_verified_at, email_delivery_configured, mfa_recovery_remaining,
 //                       retention_policy_configured }; in the payload, only for the routes that add it today
-//   source.installationIds, source.receiptId, source.exportedAt (ms)   export only
+//   source.receiptId, source.exportedAt (ms or Date)   export only
 // Both functions return new objects: nothing in the result shares a reference with `source`.
 
-const EXPORTED_PROVIDER_FIELDS = Object.freeze(['id', 'email', 'name', 'username', 'profileSyncedAt', 'tokenExpiresAt']);
+// The user's exported data is exactly these fields, and nothing else: no internal id (account, provider subject,
+// installation, storage chat), no token date, no sync date. A new field enters the export only by being added here.
+const EXPORTED_ACCOUNT_FIELDS = Object.freeze(['username', 'email', 'created_at', 'email_verified', 'mfa_enabled']);
+const EXPORTED_PROVIDER_FIELDS = Object.freeze(['username', 'name', 'email']);
 const STATUS_FIELDS = Object.freeze([
   'email_verified', 'email_verified_at', 'email_delivery_configured', 'mfa_recovery_remaining', 'retention_policy_configured',
 ]);
@@ -59,39 +63,37 @@ function accountPayload(source) {
   return { ok: true, token: copy(source.token), user: projected };
 }
 
+const text = value => (typeof value === 'string' ? value : null);
+
+// Which provider, and the public name, username and email it gave; only the ones it has.
 function exportedProvider(provider, value) {
   if (!value || typeof value !== 'object') return null;
-  const out = { provider, connected: true };
-  for (const key of EXPORTED_PROVIDER_FIELDS) if (value[key] != null) out[key] = copy(value[key]);
+  const out = { provider: String(provider) };
+  for (const key of EXPORTED_PROVIDER_FIELDS) if (text(value[key])) out[key] = value[key];
   return out;
 }
 
+// The body of `/auth/account/export`. `receipt_id` and `exported_at` belong to the response (and to the audit notice),
+// not to the user's data: the downloaded file is `export`.
 function accountExport(source) {
   const user = requireUser(source);
   if (!source.status || typeof source.status !== 'object') throw new TypeError('ACCOUNT_PROJECTION_STATUS_REQUIRED');
-  const vault = source.vault;
-  const installationIds = Array.isArray(source.installationIds) ? source.installationIds : [];
+  const values = {
+    username: text(user.username),
+    email: text(user.email),
+    created_at: user.createdAt == null ? null : new Date(user.createdAt).toISOString(),
+    email_verified: Boolean(source.status.email_verified),
+    mfa_enabled: Boolean(user.mfaEnabled),
+  };
   return {
     ok: true,
     receipt_id: copy(source.receiptId),
     exported_at: new Date(source.exportedAt).toISOString(),
     export: {
-      account: {
-        id: copy(user.id),
-        username: copy(user.username),
-        email: copy(user.email ?? null),
-        created_at: copy(user.createdAt ?? null),
-        email_verified: copy(source.status.email_verified),
-        mfa_enabled: Boolean(user.mfaEnabled),
-      },
+      account: Object.fromEntries(EXPORTED_ACCOUNT_FIELDS.map(key => [key, values[key]])),
       providers: Object.entries(user.providers || {}).map(([provider, value]) => exportedProvider(provider, value)).filter(Boolean),
-      linked_installations: installationIds.map(installationId => ({
-        installation_id: copy(installationId),
-        storage_chat_id: vault ? Number(vault.telegram_chat_id) : null,
-        storage_chat_title: copy(vault?.title || user.username || null),
-      })),
     },
   };
 }
 
-module.exports = { accountPayload, accountExport };
+module.exports = { accountPayload, accountExport, EXPORTED_ACCOUNT_FIELDS, EXPORTED_PROVIDER_FIELDS };

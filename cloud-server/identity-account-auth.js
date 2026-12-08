@@ -5,6 +5,7 @@ const { normalizeEmail, sha256Bytes, sha256String } = require('./auth-helpers');
 const { pgJson } = require('./identity-input');
 const { requireRowCount } = require('./identity-transaction');
 const { failure } = require('./identity-command');
+const { accountExport } = require('./account-projection');
 
 const LIVE_USER = `u.provisional_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM account_tombstones t WHERE t.user_id = u.id)`;
@@ -499,35 +500,23 @@ function createIdentityAccountAuth({ prepareDelivery, enqueue, cancelDeliveries,
   async function exportAccount(tx, { actor, receiptId }) {
     const { userId } = actor;
     await lockActor(tx, actor);
-    const { rows: [user] } = await tx.query(`SELECT u.id, u.username, u.email, u.created_at,
+    const { rows: [user] } = await tx.query(`SELECT u.username, u.email, u.created_at,
       statement_timestamp() AS exported_at, v.email_hash, ${UNIQUE_EMAIL} AS unique_email,
       EXISTS (SELECT 1 FROM mfa_factors m WHERE m.user_id = u.id AND m.enabled) AS mfa_enabled
       FROM users u LEFT JOIN user_email_verifications v ON v.user_id = u.id WHERE u.id = $1`, [userId]);
-    const { rows: identities } = await tx.query(`SELECT provider, provider_subject, profile, token_expires_at
+    // Only the public profile leaves the database; `accountExport` holds the list of what the user receives.
+    const { rows: identities } = await tx.query(`SELECT provider, profile->>'username' AS username,
+      profile->>'name' AS name, profile->>'email' AS email
       FROM provider_identities WHERE user_id = $1 ORDER BY provider`, [userId]);
-    const providers = identities.map(({ provider, provider_subject, profile, token_expires_at }) => {
-      const info = { provider, connected: true, id: provider_subject };
-      for (const key of ['email', 'name', 'username', 'profileSyncedAt']) {
-        if (profile[key] != null) info[key] = profile[key];
-      }
-      if (token_expires_at != null) info.tokenExpiresAt = new Date(token_expires_at).getTime();
-      return info;
-    });
-    const { rows: installations } = await tx.query(`SELECT i.installation_id, v.telegram_chat_id, v.title
-      FROM account_installations i LEFT JOIN vaults v ON v.user_id = i.user_id
-      WHERE i.user_id = $1 ORDER BY i.installation_id`, [userId]);
     await permitSensitive(tx, actor);
     await addNotice(tx, { id: receiptId, userId, type: 'account_exported', details: { receipt_id: receiptId } });
-    return { ok: true, receipt_id: receiptId, exported_at: new Date(user.exported_at).toISOString(), export: {
-      account: { id: user.id, username: user.username, email: user.email, created_at: user.created_at == null
-        ? null : new Date(user.created_at).getTime(),
-      email_verified: Boolean(user.email && user.unique_email && user.email_hash === sha256String(normalizeEmail(user.email))),
-      mfa_enabled: user.mfa_enabled },
-      providers,
-      linked_installations: installations.map(row => ({ installation_id: row.installation_id,
-        storage_chat_id: row.telegram_chat_id == null ? null : Number(row.telegram_chat_id),
-        storage_chat_title: row.title || user.username || null })),
-    } };
+    return accountExport({
+      user: { username: user.username, email: user.email, createdAt: user.created_at, mfaEnabled: user.mfa_enabled,
+        providers: Object.fromEntries(identities.map(({ provider, ...profile }) => [provider, profile])) },
+      status: { email_verified: Boolean(user.email && user.unique_email &&
+        user.email_hash === sha256String(normalizeEmail(user.email))) },
+      receiptId, exportedAt: user.exported_at,
+    });
   }
 
   async function deleteAccount(tx, { actor, receiptId, retentionDays }) {

@@ -40,26 +40,21 @@ describe("Cabecera: menú de cuenta", () => {
   const entries = () => Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Account"] [role="menuitem"]'));
   const items = () => entries().map((item) => item.textContent);
   const pick = (label: string) => { openMenu(); act(() => { entries().find((item) => item.textContent === label)!.click(); }); };
-  it("ofrece Upgrade solo cuando hay un plan superior, y Help & feedback siempre; Profile e Inbox aparecen como «Coming soon» y no hacen nada", () => {
+  it("ofrece Upgrade solo cuando hay un plan superior; sin Add beat, Reload Library ni Help & feedback; Profile e Inbox aparecen como «Coming soon» y no hacen nada", () => {
     const onAction = vi.fn();
     act(() => { root.render(<AccountMenu canUpgrade onAction={onAction} />); });
     expect(host.querySelector('[role="menu"]')).toBeNull(); openMenu();
-    expect(items()).toEqual(["My profileComing soon", "InboxComing soon", "Add beat", "Reload Library", "Upgrade", "Settings", "Help & feedback", "Log out"]);
+    expect(items()).toEqual(["My profileComing soon", "InboxComing soon", "Upgrade", "Settings", "Log out"]);
     openMenu(); expect(host.querySelector('[role="menu"]')).toBeNull();
-    for (const label of ["Upgrade", "Help & feedback"]) { pick(label); expect(host.querySelector('[role="menu"]')).toBeNull(); }
+    for (const label of ["Upgrade", "Settings"]) { pick(label); expect(host.querySelector('[role="menu"]')).toBeNull(); }
     // Una entrada «Coming soon» está apagada: no se puede elegir y no cierra el menú.
     for (const label of ["My profileComing soon", "InboxComing soon"]) {
       pick(label); const entry = entries().find((item) => item.textContent === label)!;
       expect(entry.disabled).toBe(true); expect(entry.getAttribute("aria-disabled")).toBe("true"); expect(host.querySelector('[role="menu"]')).not.toBeNull(); openMenu();
     }
-    expect(onAction.mock.calls).toEqual([["upgrade"], ["help"]]);
+    expect(onAction.mock.calls).toEqual([["upgrade"], ["settings"]]);
     act(() => { root.render(<AccountMenu canUpgrade={false} onAction={onAction} />); }); openMenu();
-    expect(items()).toEqual(["My profileComing soon", "InboxComing soon", "Add beat", "Reload Library", "Settings", "Help & feedback", "Log out"]);
-  });
-  it("no recarga la biblioteca dos veces a la vez", () => {
-    const onAction = vi.fn();
-    act(() => { root.render(<AccountMenu canUpgrade={false} reloading onAction={onAction} />); }); pick("Reload Library"); expect(onAction).not.toHaveBeenCalled();
-    act(() => { root.render(<AccountMenu canUpgrade={false} onAction={onAction} />); }); pick("Reload Library"); expect(onAction.mock.calls).toEqual([["reload"]]);
+    expect(items()).toEqual(["My profileComing soon", "InboxComing soon", "Settings", "Log out"]);
   });
 });
 

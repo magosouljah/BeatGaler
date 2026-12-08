@@ -1,6 +1,6 @@
 // Google access for the Publisher: a short-lived token that lives only in this tab's memory. It is never stored and
 // never sent to BeatGaler's servers (see the privacy policy, "Google and YouTube user data").
-import { publisherDevEnabled, youtubeClientId } from "./publisherSwitch";
+import { publisherEnabled, youtubeClientId } from "./publisherSwitch";
 
 type TokenResponse = { access_token?: string; expires_in?: number | string; error?: string; scope?: string };
 type OAuth = {
@@ -22,7 +22,7 @@ let loading: Promise<OAuth> | undefined;
 
 /** Google Identity Services, loaded once. Rejects where the Publisher is off. */
 function load(): Promise<OAuth> {
-  if (!publisherDevEnabled) return Promise.reject(new Error("YouTube publishing is not available in this environment."));
+  if (!publisherEnabled) return Promise.reject(new Error("YouTube publishing is not available in this environment."));
   const ready = oauth();
   if (ready) return Promise.resolve(ready);
   loading ??= new Promise<OAuth>((resolve, reject) => {

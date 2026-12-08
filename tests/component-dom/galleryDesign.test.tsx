@@ -8,7 +8,7 @@ import { useTagColors, getTagColor } from "../../src/lib/tagColors";
 import { selectFilteredAndSortedBeats } from "../../src/features/library/librarySelectors";
 import type { Beat } from "../../src/types";
 
-const actions = vi.hoisted(() => ({ add:vi.fn(), reload:vi.fn(), settings:vi.fn(), logout:vi.fn(), rename:vi.fn(), upgrade:vi.fn() }));
+const actions = vi.hoisted(() => ({ settings:vi.fn(), logout:vi.fn(), rename:vi.fn(), upgrade:vi.fn() }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host:HTMLDivElement; let root:Root;
 const beats = [
@@ -20,10 +20,10 @@ function Harness({ topPlan = false }: { topPlan?: boolean }) {
   const tags = useTagFilters(); const colors = useTagColors();
   const [search,setSearch]=useState(""); const [sortBy,setSortBy]=useState<any>("manual"); const [selectMode,setSelectMode]=useState(false);
   const filtered = selectFilteredAndSortedBeats(beats,search,tags.includedTags,tags.excludedTags,sortBy,"any");
-  return <div className="bg-design"><GalleryChrome scope={{...tags, tagColors:colors, allTags:["Trap","Ambient"], search,setSearch,sortBy,setSortBy,selectMode,
+  return <div className="bg-design"><GalleryChrome scope={{...tags, tagColors:colors, allTags:["Trap","drill","Ambient"], search,setSearch,sortBy,setSortBy,selectMode,
     handleTagClick:(tag:string,event:{altKey:boolean})=>tags.toggleTagFilter(tag,event.altKey?"exclude":"include"),
     toggleSelection:()=>setSelectMode(true),finishSelection:()=>setSelectMode(false), displayedBeats:filtered,
-    openTagRename:actions.rename,rejectOfflineMutation:()=>false,setShowAdd:actions.add,reloadLibrary:actions.reload,setShowSettings:actions.settings,handleDisconnectTelegramAccount:actions.logout,openUpgrade:topPlan?undefined:actions.upgrade}} />
+    openTagRename:actions.rename,setShowSettings:actions.settings,handleDisconnectTelegramAccount:actions.logout,openUpgrade:topPlan?undefined:actions.upgrade}} />
     <output data-results>{filtered.map(beat=>beat.id).join(",")}</output><output data-select>{String(selectMode)}</output></div>;
 }
 async function click(selector:string, options:MouseEventInit={}) { await act(async()=> {host.querySelector(selector)!.dispatchEvent(new MouseEvent("click",{bubbles:true,...options}));}); }
@@ -41,6 +41,9 @@ beforeEach(async()=>{
 });
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();});
 describe("DESIGN controls connected to product state",()=>{
+  it("shows the tags in alphabetical order whatever their case, after All",()=>{
+    expect(Array.from(host.querySelectorAll(".bgs-tag"),node=>node.textContent)).toEqual(["All","Ambient","drill","Trap"]);
+  });
   it("uses real include/exclude filters, pins active tags and preserves ANY inclusion",async()=>{
     await click('[data-label="Trap"]'); expect(host.querySelector("[data-results]")?.textContent).toBe("a,c");
     expect(host.querySelector('[data-label="Trap"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -53,20 +56,21 @@ describe("DESIGN controls connected to product state",()=>{
   it("wires search, sorting, selection and account actions to existing handlers",async()=>{
     await click('[aria-label="Search beats"]'); await type(host.querySelector<HTMLInputElement>('input[aria-label="Search beats"]')!,"night");
     expect(host.querySelector("[data-results]")?.textContent).toBe("a");
-    await click('[aria-label="Sort beats"]'); await pick("Stars"); expect(host.querySelector('[role="menu"]')).toBeNull();
-    await click('[aria-label="Sort beats"]'); expect(item("Stars")?.getAttribute("aria-current")).toBe("true"); await click('[aria-label="Sort beats"]');
+    // The sort menu stays open after a choice and shows it; the button closes it.
+    await click('[aria-label="Sort beats"]'); expect(Array.from(host.querySelectorAll('[role="menuitem"]'),node=>node.textContent)).toEqual(["Manual","Name","BPM","Stars"]);
+    expect(item("Manual")?.getAttribute("aria-current")).toBe("true"); await pick("Stars");
+    expect(item("Stars")?.getAttribute("aria-current")).toBe("true"); expect(item("Manual")?.getAttribute("aria-current")).toBeNull();
+    await click('[aria-label="Sort beats"]'); expect(host.querySelector('[role="menu"]')).toBeNull();
     await act(async()=>button("Select")!.click()); expect(host.querySelector("[data-select]")?.textContent).toBe("true");
     await act(async()=>button("Done")!.click()); expect(host.querySelector("[data-select]")?.textContent).toBe("false");
-    for(const label of ["Add beat","Reload Library","Settings","Log out"]) { await click('[aria-label="Account"]'); await pick(label); }
-    expect(actions.add).toHaveBeenCalledWith(true); expect(actions.reload).toHaveBeenCalledOnce(); expect(actions.settings).toHaveBeenCalledWith(true); expect(actions.logout).toHaveBeenCalledOnce();
+    for(const label of ["Settings","Log out"]) { await click('[aria-label="Account"]'); await pick(label); }
+    expect(actions.settings).toHaveBeenCalledWith(true); expect(actions.logout).toHaveBeenCalledOnce();
   });
-  it("offers Upgrade only below the top plan and opens a support email from Help",async()=>{
-    const mail=vi.spyOn(window,"open").mockReturnValue(null);
+  it("offers Upgrade only below the top plan; the account menu has no Add beat, Reload Library or Help & feedback",async()=>{
     await click('[aria-label="Account"]'); await pick("Upgrade"); expect(actions.upgrade).toHaveBeenCalledOnce(); expect(actions.settings).not.toHaveBeenCalled();
-    await click('[aria-label="Account"]'); await pick("Help & feedback");
-    expect(mail).toHaveBeenCalledWith(expect.stringContaining("mailto:support@beatgaler.com?subject="),"_self");
-    await act(async()=>root.render(<Harness topPlan/>)); await click('[aria-label="Account"]'); expect(item("Upgrade")).toBeUndefined(); expect(item("Help & feedback")).toBeTruthy();
-    mail.mockRestore();
+    await act(async()=>root.render(<Harness topPlan/>)); await click('[aria-label="Account"]'); expect(item("Upgrade")).toBeUndefined();
+    for(const label of ["Add beat","Reload Library","Help & feedback"]) expect(item(label)).toBeUndefined();
+    expect(item("Settings")).toBeTruthy();
   });
   it("persists colors through the shared product store and retains rename",async()=>{
     await act(async()=>host.querySelector('[data-label="Trap"]')!.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true})));

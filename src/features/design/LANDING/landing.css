@@ -102,7 +102,8 @@
 .bg-design .lab-about-features p { margin-top:14px; }
 .bg-design .lab-about-intro { margin-top:20px; }
 .bg-design .lab-legal-content p+p { margin-top:14px; }
-.bg-design :is(a,button):focus-visible { outline:2px solid var(--focus-ring); outline-offset:4px; }
+/* Only the public pages: the Gallery (also `.bg-design`) draws the design system's soft ring. */
+.bg-design:is(.lab-landing-page,.lab-legal-page) :is(a,button):focus-visible { outline:2px solid var(--focus-ring); outline-offset:4px; }
 @media(max-width:720px) {
   .lab-landing-center,.lab-center-scrim { top:46%; }
   .bg-design .lab-landing-center h1 { font-size:clamp(37px,8.5vw,47px); }

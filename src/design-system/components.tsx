@@ -128,9 +128,10 @@ export function Menu({ items, onPick, label, pop, style, autoFocus }: { items: r
     </div>
   );
 }
-/** A menu that opens from a button and closes on choice, outside click or Escape. */
-export function MenuButton({ items, onPick, label, align = "left", children }: {
-  items: readonly MenuItem[]; onPick?: (id: string) => void; label: string; align?: "left" | "right"; children: (open: boolean, toggle: () => void) => ReactNode;
+/** A menu that opens from a button and closes on choice, outside click, Escape or any scroll of the page under it.
+ *  `stay`: choosing does not close it (a sort, where the choice shows in the menu itself). */
+export function MenuButton({ items, onPick, label, align = "left", stay, children }: {
+  items: readonly MenuItem[]; onPick?: (id: string) => void; label: string; align?: "left" | "right"; stay?: boolean; children: (open: boolean, toggle: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const host = useRef<HTMLSpanElement>(null);
@@ -145,13 +146,15 @@ export function MenuButton({ items, onPick, label, align = "left", children }: {
       if (host.current?.contains(document.activeElement)) host.current.querySelector<HTMLElement>("button")?.focus();
       setOpen(false);
     };
-    window.addEventListener("pointerdown", outside); window.addEventListener("keydown", key);
-    return () => { window.removeEventListener("pointerdown", outside); window.removeEventListener("keydown", key); };
+    // Scroll events do not bubble: capture hears every scroller.
+    const scrolled = () => setOpen(false);
+    window.addEventListener("pointerdown", outside); window.addEventListener("keydown", key); window.addEventListener("scroll", scrolled, true);
+    return () => { window.removeEventListener("pointerdown", outside); window.removeEventListener("keydown", key); window.removeEventListener("scroll", scrolled, true); };
   }, [open]);
   return (
     <span ref={host} style={{ position: "relative", display: "inline-flex" }} onPointerDownCapture={() => { byKeyboard.current = false; }} onKeyDownCapture={() => { byKeyboard.current = true; }}>
       {children(open, () => setOpen((now) => !now))}
-      {open && <Menu pop autoFocus={byKeyboard.current} label={label} items={items} onPick={(id) => { setOpen(false); onPick?.(id); }}
+      {open && <Menu pop autoFocus={byKeyboard.current} label={label} items={items} onPick={(id) => { if (!stay) setOpen(false); onPick?.(id); }}
         style={{ top: "calc(100% + 8px)", [align]: 0, "--origin": `top ${align}` } as CSSProperties} />}
     </span>
   );

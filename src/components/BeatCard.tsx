@@ -74,7 +74,7 @@ type MenuEntry =
 const MENU_WIDTH = 240;
 const menuHeight = (entries: readonly MenuEntry[]) => 16 + entries.reduce((sum, entry) => sum + (entry.kind === "separator" ? 9 : 44), 0);
 
-/** The system's Menu at a point of the screen. It closes on a choice, a click or right click elsewhere, Escape, or when another card opens its menu. */
+/** The system's Menu at a point of the screen. It closes on a choice, a click or right click elsewhere, Escape, any scroll (its card moves away), or when another card opens its menu. */
 function CardMenu({ x, y, keyboard, label, entries, onClose }: { x: number; y: number; /** Opened with the keyboard: the first entry takes the focus. */ keyboard: boolean; label: string; entries: readonly MenuEntry[]; onClose: () => void }) {
   useEffect(() => {
     const close = () => onClose();
@@ -86,8 +86,11 @@ function CardMenu({ x, y, keyboard, label, entries, onClose }: { x: number; y: n
     // Capture, so this menu closes before another card opens its own.
     window.addEventListener("contextmenu", close, true);
     window.addEventListener("keydown", keydown);
+    // Scroll events do not bubble: capture hears the gallery's scroller (and any other).
+    window.addEventListener("scroll", close, true);
     return () => {
       window.clearTimeout(listen);
+      window.removeEventListener("scroll", close, true);
       window.removeEventListener("beatcard:close-menus", close);
       window.removeEventListener("click", close);
       window.removeEventListener("contextmenu", close, true);
@@ -312,6 +315,8 @@ export default function BeatCard({
       data-raised={uploadErrorOpen ? "" : undefined}
       onClick={e => { if (interactive && selectMode) onToggleSelect(beat, e); }}
       onContextMenu={handleContextMenu}
+      // The browser never drags a ghost of the cover (or of the card's text) out of the card.
+      onDragStart={e => e.preventDefault()}
       style={{
         visibility: visible ? "visible" : "hidden",
         pointerEvents: visible ? "auto" : "none",
@@ -390,7 +395,9 @@ export default function BeatCard({
       )}
 
       <div className="bg-card-name">
-        <button type="button" className="bg-card-title bg-beat-detail" title={beat.name} onClick={e => { e.stopPropagation(); if (interactive) onDetail(beat); }}>{beat.name}</button>
+        <button type="button" className="bg-card-title bg-beat-detail" title={beat.name}
+          // While selecting, the whole card selects: the click goes on to the card.
+          onClick={e => { if (selectMode) return; e.stopPropagation(); if (interactive) onDetail(beat); }}>{beat.name}</button>
         <button type="button" ref={node => { dotsRef.current = node; }} className="bg-card-more" aria-label={`More options for ${beat.name}`} disabled={!interactive} onClick={openMenu}>···</button>
       </div>
       <div className="bg-card-line">

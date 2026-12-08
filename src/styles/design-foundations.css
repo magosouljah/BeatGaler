@@ -50,7 +50,8 @@ button { -webkit-tap-highlight-color: transparent; }
 
 :where(button, input, select, textarea, a[href], [tabindex]):focus { outline: none; }
 :where(button, input, select, textarea, a[href], [tabindex]):focus-visible {
-  outline: 2px solid var(--focus-ring);
+  /* The design system's soft ring wherever its tokens are loaded; the older ring only without them. */
+  outline: 2px solid var(--bg-ring, var(--focus-ring));
   outline-offset: 2px;
 }
 

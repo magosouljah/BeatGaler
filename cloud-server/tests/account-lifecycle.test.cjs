@@ -55,9 +55,17 @@ test('export spends one permit of its own session and returns no secret', async 
   assert.equal(exported.status, 200);
   assert.equal(exported.headers['cache-control'], 'no-store');
   assert.match(exported.body.receipt_id, /^export_[0-9a-f]{24}$/);
-  assert.equal(exported.body.export.account.id, userId);
-  assert.deepEqual(exported.body.export.linked_installations, [{ installation_id: 'install-owner',
-    storage_chat_id: -100555, storage_chat_title: 'Vault owner' }]);
+  // Only the user's own data: no account id, installation or storage chat (the receipt stays in the envelope).
+  const { created_at: createdAt, ...account } = exported.body.export.account;
+  assert.deepEqual(Object.keys(exported.body.export), ['account', 'providers']);
+  assert.deepEqual(exported.body.export.providers, []);
+  assert.deepEqual(account, { username: 'owner', email: 'owner@example.test', email_verified: true, mfa_enabled: false });
+  assert.equal(new Date(createdAt).toISOString(), createdAt);
+  assert.deepEqual(Object.keys(exported.body).sort(), ['export', 'exported_at', 'ok', 'receipt_id']);
+  const userData = JSON.stringify(exported.body.export);
+  for (const internal of [userId, exported.body.receipt_id, 'install-owner', '100555', 'Vault owner']) {
+    assert.equal(userData.includes(internal), false, `${internal} is not part of the exported data`);
+  }
   const text = JSON.stringify(exported.body);
   for (const secret of [password('owner').hash, password('owner').salt, granted, sha256String(granted), mine.token,
     mine.actor.sessionHash]) assert.equal(text.includes(secret), false, 'no secret in the export');

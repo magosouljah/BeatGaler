@@ -85,7 +85,7 @@ export function useCatalogGalleryScope({ services, accountId, context }: Catalog
   const [selectMode, setSelectMode] = useState(false);
   const { toggleSelection, toggleSelectAll, clearSelection, finishSelection, applyBulkUpdate, handleRemoveBulk, confirmTagRename } =
     useMemo(() => createGallerySelection({
-      store: interactionStore, query, ordinalOf,
+      store: interactionStore, query, ordinalOf, residentIds: () => snapshotRef.current.blocks.flatMap((block) => block.items.map((item) => item.id)),
       setSelectMode, setNotice, refreshAfterMutation,
     }), [interactionStore, query, ordinalOf, setNotice, refreshAfterMutation]);
   const isSelected = useMemo(() => interactionStore.isSelected.bind(null), [interactionStore, interaction.selection]);

@@ -49,16 +49,14 @@
 .bgo-stars > button { width: 20px; height: 24px; padding: 0; border: 0; background: none; border-radius: var(--bg-r-8); color: inherit; cursor: pointer; display: grid; place-items: center; }
 .bgo-stars > button > svg { width: 16px; height: 16px; fill: currentColor; stroke: currentColor; stroke-width: 3; stroke-linejoin: round; opacity: .18; transition: opacity var(--bg-fast) var(--bg-ease); }
 .bgo-stars > button[data-star-filled="true"] > svg { opacity: .88; }
-.bgo-stars > button:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: -2px; }
+.bgo-stars > button:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: -2px; }
 :root[data-theme="light"] .bgo-stars { color: #16161a; }
-:root[data-theme="light"] .bgo-stars > button:focus-visible { outline-color: #16161a; }
 :root[data-theme="light"] .bgo-beat-cover { box-shadow: 0 30px 50px -30px rgba(40, 50, 80, .45); }
 
 /* Tags are written: a sunk box with the chosen tags and the text being typed, and a few suggestions below. */
 .bgo-tags { display: grid; gap: 12px; }
 .bgo-tags-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 48px; padding: 10px 12px; border-radius: var(--bg-r-16); background: var(--bg-well); box-shadow: var(--bg-sunk); cursor: text; transition: box-shadow var(--bg-fast) var(--bg-ease); }
-.bgo-tags-box:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(255, 255, 255, .3); }
-:root[data-theme="light"] .bgo-tags-box:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px rgba(22, 22, 26, .35); }
+.bgo-tags-box:focus-within { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px var(--bg-ring); }
 .bgo-tags-box[data-invalid] { box-shadow: var(--bg-sunk), inset 0 0 0 1.5px var(--bg-red); }
 .bgo-tags-box > input { flex: 1; min-width: 140px; height: 28px; padding: 0 4px; background: none; border: 0; outline: 0; color: var(--bg-text-1); font: inherit; }
 .bgo-tags-box > input::placeholder { color: var(--bg-text-3); }
@@ -90,8 +88,7 @@
 button.bg-row { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 button.bg-row:disabled { cursor: default; }
 button.bg-row:disabled:not([data-busy]) > .bg-row-text { opacity: .45; }
-button.bg-row:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: -2px; }
-:root[data-theme="light"] button.bg-row:focus-visible { outline-color: #16161a; }
+button.bg-row:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: -2px; }
 .bg-row-meta[data-tone="done"] { color: var(--bg-green); font-weight: 600; }
 .bgo-addbox { width: 56px; height: 56px; border-radius: var(--bg-r-12); background: var(--bg-fill-1); display: grid; place-items: center; flex: none; }
 .bgo-field { display: flex; width: 100%; }

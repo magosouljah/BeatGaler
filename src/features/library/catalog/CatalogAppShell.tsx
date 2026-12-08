@@ -1,8 +1,8 @@
 // T16 / V08-A — Shell POSTGRES: la página de la Gallery (cabecera GalleryChrome, dock de selección, `lab-gallery-main` como
 // único scroller, BeatCard, Drawer, Player, menús de tags y TagPeek) con las filas virtualizadas de V05.
 // Diseño de escritorio aprobado (2026-12-07): cabecera y dock flotan sobre la galería (estilos en ../shell/shell.css);
-// añadir beats se hace desde el «+» de la playbar, el menú de cuenta o arrastrando archivos.
-import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
+// añadir beats se hace desde el «+» de la playbar (que flota solo cuando no suena nada) o arrastrando archivos.
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import GalleryChrome, { type GalleryChromeScope } from "../../design/GALLERY/GalleryChrome";
 import { dismissBeatGalerStartupLoader } from "../../startup/startupLoader";
 import { BeatTagPeekLayer, useBeatTagPeek } from "../../design/shared/BeatTagPeek";
@@ -14,13 +14,13 @@ import Player from "../../../components/Player";
 import SettingsPanel from "../../../components/SettingsPanel";
 import TagRenameDialog from "../../tags/components/TagRenameDialog";
 import { SelectionDock } from "../shell/SelectionDock";
+import { Button } from "../../../design-system/components";
 import { platform } from "../../../platform";
 import type { Beat } from "../../../types";
 import type { CatalogBeatDto } from "./catalogApi";
 import { CatalogVirtualGallery } from "./CatalogVirtualGallery";
 import type { CatalogServices } from "./catalogLibraryProvider";
 import { useCatalogGalleryScope } from "./useCatalogGalleryScope";
-import { useState } from "react";
 import { appAlert } from "../../../lib/dialog";
 import { FloatingNotice } from "../../../components/FloatingNotice";
 import { useCatalogFileDrop } from "./useCatalogFileDrop";
@@ -29,12 +29,12 @@ import { routeDrop } from "./catalogDropRouting";
 import { createCatalogTrashSource } from "./catalogTrashSource";
 import CloudFilesModal from "../../downloads/components/CloudFilesModal";
 import { canUpgrade } from "../../billing/billingPresentation";
-import { publisherDevEnabled, publisherFitsScreen, PUBLISHER_NEEDS_COMPUTER } from "../../publishing/publisherSwitch";
+import { publisherEnabled, publisherFitsScreen, PUBLISHER_NEEDS_COMPUTER } from "../../publishing/publisherSwitch";
 
 // P-1: the Publisher is loaded only in a development build with its switch on; production never includes it. The
 // development check is repeated here on purpose: written in this file, the production build does not even read the
 // Publisher's files (otherwise its video worker would be left in the output, unused).
-const PublisherPanel = import.meta.env.DEV && publisherDevEnabled ? lazy(() => import("../../publishing/PublisherPanel")) : null;
+const PublisherPanel = publisherEnabled ? lazy(() => import("../../publishing/PublisherPanel")) : null;
 
 export interface CatalogAppShellProps {
   services: CatalogServices;
@@ -78,12 +78,12 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   // B11: cerrar «Añadir» por cualquier vía (Escape incluido) libera el archivo soltado y reabre el arrastre.
   useEffect(() => { if (!scope.imports.showAdd) setDroppedFile(null); }, [scope.imports.showAdd]);
   const openAdd = () => { if (!scope.rejectOfflineMutation("Adding a beat")) scope.imports.setShowAdd(true); };
+  const canAddBeat = platform.capabilities.browserFileImport || platform.capabilities.nativeFilesystemDrop;
   // Scope para GalleryChrome (misma forma que el legacy; `displayedBeats` no existe en POSTGRES: la selección es global en el servidor).
   const chromeScope: GalleryChromeScope = {
     includedTags: scope.filters.includedTags, excludedTags: scope.filters.excludedTags, allTags: scope.filters.allTags, tagColors: scope.filters.tagColors, handleTagClick: scope.filters.handleTagClick, clearTagFilters: scope.filters.clearTagFilters, openTagRename: scope.rename.open,
     search: scope.filters.search, setSearch: scope.filters.setSearch, sortBy: scope.filters.sortBy, setSortBy: scope.filters.setSortBy, selectMode, displayedBeats: [] as Beat[],
     finishSelection: scope.selection.finishSelection, toggleSelection: (b: Beat | null) => scope.selection.toggleSelection(b, false),
-    rejectOfflineMutation: scope.rejectOfflineMutation, setShowAdd: scope.imports.setShowAdd, reloadLibrary: scope.reloadLibrary, loading: scope.loading, libraryRefreshing: false,
     setShowSettings: scope.settings.setShowSettings, handleDisconnectTelegramAccount: scope.settings.handleDisconnectTelegramAccount,
     openUpgrade: canUpgrade(scope.settings.plans.current) ? () => scope.settings.openPlans("upgrade_button") : undefined,
   };
@@ -163,12 +163,14 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
           playing={audio.playingId === drawer.beat.id && audio.isPlaying} onPlay={drawer.beat.telegram_file_id ? scope.transport.handlePlay : undefined}
           onDownload={scope.downloads.open} onPublish={PublisherPanel ? (b) => { setDrawer(null); publish([b]); } : undefined} />
       )}
+      {/* With nothing playing there is no playbar to add from: its "+" floats alone in the same place. */}
+      {!currentBeat && canAddBeat && !selectMode && (snapshot.status === "ready" || snapshot.status === "no-results") && <Button className="bgs-add" float icon="plus" onClick={openAdd}>Add beat</Button>}
       {currentBeat && (
         <Player beat={currentBeat} playing={audio.isPlaying} progress={audio.progress} duration={audio.duration} volume={audio.volume} queue={scope.queue.queuedBeats} currentIndex={-1}
           showQueue={scope.queue.showQueue} shuffleEnabled={scope.transport.shuffleEnabled} repeatMode={scope.transport.repeatMode} canShowQueue={scope.queue.queuedBeats.length > 0}
           onToggle={scope.transport.togglePause} onSeek={scope.transport.seek} onPrev={scope.transport.handlePrev} onNext={scope.transport.handleNext} onVolumeChange={scope.transport.setVolume}
           onToggleShuffle={scope.transport.toggleShuffle} onCycleRepeat={scope.transport.cycleRepeat} onToggleQueue={scope.queue.toggleQueue} onPlayQueueIndex={scope.queue.playQueueIndex}
-          canAddBeat={platform.capabilities.browserFileImport || platform.capabilities.nativeFilesystemDrop} onAddBeat={openAdd}
+          canAddBeat={canAddBeat} onAddBeat={openAdd}
           onDetail={(b) => setDrawer({ beat: b, mode: "detail" })} onEdit={(b) => { if (!scope.rejectOfflineMutation("Editing metadata")) setDrawer({ beat: b, mode: "edit" }); }}
           onDelete={scope.editor.deleteBeat} onAddToQueue={scope.transport.addToQueue} />
       )}

@@ -116,9 +116,3 @@ export function preserveLoadedArtwork(incoming: Beat[], current: Beat[]): Beat[]
       : beat;
   });
 }
-
-// Clear upload preview cache when library reload is requested via UI reload button
-// (This keeps reload button behavior explicit: refresh the library and clear derived previews)
-export function clearUploadPreviewCache(): void {
-  try { localStorage.removeItem("beatvault:upload-cache:v1"); } catch {}
-}

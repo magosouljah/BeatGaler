@@ -209,9 +209,19 @@ covers(['issueReauth', 'exportAccount', 'notices'], 'export spends one permit of
   const receiptId = id('receipt');
   const exported = await f.port.accounts.exportAccount({ actor: granted, receiptId });
   assert.equal(exported.receipt_id, receiptId);
-  assert.equal(exported.export.account.id, userId);
-  assert.deepEqual(exported.export.linked_installations, [{ installation_id: 'install-exporter',
-    storage_chat_id: -100777, storage_chat_title: 'Vault exporter' }]);
+  // The user's data is exactly the allowed fields: the account id, the installation and the storage chat stay inside.
+  assert.deepEqual(Object.keys(exported).sort(), ['export', 'exported_at', 'ok', 'receipt_id']);
+  assert.deepEqual(Object.keys(exported.export), ['account', 'providers']);
+  assert.deepEqual(Object.keys(exported.export.account), ['username', 'email', 'created_at', 'email_verified', 'mfa_enabled']);
+  const { username, created_at: createdAt, ...known } = exported.export.account;
+  assert.deepEqual(known, { email, email_verified: true, mfa_enabled: false });
+  assert.equal(typeof username, 'string');
+  assert.equal(new Date(createdAt).toISOString(), createdAt, 'created_at is an ISO date');
+  assert.deepEqual(exported.export.providers, []);
+  const userData = JSON.stringify(exported.export);
+  for (const internal of [userId, receiptId, 'install-exporter', '100777', 'Vault exporter']) {
+    assert.equal(userData.includes(internal), false, `${internal} is not part of the exported data`);
+  }
   const text = JSON.stringify(exported);
   for (const secret of [password('exporter').hash, password('exporter').salt, granted.permitHash, actor.sessionHash]) {
     assert.equal(text.includes(secret), false, 'no secret in the export');

@@ -5,7 +5,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { accountPublicPayload } = require('../access-consumer-handlers');
-const { accountPayload, accountExport } = require('../account-projection');
+const { accountPayload, accountExport, EXPORTED_ACCOUNT_FIELDS, EXPORTED_PROVIDER_FIELDS } = require('../account-projection');
 const { withCloud, account } = require('./helpers/composition-cloud.cjs');
 
 const SECRETS = {
@@ -98,30 +98,49 @@ test('both formats: literal goldens with dates, numbers and nulls', () => {
       retention_policy_configured: true,
     },
   }));
+  // The source carries what the export used to show (ids, installations, vault, sync and token dates): none of it leaves.
   assert.equal(JSON.stringify(accountExport(sourceOf(user, { vault, status, receiptId: 'export_ab', exportedAt: 1_800_000_000_123,
     installationIds: ['inst-1', 'inst-2'] }))), JSON.stringify({
     ok: true, receipt_id: 'export_ab', exported_at: '2027-01-15T08:00:00.123Z',
     export: {
-      account: { id: 'usr_projection', username: 'proj#0001', email: 'proj@example.test', created_at: 1_700_000_000_000,
+      account: { username: 'proj#0001', email: 'proj@example.test', created_at: '2023-11-14T22:13:20.000Z',
         email_verified: true, mfa_enabled: true },
       providers: [
-        { provider: 'google', connected: true, id: 'g-sub', email: 'proj@gmail.test', name: 'Proj', profileSyncedAt: '2026-01-02T03:04:05.000Z' },
-        { provider: 'x', connected: true, id: 'x-sub', name: 'Proj X', username: 'projx', tokenExpiresAt: 1_800_000_000_000 },
-      ],
-      linked_installations: [
-        { installation_id: 'inst-1', storage_chat_id: -1001234567890, storage_chat_title: 'Vault' },
-        { installation_id: 'inst-2', storage_chat_id: -1001234567890, storage_chat_title: 'Vault' },
+        { provider: 'google', name: 'Proj', email: 'proj@gmail.test' },
+        { provider: 'x', username: 'projx', name: 'Proj X' },
       ],
     },
   }));
-  // Without vault: null chat and the username as title; empty email stays '' in the export (`??`) but is null in the payload (`||`).
+  // An empty email stays '' in the export but is null in the payload (`||`); a missing date is null; a Date works as ms do.
   const empty = currentUser({ email: '', createdAt: undefined });
-  const noVault = accountExport(sourceOf(empty, { vault: null, status, receiptId: 'r', exportedAt: 0, installationIds: ['i'] }));
-  assert.deepEqual(noVault.export.linked_installations, [{ installation_id: 'i', storage_chat_id: null, storage_chat_title: 'proj#0001' }]);
-  assert.equal(noVault.export.account.email, '');
-  assert.equal(noVault.export.account.created_at, null);
-  assert.equal(noVault.exported_at, '1970-01-01T00:00:00.000Z');
+  const bare = accountExport(sourceOf(empty, { vault: null, status, receiptId: 'r', exportedAt: new Date(0) }));
+  assert.equal(bare.export.account.email, '');
+  assert.equal(bare.export.account.created_at, null);
+  assert.equal(bare.exported_at, '1970-01-01T00:00:00.000Z');
   assert.equal(accountPayload(sourceOf(empty, { plan: PLAN, token: 't', vault: null })).user.email, null);
+});
+
+test('export: exactly the allowed fields for every account shape', () => {
+  const status = { email_verified: false };
+  for (const [name, user, vault] of VARIANTS) {
+    const { export: data, ...envelope } = accountExport(sourceOf(user, { vault, status, receiptId: 'export_cd', exportedAt: 5,
+      installationIds: ['inst-9'] }));
+    assert.deepEqual(Object.keys(envelope), ['ok', 'receipt_id', 'exported_at'], name);
+    assert.deepEqual(Object.keys(data), ['account', 'providers'], name);
+    assert.deepEqual(Object.keys(data.account), [...EXPORTED_ACCOUNT_FIELDS], name);
+    for (const provider of data.providers) {
+      const { provider: which, ...shown } = provider;
+      assert.equal(typeof which, 'string', name);
+      for (const [key, value] of Object.entries(shown)) {
+        assert.ok(EXPORTED_PROVIDER_FIELDS.includes(key), `${name}: provider field ${key}`);
+        assert.equal(typeof value, 'string', `${name}: ${key}`);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(data),
+      /usr_projection|export_cd|inst-9|g-sub|x-sub|1001234567890|Vault|Synced|Expires|installation|storage_chat|receipt/, name);
+  }
+  assert.deepEqual([...EXPORTED_ACCOUNT_FIELDS], ['username', 'email', 'created_at', 'email_verified', 'mfa_enabled']);
+  assert.deepEqual([...EXPORTED_PROVIDER_FIELDS], ['username', 'name', 'email']);
 });
 
 function objectsOf(value, found = new Set()) {

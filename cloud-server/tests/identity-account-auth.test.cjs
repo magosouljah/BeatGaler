@@ -7,6 +7,7 @@ const {
   createIdentityAccountAuth, loginCandidate, emailCandidate, tokenCandidate, requireProof, requireSession,
   permitSensitive, spendRecoveryCode, oauthSnapshot, requireOAuthEpoch, requirePublicOAuthProof, listNotices,
 } = require('../identity-account-auth');
+const { EXPORTED_ACCOUNT_FIELDS } = require('../account-projection');
 const { createDeliveryPreparer, createDeliveryProcessor } = require('../identity-account-delivery');
 const { encryptSecretForStorage, decryptSecretFromStorage } = require('../secret-envelope');
 const { createDeliveryDouble } = require('./helpers/identity-delivery-double.cjs');
@@ -325,20 +326,24 @@ test('a Web link spends the permission only after S and the current epoch pass',
   tx => f.auth.permitProviderLink(tx, actor, epoch)), { userId, sessionHash, generation: proof.generation });
 });
 
-test('export preserves the JSON types and omits provider credentials and receipt data', async () => {
+test('export gives exactly the user-facing fields: no internal id, token date, installation or storage chat', async () => {
   const f = fixture();
-  const user = { id: userId, email, username: 'a', created_at: date, exported_at: date,
+  // What the database could hand back beyond the asked columns must not reach the export either.
+  const user = { id: userId, email, username: 'a', created_at: new Date(date), exported_at: new Date(date),
     unique_email: true, email_hash: sha256String(email), mfa_enabled: true };
-  const result = await f.run([lockUser, readSession, [/SELECT u.id, u.username/, [user]],
-    [/^SELECT provider, provider_subject, profile, token_expires_at/, [{
-      provider: 'x', provider_subject: '123', profile: { username: 'public', accessToken: 'private' }, token_expires_at: date,
-    }]], [/^SELECT i.installation_id/, [{ installation_id: 'install-1', telegram_chat_id: '-123', title: null }]],
-    permit, ...notices], tx => f.auth.exportAccount(tx, { actor, receiptId: 'export_1' }));
-  assert.deepEqual(result.export, {
-    account: { id: userId, username: 'a', email, created_at: Date.parse(date), email_verified: true, mfa_enabled: true },
-    providers: [{ provider: 'x', connected: true, id: '123', username: 'public', tokenExpiresAt: Date.parse(date) }],
-    linked_installations: [{ installation_id: 'install-1', storage_chat_id: -123, storage_chat_title: 'a' }],
-  });
+  const result = await f.run([lockUser, readSession, [/^SELECT u\.username, u\.email, u\.created_at/, [user]],
+    [/^SELECT provider, profile->>'username' AS username,\s+profile->>'name' AS name, profile->>'email' AS email\s+FROM provider_identities/, [
+      { provider: 'google', username: null, name: 'Public Name', email: 'public@gmail.test', provider_subject: 'g-123' },
+      { provider: 'x', username: 'public', name: null, email: null, provider_subject: '123', token_expires_at: date,
+        profile: { accessToken: 'private', profileSyncedAt: 1 } },
+    ]], permit, ...notices], tx => f.auth.exportAccount(tx, { actor, receiptId: 'export_1' }));
+  // The scripted transaction refuses any further statement: installations and vaults are no longer read.
+  assert.deepEqual(result, { ok: true, receipt_id: 'export_1', exported_at: date, export: {
+    account: { username: 'a', email, created_at: date, email_verified: true, mfa_enabled: true },
+    providers: [{ provider: 'google', name: 'Public Name', email: 'public@gmail.test' }, { provider: 'x', username: 'public' }],
+  } });
+  assert.deepEqual(Object.keys(result.export.account), [...EXPORTED_ACCOUNT_FIELDS]);
+  assert.doesNotMatch(JSON.stringify(result.export), new RegExp(`${userId}|export_1|123|private|Synced|expires`, 'i'));
 });
 
 test('deletion removes all auth tables, cancels mail and retains signup and vault evidence', async () => {

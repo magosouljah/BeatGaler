@@ -1,4 +1,5 @@
-// Settings → Account: who you are, how you sign in (email, password, two-step verification, X), your sessions and your data.
+// Settings → Account: who you are, how you sign in (X, email, password, two-step verification), your plan, your sessions and your data.
+// Each row has at most one action; what an action needs (fields, identity check, consequences) opens under its row, one form at a time.
 // `useAccountSettings` keeps the account and its forms while Settings is open, so changing pane does not lose them.
 import { useEffect, useState } from "react";
 import { Button, Icon, List, Row, Switch } from "../design-system/components";
@@ -10,37 +11,40 @@ import {
 } from "../features/auth/webSession";
 import { planStatus } from "../features/billing/billingPresentation";
 import type { Plans } from "../features/billing/usePlans";
-import { COMING_SOON } from "../features/comingSoon";
 import AccountSecurityActions from "./AccountSecurityActions";
 import MfaRecoveryCodes from "./MfaRecoveryCodes";
-import { FormActions, FormBlock, FormNote, FormStatus, Pane, SettingsField, SoonControl } from "./settingsParts";
+import { FormActions, FormBlock, FormNote, FormStatus, IdentityFields, Pane, PlaceStatus, SettingsField } from "./settingsParts";
 
-// Account forms that show their own result next to their control.
-type AccountForm = "x" | "providers" | "email" | "password" | "mfa";
-const providerForm = (provider: OAuthProvider): AccountForm => provider === "x" ? "x" : "providers";
+// The forms that open under a row (one at a time) and the places a result is shown.
+export type AccountForm = "x" | "email" | "password" | "sessions" | "codes" | "export" | "delete";
+type StatusPlace = AccountForm | "mfa";
 const VALID_EMAIL = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 const digits = (value: string) => value.replace(/\D/g, "").slice(0, 6);
+const NO_IDENTITY = { password: "", code: "" };
+
+// A permit is single use and bound to this session: a stale or foreign one asks for a new identity check.
+function actionError(error: any): string {
+  const code = String(error?.code || "");
+  if (code === "REAUTH_REQUIRED" || code === "REAUTH_SCOPE_DENIED") return "Confirm your identity again and retry.";
+  if (code === "ACCOUNT_RETENTION_POLICY_REQUIRED") return "Account deletion is not available yet.";
+  return String(error?.message || error);
+}
 
 export function useAccountSettings() {
   const [account, setAccount] = useState<BeatGalerAccount | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  // One result for the whole pane, shown next to the form that asked: starting anything else replaces it.
+  const [status, setStatusState] = useState<{ place: StatusPlace; message: string | null; error: string | null } | null>(null);
   // Loading the account is not a form: its failure must not replace, nor its success clear, a form's result.
   const [loadError, setLoadError] = useState<string | null>(null);
-  // The account form whose result is shown next to it (null: the general status at the bottom of the pane).
-  const [statusForm, setStatusForm] = useState<AccountForm | null>(null);
-  // The forms that are open under their row.
-  const [open, setOpen] = useState<{ email: boolean; password: boolean; providers: boolean }>({ email: false, password: false, providers: false });
+  const [openForm, setOpenForm] = useState<AccountForm | null>(null);
+  // The identity check of the open form (current password and, with two-step verification, a code).
+  const [identity, setIdentity] = useState(NO_IDENTITY);
   const [email, setEmail] = useState("");
   const [confirmEmail, setConfirmEmail] = useState("");
   const [emailChangePending, setEmailChangePending] = useState(false);
   const [emailChangeCode, setEmailChangeCode] = useState("");
-  const [emailReauthPassword, setEmailReauthPassword] = useState("");
-  const [emailReauthMfa, setEmailReauthMfa] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
-  const [sensitivePassword, setSensitivePassword] = useState("");
-  const [sensitiveMfa, setSensitiveMfa] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [mfaSecret, setMfaSecret] = useState<string | null>(null);
@@ -54,198 +58,157 @@ export function useAccountSettings() {
   };
   useEffect(() => { void refresh(); }, []);
 
-  const setStatus = (nextMessage: string | null, nextError: string | null = null, form: AccountForm | null = null) => {
-    setMessage(nextMessage); setError(nextError); setStatusForm(form);
+  const setStatus = (place: StatusPlace | null, message: string | null = null, error: string | null = null) =>
+    setStatusState(place && (message || error) ? { place, message, error } : null);
+  // Opening or closing a form starts over: no old result, no typed identity left behind.
+  const closeForm = () => { setOpenForm(null); setIdentity(NO_IDENTITY); };
+  const toggle = (form: AccountForm) => { setOpenForm(now => now === form ? null : form); setIdentity(NO_IDENTITY); setStatus(null); };
+  /** Runs an action of `place`: busy while it lasts, and its answer (or why it failed) shown there. */
+  const run = async (place: StatusPlace, action: () => Promise<string | void>) => {
+    setBusy(true); setStatus(null);
+    try { setStatus(place, (await action()) || null); }
+    catch (e: any) { setStatus(place, null, actionError(e)); }
+    finally { setBusy(false); }
   };
-  const toggle = (form: keyof typeof open) => setOpen(now => ({ ...now, [form]: !now[form] }));
 
-  // Confirms the identity with the current password. A refusal names what to fix instead of "Reauthentication failed.".
-  const passwordReauth = async (password: string, mfa: string): Promise<string> => {
-    if (!password) throw new Error("Enter your current password to confirm your identity.");
-    if (account?.mfa_enabled && !mfa.trim()) throw new Error("Enter your authenticator or recovery code to confirm your identity.");
-    try { return await reauthenticateBeatGalerPassword(password, mfa); }
-    catch (e: any) {
-      if ([400, 401, 403].includes(Number(e?.status))) throw new Error(account?.mfa_enabled ? "Your current password or authenticator code is incorrect." : "Your current password is incorrect.");
+  // A one-use permit: the current password (and 2nd factor) when the account has one, otherwise a connected provider.
+  // A refusal names what to fix instead of "Reauthentication failed.".
+  const permit = async (prefer: OAuthProvider = "x"): Promise<string> => {
+    if (!account?.has_password) {
+      const other: OAuthProvider = prefer === "x" ? "google" : "x";
+      const provider = account?.providers?.[prefer]?.connected ? prefer : account?.providers?.[other]?.connected ? other : null;
+      if (!provider) throw new Error("Add a usable sign-in method before changing providers.");
+      return reauthenticateBeatGalerProvider(provider);
+    }
+    if (!identity.password) throw new Error("Enter your current password to confirm your identity.");
+    if (account.mfa_enabled && !identity.code.trim()) throw new Error("Enter your authenticator or recovery code to confirm your identity.");
+    try {
+      const token = await reauthenticateBeatGalerPassword(identity.password, identity.code);
+      setIdentity(NO_IDENTITY);
+      return token;
+    } catch (e: any) {
+      if ([400, 401, 403].includes(Number(e?.status))) throw new Error(account.mfa_enabled ? "Your current password or authenticator code is incorrect." : "Your current password is incorrect.");
       throw e;
     }
   };
-  const changeEmail = async () => {
-    const fail = (text: string) => setStatus(null, text, "email");
+
+  const changeEmail = () => run("email", async () => {
     const next = email.trim().toLowerCase();
-    if (!next) return fail("Enter your new email address.");
-    if (!VALID_EMAIL.test(next)) return fail("Enter a valid email address.");
-    if (next !== confirmEmail.trim().toLowerCase()) return fail("Email addresses do not match.");
-    if (next === String(account?.email || "").trim().toLowerCase()) return fail("The new email must be different from the current email.");
-    setBusy(true); setStatus(null, null, "email");
-    try {
-      const reauth = account?.has_password
-        ? await passwordReauth(emailReauthPassword, emailReauthMfa)
-        : await reauthenticateBeatGalerProvider(account?.providers?.google?.connected ? "google" : "x");
-      await startBeatGalerEmailChange(email, reauth);
-      setEmailReauthPassword(""); setEmailReauthMfa("");
-      setEmailChangePending(true);
-      setStatus("Check the new address for a confirmation code. Your current email remains active until confirmation.", null, "email");
-    }
+    if (!next) throw new Error("Enter your new email address.");
+    if (!VALID_EMAIL.test(next)) throw new Error("Enter a valid email address.");
+    if (next !== confirmEmail.trim().toLowerCase()) throw new Error("Email addresses do not match.");
+    if (next === String(account?.email || "").trim().toLowerCase()) throw new Error("The new email must be different from the current email.");
+    try { await startBeatGalerEmailChange(email, await permit("google")); }
     catch (e: any) {
-      if (["EMAIL_CHANGE_DELIVERY_FAILED", "EMAIL_CHANGE_DELIVERY_UNAVAILABLE"].includes(String(e?.code || ""))) {
-        setEmailChangePending(true);
-        setStatus(null, "The change is pending, but the message was not delivered. Retry the confirmation message shortly.", "email");
-      } else fail(String(e?.message || e));
+      if (!["EMAIL_CHANGE_DELIVERY_FAILED", "EMAIL_CHANGE_DELIVERY_UNAVAILABLE"].includes(String(e?.code || ""))) throw e;
+      setEmailChangePending(true);
+      throw new Error("The change is pending, but the message was not delivered. Retry the confirmation message shortly.");
     }
-    finally { setBusy(false); }
-  };
-  const confirmEmailChange = async () => {
-    if (!emailChangeCode.trim()) return setStatus(null, "Enter the email confirmation code.", "email");
-    setBusy(true); setStatus(null, null, "email");
-    try {
-      await confirmBeatGalerEmailChange(emailChangeCode.trim());
-      setEmailChangePending(false); setEmailChangeCode(""); setEmail(""); setConfirmEmail("");
-      setAccount(null);
-      setStatus("Email updated. Sign in again with the new address.", null, "email");
-    } catch (e: any) { setStatus(null, String(e?.message || e), "email"); }
-    finally { setBusy(false); }
-  };
-  const resendEmailChange = async () => {
-    setBusy(true); setStatus(null, null, "email");
-    try { await resendBeatGalerEmailChange(); setStatus("A new confirmation message was requested.", null, "email"); }
-    catch (e: any) { setStatus(null, String(e?.message || e), "email"); }
-    finally { setBusy(false); }
-  };
-  const restartEmailChange = () => { setEmailChangePending(false); setEmailChangeCode(""); setStatus(null); };
+    setEmailChangePending(true);
+    return "Check the new address for a confirmation code. Your current email remains active until confirmation.";
+  });
+  const confirmEmailChange = () => run("email", async () => {
+    if (!emailChangeCode.trim()) throw new Error("Enter the email confirmation code.");
+    await confirmBeatGalerEmailChange(emailChangeCode.trim());
+    setEmailChangePending(false); setEmailChangeCode(""); setEmail(""); setConfirmEmail("");
+    setAccount(null);
+    return "Email updated. Sign in again with the new address.";
+  });
+  const resendEmailChange = () => run("email", async () => { await resendBeatGalerEmailChange(); return "A new confirmation message was requested."; });
+  const restartEmailChange = () => { setEmailChangePending(false); setEmailChangeCode(""); setOpenForm("email"); setStatus(null); };
 
-  const changePassword = async () => {
-    if (account?.has_password && !currentPassword) return setStatus(null, "Enter your current password.", "password");
-    if (newPassword.length < 8) return setStatus(null, "New password must be at least 8 characters.", "password");
-    if (newPassword !== confirmPassword) return setStatus(null, "New passwords do not match.", "password");
-    setBusy(true); setStatus(null, null, "password");
-    try {
-      const reauth = account?.has_password ? "" : await reauthenticateBeatGalerProvider(account?.providers?.x?.connected ? "x" : "google");
-      await changeBeatGalerPassword(currentPassword, newPassword, reauth);
-      setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
-      await refresh(); setStatus("Password updated.", null, "password");
-    }
-    catch (e: any) { setStatus(null, String(e?.message || e), "password"); }
-    finally { setBusy(false); }
-  };
+  const changePassword = () => run("password", async () => {
+    if (account?.has_password && !currentPassword) throw new Error("Enter your current password.");
+    if (newPassword.length < 8) throw new Error("New password must be at least 8 characters.");
+    if (newPassword !== confirmPassword) throw new Error("New passwords do not match.");
+    await changeBeatGalerPassword(currentPassword, newPassword, account?.has_password ? "" : await permit());
+    setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
+    await refresh();
+    return "Password updated.";
+  });
 
-  // A one-use permit: the password (and 2nd factor) when the account has one, otherwise a connected provider.
-  const reauthIdentity = async (password: string, mfa: string): Promise<string> => {
-    if (account?.has_password) return passwordReauth(password, mfa);
-    const connected: OAuthProvider | null = account?.providers?.x?.connected ? "x"
-      : account?.providers?.google?.connected ? "google" : null;
-    if (!connected) throw new Error("Add a usable sign-in method before changing providers.");
-    return reauthenticateBeatGalerProvider(connected);
-  };
-  const reauthForProviderAction = async (): Promise<string> => {
-    if (account?.has_password && !sensitivePassword) throw new Error("Enter your current password under Sign-in methods to confirm your identity.");
-    return reauthIdentity(sensitivePassword, sensitiveMfa);
-  };
-  // Connecting or disconnecting X: the identity check opens under the row the first time it is needed.
-  const providerAction = async (provider: OAuthProvider, connect: boolean) => {
-    setOpen(now => ({ ...now, providers: true }));
-    setBusy(true); setStatus(null, null, providerForm(provider));
-    try {
-      const reauth = await reauthForProviderAction();
-      if (connect) await oauthBeatGalerAccount(provider, true, reauth); else await disconnectOAuthProvider(provider, reauth);
-      setSensitivePassword(""); setSensitiveMfa("");
-      await refresh(); setStatus(`${provider === "x" ? "X" : "Google"} ${connect ? "connected" : "disconnected"}.`, null, providerForm(provider));
-    }
-    catch (e: any) { setStatus(null, String(e?.message || e), providerForm(provider)); }
-    finally { setBusy(false); }
-  };
+  const xAction = (connect: boolean) => run("x", async () => {
+    const reauth = await permit();
+    if (connect) await oauthBeatGalerAccount("x", true, reauth); else await disconnectOAuthProvider("x", reauth);
+    closeForm();
+    await refresh();
+    return connect ? "X connected." : "X disconnected.";
+  });
 
-  const beginMfa = async () => {
-    setBusy(true); setStatus(null, null, "mfa");
-    try { const result = await beginMfaSetup(); setMfaSecret(result.secret); setMfaCode(""); }
-    catch (e: any) { setStatus(null, String(e?.message || e), "mfa"); }
-    finally { setBusy(false); }
-  };
-  const confirmMfa = async () => {
-    if (!/^\d{6}$/.test(mfaCode.trim())) return setStatus(null, "Enter the 6-digit code from your authenticator app.", "mfa");
-    setBusy(true); setStatus(null, null, "mfa");
-    try { const codes = await enableMfa(mfaCode); setMfaSecret(null); setRecoveryCodes(codes.length ? codes : null); setMfaCode(""); await refresh(); setStatus("Multi-factor authentication enabled.", null, "mfa"); }
-    catch (e: any) { setStatus(null, String(e?.message || e), "mfa"); }
-    finally { setBusy(false); }
-  };
-  const turnOffMfa = async () => {
-    if (!/^\d{6}$/.test(mfaCode.trim())) return setStatus(null, "Enter the current 6-digit authenticator code to disable MFA.", "mfa");
-    setBusy(true); setStatus(null, null, "mfa");
-    try { await disableMfa(mfaCode); setMfaCode(""); setShowDisableMfaConfirm(false); await refresh(); setStatus("Multi-factor authentication disabled.", null, "mfa"); }
-    catch (e: any) { setStatus(null, String(e?.message || e), "mfa"); }
-    finally { setBusy(false); }
-  };
+  const beginMfa = () => run("mfa", async () => { const result = await beginMfaSetup(); setMfaSecret(result.secret); setMfaCode(""); });
+  const confirmMfa = () => run("mfa", async () => {
+    if (!/^\d{6}$/.test(mfaCode.trim())) throw new Error("Enter the 6-digit code from your authenticator app.");
+    const codes = await enableMfa(mfaCode);
+    setMfaSecret(null); setRecoveryCodes(codes.length ? codes : null); setMfaCode("");
+    await refresh();
+    return "Two-step verification enabled.";
+  });
+  const turnOffMfa = () => run("mfa", async () => {
+    if (!/^\d{6}$/.test(mfaCode.trim())) throw new Error("Enter the current 6-digit authenticator code.");
+    await disableMfa(mfaCode);
+    setMfaCode(""); setShowDisableMfaConfirm(false);
+    await refresh();
+    return "Two-step verification disabled.";
+  });
   // The switch: on starts the setup (or leaves it), off asks for one current code. It rests while the new codes are on screen.
   const switchMfa = () => {
     if (busy || recoveryCodes) return;
+    setStatus(null);
     if (account?.mfa_enabled) { setMfaCode(""); setShowDisableMfaConfirm(shown => !shown); }
     else if (mfaSecret) { setMfaSecret(null); setMfaCode(""); }
     else void beginMfa();
   };
 
   return {
-    account, busy, error, message, loadError, statusForm, open, toggle,
+    account, busy, status, loadError, openForm, toggle, closeForm, run, permit, identity, setIdentity,
     email, setEmail, confirmEmail, setConfirmEmail, emailChangePending, emailChangeCode, setEmailChangeCode,
-    emailReauthPassword, setEmailReauthPassword, emailReauthMfa, setEmailReauthMfa,
-    currentPassword, setCurrentPassword, sensitivePassword, setSensitivePassword, sensitiveMfa, setSensitiveMfa,
-    newPassword, setNewPassword, confirmPassword, setConfirmPassword,
+    currentPassword, setCurrentPassword, newPassword, setNewPassword, confirmPassword, setConfirmPassword,
     mfaSecret, mfaCode, setMfaCode, recoveryCodes, setRecoveryCodes, showDisableMfaConfirm, setShowDisableMfaConfirm,
-    changeEmail, confirmEmailChange, resendEmailChange, restartEmailChange, changePassword, reauthIdentity, providerAction,
+    changeEmail, confirmEmailChange, resendEmailChange, restartEmailChange, changePassword, xAction,
     confirmMfa, turnOffMfa, switchMfa,
   };
 }
+export type AccountSettings = ReturnType<typeof useAccountSettings>;
 
 export function AccountPane({ model, plans, onViewPlans, onLogOut }: {
-  model: ReturnType<typeof useAccountSettings>; plans: Plans; onViewPlans: () => void; onLogOut: () => void;
+  model: AccountSettings; plans: Plans; onViewPlans: () => void; onLogOut: () => void;
 }) {
   const m = model;
   const { account, busy } = m;
   const hasProvider = !!account?.providers?.google?.connected || !!account?.providers?.x?.connected;
   const canChangeCredentials = !!account?.has_password || hasProvider;
   const xConnected = !!account?.providers?.x?.connected;
-  const formStatus = (form: AccountForm) => m.statusForm === form ? <FormStatus form={form} message={m.message} error={m.error} /> : null;
-  const identityCode = (value: string, onChange: (value: string) => void) =>
-    <SettingsField placeholder="Authenticator or recovery code" value={value} onChange={next => onChange(next.trim())} autoComplete="one-time-code" />;
-  const generalErrors = [m.statusForm === null ? m.error : null, m.loadError].filter((text, index, all): text is string => !!text && all.indexOf(text) === index);
+  const emailOpen = m.openForm === "email" || m.emailChangePending;
+  const identity = account?.has_password && <IdentityFields code={!!account.mfa_enabled} value={m.identity} onChange={m.setIdentity} />;
+  const planStatusLines = plans.current ? planStatus(plans.current, plans.catalog) : [];
+  // With a password the identity check opens under the row; without one the provider asks.
+  const xClick = () => account?.has_password ? m.toggle("x") : void m.xAction(!xConnected);
 
   return (
-    <Pane title="Account">
+    <Pane title="Account" footer={<Button icon="out" disabled={busy} onClick={onLogOut}>Log out</Button>}>
       <List>
         <Row hover={false}
-          title={<><span data-beatgaler-username-target="true">{account?.official_username ? `@${account?.username || "…"}` : (account?.username || "…")}</span>{account?.official_username && <em className="bgst-tag">X official</em>}</>}
-          note="Your private Galer Library is attached to this account, not to a specific sign-in provider."
-          // Public profile: it does not exist yet (shared switch `profile`).
-          end={COMING_SOON.profile && <SoonControl><Button size={36} disabled>Edit profile</Button></SoonControl>} />
-        {!xConnected
-          ? <Row hover={false} title="Official username" note="Use your X username as your verified identity"
-              end={<Button size={36} variant="primary" disabled={busy} title="Connect with X" aria-label="Connect with X" onClick={() => void m.providerAction("x", true)}>Connect with<Icon name="xlogo" /></Button>} />
-          : <Row hover={false} title="Official username" note={`Connected to X as @${account?.providers?.x?.username || account?.username}. BeatGaler keeps this username synced.`}
-              end={<Button size={36} disabled={busy} onClick={() => void m.providerAction("x", false)}>Disconnect X</Button>} />}
-        {m.open.providers && <FormBlock name="providers">
-          <b>Sign-in methods</b>
-          <FormNote>Connecting or disconnecting X requires a fresh identity check.</FormNote>
-          {account?.has_password ? <>
-            <SettingsField type="password" placeholder="Current password for provider changes" value={m.sensitivePassword} onChange={m.setSensitivePassword} autoComplete="current-password" />
-            {account.mfa_enabled && identityCode(m.sensitiveMfa, m.setSensitiveMfa)}
-          </> : <FormNote>You will confirm with a connected provider.</FormNote>}
+          title={<span data-beatgaler-username-target="true">{account?.official_username ? `@${account?.username || "…"}` : (account?.username || "…")}</span>}
+          note={xConnected ? "Connected with X" : undefined}
+          end={xConnected
+            ? <Button size={36} disabled={busy} aria-expanded={m.openForm === "x"} onClick={xClick}>Disconnect</Button>
+            : <Button size={36} variant="primary" disabled={busy} title="Connect with X" aria-label="Connect with X" aria-expanded={m.openForm === "x"} onClick={xClick}>Connect with<Icon name="xlogo" /></Button>} />
+        {m.openForm === "x" && <FormBlock name="x">
+          {identity}
+          <FormActions><Button size={36} variant="primary" disabled={busy} onClick={() => void m.xAction(!xConnected)}>{xConnected ? "Disconnect X" : "Continue to X"}</Button></FormActions>
         </FormBlock>}
-        {formStatus("x")}{formStatus("providers")}
-      </List>
+        <PlaceStatus status={m.status} place="x" />
 
-      <List>
-        <Row hover={false} title="Email" note={account?.email || "No email connected"}
-          end={<Button size={36} data-account-open="email" aria-expanded={m.open.email || m.emailChangePending} onClick={() => m.toggle("email")}>Change</Button>} />
-        {(m.open.email || m.emailChangePending) && <FormBlock name="email">
+        <Row hover={false} title="Email" note={account?.email || "Not connected"}
+          end={<Button size={36} data-account-open="email" aria-expanded={emailOpen} onClick={() => m.toggle("email")}>{account && !account.email ? "Add email" : "Change"}</Button>} />
+        {emailOpen && <FormBlock name="email">
           {!m.emailChangePending ? <>
-            <FormNote>{account?.email ? "Your current email stays active until you confirm the new address." : "Confirm a new address before using email and password to sign in."}</FormNote>
             <SettingsField type="email" placeholder="New email" value={m.email} onChange={m.setEmail} autoComplete="off" />
             <SettingsField type="email" placeholder="Type new email again" value={m.confirmEmail} onChange={m.setConfirmEmail} autoComplete="off" />
-            {account?.has_password ? <>
-              <SettingsField type="password" placeholder="Current password to confirm identity" value={m.emailReauthPassword} onChange={m.setEmailReauthPassword} autoComplete="current-password" />
-              {account.mfa_enabled && identityCode(m.emailReauthMfa, m.setEmailReauthMfa)}
-            </> : <FormNote>You will confirm your identity with {account?.providers?.google?.connected ? "Google" : "X"} before the request starts.</FormNote>}
+            {identity || <FormNote>You will confirm your identity with {account?.providers?.google?.connected ? "Google" : "X"} first.</FormNote>}
             <FormActions><Button size={36} variant="primary" disabled={busy || !canChangeCredentials} onClick={() => void m.changeEmail()}>Send confirmation to new email</Button></FormActions>
           </> : <>
-            <FormNote>Confirmation was requested for {m.email}. Check that inbox and enter the code.</FormNote>
+            <FormNote>Enter the code sent to {m.email}.</FormNote>
             <SettingsField placeholder="Email confirmation code" value={m.emailChangeCode} onChange={value => m.setEmailChangeCode(value.trim())} autoComplete="one-time-code" />
             <FormActions>
               <Button size={36} variant="primary" disabled={busy} onClick={() => void m.confirmEmailChange()}>Confirm new email</Button>
@@ -254,51 +217,48 @@ export function AccountPane({ model, plans, onViewPlans, onLogOut }: {
             </FormActions>
           </>}
         </FormBlock>}
-        {formStatus("email")}
+        <PlaceStatus status={m.status} place="email" />
 
-        <Row hover={false} title="Password" note={account?.has_password ? "Change your BeatGaler password." : "A unique verified email and fresh provider confirmation are required before adding password sign-in."}
-          end={<Button size={36} data-account-open="password" aria-expanded={m.open.password} onClick={() => m.toggle("password")}>{account && !account.has_password ? "Set" : "Change"}</Button>} />
-        {m.open.password && <FormBlock name="password">
-          {account?.has_password && <SettingsField type="password" placeholder="Current password" value={m.currentPassword} onChange={m.setCurrentPassword} autoComplete="current-password" />}
+        <Row hover={false} title="Password"
+          end={<Button size={36} data-account-open="password" aria-expanded={m.openForm === "password"} onClick={() => m.toggle("password")}>{account && !account.has_password ? "Set password" : "Change"}</Button>} />
+        {m.openForm === "password" && <FormBlock name="password">
+          {account?.has_password
+            ? <SettingsField type="password" placeholder="Current password" value={m.currentPassword} onChange={m.setCurrentPassword} autoComplete="current-password" />
+            : <FormNote>Needs a verified email. You will confirm your identity with {account?.providers?.x?.connected ? "X" : "Google"} first.</FormNote>}
           <SettingsField type="password" placeholder="New password" value={m.newPassword} onChange={m.setNewPassword} autoComplete="new-password" />
           <SettingsField type="password" placeholder="Confirm new password" value={m.confirmPassword} onChange={m.setConfirmPassword} autoComplete="new-password" />
-          <FormActions><Button size={36} variant="primary" disabled={busy || !canChangeCredentials} onClick={() => void m.changePassword()}>{account?.has_password ? "Change password" : "Set password"}</Button></FormActions>
+          <FormActions><Button size={36} variant="primary" disabled={busy || !canChangeCredentials} onClick={() => void m.changePassword()}>{account?.has_password ? "Change password" : "Save password"}</Button></FormActions>
         </FormBlock>}
-        {formStatus("password")}
+        <PlaceStatus status={m.status} place="password" />
 
-        <Row hover={false} title="Two-step verification"
-          note={m.recoveryCodes ? "Save your recovery codes to finish." : account?.mfa_enabled ? "MFA is enabled." : "Ask for a 6-digit code from an authenticator app when you sign in with your password"}
+        <Row hover={false} title="Two-step verification" note={m.recoveryCodes ? "Save your recovery codes to finish." : undefined}
           end={<Switch label="Two-step verification" checked={!!account?.mfa_enabled || !!m.mfaSecret} onChange={m.switchMfa} />} />
         {m.mfaSecret && <FormBlock name="mfa-setup">
-          <FormNote>Add this secret to your authenticator app:</FormNote>
+          <FormNote>Add this secret to your authenticator app. You will be asked for its 6-digit code when you sign in with your password.</FormNote>
           <code className="bgst-secret">{m.mfaSecret}</code>
           <SettingsField inputMode="numeric" maxLength={6} placeholder="6-digit code" value={m.mfaCode} onChange={value => m.setMfaCode(digits(value))} autoComplete="one-time-code" />
           <FormActions><Button size={36} variant="primary" disabled={busy} onClick={() => void m.confirmMfa()}>Confirm and enable</Button></FormActions>
         </FormBlock>}
         {m.recoveryCodes && <MfaRecoveryCodes codes={m.recoveryCodes} onDone={() => m.setRecoveryCodes(null)} />}
         {account?.mfa_enabled && !m.recoveryCodes && m.showDisableMfaConfirm && <FormBlock name="mfa-disable">
-          <FormNote>Confirm disabling MFA with one current authenticator code.</FormNote>
           <SettingsField autoFocus inputMode="numeric" maxLength={6} placeholder="6-digit authenticator code" value={m.mfaCode} onChange={value => m.setMfaCode(digits(value))} autoComplete="one-time-code" />
           <FormActions>
             <Button size={36} variant="confirm" disabled={busy} onClick={() => void m.turnOffMfa()}>Confirm disable</Button>
             <Button size={36} disabled={busy} onClick={() => { m.setMfaCode(""); m.setShowDisableMfaConfirm(false); }}>Cancel</Button>
           </FormActions>
         </FormBlock>}
-        {formStatus("mfa")}
+        <PlaceStatus status={m.status} place="mfa" />
       </List>
 
       <List>
-        <Row hover={false}
-          title={plans.current ? <>Plan: <span data-testid="account-current-plan">{plans.current.label}</span></> : "Plan"}
-          note={plans.current ? planStatus(plans.current, plans.catalog).join(" · ") || undefined : plans.currentLoading ? "Checking access…" : "Account access unavailable."}
+        <Row hover={false} title="Plan"
+          note={plans.current ? <><span data-testid="account-current-plan">{plans.current.label}</span>{planStatusLines.map(line => ` · ${line}`).join("")}</>
+            : plans.currentLoading ? "Checking…" : "Unavailable"}
           end={<Button size={36} onClick={onViewPlans}>View plans</Button>} />
+        {account && <AccountSecurityActions model={m} account={account} />}
       </List>
 
-      {account && <AccountSecurityActions account={account} reauth={m.reauthIdentity} />}
-
-      {m.statusForm === null && <FormStatus message={m.message} />}
-      {generalErrors.map(text => <FormStatus key={text} error={text} />)}
-      <div className="bgst-foot"><Button icon="out" disabled={busy} onClick={onLogOut}>Log out</Button></div>
+      <FormStatus error={m.loadError} />
     </Pane>
   );
 }

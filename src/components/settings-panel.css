@@ -3,44 +3,48 @@
 
 /* Over the Gallery, its header and its dock. */
 .bgst > .bg-scrim { z-index: 310; }
-.bgst .bg-object[data-size="large"] { width: 940px; }
+/* One box for every place: the same size and position whatever the pane holds, so the places and the X never move. */
+.bgst .bg-object[data-size="large"] { width: 940px; height: min(720px, calc(100dvh - 32px)); }
 
 /* A column of places and the chosen one. */
-.bgst-settings { display: grid; grid-template-columns: 208px 1fr; gap: 16px; min-height: 560px; }
+.bgst-settings { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 16px; height: 100%; }
 .bgst-settings > nav { display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; border-radius: 28px; background: rgba(0, 0, 0, .38); }
 :root[data-theme="light"] .bgst-settings > nav { background: rgba(22, 22, 26, .05); }
 :root[data-theme="light"] .bgst-settings > nav > button[aria-current="true"] { background: #fff; }
-.bgst-settings > nav > h3 { font-size: 13px; font-weight: 600; color: var(--bg-text-3); margin: 8px 12px 14px; }
+.bgst-settings > nav > h3 { font-size: 13px; font-weight: 600; color: var(--bg-text-2); margin: 8px 12px 14px; }
 .bgst-settings > nav > button { height: 48px; border: 0; border-radius: var(--bg-r-16); background: none; display: flex; align-items: center; gap: 12px; padding: 0 12px; font: inherit; font-weight: 600; color: var(--bg-text-2); cursor: pointer; text-align: left; transition: background-color 120ms var(--bg-ease), color 120ms var(--bg-ease); }
 .bgst-settings > nav > button:hover { background: var(--bg-fill-1); color: var(--bg-text-1); }
 .bgst-settings > nav > button[aria-current="true"] { background: var(--bg-fill-3); color: var(--bg-text-1); }
-.bgst-settings > nav > button:focus-visible { outline: 2px solid var(--bg-text-1); outline-offset: -2px; }
+.bgst-settings > nav > button:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: -2px; }
 .bgst-settings > nav > button > .bg-icon { width: 18px; height: 18px; }
-.bgst-settings > nav > p { margin: auto 12px 4px; font-size: 12px; color: var(--bg-text-3); line-height: 1.9; display: flex; flex-direction: column; }
+.bgst-settings > nav > p { margin: auto 12px 4px; font-size: 12px; color: var(--bg-text-2); line-height: 1.9; display: flex; flex-direction: column; }
 .bgst-settings > nav > p > a { color: inherit; text-decoration: none; }
 .bgst-settings > nav > p > a:hover, .bgst-settings > nav > p > a:focus-visible { color: var(--bg-text-1); }
 
-/* The pane: its heading stays, what is under it scrolls when it does not fit the window. */
-.bgst-pane { padding: 8px 4px 4px 8px; min-width: 0; display: flex; flex-direction: column; }
+/* The pane: its heading and its footer stay; only what is between them scrolls, with its bar inside the glass. */
+.bgst-pane { padding: 8px 4px 4px 8px; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .bgst-pane > header { display: flex; align-items: center; gap: 16px; min-height: 44px; margin: 0 56px 16px 8px; flex: none; }
 .bgst-pane > header > h2 { font-size: 26px; font-weight: 600; letter-spacing: -.4px; margin: 0; flex: 1; }
-.bgst-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; max-height: calc(100dvh - 140px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--bg-fill-3) transparent; }
+.bgst-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--bg-fill-2) transparent; }
 .bgst-body > * { flex: none; }
-.bgst-label { font-size: 13px; font-weight: 600; color: var(--bg-text-3); margin: 8px 8px -4px; }
-.bgst-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-.bgst-small { margin: 0 8px; font-size: 12px; color: var(--bg-text-3); line-height: 1.6; }
+.bgst-label { font-size: 13px; font-weight: 600; color: var(--bg-text-2); margin: 8px 8px -4px; }
+.bgst-foot, .bgst-actions { display: flex; justify-content: flex-end; gap: 8px; flex: none; }
+.bgst-foot { padding: 12px 12px 0 0; }
 
-/* Rows here explain themselves: the note may take more than one line. */
+/* Secondary text over the glass reads with the system's second text tone. */
+.bgst .bg-row-text > small, .bgst .bg-row-meta { color: var(--bg-text-2); }
+
+/* A note may take more than one line. */
 .bgst .bg-row-text > small { white-space: normal; }
 .bgst .bg-row-text > b { display: flex; align-items: center; gap: 8px; }
 .bgst .bg-row-text > b > span { overflow: hidden; text-overflow: ellipsis; }
-.bgst .bg-row > .bg-btn, .bgst .bg-row > .bgst-soon { flex: none; }
-.bgst-tag { font-style: normal; font-size: 11px; font-weight: 600; color: var(--bg-text-2); background: var(--bg-fill-1); border-radius: var(--bg-r-pill); padding: 2px 8px; flex: none; }
+.bgst .bg-row > .bg-btn { flex: none; }
+.bgst-tag { font-style: normal; font-size: 11px; font-weight: 600; color: var(--bg-text-1); background: var(--bg-fill-2); border-radius: var(--bg-r-pill); padding: 2px 8px; flex: none; }
 
 /* A form that opens under its row. */
 .bgst-form { display: grid; gap: 8px; padding: 4px 8px 12px; }
 .bgst-form > b { font-weight: 600; }
-.bgst-form-note { margin: 0; font-size: 12px; color: var(--bg-text-3); line-height: 1.5; }
+.bgst-form-note { margin: 0; font-size: 12px; color: var(--bg-text-2); line-height: 1.5; }
 .bgst-form-note[data-tone="warn"] { color: var(--bg-red); }
 .bgst-form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .bgst .bg-field { display: flex; }
@@ -70,8 +74,6 @@
 .bgst-soon .bgs-soon::after { left: auto; right: calc(100% + 10px); bottom: auto; top: 50%; transform: translateY(-50%); }
 .bgst-soon .bg-seg { pointer-events: none; }
 .bgst-soon .bg-seg > button:not([aria-pressed="true"]) { color: var(--bg-text-off); }
-.bg-row > .bgst-row-soon { opacity: 0; }
-.bg-row:hover > .bgst-row-soon, .bg-row > .bgst-row-soon:focus-within { opacity: 1; }
 
 /* Plans: they stay dark in the light theme (class bg-dark). */
 .bgst-plans { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding-top: 6px; }
@@ -87,7 +89,9 @@
 .bgst-plan-light > i:nth-child(3) { left: -40px; bottom: -110px; width: 460px; height: 240px; background: #e0c2ff; animation-duration: 17s; }
 .bgst-plan-light::after { content: ""; position: absolute; inset: 0; opacity: .35; mix-blend-mode: overlay; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='300' height='300' filter='url(%23n)'/%3E%3C/svg%3E"); }
 @keyframes bgst-drift { from { transform: translate(-26px, 10px) scale(1); } to { transform: translate(30px, -22px) scale(1.18); } }
-.bgst-plan > b { font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
+.bgst-plan > b { font-size: 24px; font-weight: 600; letter-spacing: -.01em; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* "Current plan" on a card: solid, so it reads over the dark card and over the lit one. */
+.bgst-plan .bgst-tag { font-size: 12px; letter-spacing: 0; padding: 4px 10px; color: #0b0b0c; background: rgba(255, 255, 255, .92); }
 .bgst-plan > span { color: rgba(255, 255, 255, .6); font-size: 14px; margin-top: 2px; }
 .bgst-plan[data-best] > span { color: rgba(255, 255, 255, .78); }
 .bgst-price { margin: 34px 0 22px; display: flex; align-items: baseline; gap: 8px; }
@@ -97,19 +101,20 @@
 .bgst-plan > ul { list-style: none; margin: 0 0 24px; padding: 0; display: grid; gap: 9px; font-weight: 600; flex: 1; align-content: start; }
 .bgst-plan > ul > li { display: flex; align-items: center; gap: 10px; }
 .bgst-plan > ul > li > .bg-icon { width: 18px; height: 18px; color: #fff; stroke-width: 2.2; flex: none; }
-.bgst-plan > .bg-btn { white-space: normal; line-height: 1.2; }
-.bgst-plan[data-best] > .bg-btn:not(:disabled) { box-shadow: 0 10px 40px -8px rgba(255, 255, 255, .55); }
+.bgst-plan-note { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: rgba(255, 255, 255, .82); }
+.bgst-plan-actions { display: flex; gap: 8px; }
+.bgst-plan-actions > .bg-btn { flex: 1; }
+.bgst-plan[data-best] .bg-btn[data-variant="primary"]:not(:disabled) { box-shadow: 0 10px 40px -8px rgba(255, 255, 255, .55); }
 @media (prefers-reduced-motion: reduce) { .bgst-plan-light > i { animation: none; } .bgst-plan:hover { transform: none; } }
 
-/* Narrow screens: Settings stacks into one column so the account forms, the plans and the buy button fit.
+/* Narrow screens: the places become a strip over the pane. The box takes the screen and stays the same for every place.
    The least that makes it usable on a phone; the phone screen is designed apart, later. */
 @media (max-width: 640px) {
-  .bgst > .bg-scrim { place-items: stretch; overflow-y: auto; }
-  .bgst-settings { grid-template-columns: 1fr; min-height: 0; }
+  .bgst .bg-object[data-size="large"] { height: calc(100dvh - 32px); }
+  .bgst-settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .bgst-settings > nav { flex-direction: row; align-items: center; overflow-x: auto; padding: 6px; margin-right: 48px; }
   /* Only the places stay in the strip; the legal links are also on the landing page. */
   .bgst-settings > nav > :not(button) { display: none; }
   .bgst-settings > nav > button { flex: none; white-space: nowrap; }
-  .bgst-body { max-height: none; }
   .bgst-plans { grid-template-columns: 1fr; }
 }

@@ -52,7 +52,7 @@
 .bgs-tag[data-tinted]:hover { color: color-mix(in srgb, var(--tint) 78%, var(--bg-text-2)); }
 .bgs-tag[data-tinted][aria-pressed="true"] { color: var(--tint); }
 .bgs-tag[data-tinted][data-state="exclude"] { color: color-mix(in srgb, var(--tint) 62%, var(--bg-text-off)); }
-.bgs-tag:focus-visible { outline: 2px solid var(--bg-text-1); outline-offset: 4px; border-radius: 4px; }
+.bgs-tag:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: 4px; border-radius: 4px; }
 
 /* A tag's menu (right-click): its colours, then the actions. A system menu with a row of swatches. */
 .bg-menu.bgs-tag-menu { position: fixed; z-index: 95; }
@@ -60,10 +60,7 @@
 .bgs-swatches > button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; cursor: pointer; box-shadow: var(--bg-edge); transition: transform var(--bg-fast) var(--bg-ease); }
 .bgs-swatches > button:hover { transform: scale(1.12); }
 .bgs-swatches > button[aria-pressed="true"] { outline: 2px solid var(--bg-text-1); outline-offset: 2px; }
-.bgs-swatches > button:focus-visible { outline: 2px solid var(--bg-text-1); outline-offset: 2px; }
-
-/* Account menu: an entry without a symbol keeps its text in line with the others. */
-.bgs-header .bg-menu[aria-label="Account"] > button:not(:has(> .bg-icon)) { padding-left: 44px; }
+.bgs-swatches > button:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: 4px; }
 
 
 /* Selection bar: a dock that floats at the bottom, over the playbar. */

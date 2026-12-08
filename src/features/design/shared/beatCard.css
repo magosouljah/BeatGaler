@@ -10,12 +10,15 @@
 .bg-card .bg-card-cover { color: inherit; font: inherit; touch-action: pan-y; }
 .bg-card .bg-card-cover[aria-disabled="true"] { cursor: default; }
 .bg-card .bg-card-cover[data-grab] { cursor: grab; }
-.bg-card .bg-card-cover:focus-visible { outline: 2px solid var(--bg-text-1); outline-offset: 2px; }
+/* Keyboard focus: the soft ring around the cover. Selected is the filled circle; playing, the pause symbol over the cover. */
+.bg-card .bg-card-cover:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: 2px; }
+/* The browser never drags a ghost of the cover. */
+.bg-card img { -webkit-user-drag: none; }
 .bg-card[data-selectable]:not([data-selected]) .bg-card-cover > div:first-child { opacity: .55; }
 
 /* Title: the prototype's name, as a real button so the keyboard reaches it. */
 .bg-card .bg-card-title { min-width: 0; height: 20px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bg-card .bg-card-title:focus-visible, .bg-card .bg-card-more:focus-visible, .bg-card .bg-card-tags:focus-visible { outline: 1px solid var(--bg-text-3); outline-offset: 1px; border-radius: 6px; }
+.bg-card .bg-card-title:focus-visible, .bg-card .bg-card-more:focus-visible, .bg-card .bg-card-tags:focus-visible { outline: 2px solid var(--bg-ring); outline-offset: 1px; border-radius: 6px; }
 .bg-card .bg-card-more:disabled { visibility: hidden; }
 .bg-card .bg-card-tags[data-hidden-tags]:not([data-hidden-tags="[]"]) { cursor: pointer; }
 /* What only shows under the pointer also shows for the keyboard. */
