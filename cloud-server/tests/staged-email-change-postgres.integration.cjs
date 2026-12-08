@@ -21,7 +21,8 @@ test('X77: HTTP staged change counts each refusal and never certifies the wrong 
   await applyMigrations(pool);
   const userId = 'usr_mail';
   const actor = { userId, sessionHash: sha256String('test-session') };
-  await pool.query("INSERT INTO users(id,username,username_source,email) VALUES($1,'mail#0001','beatgaler','old@example.test')", [userId]);
+  // An email account: it has a password, so changing its email asks for nothing else.
+  await pool.query("INSERT INTO users(id,username,username_source,email,password_hash,password_salt,password_hash_algorithm) VALUES($1,'mail#0001','beatgaler','old@example.test',repeat('a',64),repeat('b',32),'scrypt-v1')", [userId]);
   await pool.query("INSERT INTO auth_sessions(session_key_hash,user_id,created_at,expires_at) VALUES($1,$2,now(),now()+interval '1 hour')",
     [actor.sessionHash, userId]);
   const { accounts, sessions } = createPostgresAccounts({ pool, transactions: createIdentityTransactions({ pool }),
