@@ -1,20 +1,24 @@
-import { isBeatCloudUpdateBusy } from "../features/cloud/beatCloudUpdateBusy";
-import { compactTileTags } from "../features/design/shared/beatCardTags";
+// The real BeatCard. Markup and classes are the design system's card (`.bg-card*`, src/design-system), so one set of
+// rules styles the prototype and the product; here live the real behaviours: playback, warm-up, selection, drag and
+// drop targets, upload / offline states, warnings and the card menus.
+import "../design-system/tokens.css";
+import "../design-system/system.css";
 import "../features/design/shared/beatCard.css";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isBeatCloudUpdateBusy } from "../features/cloud/beatCloudUpdateBusy";
+import { cardTags } from "../features/design/shared/beatCardTags";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom";
 import type { Beat } from "../types";
-import { Artwork, TagPill, PulsingBars } from "./ui";
-import playFillPng from "../assets/player-icons/play.fill.png";
-import uploadStatusSymbolPng from "../assets/upload-status/upload-symbol.png";
+import { Artwork } from "./ui";
 import offlineAvailablePng from "../assets/offline/offline-available.png";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useTagColors } from "../lib/tagColors";
-import { beatCardPlaybackBlocked, sortBeatCardTags } from "../features/components/componentLogic";
+import { beatCardPlaybackBlocked } from "../features/components/componentLogic";
 import { playTrace } from "../features/playback/playTrace";
+import { COMING_SOON, SOON_NOTE } from "../features/library/shell/comingSoon";
+import { Chip, Icon, Menu, Stars, shortKey, type IconName, type MenuItem } from "../design-system/components";
 
-import BeatGalerIcon from "./BeatGalerIcon";
 interface Props {
   beat: Beat;
   visible?: boolean;
@@ -57,137 +61,74 @@ interface Props {
   onRetryUpload: (beat: Beat) => void;
 }
 
-// Where nothing can hover (a phone), a tap would leave the card looking hovered until the next tap elsewhere.
-const cannotHover = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches;
+/**
+ * Features the approved design shows on the card that the product does not have yet: their menu entries appear switched
+ * off with the "Coming soon" note. Folders, Quick Packs and bulk download share the Gallery's switches (comingSoon.tsx).
+ * Visibility (private / shared / public) is switched here: it covers "Make public" and the dot beside the name, which
+ * is left out until beats carry a visibility. To launch a feature: turn its switch off and give its entries a `run`.
+ */
+const VISIBILITY_COMING_SOON = true;
 
-/** One entry of the card menus: a real button, so it takes focus and is announced as one; it looks as it always did. */
-function MenuEntry({ label, danger, onPick }: { label: string; danger?: boolean; onPick: () => void }) {
-  return <button type="button" role="menuitem" onClick={onPick}
-    style={{ display: "block", width: "100%", padding: "9px 16px", border: "none", background: "transparent", font: "inherit", fontSize: 13, lineHeight: "inherit", textAlign: "left", color: danger ? "#f87171" : "#c0c0c0", cursor: "pointer" }}
-    onMouseEnter={e => { if (!cannotHover) e.currentTarget.style.background = "#242424"; }}
-    onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
-    {label}
-  </button>;
-}
+type MenuEntry =
+  | { kind: "separator"; id: string }
+  | { kind?: undefined; id: string; label: string; icon: IconName; danger?: boolean; soon?: boolean; run?: () => void };
 
-function ContextMenu({ x, y, onEdit, onDetail, onAddToQueue, onDelete, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, telegramSynced, canOpenProject, onOpenProject, onUpdateProject, onCloudFiles, offlineAvailable, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, uploadFailed, onRetryUpload, onToggleOffline, onClose }: {
-  x: number; y: number;
-  onEdit: () => void; onDetail: () => void;
-  onAddToQueue: () => void;
-  onDelete: () => void;
-  onUpload?: () => void;
-  onUploadTelegram: () => void;
-  onDownloadTelegram: () => void;
-  onUploadProjectTelegram: () => void;
-  telegramSynced: boolean;
-  canOpenProject: boolean;
-  onOpenProject: () => void;
-  onUpdateProject: () => void;
-  onCloudFiles: () => void;
-  offlineAvailable: boolean;
-  networkOnline: boolean;
-  offlineBusy: boolean;
-  canUseOfflinePackage: boolean;
-  canUseLocalHelper: boolean;
-  uploadFailed: boolean;
-  onRetryUpload: () => void;
-  onToggleOffline: () => void;
-  onClose: () => void;
-}) {
-  React.useEffect(() => {
-    const onAnyClick = () => onClose();
-    const onAnyContext = () => onClose();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    // Fired by any card right before it opens ITS menu — guarantees only
-    // one context menu is ever open at a time, even though the opening
-    // click itself stops propagation (so it never reaches the window
-    // "click" listener above).
-    window.addEventListener("beatcard:close-menus", onClose);
-    setTimeout(() => window.addEventListener("click", onAnyClick), 10);
-    // Use capture so we close before the new card opens its menu
-    window.addEventListener("contextmenu", onAnyContext, true);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("beatcard:close-menus", onClose);
-      window.removeEventListener("click", onAnyClick);
-      window.removeEventListener("contextmenu", onAnyContext, true);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
+const MENU_WIDTH = 240;
+const menuHeight = (entries: readonly MenuEntry[]) => 16 + entries.reduce((sum, entry) => sum + (entry.kind === "separator" ? 9 : 44), 0);
 
-  return ReactDOM.createPortal(
-    <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 180, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
-      {([
-        ...(canUseLocalHelper && uploadFailed && networkOnline ? [["Retry upload", onRetryUpload] as [string, () => void]] : []),
-        ...(onUpload ? [["Upload to YouTube", onUpload] as [string, () => void]] : []),
-        ...(canOpenProject ? [["Open project", onOpenProject] as [string, () => void]] : []),
-        ["Download", onCloudFiles],
-        ...(canUseOfflinePackage && (offlineAvailable || networkOnline) && !offlineBusy
-          ? [[offlineAvailable ? "Remove offline download" : "Make available offline", onToggleOffline] as [string, () => void]]
-          : []),
-        ["Edit metadata", onEdit],
-        ["View detail", onDetail],
-        ["Add to queue", onAddToQueue],
-        ["Remove from library", onDelete, true],
-      ] as [string, () => void, boolean?][]).map(([label, fn, danger]) => (
-        <MenuEntry key={label} label={label} danger={danger} onPick={() => { fn(); onClose(); }} />
-      ))}
-    </div>,
-    document.body
-  );
-}
-
-function BulkContextMenu({ x, y, onEditAll, onUploadBulk, onRemoveAll, onClose }: {
-  x: number;
-  y: number;
-  onEditAll: () => void;
-  onUploadBulk?: () => void;
-  onRemoveAll: () => void;
-  onClose: () => void;
-}) {
-  React.useEffect(() => {
+/** The system's Menu at a point of the screen. It closes on a choice, a click or right click elsewhere, Escape, or when another card opens its menu. */
+function CardMenu({ x, y, label, entries, onClose }: { x: number; y: number; label: string; entries: readonly MenuEntry[]; onClose: () => void }) {
+  const host = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
     const close = () => onClose();
     const keydown = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("beatcard:close-menus", onClose);
+    // Fired by any card right before it opens ITS menu: only one card menu is ever open.
+    window.addEventListener("beatcard:close-menus", close);
     // The click that opened the menu must not close it; a menu closed before that never starts listening.
     const listen = window.setTimeout(() => window.addEventListener("click", close), 10);
+    // Capture, so this menu closes before another card opens its own.
     window.addEventListener("contextmenu", close, true);
     window.addEventListener("keydown", keydown);
     return () => {
       window.clearTimeout(listen);
-      window.removeEventListener("beatcard:close-menus", onClose);
+      window.removeEventListener("beatcard:close-menus", close);
       window.removeEventListener("click", close);
       window.removeEventListener("contextmenu", close, true);
       window.removeEventListener("keydown", keydown);
     };
   }, [onClose]);
+  // The system's Menu has no "off" item yet: the entries that are coming soon are marked here, on its own buttons.
+  useLayoutEffect(() => {
+    const nodes = host.current?.querySelectorAll<HTMLElement>(".bg-menu > *");
+    entries.forEach((entry, index) => { if (entry.kind !== "separator" && entry.soon) nodes?.[index]?.setAttribute("aria-disabled", "true"); });
+  }, [entries]);
 
-  const items: [string, () => void, boolean?][] = [
-    ["Edit all", onEditAll],
-    ...(onUploadBulk ? [["Upload to YouTube", onUploadBulk] as [string, () => void]] : []),
-    ["Remove all", onRemoveAll, true],
-  ];
-
+  const items: MenuItem[] = entries.map((entry) => entry.kind === "separator" ? entry
+    : { id: entry.id, label: entry.label, icon: entry.icon, danger: entry.danger, trail: entry.soon ? <span className="bgs-soon-note">{SOON_NOTE}</span> : undefined });
+  const pick = (id: string) => {
+    const entry = entries.find((candidate) => candidate.id === id);
+    if (!entry || entry.kind === "separator" || entry.soon || !entry.run) return;
+    entry.run();
+    onClose();
+  };
+  const left = Math.max(8, Math.min(x, window.innerWidth - MENU_WIDTH - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - menuHeight(entries) - 8));
   return ReactDOM.createPortal(
-    <div onClick={e => e.stopPropagation()} style={{ position: "fixed", top: y, left: x, zIndex: 9999, background: "#1c1c1c", border: "1px solid #2a2a2a", borderRadius: 8, padding: "4px 0", minWidth: 205, boxShadow: "0 8px 32px rgba(0,0,0,0.85)", fontFamily: "'DM Sans',sans-serif" }}>
-      {items.map(([label, fn, danger]) => (
-        <MenuEntry key={label} label={label} danger={danger} onPick={() => { fn(); onClose(); }} />
-      ))}
+    <div ref={host} className="bg-root bg-card-menu" style={{ left, top }} onClick={e => e.stopPropagation()}>
+      <Menu pop label={label} items={items} onPick={pick} />
     </div>,
-    document.body
+    document.body,
   );
 }
 
 export default function BeatCard({
-  beat, visible = true, interactive = true, playbackInteractive = interactive, cloudUploadErrorDetail, tagFrequency, openableProject = false, playing, selected, selectedCount, selectMode,
-  onPlay, onWarm, onDetail, onEdit, onDelete, onAddToQueue, onUpload, onUploadTelegram, onDownloadTelegram, onUploadProjectTelegram, onOpenProject, onUpdateProject, onCloudFiles,
+  beat, visible = true, interactive = true, playbackInteractive = interactive, cloudUploadErrorDetail, openableProject = false, playing, selected, selectedCount, selectMode,
+  onPlay, onWarm, onDetail, onEdit, onDelete, onAddToQueue, onUpload, onOpenProject, onCloudFiles,
   onBulkEdit, onBulkUpload, onBulkDelete, onToggleSelect,
-  animDelay = 0, dragEnabled, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, canInspectNativeProject, onToggleOffline, onRetryUpload
+  dragEnabled, networkOnline, offlineBusy, canUseOfflinePackage, canUseLocalHelper, canInspectNativeProject, onToggleOffline, onRetryUpload
 }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [hovered, setHovered] = useState(false);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const [imageDragOver, setImageDragOver] = useState(false);
   const [folderUpdateDragOver, setFolderUpdateDragOver] = useState(false);
   const [uploadErrorOpen, setUploadErrorOpen] = useState(false);
@@ -213,9 +154,9 @@ export default function BeatCard({
       setImageDragOver(Boolean(detail?.active && detail?.beatId === beat.id));
     };
     window.addEventListener("beatgaler:artwork-drag", handleNativeArtworkDrag);
-
-  return () => window.removeEventListener("beatgaler:artwork-drag", handleNativeArtworkDrag);
+    return () => window.removeEventListener("beatgaler:artwork-drag", handleNativeArtworkDrag);
   }, [beat.id]);
+
   useEffect(() => {
     const onBusy = (event: Event) => {
       const detail = (event as CustomEvent<{ beatId?: string; active?: boolean; success?: boolean }>).detail;
@@ -292,19 +233,16 @@ export default function BeatCard({
   const cloudUploadError = beat.cloud_status === "ERROR";
   const playbackBlocked = beatCardPlaybackBlocked(beat, slotUpdating);
   const cloudBusy = cloudUploading || playbackPreparing || slotUpdating;
+  const working = cloudBusy || offlineBusy;
 
-  // Ignore the tag order stored in ID3 metadata. Sort a display-only copy by
-  // global usage (most used first), then alphabetically for stable ties.
-  const sortedTags = useMemo(
-    () => sortBeatCardTags(beat.tags, tagFrequency).map(([, display]) => display),
-    [beat.tags, tagFrequency],
-  );
-
-  const displayColors = Object.fromEntries(beat.tags.map(tag => [tag, tagColors[tag.trim().toLowerCase()]]));
-  const compact = compactTileTags(beat.tags, displayColors);
+  // Tag colours are stored by normalised name; the card shows its tags in a display-only alphabetical order.
+  const displayColors = useMemo(() => {
+    const colors: Record<string, string> = {};
+    for (const tag of beat.tags) { const color = tagColors[tag.trim().toLowerCase()]; if (color) colors[tag] = color; }
+    return colors;
+  }, [beat.tags, tagColors]);
+  const tags = useMemo(() => cardTags(beat.tags, displayColors), [beat.tags, displayColors]);
   const sortableTransform = CSS.Transform.toString(transform);
-  const liftTransform = isDragging ? "scale(0.985)" : hovered && !selectMode ? "translateY(-2px)" : "translateY(0)";
-  const composedTransform = sortableTransform ? `${sortableTransform} ${liftTransform}` : liftTransform;
 
   useEffect(() => {
     if (!isDragging) return;
@@ -321,7 +259,7 @@ export default function BeatCard({
     window.dispatchEvent(new Event("beatcard:close-menus"));
     const rect = dotsRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setMenu({ x: rect.right - 180, y: rect.bottom + 4 });
+    setMenu({ x: rect.left, y: rect.bottom + 6 });
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -336,82 +274,69 @@ export default function BeatCard({
     setMenu({ x: e.clientX, y: e.clientY });
   };
 
+  const bulkMenu = selectMode && selected && selectedCount > 1;
+  const menuEntries: MenuEntry[] = !menu ? [] : bulkMenu ? [
+    { id: "folder", label: "Add to folder", icon: "folder", soon: COMING_SOON.folders },
+    { id: "pack", label: "Quick Pack", icon: "pack", soon: COMING_SOON.quickPacks },
+    { id: "edit", label: "Edit all", icon: "edit", run: onBulkEdit },
+    ...(onBulkUpload ? [{ id: "youtube", label: "Upload to YouTube", icon: "youtube", run: onBulkUpload } as const] : []),
+    { id: "download", label: "Download", icon: "download", soon: COMING_SOON.bulkDownload },
+    { kind: "separator", id: "s" },
+    { id: "remove", label: "Remove all", icon: "trash", danger: true, run: onBulkDelete },
+  ] : [
+    { id: "detail", label: "View detail", icon: "grid", run: () => onDetail(beat) },
+    { id: "pack", label: "Quick Pack", icon: "pack", soon: COMING_SOON.quickPacks },
+    { id: "folder", label: "Add to folder", icon: "folder", soon: COMING_SOON.folders },
+    { id: "public", label: "Make public", icon: "globe", soon: VISIBILITY_COMING_SOON },
+    ...(canUseLocalHelper && cloudUploadError && networkOnline ? [{ id: "retry", label: "Retry upload", icon: "out", run: () => onRetryUpload(beat) } as const] : []),
+    ...(onUpload ? [{ id: "youtube", label: "Upload to YouTube", icon: "youtube", run: () => onUpload(beat) } as const] : []),
+    ...(canInspectNativeProject && openableProject ? [{ id: "project", label: "Open project", icon: "folder", run: () => onOpenProject(beat) } as const] : []),
+    { id: "download", label: "Download", icon: "download", run: () => onCloudFiles(beat) },
+    ...(canUseOfflinePackage && (beat.offline_available || networkOnline) && !offlineBusy
+      ? [{ id: "offline", label: beat.offline_available ? "Remove offline download" : "Make available offline", icon: "down", run: () => onToggleOffline(beat) } as const]
+      : []),
+    { id: "edit", label: "Edit metadata", icon: "edit", run: () => onEdit(beat) },
+    { id: "queue", label: "Add to queue", icon: "plus", run: () => onAddToQueue(beat) },
+    { kind: "separator", id: "s" },
+    { id: "remove", label: "Remove from library", icon: "trash", danger: true, run: () => onDelete(beat) },
+  ];
+
   return (
     <div
       ref={setCardNodeRef}
-      className="lab-beat-tile lab-beat-tile--v2"
+      className="bg-root bg-card"
       data-beat-slot-id={beat.id}
       data-beat-card-id={visible ? beat.id : undefined}
-      onMouseEnter={() => { if (!cannotHover) setHovered(true); }}
-      onMouseLeave={() => setHovered(false)}
+      data-playing={playing ? "" : undefined}
+      data-selectable={selectMode ? "" : undefined}
+      data-selected={selectMode && selected ? "" : undefined}
+      data-busy={working || visualUploadComplete ? "" : undefined}
+      data-drop={imageDragOver ? "image" : folderUpdateDragOver ? "audio" : undefined}
+      data-dragging={isDragging ? "" : undefined}
+      // Raise the whole card while the diagnostic is open so neighbouring covers never paint over it.
+      data-raised={uploadErrorOpen ? "" : undefined}
       onClick={e => { if (interactive && selectMode) onToggleSelect(beat, e); }}
       onContextMenu={handleContextMenu}
       style={{
-        width: 160, position: "relative",
-        // This card uses transform, which creates its own stacking context.
-        // Raise the whole card while a tooltip is open so neighboring artwork
-        // can never paint over the diagnostic/warning panel.
-        zIndex: uploadErrorOpen ? 1000 : undefined,
-        cursor: visible && interactive && selectMode ? "pointer" : "default",
         visibility: visible ? "visible" : "hidden",
         pointerEvents: visible ? "auto" : "none",
-        borderRadius: 12,
-        transform: composedTransform,
-        opacity: isDragging ? 0.72 : 1,
-        outline: folderUpdateDragOver ? "2px solid #6f8f68" : "none",
-        outlineOffset: folderUpdateDragOver ? "4px" : "0px",
-        transition: transition || "transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease",
-        userSelect: "none",
-          // Red border when beat needs resolution — applied to artwork instead. Outer container keeps compact layout.
-        }}
+        transform: sortableTransform ?? undefined,
+        transition: transition ?? undefined,
+      }}
     >
-      {/* Checkbox — only visible in select mode */}
-      {selectMode && (
-        <div
-          role="checkbox" tabIndex={0}
-          aria-label={`Select ${beat.name}`} aria-checked={selected}
-          onKeyDown={e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); e.currentTarget.click(); } }}
-          onClick={e => { e.stopPropagation(); onToggleSelect(beat, e); }}
-          style={{
-            position: "absolute", top: 6, left: 6, zIndex: 10,
-            width: 20, height: 20, borderRadius: "50%",
-            background: selected ? "#fff" : "rgba(0,0,0,0.55)",
-            border: `1.5px solid ${selected ? "#fff" : "rgba(255,255,255,0.35)"}`,
-            display: "flex", alignItems: "center", justifyContent: "center",
-            cursor: "pointer", backdropFilter: "blur(6px)",
-            transition: "background 0.12s, border-color 0.12s",
-          }}
-        >
-          {selected && (
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
-              <path d="M1.5 5L4 7.5L8.5 2.5" stroke="#000" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </div>
-      )}
-
-      {/* Artwork */}
-      <div
+      {/* Cover: plays the beat; in select mode it is the selection control (the system draws the circle). */}
+      <button
+        type="button"
+        className="bg-card-cover"
         data-beat-artwork-id={beat.id}
         ref={setActivatorNodeRef}
         {...(dragEnabled && interactive ? attributes : {})}
         {...(dragEnabled && interactive ? listeners : {})}
-        role="button"
-        tabIndex={0}
-        aria-label={`${playing ? "Pause" : "Play"} ${beat.name}`}
-        onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
-        aria-disabled={playbackBlocked || !playbackInteractive}
-        style={{
-          position: "relative", cursor: playbackBlocked || !playbackInteractive ? "default" : (dragEnabled && interactive ? "grab" : "pointer"),
-          touchAction: "pan-y",
-          opacity: selectMode && selected ? 0.7 : 1,
-          transition: "opacity 0.15s, box-shadow 0.15s",
-          // Slight ring when selected, dashed ring while dragging an image over it
-          borderRadius: 10,
-          boxShadow: imageDragOver
-            ? "0 0 0 2.5px #4ade80"
-            : selected && selectMode ? "0 0 0 2.5px #fff" : "none",
-        }}
+        data-grab={dragEnabled && interactive && !selectMode ? "" : undefined}
+        role={selectMode ? "checkbox" : undefined}
+        aria-checked={selectMode ? selected : undefined}
+        aria-label={selectMode ? `Select ${beat.name}` : `${playing ? "Pause" : "Play"} ${beat.name}`}
+        aria-disabled={selectMode ? !interactive : playbackBlocked || !playbackInteractive}
         onClick={e => {
           if (isDragging) { e.preventDefault(); return; }
           if (selectMode) {
@@ -434,278 +359,57 @@ export default function BeatCard({
           onPlay(beat);
         }}
       >
-        <div style={{ borderRadius: 10, overflow: "hidden", position: "relative", display: "inline-block" }}>
-          <Artwork beat={beat} size={160} playing={playing} gallery />
-          {(cloudBusy || visualUploadComplete || offlineBusy) && (
-            <div
-              aria-label={offlineBusy ? "Downloading beat for Offline mode" : cloudBusy ? "Updating beat in Galer Cloud" : "Update complete"}
-              style={{
-                position: "absolute",
-                inset: 0,
-                zIndex: 24,
-                borderRadius: 10,
-                overflow: "hidden",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: (cloudBusy || offlineBusy) ? "rgba(0,0,0,0.66)" : "rgba(4,35,18,0.26)",
-                backdropFilter: (cloudBusy || offlineBusy) ? "blur(1.5px)" : "none",
-                WebkitBackdropFilter: (cloudBusy || offlineBusy) ? "blur(1.5px)" : "none",
-                transition: "background 220ms ease",
-                pointerEvents: "none",
-              }}
-            >
-              {visualUploadComplete && (
-                <div style={{
-                  position: "absolute",
-                  inset: 0,
-                  background: "rgba(34,197,94,0.26)",
-                  animation: "beatgaler-upload-glow 900ms cubic-bezier(.22,.8,.2,1) forwards",
-                }} />
-              )}
-              {offlineBusy ? (
-                <img
-                  src={offlineAvailablePng}
-                  alt=""
-                  aria-hidden="true"
-                  style={{
-                    width: 48,
-                    height: 40,
-                    objectFit: "contain",
-                    opacity: 0.78,
-                    filter: "drop-shadow(0 5px 16px rgba(151,196,137,.18))",
-                    animation: "beatgaler-offline-pulse 1.15s ease-in-out infinite",
-                    willChange: "transform, opacity",
-                  }}
-                />
-              ) : (
-                <div
-                  style={{
-                    width: 44,
-                    height: 44,
-                    backgroundColor: visualUploadComplete ? "#40d86c" : "rgba(255,255,255,0.94)",
-                    WebkitMaskImage: `url(${uploadStatusSymbolPng})`,
-                    maskImage: `url(${uploadStatusSymbolPng})`,
-                    WebkitMaskRepeat: "no-repeat",
-                    maskRepeat: "no-repeat",
-                    WebkitMaskPosition: "center",
-                    maskPosition: "center",
-                    WebkitMaskSize: "contain",
-                    maskSize: "contain",
-                    filter: visualUploadComplete
-                      ? "drop-shadow(0 5px 16px rgba(64,216,108,.35))"
-                      : "drop-shadow(0 4px 14px rgba(0,0,0,.42))",
-                    animation: visualUploadComplete
-                      ? "beatgaler-upload-success 900ms cubic-bezier(.2,.78,.22,1) forwards"
-                      : "beatgaler-upload-spin 1.15s linear infinite",
-                    willChange: "transform, opacity",
-                  }}
-                />
-              )}
-            </div>
+        <Artwork beat={beat} size={150} gallery />
+        <Icon name={playing ? "pause" : "play"} />
+        {(working || visualUploadComplete) && (
+          <span className="bg-card-busy" data-state={working ? "busy" : "done"}
+            aria-label={offlineBusy ? "Downloading beat for Offline mode" : cloudBusy ? "Updating beat in Galer Cloud" : "Update complete"}>
+            {visualUploadComplete && <i className="bg-card-busy-glow" />}
+            {offlineBusy
+              ? <img className="bg-card-busy-offline" src={offlineAvailablePng} alt="" aria-hidden="true" />
+              : <i className="bg-card-busy-mark" data-done={visualUploadComplete ? "" : undefined} />}
+          </span>
+        )}
+        {imageDragOver && <span className="bg-card-drop">Drop image</span>}
+      </button>
+      {beat.has_wav && !selectMode && <span className="bg-card-hq">HQ</span>}
+      {beat.needs_resolution && !selectMode && (
+        <button type="button" className="bg-card-flag" data-tone="conflict" title="Conflict — edit metadata" aria-label={`Resolve conflict in ${beat.name}`}
+          onClick={e => { e.stopPropagation(); onEdit(beat); }}>?</button>
+      )}
+      {cloudUploadError && !selectMode && (
+        <span className="bg-card-flag" data-tone="error" aria-label="Background upload failed"
+          onMouseEnter={() => setUploadErrorOpen(true)} onMouseLeave={() => setUploadErrorOpen(false)}>
+          !
+          {uploadErrorOpen && (
+            <span className="bg-card-tip">
+              {cloudUploadErrorDetail || [
+                "UPLOAD FAILED",
+                "",
+                "No detailed diagnostic was recorded for this failure.",
+                "Retry the cloud upload from the beat menu. If it fails again, the next error should include the exact stage and raw error.",
+              ].join("\n")}
+            </span>
           )}
-        </div>
-        {imageDragOver && (
-          <div style={{
-            position: "absolute", inset: 0, borderRadius: 10, background: "rgba(74,222,128,0.18)",
-            border: "2px dashed #4ade80", display: "flex", alignItems: "center", justifyContent: "center",
-            fontSize: 11, fontWeight: 600, color: "#fff", textAlign: "center", padding: 8,
-          }}>
-            Drop image
-          </div>
-        )}
-        {beat.needs_resolution && (
-          <div onClick={(e) => { e.stopPropagation(); onEdit(beat); }}
-            title="Conflicto — editar metadata"
-            style={{ position: "absolute", left: 8, top: 8, zIndex: 20, width: 20, height: 20, borderRadius: 6, background: "#f87171", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, cursor: "pointer", boxShadow: "0 2px 6px rgba(0,0,0,0.5)" }}>
-            <span style={{ lineHeight: 1 }}>?{/* simple question mark */}</span>
-          </div>
-        )}
-        {cloudUploadError && !selectMode && (
-          <div
-            onMouseEnter={() => setUploadErrorOpen(true)}
-            onMouseLeave={() => setUploadErrorOpen(false)}
-            aria-label="Background upload failed"
-            style={{
-              position: "absolute", left: 8, bottom: 8, zIndex: 35,
-              width: 20, height: 20, borderRadius: "50%",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              background: "rgba(20,20,20,.94)", border: "1px solid rgba(248,113,113,.8)",
-              color: "#f87171", fontSize: 12, fontWeight: 800,
-              boxShadow: "0 4px 12px rgba(0,0,0,.45)",
-              cursor: "help",
-            }}
-          >
-            !
-            {uploadErrorOpen && (
-              <div style={{
-                position: "absolute", left: 26, bottom: 0, zIndex: 80,
-                width: 380, maxWidth: "min(380px, calc(100vw - 70px))",
-                padding: "12px 13px", borderRadius: 9,
-                background: "#171717", border: "1px solid rgba(248,113,113,.45)",
-                boxShadow: "0 14px 38px rgba(0,0,0,.78)",
-                color: "#d8d8d8", fontSize: 11, lineHeight: 1.5,
-                fontWeight: 400, textAlign: "left",
-                whiteSpace: "pre-wrap", overflowWrap: "anywhere",
-                pointerEvents: "none",
-              }}>
-                {cloudUploadErrorDetail || [
-                  "UPLOAD FAILED",
-                  "",
-                  "No detailed diagnostic was recorded for this failure.",
-                  "Retry the cloud upload from the beat menu. If it fails again, the next error should include the exact stage and raw error.",
-                ].join("\n")}
-              </div>
-            )}
-          </div>
-        )}
-        {beat.has_wav && !selectMode && (
-          <div style={{
-            position: "absolute", top: 6, right: 6, zIndex: 5,
-            background: "rgba(0,0,0,0.72)", border: "1px solid rgba(255,255,255,0.18)",
-            borderRadius: 4, padding: "2px 5px",
-            fontSize: 9, fontWeight: 600, color: "#e0e0e0", letterSpacing: 0.8,
-            backdropFilter: "blur(4px)",
-          }}>HQ</div>
-        )}
-        {!selectMode && (
-          <div style={{ position: "absolute", inset: 0, borderRadius: 10, background: "rgba(0,0,0,0.42)", display: "flex", alignItems: "center", justifyContent: "center", opacity: hovered && !playing && !cloudBusy && !visualUploadComplete ? 1 : 0, transition: "opacity 0.15s" }}>
-            <img
-              aria-hidden
-              src={playFillPng}
-              alt=""
-              style={{
-                width: 26,
-                height: 26,
-                display: "inline-block",
-                objectFit: "contain",
-                filter: "brightness(0) saturate(100%) invert(100%)",
-                opacity: 0.92,
-              }}
-            />
-          </div>
-        )}
+        </span>
+      )}
+
+      <div className="bg-card-name">
+        <button type="button" className="bg-card-title bg-beat-detail" title={beat.name} onClick={e => { e.stopPropagation(); if (interactive) onDetail(beat); }}>{beat.name}</button>
+        <button type="button" ref={node => { dotsRef.current = node; }} className="bg-card-more" aria-label={`More options for ${beat.name}`} disabled={!interactive} onClick={openMenu}>···</button>
+      </div>
+      <div className="bg-card-line">
+        <Stars value={beat.rating} />
+        <span className="bg-card-meta" title={`${beat.bpm} BPM · ${beat.key}`}>{beat.bpm || "—"} · {shortKey(beat.key) || "—"}</span>
+      </div>
+      <div className="bg-card-tags" data-beat-tag-trigger data-hidden-tags={JSON.stringify(tags.hidden)}
+        data-hidden-colors={JSON.stringify(displayColors)} tabIndex={tags.hidden.length ? 0 : undefined}
+        aria-label={tags.hidden.length ? `Additional tags: ${tags.hidden.join(", ")}` : undefined}>
+        {tags.names.map(tag => <Chip small key={tag} color={displayColors[tag]}>{tag.toLowerCase()}</Chip>)}
+        {tags.dots.map(color => <i className="bg-tagdot" key={color} style={{ background: color }} />)}
       </div>
 
-      {/* Approved DESIGN metadata; all actions still use the real card handlers. */}
-      {compact ? <div className="lab-beat-tile__meta">
-        <div className="lab-beat-tile__heading">
-          <button type="button" className="lab-beat-tile__title bg-beat-detail" title={beat.name} onClick={e => { e.stopPropagation(); if (interactive) onDetail(beat); }}>{beat.name}</button>
-          <button type="button" ref={node => { dotsRef.current = node; }} className="lab-beat-tile__more" aria-label={`More options for ${beat.name}`} disabled={!interactive} onClick={openMenu}>···</button>
-        </div>
-        <div className="lab-beat-tile__detail-row">
-          <span className="lab-beat-tile__stars" aria-label={`${beat.rating} out of 5 stars`}>{[1,2,3,4,5].map(i => <span key={i} className={i <= beat.rating ? "is-filled" : ""}>{i <= beat.rating ? "★" : "☆"}</span>)}</span>
-          <span className="lab-beat-tile__details" title={`${beat.bpm} BPM · ${beat.key}`}>{beat.bpm ? `${beat.bpm} BPM` : "—"} · {beat.key.replace(/ minor$/, "m").replace(/ major$/, "") || "—"}</span>
-        </div>
-        <div className="lab-beat-tile__tags" data-beat-tag-trigger data-hidden-tags={JSON.stringify(compact.hidden)}
-          data-hidden-colors={JSON.stringify(displayColors)} tabIndex={compact.hidden.length ? 0 : undefined}
-          aria-label={compact.hidden.length ? `Additional tags: ${compact.hidden.join(", ")}` : undefined}>
-          {compact.visible.map(tag => <span key={tag} className="lab-beat-tile__tag" style={{"--lab-beat-pill-color": displayColors[tag]} as React.CSSProperties}><span className="lab-beat-pill__label">{tag}</span></span>)}
-          {compact.dots.map(color => <span key={color} className="lab-beat-tile__color-dot" style={{backgroundColor:color}} />)}
-          {compact.unrepresented > 0 && <span className="lab-beat-tile__extra">+{compact.unrepresented}</span>}
-        </div>
-      </div> : <div style={{ marginTop: 9 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-          <div
-            onClick={e => { if (!selectMode) { e.stopPropagation(); onDetail(beat); } }}
-            style={{ fontWeight: 500, fontSize: 13, color: "#e0e0e0", lineHeight: 1.3, cursor: "pointer", maxWidth: 128, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-          >
-            {beat.name}
-          </div>
-          {(beat.cloud_status === "SYNCED" || beat.cloud_status === "CLOUD_ONLY") && (
-            <span
-              title={beat.cloud_status === "CLOUD_ONLY" ? "Stored in Galer Cloud · not local" : "Synced to Galer Cloud"}
-              aria-label={beat.cloud_status === "CLOUD_ONLY" ? "Cloud only" : "Synced to Galer Cloud"}
-              style={{ marginLeft: 5, marginRight: 3, flexShrink: 0, fontSize: 11, lineHeight: "18px", color: "#7fa98a", opacity: 0.95 }}
-            ></span>
-          )}
-          {!selectMode && (
-            <div ref={node => { dotsRef.current = node; }} onClick={openMenu}
-              style={{ width: 22, height: 22, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 4, cursor: "pointer", color: "#555", fontSize: 15, letterSpacing: 2, opacity: hovered || menu ? 1 : 0, transition: "opacity 0.15s", background: menu ? "#2a2a2a" : "transparent", flexShrink: 0 }}>
-              ···
-            </div>
-          )}
-        </div>
-        {(beat.rating > 0 || openableProject || beat.offline_available) && (
-          <div data-beatgaler-status-row style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4, minHeight: 12 }}>
-            {beat.rating > 0 && (
-              <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
-                {[1, 2, 3, 4, 5].map((i) => (
-                  <span key={i} style={{ fontSize: 8, lineHeight: 1, color: i <= beat.rating ? "#7a7a7a" : "#2b2b2b" }}>★</span>
-                ))}
-              </div>
-            )}
-            {openableProject && (
-              <img src="/beatgaler-icons/box.png" alt="" aria-hidden="true" title="Open Project available" style={{ width: 13, height: 13, objectFit: "contain", display: "block", flexShrink: 0 }} />
-            )}
-            {beat.offline_available && (
-              <img
-                src={offlineAvailablePng}
-                alt=""
-                title="Available offline"
-                aria-label="Available offline"
-                style={{ width: 16, height: 13, objectFit: "contain", display: "block", flexShrink: 0 }}
-              />
-            )}
-          </div>
-        )}
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
-          {sortedTags.slice(0, 3).map(t => <TagPill key={t} label={t} />)}
-          {sortedTags.slice(3).map(t => {
-            const color = tagColors[t.trim().toLowerCase()];
-            if (!color) return null;
-            return (
-              <span
-                key={`tag-dot-${t}`}
-                title={t}
-                aria-label={t}
-                style={{
-                  width: 7, height: 7, borderRadius: "50%", background: color,
-                  display: "inline-block", alignSelf: "center", flexShrink: 0,
-                }}
-              />
-            );
-          })}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 5 }}>
-          <span style={{ fontSize: 11, color: "#3a3a3a", fontWeight: 300 }}>
-            {beat.bpm}{beat.bpm && beat.key ? " · " : ""}{beat.key}
-          </span>
-          {playing && <PulsingBars color="#f59e0b" />}
-        </div>
-      </div>}
-
-      {menu && selectMode && selected && selectedCount > 1 ? (
-        <BulkContextMenu
-          x={menu.x}
-          y={menu.y}
-          onEditAll={onBulkEdit}
-          onUploadBulk={onBulkUpload}
-          onRemoveAll={onBulkDelete}
-          onClose={() => setMenu(null)}
-        />
-      ) : menu ? (
-        <ContextMenu x={menu.x} y={menu.y}
-          onEdit={() => onEdit(beat)} onDetail={() => onDetail(beat)} onAddToQueue={() => onAddToQueue(beat)} onDelete={() => onDelete(beat)}
-          onUpload={onUpload && (() => onUpload(beat))}
-          onUploadTelegram={() => onUploadTelegram(beat)}
-          onDownloadTelegram={() => onDownloadTelegram(beat)}
-          onUploadProjectTelegram={() => onUploadProjectTelegram(beat)}
-          telegramSynced={beat.cloud_status === "SYNCED" || beat.cloud_status === "CLOUD_ONLY"}
-          canOpenProject={canInspectNativeProject && openableProject}
-          onOpenProject={() => onOpenProject(beat)}
-          onUpdateProject={() => onUpdateProject(beat)}
-          onCloudFiles={() => onCloudFiles(beat)}
-          offlineAvailable={Boolean(beat.offline_available)}
-          networkOnline={networkOnline}
-          offlineBusy={offlineBusy}
-          canUseOfflinePackage={canUseOfflinePackage}
-          canUseLocalHelper={canUseLocalHelper}
-          uploadFailed={cloudUploadError}
-          onRetryUpload={() => onRetryUpload(beat)}
-          onToggleOffline={() => onToggleOffline(beat)}
-          onClose={() => setMenu(null)} />
-      ) : null}
+      {menu && <CardMenu x={menu.x} y={menu.y} label={bulkMenu ? "Selected beats actions" : "Beat actions"} entries={menuEntries} onClose={closeMenu} />}
     </div>
   );
 }

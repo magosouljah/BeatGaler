@@ -12,7 +12,7 @@ import { Stars } from "../../src/components/ui";
 import { createCatalogFakeApi } from "../helpers/catalogFakeApi";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const G = { columns: 6, rowHeight: 239, rowGap: 28, padTop: 34 };
+const G = { columns: 6, rowHeight: 223, rowGap: 16, padTop: 34 };
 let roots: Root[] = [];
 afterEach(() => { for (const r of roots) act(() => r.unmount()); roots = []; document.body.innerHTML = ""; });
 const flush = async (n = 6) => { for (let i = 0; i < n; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
@@ -59,12 +59,12 @@ describe("E83 rejilla con tarjeta provisional", () => {
     expect(host.querySelector('[data-pending-import="p"]')).not.toBeNull(); expect(host.querySelector('[data-catalog-state="empty"]')).toBeNull();
   });
   it("el ancla de scroll cuenta los huecos provisionales (misma tarjeta, misma posición al cambiar el desplazamiento)", () => {
-    const geometry = { columns: 6, rowHeight: 239, rowGap: 28, padTop: 34 };
+    const geometry = { columns: 6, rowHeight: 223, rowGap: 16, padTop: 34 };
     const ids = (i: number) => `b${i}`;
-    const a = captureAnchor({ scrollTop: 34 + 267 * 2, originRow: 0, geometry, ordinalAt: (i) => ids(i), firstResidentOrdinal: 0, lastResidentOrdinal: 100, lead: 1 });
+    const a = captureAnchor({ scrollTop: 34 + 239 * 2, originRow: 0, geometry, ordinalAt: (i) => ids(i), firstResidentOrdinal: 0, lastResidentOrdinal: 100, lead: 1 });
     expect(a!.ordinal).toBe(11); // fila 2 = posiciones 12..17 → ordinales 11..16
-    expect(scrollTopForAnchor(a!, 0, geometry, 1)).toBe(34 + 267 * 2);
-    expect(scrollTopForAnchor(a!, 0, geometry, 0)).toBe(34 + 267 * 1); // sin hueco la misma tarjeta queda una fila antes
+    expect(scrollTopForAnchor(a!, 0, geometry, 1)).toBe(34 + 239 * 2);
+    expect(scrollTopForAnchor(a!, 0, geometry, 0)).toBe(34 + 239 * 1); // sin hueco la misma tarjeta queda una fila antes
   });
 });
 

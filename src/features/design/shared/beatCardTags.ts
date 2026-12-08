@@ -1,48 +1,14 @@
 /**
- * BeatCard tag packing is shared by GALLERY and MASTER.
- * One cached canvas/font metric table, no ResizeObserver, no per-card DOM reads.
- * All widths correspond to the 160px / 11px font / 3px gap visual contract.
+ * Tags of a real BeatCard, packed by the design system's rule (`packTags`): the tags that fit show their name,
+ * the rest become a dot. The real card adds two things: a stable alphabetical order (the stored order is never
+ * touched) and the list of hidden tags, which the shared tag peek reveals.
  */
-const widthCache = new Map<string, number>();
-let measureContext: CanvasRenderingContext2D | null | undefined;
-function textWidth(text: string): number {
-  const cached = widthCache.get(text);
-  if (cached !== undefined) return cached;
-  if (measureContext === undefined) {
-    measureContext = typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
-    if (measureContext) measureContext.font = "11px 'SF Pro Text', 'Segoe UI', 'Helvetica Neue', system-ui, sans-serif";
-  }
-  const width = Math.ceil(measureContext ? measureContext.measureText(text).width : [...text].length * 6.1);
-  if (widthCache.size >= 512) widthCache.clear();
-  widthCache.set(text, width);
-  return width;
-}
-export type CompactTileTags = {
-  visible: string[];
-  hidden: string[];
-  dots: string[];
-  unrepresented: number;
-};
-export function compactTileTags(tags: readonly string[], colors: Readonly<Record<string,string>>, width = 160): CompactTileTags {
+import { packTags } from "../../../design-system/components";
+
+export type CardTags = { names: string[]; dots: string[]; hidden: string[] };
+
+export function cardTags(tags: readonly string[], colors: Readonly<Record<string, string>>, width = 150): CardTags {
   const ordered = [...tags].sort((a, b) => a.localeCompare(b));
-  for (let named = ordered.length; named >= 0; named--) {
-    const visible = ordered.slice(0, named);
-    const hidden = ordered.slice(named);
-    const dots: string[] = [];
-    let unrepresented = 0;
-    for (const tag of hidden) {
-      const color = (colors[tag] || "").trim().toLowerCase();
-      if (!color || dots.includes(color)) unrepresented++;
-      else dots.push(color);
-    }
-    // The CSS uses 4px horizontal padding, 1px borders, 6px dots and 3px gap.
-    const itemWidths = [
-      ...visible.map(tag => textWidth(tag) + 10),
-      ...dots.map(() => 6),
-      ...(unrepresented ? [textWidth("+" + unrepresented)] : []),
-    ];
-    const used = itemWidths.reduce((sum, item) => sum + item, 0) + Math.max(0, itemWidths.length - 1) * 3;
-    if (used <= width) return { visible, hidden, dots, unrepresented };
-  }
-  return { visible: [], hidden: ordered, dots: [], unrepresented: ordered.length };
+  const { names, dots } = packTags(ordered, colors, width);
+  return { names, dots, hidden: ordered.slice(names.length) };
 }

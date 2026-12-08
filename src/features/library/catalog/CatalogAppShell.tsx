@@ -1,7 +1,7 @@
-// T16 / V08-A — Shell POSTGRES: la misma composición visible que el AppShell web aprobado (GalleryChrome, barra de selección,
-// `lab-gallery-main` como único scroller, BeatCard, botón «Add beat», Drawer, Player, menús de tags y TagPeek) con las filas
-// virtualizadas de V05 en lugar del grid plano. Ningún nodo nuevo visible: las clases y el orden de los bloques son los del AppShell;
-// el track virtual sustituye a `.lab-gallery-grid` usando las mismas variables de columnas/gaps de gallery.css.
+// T16 / V08-A — Shell POSTGRES: la página de la Gallery (cabecera GalleryChrome, dock de selección, `lab-gallery-main` como
+// único scroller, BeatCard, Drawer, Player, menús de tags y TagPeek) con las filas virtualizadas de V05.
+// Diseño de escritorio aprobado (2026-12-07): cabecera y dock flotan sobre la galería (estilos en ../shell/shell.css);
+// añadir beats se hace desde el «+» de la playbar, el menú de cuenta o arrastrando archivos.
 import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
 import GalleryChrome, { type GalleryChromeScope } from "../../design/GALLERY/GalleryChrome";
 import { dismissBeatGalerStartupLoader } from "../../startup/startupLoader";
@@ -14,7 +14,7 @@ import Player from "../../../components/Player";
 import SettingsPanel from "../../../components/SettingsPanel";
 import TagColorMenu from "../../tags/components/TagColorMenu";
 import TagRenameDialog from "../../tags/components/TagRenameDialog";
-import { PlusIcon } from "../../../components/ui";
+import { SelectionDock } from "../shell/SelectionDock";
 import { setTagColor } from "../../../lib/tagColors";
 import { platform } from "../../../platform";
 import type { Beat } from "../../../types";
@@ -109,23 +109,13 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
   };
   return (
     // Copia local aún no revalidada con PostgreSQL: misma presentación, pero sin interacción (inert) hasta que llegue el primer bloque vigente.
-    <div className="bg-design lab-gallery-page bg-product-gallery" data-catalog-mode="postgres" data-account={accountId}
-      data-catalog-provisional={snapshot.provisional ? "true" : undefined} aria-busy={snapshot.provisional || undefined} {...(snapshot.provisional ? { inert: "" } : {})}
-      style={{ height: "100dvh", display: "flex", flexDirection: "column", background: "#0c0c0c", overflow: "hidden" }}>
-      {scope.connectionState === "offline" && (
-        <div style={{ position: "fixed", top: 62, left: "50%", transform: "translateX(-50%)", zIndex: 20200, maxWidth: "min(620px, calc(100vw - 36px))", padding: "10px 14px", borderRadius: 10, border: "1px solid #7a6525", background: "#302913", color: "#f0d77d", boxShadow: "0 12px 34px rgba(0,0,0,.4)", fontSize: 11.5, lineHeight: 1.4, textAlign: "center" }}>
-          Reconnect to verify your Galer Cloud library.
-        </div>
-      )}
+    <div className="bg-root bg-design lab-gallery-page bg-product-gallery bgs-page" data-catalog-mode="postgres" data-account={accountId}
+      data-catalog-provisional={snapshot.provisional ? "true" : undefined} aria-busy={snapshot.provisional || undefined} {...(snapshot.provisional ? { inert: "" } : {})}>
+      {scope.connectionState === "offline" && <div className="bgs-offline" role="status">Reconnect to verify your Galer Cloud library.</div>}
       <GalleryChrome scope={chromeScope} />
       {(selectedCount > 0 || selectMode) && (
-        <div className="bg-gallery-selection-actions" style={{ padding: "0 24px", height: 40, display: "flex", alignItems: "center", gap: 12, background: "#111", borderBottom: "1px solid #1a1a1a", flexShrink: 0 }}>
-          <span style={{ fontSize: 12, color: "#888" }} data-selection-count={selectedCount} data-selection-status={interaction.selection.status}>{selectedCount} selected</span>
-          <button type="button" onClick={scope.selection.toggleSelectAll}>Select All</button>
-          <button onClick={scope.selection.handleEditBulk} disabled={selectedCount === 0 || interaction.selection.status !== "active"} style={{ padding: "5px 14px", background: "#1e1e1e", border: "1px solid #2a2a2a", borderRadius: 6, color: "#ccc", fontSize: 12, cursor: "pointer" }}>Edit all</button>
-          <button onClick={scope.selection.handleRemoveBulk} disabled={selectedCount === 0 || interaction.selection.status !== "active"} style={{ padding: "5px 14px", background: "transparent", border: "1px solid #3d0000", borderRadius: 6, color: "#f87171", fontSize: 12, cursor: "pointer" }}>Remove all</button>
-          <button onClick={scope.selection.finishSelection} style={{ marginLeft: "auto", background: "none", border: "none", color: "#444", fontSize: 12, cursor: "pointer" }}>Cancel</button>
-        </div>
+        <SelectionDock count={selectedCount} status={interaction.selection.status} onSelectAll={scope.selection.toggleSelectAll}
+          onEdit={scope.selection.handleEditBulk} onTrash={scope.selection.handleRemoveBulk} />
       )}
       {tagColorMenu && (
         <TagColorMenu x={tagColorMenu.x} y={tagColorMenu.y} current={scope.filters.tagColors[tagColorMenu.tag.trim().toLowerCase()] ?? null}
@@ -135,8 +125,7 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
         <TagRenameDialog rename={scope.rename.tagRename} busy={scope.rename.busy} error={scope.rename.error} affectedCount={scope.rename.affectedCount} mp3Count={0} wavCount={0}
           onNewTagChange={scope.rename.setNewTag} onContinue={scope.rename.onContinue} onBack={scope.rename.back} onCancel={scope.rename.cancel} onConfirm={scope.rename.confirm} />
       )}
-      <div ref={scrollerRef} className="lab-gallery-main" data-library-scroll="true" aria-busy={scope.loading}
-        style={{ flex: 1, position: "relative", overflowY: "auto", paddingBottom: currentBeat ? 140 : 90 }}>
+      <div ref={scrollerRef} className="lab-gallery-main" data-library-scroll="true" aria-busy={scope.loading}>
         <div className="bg-catalog-shell-status" role="status" aria-live="polite" data-uploads={scope.imports.uploads.length} data-selection-count={selectedCount} data-selection-status={interaction.selection.status} data-playback-status={playback.status} data-store-status={snapshot.status}>
           {/* Los avisos son flotantes (FloatingNotice, fixed): no ocupan espacio aquí ni desplazan la Gallery. */}
         </div>
@@ -151,15 +140,6 @@ export function CatalogAppShell({ services, accountId, context, viewportHeightFa
             onGoToStart={() => { void services.store.loadFirst(); }} onAddBeat={openAdd} onClearFilters={() => { scope.filters.setSearch(""); scope.filters.clearTagFilters(); }} />
         </div>
       </div>
-      {!currentBeat && (
-        <div style={{ position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)", zIndex: 45 }}>
-          <button onClick={openAdd} style={{ padding: "9px 20px", borderRadius: 40, background: "#161616", border: "1px solid #242424", color: "#777", fontSize: 13, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, boxShadow: "0 4px 24px rgba(0,0,0,0.6)" }}
-            onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = "#202020"; (e.currentTarget as HTMLElement).style.color = "#ccc"; }}
-            onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = "#161616"; (e.currentTarget as HTMLElement).style.color = "#777"; }}>
-            <PlusIcon size={11} /> Add beat
-          </button>
-        </div>
-      )}
       {dropActive && !dropTargetId && <CatalogDropHint bottom={currentBeat ? 86 : 24} onBeats />}
       {scope.downloads.cloudFiles && (
         <CloudFilesModal beat={scope.downloads.cloudFiles.beat}

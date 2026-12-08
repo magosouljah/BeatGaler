@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CSSProperties, FocusEvent as ReactFocusEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { FocusEvent as ReactFocusEvent, PointerEvent as ReactPointerEvent } from "react";
+import { Chip } from "../../../design-system/components";
+import "../../../design-system/tokens.css";
+import "../../../design-system/system.css";
+import "./beatCard.css";
 
 type Peek = {
   colors: Record<string, string>;
@@ -37,7 +41,7 @@ export function useBeatTagPeek() {
     const rect = trigger.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
-    const width = Math.min(160, viewportWidth - 16);
+    const width = Math.min(150, viewportWidth - 16);
     const left = Math.min(Math.max(8, rect.left), viewportWidth - width - 8);
     const top = rect.bottom + 3;
     // This single overlay has no surrounding card and does not reflow the Gallery.
@@ -104,13 +108,12 @@ export function BeatTagPeekLayer({ peek }: { peek: Peek | null }) {
   if (!peek) return null;
   return (
     <div
-      className="bg-design lab-tag-peek lab-tag-peek--quiet-line"
+      className="bg-root bg-card-peek"
       data-keyboard={peek.keyboard}
       style={{ left: peek.left, top: peek.top, width: peek.width }}
-      role="status" aria-label={`Tags adicionales: ${peek.hidden.join(", ")}`}
+      role="status" aria-label={`Additional tags: ${peek.hidden.join(", ")}`}
     >
-      {peek.hidden.map(tag => <span key={tag} className="lab-tag-peek__tag"
-        style={peek.colors[tag] ? { "--lab-beat-pill-color": peek.colors[tag] } as CSSProperties : undefined}><span className="lab-beat-pill__label">{tag}</span></span>)}
+      {peek.hidden.map(tag => <Chip small key={tag} color={peek.colors[tag]}>{tag.toLowerCase()}</Chip>)}
     </div>
   );
 }

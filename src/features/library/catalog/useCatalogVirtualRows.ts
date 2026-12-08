@@ -3,7 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { CatalogQueryStore, CatalogStoreSnapshot } from "./catalogQueryStore";
 import {
-  DECLARED_TILE_HEIGHT, DEFAULT_ROW_GAP, assertGeometry, captureAnchor, estimateColumnsForViewportWidth, estimateGapsForViewportWidth,
+  DECLARED_TILE_HEIGHT, DEFAULT_ROW_GAP, assertGeometry, captureAnchor, estimateColumnsForViewportWidth,
   readColumnsFromTemplate, rowOf, rowPitch, scrollTopForAnchor, visibleRowRange, type RowAnchor, type RowGeometry, type RowRange,
 } from "./catalogRowGeometry";
 
@@ -53,12 +53,10 @@ export function useCatalogVirtualRows(o: UseCatalogVirtualRowsOptions): VirtualR
   const rafRef = useRef<number | null>(null);
 
   const geometry = useMemo<RowGeometry>(() => {
-    const width = measured.viewportWidth ?? 1440;
-    const gaps = estimateGapsForViewportWidth(width);
     return assertGeometry({
-      columns: o.geometryOverride?.columns ?? measured.columns ?? estimateColumnsForViewportWidth(width),
+      columns: o.geometryOverride?.columns ?? measured.columns ?? estimateColumnsForViewportWidth(measured.viewportWidth ?? 1440),
       rowHeight: o.geometryOverride?.rowHeight ?? measured.rowHeight ?? DECLARED_TILE_HEIGHT,
-      rowGap: o.geometryOverride?.rowGap ?? measured.rowGap ?? gaps.rowGap ?? DEFAULT_ROW_GAP,
+      rowGap: o.geometryOverride?.rowGap ?? measured.rowGap ?? DEFAULT_ROW_GAP,
       padTop: o.geometryOverride?.padTop ?? measured.padTop ?? 0,
     });
   }, [measured, o.geometryOverride]);

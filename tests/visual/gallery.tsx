@@ -65,7 +65,7 @@ function GalleryFixture() {
   const add = () => showNotice("Add beat handler invoked (fixture only)");
   const frequencies = new Map<string, number>();
   return (
-    <div className="bg-design lab-gallery-page bg-product-gallery">
+    <div className="bg-root bg-design lab-gallery-page bg-product-gallery bgs-page">
       <LibraryUxBridge />
       <GalleryChrome scope={{
         ...filter, tagColors, allTags: tags, search, setSearch, sortBy, setSortBy,

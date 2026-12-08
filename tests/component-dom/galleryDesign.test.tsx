@@ -9,17 +9,6 @@ import { selectFilteredAndSortedBeats } from "../../src/features/library/library
 import type { Beat } from "../../src/types";
 
 const actions = vi.hoisted(() => ({ add:vi.fn(), reload:vi.fn(), settings:vi.fn(), logout:vi.fn(), rename:vi.fn(), upgrade:vi.fn() }));
-vi.mock("../../src/features/design/MASTER/StudioToolbarCandidate", () => ({default: (props:any) => <div>
-  <button onClick={() => props.onSearchChange("night")}>Search night</button>
-  <button onClick={() => props.onSortChange("rating")}>Sort rating</button>
-  <button onClick={props.onToggleSelect}>Select beats</button>
-  <button onClick={props.onAddBeat}>Add beat</button>
-  <button onClick={props.onReload}>Reload</button>
-  <button onClick={() => props.onProfileAction("settings")}>Settings</button>
-  <button onClick={() => props.onProfileAction("logout")}>Log out</button>
-  <button onClick={() => props.onProfileAction("help")}>Help</button>
-  {props.canUpgrade && <button onClick={() => props.onProfileAction("upgrade")}>Upgrade</button>}
-</div> }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host:HTMLDivElement; let root:Root;
 const beats = [
@@ -38,6 +27,11 @@ function Harness({ topPlan = false }: { topPlan?: boolean }) {
     <output data-results>{filtered.map(beat=>beat.id).join(",")}</output><output data-select>{String(selectMode)}</output></div>;
 }
 async function click(selector:string, options:MouseEventInit={}) { await act(async()=> {host.querySelector(selector)!.dispatchEvent(new MouseEvent("click",{bubbles:true,...options}));}); }
+const button=(label:string)=>Array.from(host.querySelectorAll("button")).find(node=>node.textContent===label);
+/** An entry of the menu that is open (sort or account). */
+const item=(label:string)=>Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(node=>node.textContent===label);
+async function pick(label:string) { await act(async()=>item(label)!.click()); }
+async function type(input:HTMLInputElement, value:string) { await act(async()=>{ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,value); input.dispatchEvent(new Event("input",{bubbles:true})); }); }
 beforeEach(async()=>{
   sessionStorage.clear(); vi.clearAllMocks();
   vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){}});
@@ -49,24 +43,29 @@ afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.unstubAl
 describe("DESIGN controls connected to product state",()=>{
   it("uses real include/exclude filters, pins active tags and preserves ANY inclusion",async()=>{
     await click('[data-label="Trap"]'); expect(host.querySelector("[data-results]")?.textContent).toBe("a,c");
-    expect(host.querySelector(".lab-gallery-top-stack")?.getAttribute("data-tags-open")).toBe("true");
+    expect(host.querySelector('[data-label="Trap"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('.bgs-tags-track > :nth-child(2) [data-label]')?.getAttribute("data-label")).toBe("Trap");
     await click('[data-label="Ambient"]'); expect(host.querySelector("[data-results]")?.textContent).toBe("a,b,c");
     await click('[data-label="Ambient"]',{altKey:true}); expect(host.querySelector("[data-results]")?.textContent).toBe("a");
+    expect(host.querySelector('[data-label="Ambient"]')?.getAttribute("data-state")).toBe("exclude");
     await click('[data-label="All"]'); expect(host.querySelector("[data-results]")?.textContent).toBe("a,b,c");
   });
   it("wires search, sorting, selection and account actions to existing handlers",async()=>{
-    const button=(label:string)=>Array.from(host.querySelectorAll("button")).find(node=>node.textContent===label)!;
-    for(const label of ["Search night","Sort rating","Select beats","Add beat","Reload","Settings","Log out"]) await act(async()=>button(label).click());
-    expect(host.querySelector("[data-results]")?.textContent).toBe("a"); expect(host.querySelector("[data-select]")?.textContent).toBe("true");
+    await click('[aria-label="Search beats"]'); await type(host.querySelector<HTMLInputElement>('input[aria-label="Search beats"]')!,"night");
+    expect(host.querySelector("[data-results]")?.textContent).toBe("a");
+    await click('[aria-label="Sort beats"]'); await pick("Stars"); expect(host.querySelector('[role="menu"]')).toBeNull();
+    await click('[aria-label="Sort beats"]'); expect(item("Stars")?.getAttribute("aria-current")).toBe("true"); await click('[aria-label="Sort beats"]');
+    await act(async()=>button("Select")!.click()); expect(host.querySelector("[data-select]")?.textContent).toBe("true");
+    await act(async()=>button("Done")!.click()); expect(host.querySelector("[data-select]")?.textContent).toBe("false");
+    for(const label of ["Add beat","Reload Library","Settings","Log out"]) { await click('[aria-label="Account"]'); await pick(label); }
     expect(actions.add).toHaveBeenCalledWith(true); expect(actions.reload).toHaveBeenCalledOnce(); expect(actions.settings).toHaveBeenCalledWith(true); expect(actions.logout).toHaveBeenCalledOnce();
   });
   it("offers Upgrade only below the top plan and opens a support email from Help",async()=>{
-    const button=(label:string)=>Array.from(host.querySelectorAll("button")).find(node=>node.textContent===label);
     const mail=vi.spyOn(window,"open").mockReturnValue(null);
-    await act(async()=>button("Upgrade")!.click()); expect(actions.upgrade).toHaveBeenCalledOnce(); expect(actions.settings).not.toHaveBeenCalled();
-    await act(async()=>button("Help")!.click());
+    await click('[aria-label="Account"]'); await pick("Upgrade"); expect(actions.upgrade).toHaveBeenCalledOnce(); expect(actions.settings).not.toHaveBeenCalled();
+    await click('[aria-label="Account"]'); await pick("Help & feedback");
     expect(mail).toHaveBeenCalledWith(expect.stringContaining("mailto:support@beatgaler.com?subject="),"_self");
-    await act(async()=>root.render(<Harness topPlan/>)); expect(button("Upgrade")).toBeUndefined(); expect(button("Help")).toBeTruthy();
+    await act(async()=>root.render(<Harness topPlan/>)); await click('[aria-label="Account"]'); expect(item("Upgrade")).toBeUndefined(); expect(item("Help & feedback")).toBeTruthy();
     mail.mockRestore();
   });
   it("persists colors through the shared product store and retains rename",async()=>{

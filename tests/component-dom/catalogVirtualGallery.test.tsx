@@ -11,7 +11,7 @@ import { createCatalogFakeApi } from "../helpers/catalogFakeApi";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const G = { columns: 6, rowHeight: 239, rowGap: 28, padTop: 34 };
+const G = { columns: 6, rowHeight: 223, rowGap: 16, padTop: 34 };
 const P = G.rowHeight + G.rowGap;
 let roots: Root[] = [];
 afterEach(() => { for (const r of roots) act(() => r.unmount()); roots = []; document.body.innerHTML = ""; });
@@ -91,7 +91,7 @@ describe("CatalogVirtualGallery", () => {
     await f.scrollTo(G.padTop + 36 * P);
     expect(store.getSnapshot().edgeError?.code).toBe("CATALOG_QUERY_TIMEOUT");
     const retry = f.host.querySelector('[data-catalog-placeholder="after"] button') as HTMLButtonElement;
-    expect(retry?.textContent).toBe("Reintentar");
+    expect(retry?.textContent).toBe("Retry");
     expect(f.cards().length).toBeGreaterThan(0);
     api.fake.setFailure(null);
     await act(async () => { retry.click(); }); await flush();
@@ -110,11 +110,11 @@ describe("CatalogVirtualGallery", () => {
     const store = createCatalogQueryStore({ api, accountId: "A" });
     await store.resolve(); await store.setQuery({ state: "ACTIVE", q: "zzz", includeTags: [], excludeTags: [], includeMode: "any" }, "rating");
     const f = await mount(store);
-    expect(f.host.querySelector('[data-catalog-state="no-results"]')!.textContent).toContain("No beats match your search");
+    expect(f.host.querySelector('[data-catalog-state="no-results"]')!.textContent).toContain("No beats found");
     api.fake.setFailure({ kind: "offline" });
     await act(async () => { await store.setQuery({ state: "ACTIVE", q: "", includeTags: [], excludeTags: [], includeMode: "any" }, "rating"); }); await flush();
     expect(f.host.querySelector('[data-catalog-state="offline"]')).not.toBeNull();
-    expect(f.host.querySelector('[data-catalog-state="offline"] button')?.textContent).toBe("Reintentar");
+    expect(f.host.querySelector('[data-catalog-state="offline"] button')?.textContent).toBe("Retry");
     api.fake.setFailure({ kind: "status", status: 401, code: "UNAUTHENTICATED" });
     await act(async () => { await store.resolve(); }); await flush();
     expect(f.host.querySelector('[data-catalog-state="unauthenticated"]')!.textContent).toContain("Sign in again");
