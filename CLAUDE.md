@@ -1,6 +1,6 @@
 # BeatGaler — Instrucciones para Claude Code
 
-**Actualizado:** 2026-11-21 · **Código de referencia:** `main@ad8f8d0` · Sustituye al `CLAUDE.md` de la migración (9–20 nov; copia en `E:\777\app\BeatGaler-plan-backups\20261121-limpieza-preparacion\`, en git).
+**Actualizado:** 2026-12-08 · **Código de referencia:** `main@438183f` · Sustituye al `CLAUDE.md` de la migración (9–20 nov; copia en `E:\777\app\BeatGaler-plan-backups\20261121-limpieza-preparacion\`, en git).
 
 ## 1. Qué es BeatGaler V1 hoy
 
@@ -14,6 +14,8 @@ Aplicación Web para organizar beats (metadatos, tags, carátulas, reproducción
 - La aplicación de escritorio y el Design Lab (`DESIGN/`) se retiraron por decisión del propietario (01–02-12-2026). El laboratorio visual vive ahora en el repositorio separado BeatGaler Studio.
 
 Mapas: [ARQUITECTURA.md](docs/plans/catalogo-postgresql/ARQUITECTURA.md) (módulos del catálogo) y la entrada única de conocimiento `E:\777\app\BeatGaler-arq\README.md` (sistemas, flujos, P01–P07, plan de limpieza, línea base de pruebas).
+
+**Estado 2026-12-08 (fase de correcciones cerrada):** limpieza M0–M5, seguridad de cuentas, lanzamiento comercial fase 1 y port del diseño aprobado (Design System, Gallery2 Visual) están **integrados en `main` y desplegados** (último: PR #173). La Web visible dice «Galer Cloud», nunca Telegram (PR #171–#173: sin avisos de mtcute en consola, textos sin proveedor, sin línea de Back-Forward Cache). **Sin probar con sesión real en producción:** flujos con sesión y el arreglo de la caché atrás/adelante (prueba manual del propietario pendiente). Línea de consola de renovación de credenciales («closed before the connection is established») se deja a propósito (delicada). Ramas `local/limpieza-*` ya fusionadas siguen sin borrar (requiere autorización).
 
 ## 2. Fuentes vigentes y precedencia
 
