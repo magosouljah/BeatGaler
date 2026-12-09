@@ -246,9 +246,9 @@ export async function prepareWebTempAuth(dcId: number): Promise<PreparedWebTempA
         const bindResult = await timeout(pending.promise, "auth.bindTempAuthKey response");
         connection._session.pendingMessages.delete(msgId);
         if (typeof bindResult === "object") {
-          throw new Error(`Telegram rejected temporary authorization: ${bindResult.errorCode}:${bindResult.errorMessage}`);
+          throw new Error(`Galer Cloud rejected temporary authorization: ${bindResult.errorCode}:${bindResult.errorMessage}`);
         }
-        if (bindResult !== true) throw new Error("Telegram did not accept temporary authorization.");
+        if (bindResult !== true) throw new Error("Galer Cloud did not accept temporary authorization.");
         const activeAuthKey = authKeyBytes;
         if (!activeAuthKey) throw new Error("Temporary authorization was cleared before it could be imported.");
         const session = connection._session as any;
