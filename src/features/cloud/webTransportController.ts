@@ -116,6 +116,7 @@ export class WebTransportController {
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private operationLivenessTimers = new Map<string, OperationLivenessTimers>();
   private closed = false;
+  private abandoned = false;
   private lifecycleGeneration = 0;
   private readonly startupMessageIds: number[];
 
@@ -202,6 +203,8 @@ export class WebTransportController {
       return session;
     } catch (error) {
       await this.runtime.shutdown().catch(() => {});
+      // Un controlador abandonado no avisa al servidor: el aviso tardío podría cerrar la sesión nueva.
+      if (this.abandoned) bootstrap = null;
       if (bootstrap) await this.api.stop(bootstrap).catch(() => {});
       throw error;
     }
@@ -490,6 +493,19 @@ export class WebTransportController {
     } finally {
       await this.endOperation(lease).catch(() => {});
     }
+  }
+
+  /** La página se congela: corta el Worker en el acto y no avisa al servidor. Este controlador no se reutiliza. */
+  abandon(): void {
+    this.closed = true;
+    this.abandoned = true;
+    this.lifecycleGeneration += 1;
+    this.stopAllOperationLiveness();
+    if (this.heartbeatTimer) clearTimeout(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    this.session = null;
+    this.verificationPromise = null;
+    this.runtime.abortImmediately?.();
   }
 
   async disconnect(): Promise<void> {

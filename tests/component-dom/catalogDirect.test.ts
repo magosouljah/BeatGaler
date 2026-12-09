@@ -405,3 +405,36 @@ describe("E77/E78 Direct B: renovación de clave y transferencias", () => {
     await port.close(); await port2.close();
   });
 });
+
+describe("Direct B y la caché atrás/adelante", () => {
+  const leave = (target: EventTarget, persisted: boolean) => target.dispatchEvent(Object.assign(new Event("pagehide"), { persisted }));
+  const request = { blob: new Blob(["abc"]), filename: "a", mime: "x", caption: "catalog:v1 op=a part=b", randomId: "1", chatId: "-1001", size: 3 };
+
+  it("al guardarse la página corta el Worker sin avisar al servidor; al volver abre una sesión nueva", async () => {
+    const target = new EventTarget(); vi.stubGlobal("window", target);
+    try {
+      let aborted = 0; let stopped = 0; let built = 0;
+      const port = createCatalogDirectPort({ enabled: () => true, runtime: () => { built++; return Object.assign(fakeRuntime(), { abortImmediately: () => { aborted++; } }); }, api: fakeApi({ stop: async () => { stopped++; } }) });
+      await port.ready();
+      leave(target, false); expect(aborted).toBe(0); // salida definitiva: el navegador cierra todo
+      leave(target, true); expect(aborted).toBe(1); expect(stopped).toBe(0);
+      expect(await port.ready()).toBe(true); expect(built).toBe(2);
+      await port.close(); leave(target, true); expect(aborted).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("con una subida en curso no corta nada", async () => {
+    const target = new EventTarget(); vi.stubGlobal("window", target);
+    try {
+      let aborted = 0; let finish!: () => void;
+      const sent = new Promise<void>((resolve) => { finish = resolve; });
+      let started!: () => void; const sending = new Promise<void>((resolve) => { started = resolve; });
+      const rt = Object.assign(fakeRuntime({ catalogSend: async (i) => { started(); await sent; return { messageId: 1, documentId: null, size: i.size, senderId: "20", chatId: "-1001" }; } }), { abortImmediately: () => { aborted++; } });
+      const port = createCatalogDirectPort({ enabled: () => true, runtime: () => rt, api: fakeApi() });
+      const upload = port.send(request); await sending;
+      leave(target, true); expect(aborted).toBe(0);
+      finish(); expect((await upload).messageId).toBe(1);
+      leave(target, true); expect(aborted).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
