@@ -2098,11 +2098,11 @@ async function acquireVaultPeerForBot(
   );
   const raw = response.chats.find(candidate => candidate._ === "channel" && Number(candidate.id) === channelId);
   if (!raw || raw._ !== "channel" || !raw.accessHash) {
-    throw new WorkerTransportError("PEER_NOT_RESOLVED", "Telegram did not return a usable vault peer.");
+    throw new WorkerTransportError("PEER_NOT_RESOLVED", "Galer Cloud did not return a usable vault peer.");
   }
   const stored = await active.resolvePeer(chatId);
   if (stored._ !== "inputPeerChannel" || !stored.accessHash || stored.channelId !== channelId) {
-    throw new WorkerTransportError("PEER_NOT_RESOLVED", "Telegram did not persist the acquired vault peer.");
+    throw new WorkerTransportError("PEER_NOT_RESOLVED", "Galer Cloud did not persist the acquired vault peer.");
   }
   const resolved: WebVaultPeerRef = {
     channelId,

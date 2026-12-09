@@ -251,7 +251,7 @@ export function createCatalogTransfer(options: CatalogTransferOptions) {
         const reported = await report(failure.kind, failure.code, failure.retryAfterMs);
         if (!reported || failure.kind === "UNCERTAIN") return uncertain(ticket.attempt);
         if (signal?.aborted) throw error;
-        if (failure.kind === "PERMANENT") throw new CatalogApiError(403, "SEND_REJECTED_PERMANENT", "Telegram rejected the upload permanently.", { rpc: failure.code, partKey });
+        if (failure.kind === "PERMANENT") throw new CatalogApiError(403, "SEND_REJECTED_PERMANENT", "Galer Cloud rejected the upload permanently.", { rpc: failure.code, partKey });
         if (failure.kind === "REVOKED") throw new CatalogApiError(503, "CREDENTIAL_REVOKED", "The direct session was revoked; try again.", { rpc: failure.code, partKey });
         lastError = new CatalogApiError(503, failure.kind === "UPLOAD_FAILED" ? "UPLOAD_FAILED" : "SEND_REJECTED", `Upload rejected with no effect (${failure.code}).`, { retry_after_ms: failure.retryAfterMs, same_identity: true, rpc: failure.code });
         if (attempt < maxSendAttempts) await sleep(failure.retryAfterMs || 5_000);
