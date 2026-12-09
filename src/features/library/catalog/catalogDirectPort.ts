@@ -88,6 +88,17 @@ export function createCatalogDirectPort(options: CatalogDirectPortOptions): Dire
   let failedAt = 0;
   let closed = false;
   let smallSends = 0; // envíos no reanudables en curso (los únicos que aplazan la renovación de la clave)
+  let sends = 0;
+
+  // Chrome corta los sockets de una página que guarda para «atrás» y lo escribe en la consola con la dirección del proveedor.
+  // Se cierran antes; la siguiente lectura abre una sesión nueva. Con una subida en curso no se toca nada: debe poder continuar.
+  function suspend(event: PageTransitionEvent): void {
+    if (!event.persisted || sends > 0 || !controller) return;
+    const c = controller;
+    controller = null; runtime = null; session = null; opening = null;
+    c.abandon();
+  }
+  if (typeof window !== "undefined") window.addEventListener("pagehide", suspend);
 
   function build(): { controller: WebTransportController; runtime: DirectRuntime } {
     if (!runtime || !controller) {
@@ -104,10 +115,13 @@ export function createCatalogDirectPort(options: CatalogDirectPortOptions): Dire
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const guard = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DirectUnavailableError("SESSION", "direct session timed out")), readyTimeoutMs); });
-      session = await Promise.race([c.connect(), guard]);
+      const connected = await Promise.race([c.connect(), guard]);
+      if (controller !== c) return false;
+      session = connected;
       await Promise.race([c.waitForVaultPeerReady(), guard]);
       return true;
     } catch {
+      if (controller !== c) return false; // suspendida a medias: no cuenta como fallo
       failedAt = now();
       session = null;
       // La sesión a medias no se reutiliza: el siguiente intento (tras la espera) empieza limpio.
@@ -142,6 +156,7 @@ export function createCatalogDirectPort(options: CatalogDirectPortOptions): Dire
     if (opts.signal?.aborted) throw abortError();
     const small = input.size < RESUMABLE_MIN_BYTES; // los grandes suben por partes reanudables y no necesitan aplazar la renovación
     if (small) smallSends++;
+    sends++;
     try {
       return await r.catalogSend({ file: input.blob, filename: input.filename, mime: input.mime, caption: input.caption, randomId: input.randomId, size: input.size },
         opts.onProgress ? (p) => opts.onProgress!(p.uploadedBytes, p.totalBytes) : undefined);
@@ -150,11 +165,11 @@ export function createCatalogDirectPort(options: CatalogDirectPortOptions): Dire
       if (failure) throw new DirectSendError(failure, error instanceof Error ? error.message : undefined);
       // El Worker murió o se perdió la respuesta: el efecto pudo ocurrir. Fail-closed.
       throw new DirectSendError({ kind: "UNCERTAIN", code: "WORKER_LOST", retryAfterMs: 60_000 }, error instanceof Error ? error.message : undefined);
-    } finally { if (small) smallSends--; }
+    } finally { sends--; if (small) smallSends--; }
   }
 
   async function read(ref: DirectReadRef, opts: DirectReadOptions = {}): Promise<DirectReadResult> {
-    const { runtime: r, session: s } = await requireSession();
+    let { runtime: r, session: s } = await requireSession();
     if (String(s.chat_id) !== String(ref.chatId)) throw new DirectUnavailableError("SESSION", "reference belongs to another chat");
     const offset = Math.max(0, Math.floor(opts.offset ?? 0));
     const length = opts.length == null ? ref.size - offset : Math.min(Math.floor(opts.length), ref.size - offset);
@@ -180,9 +195,10 @@ export function createCatalogDirectPort(options: CatalogDirectPortOptions): Dire
         for (let attempt = 1; result === null; attempt++) {
           try { result = await r.catalogRead({ messageId: ref.messageId, offset: position, length: ask }, requestId); } catch (error) {
             if (opts.signal?.aborted) { activeIds.delete(requestId); throw abortError(); }
-            if (attempt >= DIRECT_DEFAULTS.readChunkAttempts || !controller) { activeIds.delete(requestId); throw error; }
+            if (attempt >= DIRECT_DEFAULTS.readChunkAttempts || closed) { activeIds.delete(requestId); throw error; }
             await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
-            await controller.waitForVaultPeerReady().catch(() => {});
+            if (runtime === r) await controller?.waitForVaultPeerReady().catch(() => {});
+            else r = (await requireSession()).runtime; // la sesión se suspendió o se rehízo: se sigue con la nueva
           }
         }
         activeIds.delete(requestId);
@@ -201,6 +217,7 @@ export function createCatalogDirectPort(options: CatalogDirectPortOptions): Dire
 
   async function close(): Promise<void> {
     closed = true;
+    if (typeof window !== "undefined") window.removeEventListener("pagehide", suspend);
     const c = controller; const r = runtime;
     controller = null; runtime = null; session = null; opening = null;
     await c?.disconnect().catch(() => {});
